@@ -360,6 +360,15 @@ def merge_approval_ledger(
     return result
 
 
+def queue_item_for_identity(queue_path: Path, identity: str) -> dict[str, Any] | None:
+    """Return the queue item for ``identity`` when present in ``queue_path``."""
+    raw = queue_path.read_bytes()
+    for item in json.loads(raw).get("issues", []):
+        if isinstance(item, dict) and finding_id(item["repo"], item["title"]) == identity:
+            return item
+    return None
+
+
 def record_top_up_filing(
     ledger_path: Path,
     *,
@@ -368,17 +377,13 @@ def record_top_up_filing(
     source_queue_path: Path,
     source_cycle: str,
     authority: str,
+    source_origin: str = "approved_queue",
+    original: dict[str, Any] | None = None,
 ) -> None:
     """Record top-up issues only after GitHub filing succeeds."""
     raw = source_queue_path.read_bytes()
-    original = next(
-        (
-            item
-            for item in json.loads(raw)["issues"]
-            if finding_id(item["repo"], item["title"]) == identity
-        ),
-        None,
-    )
+    if original is None:
+        original = queue_item_for_identity(source_queue_path, identity)
     if original is None:
         raise ValueError("Top-up filing does not match a queue item")
     filing = {
@@ -389,6 +394,8 @@ def record_top_up_filing(
         "source_queue_sha256": hashlib.sha256(raw).hexdigest(),
         "source_cycle": source_cycle,
         "authority": authority,
+        "source_origin": source_origin,
+        "source_queue_path": str(source_queue_path.resolve()),
         "issue_urls": [issue_url],
     }
     with ledger_path.with_suffix(".lock").open("a+") as lock:
