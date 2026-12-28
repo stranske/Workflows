@@ -6,8 +6,14 @@ const path = require('path');
 
 const {
   buildInvestigationNotPlannedComment,
+  parseOwnerRepo,
   runRegressionTest,
 } = require('../investigation_issue_closure.js');
+
+test('parseOwnerRepo splits GITHUB_REPOSITORY', () => {
+  assert.deepEqual(parseOwnerRepo('stranske/Workflows'), { owner: 'stranske', repo: 'Workflows' });
+  assert.throws(() => parseOwnerRepo('bad'), /owner\/name/);
+});
 
 test('buildInvestigationNotPlannedComment cites keepalive_loop and regression test', () => {
   const body = buildInvestigationNotPlannedComment({

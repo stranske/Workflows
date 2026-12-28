@@ -227,10 +227,71 @@ async function applyPendingInvestigationClosures({
   return { processed };
 }
 
+async function createGithubFromWorkflowsApp({ appId, privateKey }) {
+  if (!appId || !privateKey) {
+    throw new Error('WORKFLOWS_APP_ID and WORKFLOWS_APP_PRIVATE_KEY are required');
+  }
+  const { createAppAuth } = require('@octokit/auth-app');
+  const { Octokit } = require('@octokit/rest');
+  const auth = createAppAuth({ appId, privateKey });
+  const appOctokit = new Octokit({
+    authStrategy: createAppAuth,
+    auth: { appId, privateKey },
+  });
+  const { data: installations } = await appOctokit.apps.listInstallations();
+  if (installations.length === 0) {
+    throw new Error('No installations found for WORKFLOWS app');
+  }
+  const { token } = await auth({
+    type: 'installation',
+    installationId: installations[0].id,
+  });
+  return new Octokit({ auth: token });
+}
+
+function parseOwnerRepo(repository) {
+  const [owner, repo] = String(repository || '').split('/');
+  if (!owner || !repo) {
+    throw new Error('Repository must be owner/name');
+  }
+  return { owner, repo };
+}
+
+async function main() {
+  const pullNumber = Number(process.argv[2]);
+  if (!Number.isInteger(pullNumber) || pullNumber <= 0) {
+    console.error('Usage: node investigation_issue_closure.js <pull_number>');
+    process.exit(2);
+  }
+  const repository = process.env.GITHUB_REPOSITORY || 'stranske/Workflows';
+  const repoRoot = process.env.GITHUB_WORKSPACE || path.resolve(__dirname, '../..');
+  const github = await createGithubFromWorkflowsApp({
+    appId: process.env.WORKFLOWS_APP_ID,
+    privateKey: process.env.WORKFLOWS_APP_PRIVATE_KEY,
+  });
+  const context = { repo: parseOwnerRepo(repository) };
+  const { processed } = await applyPendingInvestigationClosures({
+    github,
+    context,
+    repoRoot,
+    pullNumber,
+  });
+  console.log(JSON.stringify({ processed }, null, 2));
+}
+
+if (require.main === module) {
+  main().catch(error => {
+    console.error(error);
+    process.exit(1);
+  });
+}
+
 module.exports = {
   CLOSE_NOT_PLANNED_DIR,
   buildInvestigationNotPlannedComment,
   applyPendingInvestigationClosures,
   closeInvestigationIssueAsNotPlanned,
   runRegressionTest,
+  createGithubFromWorkflowsApp,
+  parseOwnerRepo,
 };

@@ -1,5 +1,6 @@
 {
   "issue_number": 6518,
+  "tracking_pr": 6519,
   "advisory_ref": "stranske/Workflows#6467 (adversarial review panel BLOCKED finding; unverified)",
   "test_name_pattern": "linked prose-only issue ignores PR make test gate",
   "evidence": {
