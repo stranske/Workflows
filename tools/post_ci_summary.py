@@ -1145,6 +1145,9 @@ def _collect_blocker_section(
         lines.append(conflict)
 
     pytest_failures = _collect_pytest_failures_from_runs(runs)
+    if not lines and not pytest_failures:
+        return []
+
     error_texts = [error for _, error in pytest_failures if error]
     error_texts.extend(error for error, _ in failed_groups.items() if error)
     named_files = _pr_files_named_in_errors(error_texts, list(pr_files or []))
@@ -1159,8 +1162,6 @@ def _collect_blocker_section(
     lines.extend(_failing_tests_fact_lines(pytest_failures))
     lines.extend(_source_issue_fact_lines(source_issue))
 
-    if not lines:
-        return []
     return [BLOCKER_HEADING, *lines]
 
 

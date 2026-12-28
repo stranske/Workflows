@@ -38,6 +38,25 @@ const MAX_JOB_LOG_BYTES = 8 * 1024 * 1024;
 const GATE_BLOCKER_ANCHOR = /<!--\s*gate-blocker:([^>]*)-->/i;
 const GATE_BLOCKER_FALLBACK = '<!-- gate-blocker:';
 
+function coreRecordingOutputs(core) {
+  const recorded = {};
+  return new Proxy(core, {
+    get(target, prop) {
+      if (prop === 'setOutput') {
+        return (name, value) => {
+          recorded[name] = String(value ?? '');
+          return target.setOutput(name, value);
+        };
+      }
+      if (prop === 'getOutput') {
+        return (name) => (Object.prototype.hasOwnProperty.call(recorded, name) ? recorded[name] : '');
+      }
+      const value = target[prop];
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
 // Collect the records the "Why this pull request is not merged" section needs:
 // the masked log of each failed job (written to files, referenced by
 // `log_file`), the head's commit statuses, check runs outside this Gate run,
@@ -208,11 +227,22 @@ async function collectBlockerFacts({
     },
   ));
   if (Array.isArray(timeline)) {
-    for (let index = timeline.length - 1; index >= 0; index -= 1) {
-      const event = timeline[index];
-      const sourceIssue = event?.source?.issue;
-      if (event?.event === 'cross-referenced' && sourceIssue?.pull_request && sourceIssue.number) {
-        facts.source_issue.closed_by_pr = sourceIssue.number;
+    const closedIndex = timeline.findLastIndex(event => event?.event === 'closed');
+    if (closedIndex >= 0) {
+      for (let index = closedIndex - 1; index >= 0; index -= 1) {
+        const event = timeline[index];
+        const sourceIssue = event?.source?.issue;
+        if (event?.event !== 'cross-referenced' || !sourceIssue?.pull_request || !sourceIssue.number) {
+          continue;
+        }
+        const pull = await nextCall(`closing PR #${sourceIssue.number}`, () => github.rest.pulls.get({
+          owner,
+          repo,
+          pull_number: sourceIssue.number,
+        }).then(response => response.data).catch(() => null));
+        if (pull?.merged_at) {
+          facts.source_issue.closed_by_pr = sourceIssue.number;
+        }
         break;
       }
     }
@@ -234,10 +264,11 @@ async function prepareGateBlockerPublish({ github: rawGithub, context, core }) {
   const tracked = trackedGateContext(context, workflowRun);
   process.env.BLOCKER_MAX_JOB_LOGS = String(MAX_BLOCKER_JOB_LOGS);
   process.env.GATE_JOB_LOGS_DIR = process.env.GATE_JOB_LOGS_DIR || 'gate_job_logs';
-  await discoverWorkflowRuns({ github, context: tracked, core });
-  const headSha = String(core.getOutput('head_sha') || workflowRun.head_sha || '').trim();
-  const prNumber = Number(core.getOutput('pr_number') || workflowRun.pull_requests?.[0]?.number || 0);
-  const collected = JSON.parse(core.getOutput('runs') || '[]');
+  const recordingCore = coreRecordingOutputs(core);
+  await discoverWorkflowRuns({ github, context: tracked, core: recordingCore });
+  const headSha = String(recordingCore.getOutput('head_sha') || workflowRun.head_sha || '').trim();
+  const prNumber = Number(recordingCore.getOutput('pr_number') || workflowRun.pull_requests?.[0]?.number || 0);
+  const collected = JSON.parse(recordingCore.getOutput('runs') || '[]');
 
   await collectBlockerData({
     github,
@@ -246,7 +277,7 @@ async function prepareGateBlockerPublish({ github: rawGithub, context, core }) {
     headSha,
     prNumber: Number.isSafeInteger(prNumber) && prNumber > 0 ? prNumber : 0,
     collected,
-    core,
+    core: recordingCore,
     logsDir: process.env.GATE_JOB_LOGS_DIR,
     maxFailedJobLogs: MAX_BLOCKER_JOB_LOGS,
   });
