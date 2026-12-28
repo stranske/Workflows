@@ -195,7 +195,7 @@ def test_lock_refresh_age_limit_lives_in_uv(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#6136: Renovate's age check can never clear on a whole-lock refresh, so the preset
-    drops it for pip-compile lock maintenance only and uv enforces the same age instead.
+    drops it for lock maintenance only and uv enforces the same age instead.
     The two settings are one change: the preset may drop its own age check only while the
     sync rule writes the same limit into the product pyproject.toml.
     """
@@ -203,7 +203,7 @@ def test_lock_refresh_age_limit_lives_in_uv(
     limit = preset["minimumReleaseAge"]
     assert limit == "3 days"
 
-    # Renovate side: exactly one rule drops the age, and only for pip-compile lock refreshes.
+    # Renovate side: exactly one rule drops the age, and only for lock refreshes.
     dropped = [
         rule
         for rule in preset["packageRules"]
@@ -212,7 +212,8 @@ def test_lock_refresh_age_limit_lives_in_uv(
     assert len(dropped) == 1
     rule = dropped[0]
     assert rule["matchUpdateTypes"] == ["lockFileMaintenance"]
-    assert rule["matchManagers"] == ["pip-compile"]
+    # requirements.lock and uv.lock share one refresh branch, and both resolve through uv.
+    assert rule["matchManagers"] == ["pip-compile", "pep621"]
     assert set(rule) <= {
         "description",
         "matchRepositories",

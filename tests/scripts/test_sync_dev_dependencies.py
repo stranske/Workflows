@@ -126,7 +126,7 @@ def test_regenerate_lock_retains_original_extras_and_platform(tmp_path, monkeypa
     assert changes == ["requirements.lock: regenerated transitive dependencies"]
     args = run.call_args.args[0]
     assert args[:4] == ["uv", "pip", "compile", "pyproject.toml"]
-    assert "--extra=app" in args and args[args.index("--extra") + 1] == "dev"
+    assert args[4:6] == ["--extra=app", "--extra=dev"]
     assert "--universal" in args
     assert args[-2:] == ["--upgrade-package", "mypy==2.4.0"]
     assert run.call_args.kwargs == {"check": True}
@@ -245,6 +245,37 @@ def test_regenerate_group_only_compile_uses_local_pyproject(tmp_path, monkeypatc
 )
 def test_precommit_bare_domain_is_exact_segment(repo, expected):
     assert sdd._pre_commit_repo_name("- repo: " + repo) == expected
+
+
+def test_regenerate_joins_options_so_renovate_can_read_the_header(tmp_path, monkeypatch):
+    """Renovate's pip-compile manager rejects ``--extra dev`` and then never refreshes the lock
+    (Fine-Art-Archive, Inv-Man-Intake and Ready until 2026-12-28)."""
+    monkeypatch.chdir(tmp_path)
+    Path("pyproject.toml").write_text("[project]\nname='example'\nversion='1'\n")
+    lock = Path("requirements.lock")
+    lock.write_text(
+        "#    uv pip compile pyproject.toml --extra dev --extra=app -c pyproject.toml "
+        "-P mypy==2.3.0 -P requests==2.0 --universal -o requirements.lock\nmypy==2.3.0\n"
+    )
+    run = Mock()
+    monkeypatch.setattr(sdd.subprocess, "run", run)
+    _, errors = sdd.regenerate_lockfile(lock, {"MYPY_VERSION": "2.4.0"})
+    assert not errors
+    command = run.call_args.args[0]
+    assert command == [
+        "uv",
+        "pip",
+        "compile",
+        "pyproject.toml",
+        "--extra=dev",
+        "--extra=app",
+        "--constraints=pyproject.toml",
+        "--upgrade-package=requests==2.0",
+        "--universal",
+        "--output-file=requirements.lock",
+        "--upgrade-package",
+        "mypy==2.4.0",
+    ]
 
 
 def test_regenerate_unchanged_lock_is_noop(tmp_path, monkeypatch):
@@ -1155,7 +1186,7 @@ def test_regenerate_lock_keeps_non_canonical_upgrade_and_skips_absent_tools(
     changes, errors = sdd.regenerate_lockfile(lock, {"MYPY_VERSION": "2.4.0", "RUFF_VERSION": "1"})
     assert errors == [] and changes
     args = run.call_args.args[0]
-    assert args[args.index("-P") + 1] == "requests==2.0"
+    assert "--upgrade-package=requests==2.0" in args
     assert "mypy==2.4.0" in args
     assert not any(a.startswith("ruff==") for a in args)
 
