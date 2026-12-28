@@ -216,6 +216,15 @@ function isStockSummary(summary, stock) {
     || (Array.isArray(stock.summary_variants) && stock.summary_variants.includes(summary));
 }
 
+// The connector also changes the ending below the reviewed commit
+// (Portable-Alpha-Extension-Model#2682). Known endings are listed whole in the
+// policy, so an ending with any other text never counts as stock.
+function isStockDetails(lines, stock) {
+  const text = lines.join('\n');
+  return [stock.details, ...(Array.isArray(stock.details_variants) ? stock.details_variants : [])]
+    .some((known) => Array.isArray(known) && known.length > 0 && known.join('\n') === text);
+}
+
 function isStockFindingReceipt(body, profile) {
   const stock = profile.inline_targeted_stock_completion;
   if (!stock?.marker || !stock.summary || !Array.isArray(stock.details)
@@ -223,7 +232,7 @@ function isStockFindingReceipt(body, profile) {
   const [, , summary, , , gap, ...details] = String(body).trimEnd().split(/\r?\n/);
   return isStockSummary(summary, stock)
     && gap === ''
-    && details.join('\n') === stock.details.join('\n');
+    && isStockDetails(details, stock);
 }
 
 // This is completion evidence for the independent assessment only. The native
@@ -644,6 +653,6 @@ const readProofReceipt = (body) => readSingleMarker(body, PROOF_RECEIPT_RE);
 
 module.exports = { sha256, nativeAnswerLines, validateIndependentFindingVerification, validateNativeConversationDisposition,
   collectFindingReviewState, collectOriginatingCompletions, collectAuthenticatedInlineStockCompletion,
-  collectBoundInlineStockCompletion, validateIndependentFindingFromNative, isStockFindingReceipt,
+  collectBoundInlineStockCompletion, validateIndependentFindingFromNative, isStockFindingReceipt, isStockDetails, isStockSummary, stockReviewedCommit,
   receiverFixIdentity, isReceiverFindingPull, readReceiverFix, receiverFixPrecedesHead,
   PROOF_RECEIPT_MARKER, proofReceipts, readProofReceipt };
