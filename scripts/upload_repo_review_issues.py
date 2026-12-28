@@ -331,7 +331,35 @@ def fetch_top_up_issues(repo: str, prefix: list[str]) -> list[dict[str, Any]]:
 
 
 def issue_labels(issue: dict[str, Any]) -> set[str]:
-    return {str(label.get("name")) for label in issue.get("labels", []) if isinstance(label, dict)}
+    names: set[str] = set()
+    for label in issue.get("labels", []):
+        if isinstance(label, dict):
+            name = label.get("name")
+            if name:
+                names.add(str(name))
+        elif isinstance(label, str) and label:
+            names.add(label)
+    return names
+
+
+_REPRODUCED_CLOSED_ISSUE_RE = re.compile(r"#(\d+)")
+
+
+def _reproduced_closed_issue_number(candidate: dict[str, Any]) -> int | None:
+    ref = candidate.get("reproduced_after_closed_issue")
+    if not ref:
+        return None
+    match = _REPRODUCED_CLOSED_ISSUE_RE.search(str(ref))
+    return int(match.group(1)) if match else None
+
+
+def _existing_issues_for_session_semantic(
+    candidate: dict[str, Any], existing_issues: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    exempt = _reproduced_closed_issue_number(candidate)
+    if exempt is None:
+        return existing_issues
+    return [issue for issue in existing_issues if int(issue.get("number") or -1) != exempt]
 
 
 def duplicate_tokens(text: str) -> set[str]:
@@ -1006,7 +1034,8 @@ def _session_involved_semantic_duplicate(
     selected_this_run: list[dict[str, Any]],
 ) -> dict[str, Any] | None:
     from_session = candidate.get("top_up_origin") == TOP_UP_ORIGIN_SESSION
-    semantic_existing = find_semantic_duplicate(candidate, existing_issues)
+    semantic_pool = _existing_issues_for_session_semantic(candidate, existing_issues)
+    semantic_existing = find_semantic_duplicate(candidate, semantic_pool)
     if semantic_existing and from_session:
         return semantic_existing
     for picked in selected_this_run:
@@ -1128,6 +1157,8 @@ def upload_top_up_issues(
                 print(f"{repo}: {title}: duplicate")
                 if from_session:
                     session_left -= 1
+                else:
+                    agreed_left += 1
                 continue
             if selected >= slots:
                 if from_session:
