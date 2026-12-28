@@ -2027,3 +2027,253 @@ def test_get_llm_provider_uses_subscription_cli_when_env_set(
     )
     provider = get_llm_provider()
     assert isinstance(provider, SubscriptionCLIProvider)
+
+
+def test_subscription_analysis_model_resolves_registry_profiles() -> None:
+    from tools import subscription_llm
+
+    assert subscription_llm.analysis_model("codex") == "gpt-6-luna"
+    assert subscription_llm.analysis_model("claude") == "claude-haiku-5-5"
+
+
+def test_codex_subscription_build_command_pins_model_and_hardens_cli() -> None:
+    from tools import subscription_llm
+
+    command = subscription_llm.SubscriptionClient(
+        agent="codex", model="gpt-fixture"
+    ).build_command()
+    assert command[0] == "codex"
+    assert "gpt-fixture" in command
+    assert "agents.enabled=false" in " ".join(command)
+    assert "--disable" in command
+    assert command[-1] == "-"
+
+
+def test_codex_subscription_invoke_parses_completed_agent_messages(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+
+    from tools import subscription_llm
+
+    codex_home = tmp_path / "codex"
+    codex_home.mkdir()
+    (codex_home / "auth.json").write_text(
+        json.dumps({"auth_mode": "chatgpt", "tokens": {"access_token": "tok"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setattr(
+        subscription_llm.shutil,
+        "which",
+        lambda name: "/usr/bin/codex" if name == "codex" else None,
+    )
+    stdout = "\n".join(
+        [
+            json.dumps({"type": "noise", "item": {}}),
+            json.dumps(
+                {
+                    "type": "item.completed",
+                    "item": {"type": "agent_message", "text": " ranked analysis "},
+                }
+            ),
+        ]
+    )
+
+    def fake_run(command, **kwargs):
+        assert command[0] == "codex"
+        assert kwargs["input"] == "prompt text"
+        return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(subscription_llm.subprocess, "run", fake_run)
+    client = subscription_llm.SubscriptionClient(agent="codex", model="gpt-fixture")
+    assert client.invoke("prompt text").content == " ranked analysis "
+
+
+def test_subscription_build_command_rejects_unknown_agent() -> None:
+    from tools import subscription_llm
+
+    client = subscription_llm.SubscriptionClient(agent="bogus", model="fixture")
+    with pytest.raises(ValueError, match="Unsupported subscription analysis agent"):
+        client.build_command()
+
+
+def test_build_subscription_client_requires_named_cli_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools import subscription_llm
+
+    monkeypatch.setenv("WORKFLOWS_ANALYSIS_CLI", "gemini")
+    with pytest.raises(ValueError, match="codex or claude"):
+        subscription_llm.build_subscription_client()
+
+
+def test_claude_subscription_invoke_raises_when_json_reports_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+
+    from tools import subscription_llm
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    config = tmp_path / "claude-config"
+    config.mkdir()
+    (config / ".credentials.json").touch()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    monkeypatch.setattr(subscription_llm.shutil, "which", lambda _: "/usr/bin/claude")
+
+    def fake_run(command, **kwargs):
+        assert command[0] == "claude"
+        return SimpleNamespace(returncode=0, stdout='{"is_error": true, "result": "broken"}')
+
+    monkeypatch.setattr(subscription_llm.subprocess, "run", fake_run)
+    client = subscription_llm.SubscriptionClient(agent="claude", model="claude-fixture")
+    with pytest.raises(RuntimeError, match="Claude analysis returned an error"):
+        client.invoke("prompt")
+
+
+def test_assemble_prompt_includes_reference_packs_and_skips_missing_keepalive_appendix(
+    tmp_path: Path,
+) -> None:
+    from scripts.runner_lib import assemble_prompt
+
+    (tmp_path / "base.md").write_text("base body", encoding="utf-8")
+    reference_dir = tmp_path / ".reference"
+    reference_dir.mkdir()
+    (reference_dir / "REFERENCE_PACKS.md").write_text("pack summary", encoding="utf-8")
+    prompt = assemble_prompt(
+        None,
+        {
+            "workspace": tmp_path,
+            "base_prompt_file": "base.md",
+            "mode": "keepalive",
+            "task_appendix_file": "missing-appendix.md",
+        },
+        "codex",
+    )
+    assert "pack summary" in prompt.text
+    assert "missing-appendix" not in prompt.text
+
+
+def test_codex_subscription_auth_treats_unreadable_auth_as_missing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from tools import subscription_llm
+
+    codex_home = tmp_path / "codex"
+    codex_home.mkdir()
+    (codex_home / "auth.json").write_text("{not-json", encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setattr(subscription_llm.shutil, "which", lambda _: "/usr/bin/codex")
+    client = subscription_llm.SubscriptionClient(agent="codex", model="gpt-fixture")
+    assert client.available() is False
+
+
+def test_codex_subscription_invoke_raises_on_nonzero_exit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+
+    from tools import subscription_llm
+
+    codex_home = tmp_path / "codex"
+    codex_home.mkdir()
+    (codex_home / "auth.json").write_text(
+        json.dumps({"auth_mode": "chatgpt", "tokens": {"access_token": "tok"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setattr(subscription_llm.shutil, "which", lambda _: "/usr/bin/codex")
+    monkeypatch.setattr(
+        subscription_llm.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=2, stdout="", stderr="failed"),
+    )
+    client = subscription_llm.SubscriptionClient(agent="codex", model="gpt-fixture")
+    with pytest.raises(RuntimeError, match="exited 2"):
+        client.invoke("prompt")
+
+
+def test_codex_subscription_invoke_requires_nonempty_final_message(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+
+    from tools import subscription_llm
+
+    codex_home = tmp_path / "codex"
+    codex_home.mkdir()
+    (codex_home / "auth.json").write_text(
+        json.dumps({"auth_mode": "chatgpt", "tokens": {"access_token": "tok"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setattr(subscription_llm.shutil, "which", lambda _: "/usr/bin/codex")
+    monkeypatch.setattr(
+        subscription_llm.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=0, stdout=json.dumps({"type": "item.completed", "item": {}}), stderr=""
+        ),
+    )
+    client = subscription_llm.SubscriptionClient(agent="codex", model="gpt-fixture")
+    with pytest.raises(RuntimeError, match="no final message"):
+        client.invoke("prompt")
+
+
+def test_build_subscription_client_raises_without_cli_or_auth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools import subscription_llm
+
+    monkeypatch.setenv("WORKFLOWS_ANALYSIS_CLI", "codex")
+    monkeypatch.setattr(subscription_llm.shutil, "which", lambda _: None)
+    with pytest.raises(RuntimeError, match="no API fallback"):
+        subscription_llm.build_subscription_client()
+
+
+def test_build_subscription_client_returns_resolved_client_when_available(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from tools import subscription_llm
+
+    codex_home = tmp_path / "codex"
+    codex_home.mkdir()
+    (codex_home / "auth.json").write_text(
+        json.dumps({"auth_mode": "chatgpt", "tokens": {"access_token": "tok"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setenv("WORKFLOWS_ANALYSIS_CLI", "codex")
+    monkeypatch.setattr(subscription_llm.shutil, "which", lambda _: "/usr/bin/codex")
+    resolved = subscription_llm.build_subscription_client()
+    assert resolved is not None
+    assert resolved.provider == "codex"
+    assert resolved.model == "gpt-6-luna"
+
+
+def test_cmd_detect_model_reads_provider_output_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.runner_lib import core as runner_core
+
+    source = tmp_path / "codex-session.jsonl"
+    source.write_text(
+        json.dumps({"type": "turn_context", "payload": {"model": "gpt-detected"}}) + "\n",
+        encoding="utf-8",
+    )
+    gh_out = tmp_path / "github-output.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(gh_out))
+    args = runner_core.build_parser().parse_args(
+        [
+            "detect-model",
+            "--provider",
+            "codex",
+            "--source-file",
+            str(source),
+        ]
+    )
+    assert runner_core._cmd_detect_model(args) == 0
+    outputs = gh_out.read_text(encoding="utf-8")
+    assert "gpt-detected" in outputs
