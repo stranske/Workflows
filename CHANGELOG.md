@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.67.0](https://github.com/stranske/Workflows/compare/v1.66.1...v1.67.0) (2026-12-28)
+
+
+### Features
+
+* **repo-review:** top-up files confirmed product session faults ([#6502](https://github.com/stranske/Workflows/issues/6502)) ([#6552](https://github.com/stranske/Workflows/issues/6552)) ([e426130](https://github.com/stranske/Workflows/commit/e4261307a6dc64330483d30147376a9f2007a432))
+
+
+### Bug Fixes
+
+* finish stranske/Workflows[#6135](https://github.com/stranske/Workflows/issues/6135) (closer repair) ([#6352](https://github.com/stranske/Workflows/issues/6352)) ([e7d7c40](https://github.com/stranske/Workflows/commit/e7d7c408d848074f5eaa460b15fcf24b3771e6c7))
+* **gate:** run the Python tests when a lock file changes, and when asked to run everything ([#6546](https://github.com/stranske/Workflows/issues/6546)) ([28451cd](https://github.com/stranske/Workflows/commit/28451cd592d066c2b3b0557a42404c8aba040544))
+* **maint-90:** match Node tests between the fixed and the reverted tree ([#6561](https://github.com/stranske/Workflows/issues/6561)) ([1d777d6](https://github.com/stranske/Workflows/commit/1d777d6109d533486fb79abc01ab948e0e52ccd2))
+* strengthen [#6302](https://github.com/stranske/Workflows/issues/6302) coverage gap tests and verify deliberate breaks ([#6385](https://github.com/stranske/Workflows/issues/6385)) ([f68027d](https://github.com/stranske/Workflows/commit/f68027da7c9abe892c1dc98260b86281cdbe5cc1))
+* **sync:** hold undeclared dev tools at the CI version during lock refreshes ([#6550](https://github.com/stranske/Workflows/issues/6550)) ([bcf57d4](https://github.com/stranske/Workflows/commit/bcf57d45d7cb4bc4082583ba353005534b92aff6))
+
 ## [1.66.1](https://github.com/stranske/Workflows/compare/v1.66.0...v1.66.1) (2026-12-28)
 
 
