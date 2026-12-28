@@ -22,7 +22,9 @@ on:
       max_age_hours:
         description: 'Max hours since last successful sync'
         type: string
-        default: 72
+        # Longest scheduled gap between Monday 05:00 UTC and Thursday 05:00 UTC Maint 68
+        # runs is 96 hours (Thursday to Monday), plus 12 hours delivery margin = 108 hours.
+        default: 108
 
 permissions:
   contents: read
@@ -68,7 +70,9 @@ jobs:
           # repository-scoped and cannot create the consumer alert comments.
           GH_TOKEN: ${{ secrets.DURABLE_TRACKER_TOKEN || secrets.GITHUB_TOKEN }}
           LOOKBACK: ${{ inputs.lookback_runs || 5 }}
-          MAX_AGE_HOURS: ${{ inputs.max_age_hours || 72 }}
+          # Longest scheduled gap between Monday 05:00 UTC and Thursday 05:00 UTC Maint 68
+          # runs is 96 hours (Thursday to Monday), plus 12 hours delivery margin = 108 hours.
+          MAX_AGE_HOURS: ${{ inputs.max_age_hours || 108 }}
         run: |
           # shellcheck disable=SC1009,SC1073,SC1039,SC1072
           echo "Checking last $LOOKBACK sync workflow runs..."
