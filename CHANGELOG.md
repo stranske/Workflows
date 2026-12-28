@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.66.0](https://github.com/stranske/Workflows/compare/v1.65.3...v1.66.0) (2026-12-28)
+
+
+### Features
+
+* **health-86:** report repeated Merge Sync PRs / Maint 52 failures ([#6480](https://github.com/stranske/Workflows/issues/6480)) ([d82bcb8](https://github.com/stranske/Workflows/commit/d82bcb83d81cd55b9f50c19f2d18c5614929811d))
+
+
+### Bug Fixes
+
+* **deps:** update non-major updates ([#6498](https://github.com/stranske/Workflows/issues/6498)) ([02663b4](https://github.com/stranske/Workflows/commit/02663b46999be849d4c1eceb50c9ee1c56df7f3a))
+* **keepalive-sweep:** check out the receipt file that keepalive_loop.js needs ([#6488](https://github.com/stranske/Workflows/issues/6488)) ([3b2d543](https://github.com/stranske/Workflows/commit/3b2d54328211a38ca1a4ced2f4b0cb0c5b7d1b7c))
+* **maint-68:** tolerate exhausted quota on health-71 check ([#6469](https://github.com/stranske/Workflows/issues/6469)) ([1a0d9d4](https://github.com/stranske/Workflows/commit/1a0d9d40d733f1c98752754c4d08ca03eb60c340))
+
 ## [1.65.3](https://github.com/stranske/Workflows/compare/v1.65.2...v1.65.3) (2026-12-28)
 
 
