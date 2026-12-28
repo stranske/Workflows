@@ -3,8 +3,12 @@
 import json
 from pathlib import Path
 
-REGISTRY = Path(__file__).resolve().parents[3] / "config" / "repo_review_registry.json"
-PROFILES = Path(__file__).resolve().parents[3] / "config" / "repo_review_profiles.json"
+from scripts.list_registered_consumer_repos import extract_repos
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+REGISTRY = REPO_ROOT / "config/repo_review_registry.json"
+PROFILES = REPO_ROOT / "config/repo_review_profiles.json"
+MAINT_68 = REPO_ROOT / ".github/workflows/maint-68-sync-consumer-repos.yml"
 ACTIVE_CODE_REPOS = {
     "stranske/Doc-Lineage",
     "stranske/Deliverable-Render",
@@ -13,6 +17,17 @@ ACTIVE_CODE_REPOS = {
     "stranske/Orchestrator",
     "stranske/Ready",
 }
+
+
+def test_every_registered_consumer_is_reviewed() -> None:
+    consumers = extract_repos(MAINT_68, require_block=True)
+    assert consumers, "Maint 68 has no registered consumers"
+    reviewed = {
+        entry["repo"].casefold()
+        for entry in json.loads(REGISTRY.read_text(encoding="utf-8"))["repos"]
+    }
+    missing = sorted(repo for repo in consumers if repo.casefold() not in reviewed)
+    assert missing == [], f"Registered consumers missing from the repo review registry: {missing}"
 
 
 def test_recent_product_code_repos_are_in_weekly_review():

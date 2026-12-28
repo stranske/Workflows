@@ -998,6 +998,16 @@ def defer_for_claude_capacity(
     return True, f"deferred until {reset_at.isoformat()}"
 
 
+def claude_log_indicates_capacity(log_file: Path) -> bool:
+    """Return True if the Claude invocation log mentions a recognized capacity limit."""
+    try:
+        text = log_file.read_text(encoding="utf-8", errors="replace")[-16_000:]
+    except OSError:
+        return False
+    lowered = text.lower()
+    return any(marker in lowered for marker in _CLAUDE_CAPACITY_MARKERS)
+
+
 def invoke_claude(
     prompt: str,
     *,
@@ -1006,6 +1016,7 @@ def invoke_claude(
     log_file: Path,
     timeout: int,
     progress_files: tuple[Path, ...] = (),
+    wait_for_capacity: bool = True,
 ) -> tuple[bool, str]:
     binary = _resolve_claude_binary()
     if binary is None:
@@ -1040,6 +1051,15 @@ def invoke_claude(
         if result.succeeded or capacity_deferred:
             break
         reset_at = claude_capacity_reset_at(log_file)
+        if not wait_for_capacity:
+            if reset_at is not None:
+                return (
+                    False,
+                    f"claude capacity limit reached (resets at {reset_at.isoformat()}; log: {log_file})",
+                )
+            if claude_log_indicates_capacity(log_file):
+                return False, f"claude capacity limit reached (log: {log_file})"
+            break
         if reset_at is None:
             break
         deferred, note = defer_for_claude_capacity(log_file, reset_at)
@@ -1068,6 +1088,7 @@ def invoke_agent(
     timeout: int,
     progress_files: tuple[Path, ...] = (),
     codex_purpose: str = "review",
+    wait_for_capacity: bool = True,
 ) -> tuple[bool, str]:
     """Dispatch to the right invoker by agent_label.
 
@@ -1094,6 +1115,7 @@ def invoke_agent(
             log_file=log_file,
             timeout=timeout,
             progress_files=progress_files,
+            wait_for_capacity=wait_for_capacity,
         )
     return False, f"unknown agent label {agent_label!r} (base {base!r})"
 
@@ -1635,9 +1657,11 @@ def candidate_for_resolution(
         "merged_from": None,
     }
     if resolution.status == "converged-merge" and resolution.merge_proposal:
-        # Apply the merge proposal on top of the base — preserves design refs
-        # etc. while letting the merged framing override title/gap/etc.
-        cand.update({k: v for k, v in resolution.merge_proposal.items() if v is not None})
+        # Keep the round-1 scope when applying the merged framing. Audit scope
+        # is assigned through the separately validated meta-candidate path.
+        cand.update(
+            {k: v for k, v in resolution.merge_proposal.items() if v is not None and k != "scope"}
+        )
         cand["origin"]["merged_from"] = [resolution.merge_proposal.get("source", "")]
     return cand
 
