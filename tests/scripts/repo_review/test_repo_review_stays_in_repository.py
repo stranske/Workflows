@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from scripts import repo_review_evaluator as evaluator
 
-from tests.scripts.repo_review._orchestrator_cli_guard import REAL_RESOLVE_ORCHESTRATOR_CLI
+REAL_RESOLVE_ORCHESTRATOR_CLI = evaluator._resolve_orchestrator_cli
 
 
 def _recording_keepalive_stub(orch_dir: Path) -> Path:
@@ -27,5 +27,6 @@ def test_evaluation_starts_no_orchestrator_program(
 
     evidence = evaluator.build_dynamic_run_evidence({"repo": "stranske/Workflows"})
 
+    assert record.name == "started.txt"
     assert evidence is None
     assert not record.exists()

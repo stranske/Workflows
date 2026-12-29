@@ -1,3 +1,0 @@
-from scripts import repo_review_evaluator as evaluator
-
-REAL_RESOLVE_ORCHESTRATOR_CLI = evaluator._resolve_orchestrator_cli
