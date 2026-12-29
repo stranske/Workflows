@@ -136,13 +136,5 @@ Each row lists one repaired finding, its before and after claim, and the source 
 | tests/scripts/test_verifier_config.py cited | Test lives directly under tests/scripts | Test lives under tests/scripts/pr_verifier | Corrected path used in the evidence plan inventory and Slice 5 |
 | tests/test_workflow_guide_verifier_sections.py cited | Test lives directly under tests | Test lives under tests/docs | That file exists in the current tree and reads docs/WORKFLOW_GUIDE.md |
 | tests/workflows/test_langsmith_fleet_conformance_workflow.py cited | Conformance test lives under tests/workflows | Conformance test is tests/scripts/test_langsmith_fleet_conformance.py | That file exists in the current tree and loads config/langsmith_fleet_registry.json |
-| scripts/langchain/progress_reviewer.py cited in LangSmith status | Backticked path implied the script is in the tree | Historical integration note names progress_reviewer.py as removed from tree | Current tree has no such file; removal entry in .github/sync-manifest.yml |
-| scripts/langchain/capability_check.py cited in LangSmith status | Backticked path implied the script is in the tree | Historical integration note names capability_check.py as removed from tree | Current tree has no such file; removal entry in .github/sync-manifest.yml and agents-capability-check.yml retirement |
 
-Verification command for the prior batch is the docs-drift check named in that pull request acceptance criteria, run over the three repaired docs and filtered to the eight paths above.
-
-For issue #6511 (docs/LANGSMITH_INTEGRATION_STATUS.md only), run:
-
-`python3 scripts/check_docs_drift.py --json --docs docs/LANGSMITH_INTEGRATION_STATUS.md --only scripts/langchain/capability_check.py scripts/langchain/progress_reviewer.py`
-
-`python3 -m py_compile scripts/check_docs_drift.py scripts/docs_drift_fix_agent.py`
+Verification command for this batch is the docs-drift check named in the pull request acceptance criteria, run over the three repaired docs and filtered to the eight paths above.

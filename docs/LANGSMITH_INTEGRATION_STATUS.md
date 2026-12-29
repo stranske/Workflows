@@ -221,7 +221,7 @@ python scripts/aggregate_metrics.py metrics.ndjson --format markdown
 
 **Usage:** Historically used by keepalive progress-review rounds (removed with the script; see `.github/sync-manifest.yml` removal entry).
 
-**Commit:** `46fd992` (integration landed before removal in #6423 / sync-manifest round)
+**Commit:** `46fd992` (the script was later removed in #6460 for #6423)
 
 ---
 
