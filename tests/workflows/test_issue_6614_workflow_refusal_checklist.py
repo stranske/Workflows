@@ -103,14 +103,51 @@ def test_issue_6614_pre_fix_main_passed_combined_checklist_to_helper() -> None:
     assert _WORKFLOW_REFUSAL_TASKS_ONLY not in result.stdout
 
 
-def test_issue_6614_workflow_refusal_blocks_head_on_current_main() -> None:
+def _materialize_origin_main_keepalive_loops(scratch_root: Path) -> None:
+    for rel in (
+        Path(".github/scripts/keepalive_loop.js"),
+        Path("templates/consumer-repo/.github/scripts/keepalive_loop.js"),
+    ):
+        shown = subprocess.run(
+            ["git", "show", f"origin/main:{rel.as_posix()}"],
+            capture_output=True,
+            text=True,
+            cwd=_REPO_ROOT,
+            check=True,
+        )
+        target = scratch_root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(shown.stdout, encoding="utf-8")
+
+
+def _run_helper_regression_on_scratch(scratch_root: Path) -> subprocess.CompletedProcess[str]:
+    env = {
+        **os.environ,
+        "NODE_OPTIONS": "--experimental-test-isolation=none",
+        "HAS_CODEX_AUTH": "true",
+        "HAS_CLAUDE_OAUTH": "true",
+        "ROUTE_WEIGHTS_URL": "http://127.0.0.1:9/route-weights-unreachable.json",
+    }
+    command = [
+        "node",
+        "--test",
+        "--test-reporter=tap",
+        f"--test-name-pattern={_HELPER_REGRESSION}",
+        str(scratch_root / ".github/scripts/__tests__/keepalive-loop.test.js"),
+    ]
+    return subprocess.run(command, capture_output=True, text=True, cwd=scratch_root, env=env)
+
+
+def test_issue_6614_workflow_refusal_blocks_head_on_current_main(tmp_path: Path) -> None:
     """Unchecked acceptance beside a refused workflow task breaks skip on origin/main (#6214)."""
     main_loop = _git_show_main_keepalive_loop()
     if _WORKFLOW_REFUSAL_TASKS_ONLY in main_loop:
         pytest.skip("origin/main already includes the #6614 call-site fix")
     assert _WORKFLOW_REFUSAL_COMBINED in main_loop
-    result = _run_keepalive_loop_pattern(_HELPER_REGRESSION)
-    _assert_both_loop_copies_pass(result, "workflowRefusalBlocksHead helper regression")
+    scratch_root = _build_scratch_checkout(tmp_path / "checkout")
+    _materialize_origin_main_keepalive_loops(scratch_root)
+    result = _run_helper_regression_on_scratch(scratch_root)
+    _assert_both_loop_copies_pass(result, "workflowRefusalBlocksHead on origin/main modules")
 
 
 def test_issue_6614_helper_rejects_combined_tasks_and_acceptance_checklist() -> None:
@@ -129,20 +166,7 @@ def test_issue_6614_origin_main_evaluate_keepalive_redispatches_with_open_accept
         pytest.skip("origin/main already includes the #6614 call-site fix")
 
     scratch_root = _build_scratch_checkout(tmp_path / "checkout")
-    for rel in (
-        Path(".github/scripts/keepalive_loop.js"),
-        Path("templates/consumer-repo/.github/scripts/keepalive_loop.js"),
-    ):
-        shown = subprocess.run(
-            ["git", "show", f"origin/main:{rel.as_posix()}"],
-            capture_output=True,
-            text=True,
-            cwd=_REPO_ROOT,
-            check=True,
-        )
-        target = scratch_root / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(shown.stdout, encoding="utf-8")
+    _materialize_origin_main_keepalive_loops(scratch_root)
 
     env = {
         **os.environ,
