@@ -634,6 +634,7 @@ jobs:
               isSummaryJobName,
               sortFailedJobsForLogProcessing,
               sortFailingJobDetailsForAppendix,
+              summarizeFailingJobDetailsForAppendix,
             } = require('./.github/scripts/failed_job_lines.js');
 
             const failingJobs = [];
@@ -709,6 +710,7 @@ jobs:
             }
 
             const orderedFailingJobs = sortFailingJobDetailsForAppendix(failingJobs);
+            const failureSignals = summarizeFailingJobDetailsForAppendix(orderedFailingJobs);
 
             const inferTriggerReason = (job, step) => {
               const text = [job?.name, step?.name]
@@ -744,7 +746,11 @@ jobs:
             ];
 
             if (orderedFailingJobs.length > 0) {
-              appendixLines.push(APPENDIX_LOG_DATA_NOTE, 'Failing jobs:', ...orderedFailingJobs);
+              appendixLines.push(APPENDIX_LOG_DATA_NOTE);
+              if (failureSignals) {
+                appendixLines.push(failureSignals);
+              }
+              appendixLines.push('Failing jobs:', ...orderedFailingJobs);
             } else {
               appendixLines.push('Failing jobs: none reported.');
             }
@@ -1186,6 +1192,7 @@ jobs:
           token: ${{ steps.app_token.outputs.token || github.token }}
           sparse-checkout: |
             .github/scripts/error_classifier.js
+            .github/scripts/failed_job_lines.js
             .github/scripts/github-api-with-retry.js
             .github/actions/setup-api-client
             .github/scripts/github-rate-limited-wrapper.js
@@ -1231,11 +1238,17 @@ jobs:
           CLAUDE_AUTOFIX_RESULT: ${{ needs.autofix-claude.result }}
           CURSOR_AUTOFIX_RESULT: ${{ needs.autofix-cursor.result }}
           MUSE_AUTOFIX_RESULT: ${{ needs.autofix-muse.result }}
+          REPAIR_APPENDIX: ${{ needs.prepare.outputs.appendix }}
+          CODEX_FINAL_MESSAGE_SUMMARY: ${{ needs.autofix.outputs.final-message-summary }}
         with:
           github-token: ${{ env.WRITE_TOKEN }}
           script: |
             // # best-effort: this ancillary API failure is logged; reconciliation or the primary workflow result remains authoritative.
             const fs = require('fs');
+            const {
+              agentClaimedFailureUnidentified,
+              appendixHadLogExcerpts,
+            } = require('./.github/scripts/failed_job_lines.js');
             const retryHelperPath = './.github/scripts/github-api-with-retry.js';
             const retryHelpers = fs.existsSync(retryHelperPath)
               ? require(retryHelperPath)
@@ -1337,6 +1350,14 @@ jobs:
               }
             }
 
+            const repairAppendix = process.env.REPAIR_APPENDIX || '';
+            const codexFinalSummary = process.env.CODEX_FINAL_MESSAGE_SUMMARY || '';
+            const repairAppendixHadLogExcerpts = appendixHadLogExcerpts(repairAppendix);
+            const codexClaimedFailureUnidentified =
+              codexAutofixResult && codexAutofixResult !== 'skipped'
+                ? agentClaimedFailureUnidentified(codexFinalSummary)
+                : false;
+
             const metrics = {
               workflow_run_id: gateRunId,
               pr_number: prNumber,
@@ -1353,6 +1374,8 @@ jobs:
               head_sha_before: headShaBefore,
               head_sha_after: headShaAfter,
               recorded_at: new Date().toISOString(),
+              repair_appendix_had_log_excerpts: repairAppendixHadLogExcerpts,
+              codex_failure_could_not_be_identified: codexClaimedFailureUnidentified,
             };
 
             core.setOutput('metrics_json', JSON.stringify(metrics));

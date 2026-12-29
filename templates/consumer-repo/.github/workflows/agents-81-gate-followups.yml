@@ -2510,6 +2510,7 @@ jobs:
               isSummaryJobName,
               sortFailedJobsForLogProcessing,
               sortFailingJobDetailsForAppendix,
+              summarizeFailingJobDetailsForAppendix,
             } = require('./.github/scripts/failed_job_lines.js');
 
             const failingJobs = [];
@@ -2584,6 +2585,7 @@ jobs:
             }
 
             const orderedFailingJobs = sortFailingJobDetailsForAppendix(failingJobs);
+            const failureSignals = summarizeFailingJobDetailsForAppendix(orderedFailingJobs);
 
             const inferTriggerReason = (job, step) => {
               const text = [job?.name, step?.name]
@@ -2619,7 +2621,11 @@ jobs:
             ];
 
             if (orderedFailingJobs.length > 0) {
-              appendixLines.push(APPENDIX_LOG_DATA_NOTE, 'Failing jobs:', ...orderedFailingJobs);
+              appendixLines.push(APPENDIX_LOG_DATA_NOTE);
+              if (failureSignals) {
+                appendixLines.push(failureSignals);
+              }
+              appendixLines.push('Failing jobs:', ...orderedFailingJobs);
             } else {
               appendixLines.push('Failing jobs: none reported.');
             }

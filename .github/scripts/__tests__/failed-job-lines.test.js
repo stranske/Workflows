@@ -8,13 +8,16 @@ const assert = require('node:assert/strict');
 const {
   MAX_CHARS,
   MAX_LINES,
+  FAILURE_SIGNALS_HEADER,
   LOG_EXCERPT_HEADER,
+  agentClaimedFailureUnidentified,
   decorateFailingJobDetail,
   extractFailedJobLines,
   isSummaryJobName,
   logFetchPriority,
   sortFailedJobsForLogProcessing,
   sortFailingJobDetailsForAppendix,
+  summarizeFailingJobDetailsForAppendix,
 } = require('../failed_job_lines.js');
 
 const FIXTURES = path.join(__dirname, 'fixtures', 'failed-job-lines');
@@ -144,6 +147,23 @@ test('sortFailingJobDetailsForAppendix lists excerpted jobs first', () => {
   const withoutExcerpt = '- summary (failure)\n  - steps: Enforce explicit Gate success (failure)';
   const ordered = sortFailingJobDetailsForAppendix([withoutExcerpt, withExcerpt]);
   assert.ok(ordered[0].includes(LOG_EXCERPT_HEADER));
+});
+
+test('summarizeFailingJobDetailsForAppendix lists the first excerpt line per job', () => {
+  const withExcerpt = decorateFailingJobDetail(['- lint (failure)'], {
+    logText: readFixture('format-check.log'),
+  }).join('\n');
+  const summary = summarizeFailingJobDetailsForAppendix([withExcerpt]);
+  assert.match(summary, new RegExp(FAILURE_SIGNALS_HEADER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.match(summary, /lint \(failure\): would reformat/);
+});
+
+test('agentClaimedFailureUnidentified matches the Codex give-up phrase', () => {
+  assert.equal(
+    agentClaimedFailureUnidentified('The failure could not be identified from the logs.'),
+    true,
+  );
+  assert.equal(agentClaimedFailureUnidentified('Fixed scripts/foo.py after pytest failure.'), false);
 });
 
 test('runner ANSI script echo lines are excluded even when they contain error tokens', () => {
