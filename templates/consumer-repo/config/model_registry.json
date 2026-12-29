@@ -1200,7 +1200,7 @@
       "measured_at": "2026-12-29",
       "status": "trial",
       "source_ids": [],
-      "notes": "maint-89 corpus run 52455767472 (corpus_candidates anthropic:claude-sonnet-5-6, corpus_adjudicator session): see PR #6490 body for report numbers after session adjudication completes."
+      "notes": "maint-89 corpus run 52457431226 (corpus_candidates anthropic:claude-sonnet-5-6, corpus_adjudicator session, 0 API adjudications): label agreement on 18 cases — claude-sonnet-5-6 18 usable, 11 PASS labels, 7 NON_PASS, 1 false PASS, 0 finding on PASS, 3 UNVERIFIABLE_INPUT; production gpt-6.2-sol 1 false PASS, 0 finding on PASS, 1 UNVERIFIABLE_INPUT. Pair-verdict screen on recorded inputs, not production use."
     }
   ]
 }
