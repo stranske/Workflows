@@ -426,3 +426,35 @@ def test_evaluate_upstream_job_results_stays_below_linux_max_arg_strlen(
     assert mixed_out["failed_jobs"] == "github-scripts-tests"
     assert mixed_out["cancelled_jobs"] == cancelled_job
     assert "github-scripts-tests" in mixed_out["description"]
+
+
+@pytest.mark.parametrize("gate", GATES)
+@pytest.mark.parametrize("malformed_needs_results", ["", "   \n", "detect", "=success"])
+def test_evaluate_upstream_job_results_fails_closed_on_malformed_or_empty_input(
+    tmp_path: Path, gate: Path, malformed_needs_results: str
+) -> None:
+    """needs_verdict must fail closed on empty or malformed NEEDS_RESULTS entries."""
+    workflow = yaml.safe_load(gate.read_text(encoding="utf-8"))
+    verdict_step = next(
+        step for step in workflow["jobs"]["summary"]["steps"] if step.get("id") == "needs_verdict"
+    )
+    output_path = tmp_path / "malformed.out"
+    output_path.write_text("", encoding="utf-8")
+    completed = subprocess.run(
+        ["bash", "-e", "-c", verdict_step["run"]],
+        env={
+            **os.environ,
+            "NEEDS_RESULTS": malformed_needs_results,
+            "GITHUB_OUTPUT": str(output_path),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode != 0, (
+        f"{gate.relative_to(ROOT)} accepted malformed NEEDS_RESULTS={malformed_needs_results!r}: "
+        f"stdout={completed.stdout!r} stderr={completed.stderr!r}"
+    )
+    output_text = output_path.read_text(encoding="utf-8")
+    assert "state=success" not in output_text
+    assert output_text == ""
