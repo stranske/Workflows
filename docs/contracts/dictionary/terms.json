@@ -152,6 +152,81 @@
         "Portable-Alpha-Extension-Model": "pa_core.sim.metrics.summary_table"
       },
       "added_for_join": "Portable-Alpha-Extension-Model to Deliverable-Render (sleeve path)"
+    },
+    "alloc.equity_weight": {
+      "definition": "Share of a pension plan's investments held in equities, domestic, international and other equity together, at one date, as a decimal fraction of total investments (0.624 means 62.4%).",
+      "value_type": "number",
+      "canonical_unit": "ratio",
+      "sign": "non_negative",
+      "entity_types": [
+        "pension"
+      ],
+      "kind": "snapshot_value",
+      "stepped": false,
+      "aliases": {
+        "Pension-Data": "pension_data.sources.ppd.variables.ALLOCATION_CLASS_SLUGS"
+      },
+      "added_for_join": "Pension-Data to Deliverable-Render (peer context path)"
+    },
+    "alloc.fixed_income_weight": {
+      "definition": "Share of a pension plan's investments held in fixed income, domestic, global and other fixed income together, at one date, as a decimal fraction of total investments.",
+      "value_type": "number",
+      "canonical_unit": "ratio",
+      "sign": "non_negative",
+      "entity_types": [
+        "pension"
+      ],
+      "kind": "snapshot_value",
+      "stepped": false,
+      "aliases": {
+        "Pension-Data": "pension_data.sources.ppd.variables.ALLOCATION_CLASS_SLUGS"
+      },
+      "added_for_join": "Pension-Data to Deliverable-Render (peer context path)"
+    },
+    "alloc.real_estate_weight": {
+      "definition": "Share of a pension plan's investments held in real estate at one date, as a decimal fraction of total investments.",
+      "value_type": "number",
+      "canonical_unit": "ratio",
+      "sign": "non_negative",
+      "entity_types": [
+        "pension"
+      ],
+      "kind": "snapshot_value",
+      "stepped": false,
+      "aliases": {
+        "Pension-Data": "pension_data.sources.ppd.variables.ALLOCATION_CLASS_SLUGS"
+      },
+      "added_for_join": "Pension-Data to Deliverable-Render (peer context path)"
+    },
+    "alloc.alternatives_weight": {
+      "definition": "Share of a pension plan's investments held in other assets, including private equity, hedge funds, private credit, infrastructure and other alternatives, at one date, as a decimal fraction of total investments.",
+      "value_type": "number",
+      "canonical_unit": "ratio",
+      "sign": "non_negative",
+      "entity_types": [
+        "pension"
+      ],
+      "kind": "snapshot_value",
+      "stepped": false,
+      "aliases": {
+        "Pension-Data": "pension_data.sources.ppd.variables.ALLOCATION_CLASS_SLUGS"
+      },
+      "added_for_join": "Pension-Data to Deliverable-Render (peer context path)"
+    },
+    "alloc.cash_weight": {
+      "definition": "Share of a pension plan's investments held in cash and cash equivalents at one date, as a decimal fraction of total investments.",
+      "value_type": "number",
+      "canonical_unit": "ratio",
+      "sign": "non_negative",
+      "entity_types": [
+        "pension"
+      ],
+      "kind": "snapshot_value",
+      "stepped": false,
+      "aliases": {
+        "Pension-Data": "pension_data.sources.ppd.variables.ALLOCATION_CLASS_SLUGS"
+      },
+      "added_for_join": "Pension-Data to Deliverable-Render (peer context path)"
     }
   }
 }
