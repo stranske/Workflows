@@ -2,12 +2,37 @@
 
 const { createHash } = require('crypto');
 const { ensureRateLimitWrapped } = require('./github-rate-limited-wrapper.js');
+const { extractClosingIssueNumbersFromText } = require('./source_context.js');
+
+function openPullTargetsIssue(pull, issueNum, repository) {
+  const bodyText = String(pull?.body || '');
+  const closingOptions = repository ? { repository } : {};
+  for (const match of bodyText.matchAll(/<!--\s*meta:issue:([0-9]+)\s*-->/gi)) {
+    if (Number.parseInt(match[1], 10) === issueNum) {
+      return true;
+    }
+  }
+  const closingTargets = new Set([
+    ...extractClosingIssueNumbersFromText(bodyText, closingOptions),
+    ...extractClosingIssueNumbersFromText(pull?.title || '', closingOptions),
+  ]);
+  if (closingTargets.has(issueNum)) {
+    return true;
+  }
+  const branch = String(pull?.head?.ref || '');
+  const branchMatch = branch.match(/issue-#?([0-9]+)/i)
+    || branch.match(/-issue-#([0-9]+)(?:$|[^0-9])/i);
+  if (branchMatch && Number.parseInt(branchMatch[1], 10) === issueNum) {
+    return true;
+  }
+  return false;
+}
 
 function sourceHash(markdown) {
   return createHash('sha256').update(markdown || '').digest('hex');
 }
 
-function closureDecision({ verdict, mergeSha, plan, result, ci, currentBody }) {
+function closureDecision({ verdict, mergeSha, plan, result, ci, currentBody, openSiblingPullRequest }) {
   const refuse = reason => ({ rule: null, reason });
   if (!/^[a-f0-9]{40}$/.test(mergeSha || '')) return refuse('invalid-merge-sha');
   if (!plan || plan.head_sha !== mergeSha || plan.source_hash !== sourceHash(currentBody)) {
@@ -17,6 +42,7 @@ function closureDecision({ verdict, mergeSha, plan, result, ci, currentBody }) {
     && ci.every(run => run.head_sha === mergeSha);
   const greenCi = exactCi && ci.every(run => run.conclusion === 'success' && !run.error_category);
   if (verdict === 'PASS') {
+    if (openSiblingPullRequest) return refuse('open-sibling-pull-request');
     if (!exactCi) return refuse('pass-without-ci');
     if (!greenCi) return refuse('pass-ci-not-successful');
     return { rule: 'verifier-pass', reason: 'verifier-pass' };
@@ -48,6 +74,29 @@ function closingRule(input) {
   return closureDecision(input).rule;
 }
 
+async function hasOpenSiblingPullRequest({
+  github, owner, repo, issueNumber, excludingPrNumber,
+}) {
+  const issueNum = Number(issueNumber);
+  if (!Number.isFinite(issueNum) || issueNum <= 0) {
+    return false;
+  }
+  const iterator = github.paginate.iterator(github.rest.pulls.list, {
+    owner, repo, state: 'open', per_page: 50,
+  });
+  for await (const page of iterator) {
+    for (const pull of page.data || []) {
+      if (pull.number === excludingPrNumber) {
+        continue;
+      }
+      if (openPullTargetsIssue(pull, issueNum, `${owner}/${repo}`)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 async function closeVerifiedSources({ github, context, core, verdict, mergeSha, prNumber, plans, results, ci }) {
   github = await ensureRateLimitWrapped({ github });
   const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: prNumber });
@@ -75,8 +124,26 @@ async function closeVerifiedSources({ github, context, core, verdict, mergeSha, 
       report('unchanged', issue.pull_request ? 'linked-item-is-pr' : 'already-closed');
       continue;
     }
+    let openSiblingPullRequest = false;
+    if (verdict === 'PASS') {
+      try {
+        openSiblingPullRequest = await hasOpenSiblingPullRequest({
+          github,
+          owner: context.repo.owner,
+          repo: context.repo.repo,
+          issueNumber: plan.issue_number,
+          excludingPrNumber: prNumber,
+        });
+      } catch (error) {
+        core?.warning?.(
+          `Open sibling pull request search failed for #${plan.issue_number}: ${error.message}`);
+        report('kept open', 'open-sibling-pull-request-search-failed');
+        continue;
+      }
+    }
     const { rule, reason, gate_source: gateSource } = closureDecision({ verdict, mergeSha, plan,
-      result: results.find(r => r.issue_number === plan.issue_number), ci, currentBody: issue.body });
+      result: results.find(r => r.issue_number === plan.issue_number), ci, currentBody: issue.body,
+      openSiblingPullRequest });
     if (!rule) {
       report('kept open', reason);
       continue;
@@ -92,4 +159,6 @@ async function closeVerifiedSources({ github, context, core, verdict, mergeSha, 
   return closed;
 }
 
-module.exports = { sourceHash, closingRule, closureDecision, closeVerifiedSources };
+module.exports = {
+  sourceHash, closingRule, closureDecision, closeVerifiedSources, hasOpenSiblingPullRequest,
+};
