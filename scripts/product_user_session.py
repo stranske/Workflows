@@ -48,12 +48,19 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-try:
-    from scripts import repo_review_round2_runner as round2_runner
-    from scripts import upload_repo_review_issues as uploader
-except ModuleNotFoundError:  # pragma: no cover - supports direct script execution.
-    import repo_review_round2_runner as round2_runner  # type: ignore[no-redef]
-    import upload_repo_review_issues as uploader  # type: ignore[no-redef]
+# Invoked both as ``python -m scripts.product_user_session`` and as
+# ``python scripts/product_user_session.py``. The file-path form leaves the repo
+# root off sys.path, and if PYTHONPATH holds any directory with a ``scripts/``
+# subdirectory, ``from scripts import ...`` resolves to that foreign namespace
+# package and raises ImportError (#6633). Put this repo's root first.
+if not __package__:
+    _ROOT = str(Path(__file__).resolve().parents[1])
+    if _ROOT in sys.path:
+        sys.path.remove(_ROOT)
+    sys.path.insert(0, _ROOT)
+
+from scripts import repo_review_round2_runner as round2_runner  # noqa: E402
+from scripts import upload_repo_review_issues as uploader  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_PATH = Path(__file__).resolve()
