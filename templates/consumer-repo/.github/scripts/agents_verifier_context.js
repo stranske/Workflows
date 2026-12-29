@@ -202,32 +202,8 @@ function validateHistoricalManualArtifact(binding,artifact,archiveSha256) {
     && run.head_branch==='main' && run.head_sha===binding.wrapper_sha;
 }
 
-const WORKFLOWS_REPO_ROOT = path.resolve(__dirname, '..', '..');
 const PR_HISTORICAL_FAILURE_CONCLUSIONS = new Set(
   ['failure', 'timed_out', 'cancelled', 'startup_failure', 'stale', 'action_required']);
-function resolveRequiredEvidenceChannels(acceptanceTexts, core) {
-  const acceptance = (acceptanceTexts || []).filter(text => String(text || '').trim()).join('\n\n');
-  if (!acceptance) return new Set(['comments', 'artifacts']);
-  const classifierScript = path.join(
-    WORKFLOWS_REPO_ROOT, 'scripts/verifier/classify_collector_required_channels.py');
-  const classifierCmd = (process.env.VERIFIER_EVIDENCE_CLASSIFIER || '')
-    .trim().split(/\s+/).filter(Boolean);
-  const classifierArgv = classifierCmd.length
-    ? classifierCmd
-    : [process.env.PYTHON || 'python3', classifierScript];
-  try {
-    const [python, ...classifierArgs] = classifierArgv;
-    const out = execFileSync(python, classifierArgs, {
-      cwd: WORKFLOWS_REPO_ROOT, input: acceptance, encoding: 'utf8', timeout: 30000,
-    });
-    const parsed = new Set(JSON.parse(String(out || '[]').trim()));
-    return parsed.size ? parsed : new Set(['comments', 'artifacts']);
-  } catch (error) {
-    const message = `Verifier required evidence channel classification unavailable: ${error?.message || error}`;
-    core?.warning?.(message) ?? console.warn(message);
-    return new Set(['comments', 'artifacts']);
-  }
-}
 
 async function samePullRequestHistoricalRunEvidence(github, run, {owner, repo, pullNumber, exactCommitShas}) {
   const repository = `${owner}/${repo}`.toLowerCase();
@@ -1323,11 +1299,8 @@ async function fetchVerifierEvidence({
   associatedCommitShas = [],
   evaluatedSha,
   workflows = [],
-  requiredEvidenceChannels = new Set(['comments', 'artifacts']),
   extractArtifactText = extractArtifactArchiveText,
 }) {
-  const criteriaChannels = requiredEvidenceChannels instanceof Set
-    ? requiredEvidenceChannels : new Set(['comments', 'artifacts']);
   const diagnostics = { counters: { comment_pages: 0, comment_records: 0, comment_chars: 0, body_chars: 0, artifact_chars: 0, run_pages: 0, run_records: 0, artifact_pages: 0, artifact_records: 0, archive_bytes: 0, extracted_bytes: 0, entries: 0, unsupported_payloads: 0, provenance_failures: 0 }, failures: [] };
   const fail = (channel, kind, detail) => diagnostics.failures.push({ channel, kind, detail });
   const commentPageLimit = positiveLimit('VERIFIER_EVIDENCE_COMMENT_PAGES', 10);
@@ -1538,14 +1511,9 @@ async function fetchVerifierEvidence({
   if (!body.complete) fail("body", "character_or_retrieval", body.reason);
   const commentBodies = comments.records.map((comment) => comment.body);
   if (commentFailures.length) {
+    comments.status = 'unavailable';
+    comments.complete = false;
     comments.reason = commentFailures.join('; ');
-    if (criteriaChannels.has('comments')) {
-      comments.status = 'unavailable';
-      comments.complete = false;
-    } else {
-      comments.status = 'omitted';
-      comments.complete = true;
-    }
   } else {
     comments.status = comments.records.length ? 'present' : 'absent';
   }
@@ -1663,8 +1631,7 @@ async function fetchVerifierEvidence({
   const seenRunIds = new Set();
   let artifactIncomplete = allRunIds.length > referencedRunIds.length;
   if (artifactIncomplete) fail("artifacts", "reference_record", "explicit reference union exceeds run limit");
-  const referenceInspectionComplete = body.complete && referenceSourcesComplete && proseClassificationComplete
-    && (comments.complete || !criteriaChannels.has('comments'));
+  const referenceInspectionComplete = body.complete && comments.complete && referenceSourcesComplete && proseClassificationComplete;
   diagnostics.references = {
     requested_run_ids: allRunIds,
     explicit_run_ids: Array.from(explicitEvidenceRunIds),
@@ -2214,16 +2181,9 @@ async function fetchVerifierEvidence({
       diagnostics.counters.provenance_failures+=1;
     }
   }
-  const blockingOptionalArtifactFailures = diagnostics.failures.some(failure =>
-    failure.channel === 'artifacts' && (failure.kind === 'provenance' || failure.kind === 'expired'));
   if (artifactIncomplete) {
-    if (criteriaChannels.has('artifacts') || blockingOptionalArtifactFailures) {
-      artifacts.status = 'unavailable';
-      artifacts.complete = false;
-    } else {
-      artifacts.status = 'omitted';
-      artifacts.complete = true;
-    }
+    artifacts.status = 'unavailable';
+    artifacts.complete = false;
     if (!artifacts.reason) artifacts.reason = 'run, artifact, archive, entry, or character limit prevented complete inspection';
   } else {
     artifacts.status = artifacts.records.length ? 'present' : 'absent';
@@ -2394,14 +2354,9 @@ function buildContextSourceCoverage({ planSources, diffText, diffMaxChars, evide
     }
     // Retained records never make a partial retrieval complete. Name the channel
     // when the identities of omitted/unavailable records could not be retrieved.
-    if ((!retrieval.complete && retrieval.reason) || retrieval.status === 'omitted') {
-      const failureKinds = [...new Set((evidence.diagnostics?.failures || [])
-        .filter(failure => failure.channel === channel).map(failure => failure.kind))];
-      const omitted = retrieval.status === 'omitted';
-      acceptanceEvidenceSources.push({
-        channel, source: channel, status: omitted ? 'omitted' : 'unavailable',
-        reason: retrieval.reason,
-        ...(failureKinds.length ? {failure_kinds: failureKinds} : {}),
+    if (!retrieval.complete) {
+      acceptanceEvidenceSources.push({ channel, source: channel, status: 'unavailable', reason: retrieval.reason,
+        failure_kinds: [...new Set((evidence.diagnostics?.failures || []).filter(failure => failure.channel === channel).map(failure => failure.kind))],
       });
     }
   }
@@ -2902,10 +2857,6 @@ async function buildVerifierContext({
     }
   }
 
-  const acceptanceCriteriaTexts = [pull.body || '', ...closingIssues.map((issue) => issue.body || '')]
-    .map((body) => parseScopeTasksAcceptanceSections(body).acceptance)
-    .filter((section) => String(section || '').trim());
-  const requiredEvidenceChannels = resolveRequiredEvidenceChannels(acceptanceCriteriaTexts, core);
   const verifierEvidence = await fetchVerifierEvidence({
     github,
     core,
@@ -2921,10 +2872,8 @@ async function buildVerifierContext({
     associatedCommitShas: [pull.head?.sha, pull.merge_commit_sha],
     evaluatedSha: pull.merge_commit_sha,
     workflows: workflows || [],
-    requiredEvidenceChannels,
     extractArtifactText,
   });
-  verifierEvidence.required_evidence_channels = [...requiredEvidenceChannels].sort();
 
   // The original source and incumbent may differ. Retain both native originals
   // without replacing the PR or any already collected Tasks/AC.
