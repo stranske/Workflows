@@ -81,7 +81,7 @@ jobs:
       - name: Download metrics artifacts
         if: ${{ steps.metrics-cache.outputs.cache-hit != 'true' }}
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ env.ACTIONS_BOT_PAT || env.SERVICE_BOT_PAT || github.token }}
         run: |
           set -euo pipefail
           # shellcheck disable=SC1009,SC1073,SC1039,SC1072
@@ -293,7 +293,7 @@ jobs:
       - name: Post summary to tracking issue
         uses: actions/github-script@v9
         with:
-          github-token: ${{ github.token }}
+          github-token: ${{ env.ACTIONS_BOT_PAT || env.SERVICE_BOT_PAT || github.token }}
           script: |
             const fs = require('fs');
             const retryHelperPath = './.github/scripts/github-api-with-retry.js';
@@ -341,6 +341,14 @@ jobs:
               }));
               target = created.data;
             } else {
+              const issueBody =
+                'Tracking issue for weekly agent workflow metrics.\n\n' + datedBody;
+              await withRetry(() => github.rest.issues.update({
+                owner,
+                repo,
+                issue_number: target.number,
+                body: issueBody,
+              }));
               await withRetry(() => github.rest.issues.createComment({
                 owner,
                 repo,

@@ -323,6 +323,10 @@ def _fallback_marker(section: str, markdown: str = "") -> DeliberateBreakSpec | 
 def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | None:
     """Pick a revert target from acceptance wording, skipping label-like backticks."""
 
+    if re.search(r"ignore\s+extras", break_line, re.IGNORECASE):
+        for match in re.finditer(r"`(pa_core/config\.py)(?::\d+)?`", markdown, re.IGNORECASE):
+            return match.group(1)
+
     def _candidate_paths(text: str) -> list[str]:
         paths: list[str] = []
         for path in re.findall(r"`([^`]+)`", text):

@@ -92,6 +92,10 @@ LABELS = {
     },
 }
 ORCHESTRATOR_MIRROR = Path.home() / ".codex" / "orchestrator-mirror"
+DEFAULT_PRODUCT_SESSIONS_STATE = Path("docs/reports/repo-review/product-sessions.json")
+TOP_UP_ORIGIN_APPROVED = "approved_queue"
+TOP_UP_ORIGIN_SESSION = "product_session"
+SESSION_TOP_UP_MAX_AGE_DAYS = 28
 
 SEMANTIC_DUPLICATE_LABEL = "repo-review-approved"
 SEMANTIC_DUPLICATE_THRESHOLD = 0.20
@@ -327,7 +331,35 @@ def fetch_top_up_issues(repo: str, prefix: list[str]) -> list[dict[str, Any]]:
 
 
 def issue_labels(issue: dict[str, Any]) -> set[str]:
-    return {str(label.get("name")) for label in issue.get("labels", []) if isinstance(label, dict)}
+    names: set[str] = set()
+    for label in issue.get("labels", []):
+        if isinstance(label, dict):
+            name = label.get("name")
+            if name:
+                names.add(str(name))
+        elif isinstance(label, str) and label:
+            names.add(label)
+    return names
+
+
+_REPRODUCED_CLOSED_ISSUE_RE = re.compile(r"#(\d+)")
+
+
+def _reproduced_closed_issue_number(candidate: dict[str, Any]) -> int | None:
+    ref = candidate.get("reproduced_after_closed_issue")
+    if not ref:
+        return None
+    match = _REPRODUCED_CLOSED_ISSUE_RE.search(str(ref))
+    return int(match.group(1)) if match else None
+
+
+def _existing_issues_for_session_semantic(
+    candidate: dict[str, Any], existing_issues: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    exempt = _reproduced_closed_issue_number(candidate)
+    if exempt is None:
+        return existing_issues
+    return [issue for issue in existing_issues if int(issue.get("number") or -1) != exempt]
 
 
 def duplicate_tokens(text: str) -> set[str]:
@@ -501,16 +533,133 @@ def format_top_up_repo_line(
     target: int,
     filed_now: int,
     agreed_left: int,
+    session_filed: int = 0,
+    session_left: int = 0,
 ) -> str:
+    base: str
     if agreed_left == 0:
-        return (
+        base = (
             f"{repo}: open={open_count} target={target} filed_now={filed_now}; "
             "0 agreed items left to file"
         )
-    return (
-        f"{repo}: open={open_count} target={target} filed_now={filed_now} "
-        f"agreed_left={agreed_left}"
-    )
+    else:
+        base = (
+            f"{repo}: open={open_count} target={target} filed_now={filed_now} "
+            f"agreed_left={agreed_left}"
+        )
+    if session_filed or session_left:
+        base += f"; session_filed={session_filed} session_left={session_left}"
+    return base
+
+
+def _parse_iso_date(value: Any) -> date | None:
+    if not value:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        return None
+
+
+def load_product_session_top_up_items(
+    state_path: Path,
+    *,
+    today: date,
+    allowed_repos: set[str],
+    max_age_days: int = SESSION_TOP_UP_MAX_AGE_DAYS,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Return eligible session queue items and skip notices for stdout."""
+    if not state_path.is_file():
+        return [], []
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"product-sessions unreadable ({state_path}): {exc}")
+        return [], []
+
+    notices: list[str] = []
+    enriched: list[dict[str, Any]] = []
+    seen_queues: set[str] = set()
+    for attempt in state.get("attempts") or []:
+        if not isinstance(attempt, dict) or attempt.get("result") != "finished":
+            continue
+        queue_file = attempt.get("queue_file")
+        if not queue_file:
+            continue
+        queue_path = Path(str(queue_file))
+        queue_key = str(queue_path.resolve() if queue_path.is_file() else queue_path)
+        if queue_key in seen_queues:
+            continue
+        seen_queues.add(queue_key)
+        attempt_date = _parse_iso_date(attempt.get("date"))
+        try:
+            queue_payload = json.loads(queue_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        session_date = _parse_iso_date(queue_payload.get("session_date")) or attempt_date
+        queue_issues = queue_payload.get("issues", [])
+        if not isinstance(queue_issues, list):
+            continue
+        for raw in queue_issues:
+            if not isinstance(raw, dict):
+                continue
+            repo = str(raw.get("repo", ""))
+            title = str(raw.get("title", ""))
+            if not repo or not title:
+                continue
+            if repo not in allowed_repos:
+                notices.append(f"{repo}: {title}: product not in top_up.repositories")
+                continue
+            if session_date is None:
+                continue
+            age = (today - session_date).days
+            if age > max_age_days:
+                notices.append(f"{repo}: {title}: too old")
+                continue
+            priority = candidate_priority(raw)
+            if not top_up_item_eligible(raw, priority):
+                continue
+            labels = [label for label in raw.get("labels", []) if not label.startswith("priority:")]
+            enriched.append(
+                dict(
+                    raw,
+                    priority=priority,
+                    priority_rank=PRIORITY_ORDER[priority],
+                    labels=[*labels, f"priority:{priority}"],
+                    top_up_origin=TOP_UP_ORIGIN_SESSION,
+                    top_up_source_path=queue_path.resolve(),
+                    top_up_session_date=session_date,
+                )
+            )
+    return enriched, notices
+
+
+def merge_top_up_issue_sources(
+    approved: list[dict[str, Any]],
+    session_items: list[dict[str, Any]],
+    *,
+    approved_queue_path: Path,
+) -> list[dict[str, Any]]:
+    """Combine approved and session candidates with origin metadata for ordering."""
+    combined: list[dict[str, Any]] = []
+    for issue in approved:
+        priority = candidate_priority(issue)
+        labels = [label for label in issue.get("labels", []) if not label.startswith("priority:")]
+        combined.append(
+            dict(
+                issue,
+                priority=priority,
+                priority_rank=PRIORITY_ORDER[priority],
+                labels=[*labels, f"priority:{priority}"],
+                top_up_origin=TOP_UP_ORIGIN_APPROVED,
+                top_up_source_path=approved_queue_path.resolve(),
+            )
+        )
+    combined.extend(session_items)
+    return combined
 
 
 def find_semantic_duplicate(
@@ -874,6 +1023,29 @@ def record_authoring_delivery(receipt: dict[str, Any], index: int, url: str) -> 
     )
 
 
+def _top_up_sort_key(item: dict[str, Any]) -> tuple[int, int, int]:
+    session_first = 0 if item.get("top_up_origin") == TOP_UP_ORIGIN_SESSION else 1
+    return (item["priority_rank"], session_first, int(item.get("candidate_index", 0)))
+
+
+def _session_involved_semantic_duplicate(
+    candidate: dict[str, Any],
+    existing_issues: list[dict[str, Any]],
+    selected_this_run: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    from_session = candidate.get("top_up_origin") == TOP_UP_ORIGIN_SESSION
+    semantic_pool = _existing_issues_for_session_semantic(candidate, existing_issues)
+    semantic_existing = find_semantic_duplicate(candidate, semantic_pool)
+    if semantic_existing and from_session:
+        return semantic_existing
+    for picked in selected_this_run:
+        if not find_semantic_duplicate(candidate, [picked]):
+            continue
+        if from_session or picked.get("top_up_origin") == TOP_UP_ORIGIN_SESSION:
+            return picked
+    return None
+
+
 def upload_top_up_issues(
     issues: list[dict[str, Any]],
     *,
@@ -884,16 +1056,19 @@ def upload_top_up_issues(
     queue_path: Path | None = None,
     source_cycle: str = "top-up",
     authoring_dir: Path | None = None,
+    session_skip_notices: list[str] | None = None,
 ) -> dict[str, Any]:
-    """File approved items for configured repositories up to the open-issue target."""
+    """File approved and session items for configured repositories up to the open-issue target."""
     try:
         from scripts.repo_review_publication.approval_ledger import (
             finding_id,
+            queue_item_for_identity,
             record_top_up_filing,
         )
     except ModuleNotFoundError:  # pragma: no cover
         from repo_review_publication.approval_ledger import (  # type: ignore[no-redef]
             finding_id,
+            queue_item_for_identity,
             record_top_up_filing,
         )
 
@@ -905,6 +1080,10 @@ def upload_top_up_issues(
         repo = str(issue.get("repo", ""))
         if repo not in by_repo:
             continue
+        if issue.get("top_up_origin") == TOP_UP_ORIGIN_SESSION:
+            if issue.get("priority") and issue.get("priority_rank") is not None:
+                by_repo[repo].append(issue)
+            continue
         priority = candidate_priority(issue)
         if not top_up_item_eligible(issue, priority):
             continue
@@ -915,6 +1094,11 @@ def upload_top_up_issues(
                 priority=priority,
                 priority_rank=PRIORITY_ORDER[priority],
                 labels=[*labels, f"priority:{priority}"],
+                top_up_origin=TOP_UP_ORIGIN_APPROVED,
+                top_up_source_path=(
+                    issue.get("top_up_source_path")
+                    or (queue_path.resolve() if queue_path else None)
+                ),
             )
         )
 
@@ -929,24 +1113,30 @@ def upload_top_up_issues(
         "semantic_reports": [],
     }
     pending: list[dict[str, Any]] = []
+    pending_meta: list[dict[str, Any]] = []
+    for notice in session_skip_notices or []:
+        print(notice)
 
     for repo in repo_list:
-        eligible = sorted(
-            by_repo[repo],
-            key=lambda item: (item["priority_rank"], int(item.get("candidate_index", 0))),
-        )
+        eligible = sorted(by_repo[repo], key=_top_up_sort_key)
         existing_issues = fetch_top_up_issues(repo, prefix)
         open_count = count_open_repo_review_markers(existing_issues)
         existing_by_title = {item.get("title"): item for item in existing_issues}
         slots = max(0, target - open_count)
         selected = 0
         agreed_left = 0
+        session_filed = 0
+        session_left = sum(
+            1 for item in eligible if item.get("top_up_origin") == TOP_UP_ORIGIN_SESSION
+        )
+        selected_this_run: list[dict[str, Any]] = []
         labels = sorted({label for issue in eligible for label in issue.get("labels", [])})
         if apply and slots:
             ensure_labels(repo, labels, prefix)
 
         for issue in eligible:
             title = str(issue["title"])
+            from_session = issue.get("top_up_origin") == TOP_UP_ORIGIN_SESSION
             existing = find_marker_duplicate(issue, existing_issues) or existing_by_title.get(title)
             if existing:
                 summary["skipped_duplicates"].append(
@@ -957,9 +1147,25 @@ def upload_top_up_issues(
                         "url": existing.get("url"),
                     }
                 )
+                if from_session:
+                    session_left -= 1
+                continue
+            session_semantic = _session_involved_semantic_duplicate(
+                issue, existing_issues, selected_this_run
+            )
+            if session_semantic:
+                print(f"{repo}: {title}: duplicate")
+                if from_session:
+                    session_left -= 1
+                else:
+                    agreed_left += 1
                 continue
             if selected >= slots:
-                agreed_left += 1
+                if from_session:
+                    print(f"{repo}: {title}: no free place")
+                    session_left -= 1
+                else:
+                    agreed_left += 1
                 continue
             semantic = find_semantic_duplicate(issue, existing_issues)
             if semantic:
@@ -968,21 +1174,38 @@ def upload_top_up_issues(
                 )
                 summary["semantic_reports"].append(report)
                 print(report)
+            identity = finding_id(repo, title)
+            source_path = Path(issue.get("top_up_source_path") or queue_path or "")
             if apply:
+                if source_path.is_file() and queue_item_for_identity(source_path, identity) is None:
+                    raise ValueError("Top-up filing does not match a queue item")
                 pending.append(issue)
+                pending_meta.append(
+                    {
+                        "identity": identity,
+                        "source_path": source_path,
+                        "source_origin": str(issue.get("top_up_origin") or TOP_UP_ORIGIN_APPROVED),
+                    }
+                )
             else:
                 summary["would_create"].append({"repo": repo, "title": title})
-                agreed_left += 1
+                if not from_session:
+                    agreed_left += 1
             selected += 1
-            existing_issues.append(
-                {
-                    "title": title,
-                    "body": body_with_item_marker(repo, title, str(issue["body"])),
-                    "labels": [{"name": label} for label in issue["labels"]],
-                    "review_evidence_trace": issue.get("review_evidence_trace"),
-                }
-            )
-            existing_by_title[title] = existing_issues[-1]
+            if from_session:
+                if apply:
+                    session_filed += 1
+                session_left -= 1
+            selected_this_run.append(issue)
+            synthetic = {
+                "title": title,
+                "body": body_with_item_marker(repo, title, str(issue["body"])),
+                "labels": [{"name": label} for label in issue["labels"]],
+                "review_evidence_trace": issue.get("review_evidence_trace"),
+                "top_up_origin": issue.get("top_up_origin"),
+            }
+            existing_issues.append(synthetic)
+            existing_by_title[title] = synthetic
 
         line = format_top_up_repo_line(
             repo,
@@ -990,6 +1213,8 @@ def upload_top_up_issues(
             target=target,
             filed_now=selected if apply else 0,
             agreed_left=agreed_left,
+            session_filed=session_filed,
+            session_left=session_left,
         )
         summary["repo_lines"].append(line)
 
@@ -1001,14 +1226,16 @@ def upload_top_up_issues(
         for index, issue in enumerate(authored):
             url = create_issue(issue, prefix)
             summary["created"].append({"repo": issue["repo"], "title": issue["title"], "url": url})
-            if ledger_path is not None and queue_path is not None:
+            meta = pending_meta[index]
+            if ledger_path is not None:
                 record_top_up_filing(
                     ledger_path,
-                    identity=finding_id(issue["repo"], issue["title"]),
+                    identity=meta["identity"],
                     issue_url=url,
-                    source_queue_path=queue_path,
+                    source_queue_path=meta["source_path"],
                     source_cycle=source_cycle,
                     authority="repo-review top-up upload",
+                    source_origin=meta["source_origin"],
                 )
                 summary["ledger_updated"] = True
             record_authoring_delivery(receipt, index, url)
@@ -1157,6 +1384,14 @@ def parse_args() -> argparse.Namespace:
         help="Approval ledger for --top-up --apply (default: approval-ledger.json beside the queue).",
     )
     parser.add_argument(
+        "--product-sessions",
+        type=Path,
+        help=(
+            "Product session state for --top-up "
+            "(default: docs/reports/repo-review/product-sessions.json)."
+        ),
+    )
+    parser.add_argument(
         "--top-up",
         action="store_true",
         help="Top up open repo-review issues per config/repo_review_feedback.json top_up.",
@@ -1216,8 +1451,19 @@ def main() -> int:
                             repo for repo in top_up["repositories"] if repo in allowed
                         ],
                     }
-                summary = upload_top_up_issues(
+                sessions_path = args.product_sessions or DEFAULT_PRODUCT_SESSIONS_STATE
+                session_items, session_notices = load_product_session_top_up_items(
+                    sessions_path,
+                    today=date.today(),
+                    allowed_repos=set(top_up["repositories"]),
+                )
+                combined = merge_top_up_issue_sources(
                     issues,
+                    session_items,
+                    approved_queue_path=args.queue,
+                )
+                summary = upload_top_up_issues(
+                    combined,
                     prefix=shlex.split(args.gh_prefix),
                     apply=args.apply,
                     top_up=top_up,
@@ -1225,6 +1471,7 @@ def main() -> int:
                     queue_path=args.queue,
                     source_cycle=str(metadata.get("generated_on") or "top-up"),
                     authoring_dir=getattr(args, "authoring_dir", None),
+                    session_skip_notices=session_notices,
                 )
             else:
                 summary = upload_issues(

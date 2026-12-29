@@ -1,7 +1,7 @@
 {
   "schema_version": "2.0.0",
   "as_of": "2026-07-10",
-  "review_by": "2027-01-20",
+  "review_by": "2027-01-27",
   "purpose": "Auditable model facts and auxiliary judge/evaluator selections. Coding-worker execution profiles remain in .github/agents/registry.yml::execution_profiles.",
   "selection_policy": "config/model_selection_policy.json",
   "catalog_baselines": {
@@ -106,7 +106,7 @@
       ]
     },
     "anthropic": {
-      "checked_at": "2026-12-07T05:26:40Z",
+      "checked_at": "2026-12-28T05:27:38Z",
       "model_ids": [
         "claude-fable-5",
         "claude-fable-5-1",
@@ -119,9 +119,11 @@
         "claude-opus-4-8",
         "claude-opus-5",
         "claude-opus-5-5",
+        "claude-opus-5-6",
         "claude-sonnet-4-6",
         "claude-sonnet-5",
-        "claude-sonnet-5-5"
+        "claude-sonnet-5-5",
+        "claude-sonnet-5-6"
       ]
     },
     "google": {
