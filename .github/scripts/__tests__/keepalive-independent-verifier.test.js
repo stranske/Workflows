@@ -254,6 +254,8 @@ for (const modulePath of [
 
   for (const [pendingReason, implementingAgent, verifier] of [
     ['verify-acceptance', 'codex', 'claude'],
+    ['verify-acceptance', 'claude', 'codex'],
+    ['fix-verification-gaps', 'codex', 'claude'],
     ['fix-verification-gaps', 'claude', 'codex'],
   ]) {
     test(`aggregate shed with pacing ok defers ${pendingReason} until ${verifier} is released (${modulePath})`, async (t) => {
@@ -318,14 +320,12 @@ for (const modulePath of [
       const completeHeldRound = async (phase) => {
         const firstAction = github.actions.length;
         const result = await evaluateKeepaliveLoop({ github, context, core });
-        assert.equal(
-          result.action,
-          'defer',
-          `Keepalive must defer ${pendingReason} ${phase} while ${verifier} is held`,
+        // The runner jobs consume the evaluator's action and agent outputs.
+        assert.deepEqual(
+          [result.action, result.reason, result.agentType, result.executionProfile],
+          ['defer', 'verification-capacity-held', '', null],
+          `Keepalive must withhold runner admission for ${pendingReason} ${phase} while ${verifier} is held`,
         );
-        assert.equal(result.reason, 'verification-capacity-held');
-        assert.equal(result.agentType, '');
-        assert.equal(result.executionProfile, null);
         assert.deepEqual([...heldAgentsFromRouteWeights(doc)].sort(), [implementingAgent, verifier].sort());
         assert.deepEqual(result.state.verification, verification);
         await updateKeepaliveLoopSummary({ github, context, core, inputs: {
