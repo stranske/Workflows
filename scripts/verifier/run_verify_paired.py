@@ -275,11 +275,11 @@ def load_packet() -> tuple[dict, dict]:
         not in (
             [
                 {"provider": "openai", "model": "gpt-6.1-terra"},
-                {"provider": "anthropic", "model": "claude-sonnet-5-5"},
+                {"provider": "anthropic", "model": "claude-sonnet-5-6"},
             ],
             [
                 {"provider": "openai", "model": "gpt-6.1-terra"},
-                {"provider": "anthropic", "model": "claude-opus-5-5"},
+                {"provider": "anthropic", "model": "claude-opus-5-6"},
             ],
         )
     ):
@@ -295,7 +295,7 @@ def load_packet() -> tuple[dict, dict]:
         raise ValueError("invalid native output policy")
     if policy.get("preserve_native_output_policy") is True and (
         policy["max_output_tokens"] != 128000
-        or policy["models"][1]["model"] != "claude-opus-5-5"
+        or policy["models"][1]["model"] != "claude-opus-5-6"
         or policy["per_request_timeout_seconds"] != 60
         or policy["total_wall_seconds"] != 600
     ):

@@ -2,7 +2,7 @@
   "candidates": [
     {
       "provider": "anthropic",
-      "model_id": "claude-sonnet-5-5",
+      "model_id": "claude-sonnet-5-6",
       "role": "incumbent"
     },
     {
