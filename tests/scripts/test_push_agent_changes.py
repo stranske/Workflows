@@ -637,3 +637,75 @@ def test_publish_does_not_split_for_other_failures_or_verification(
         )
         == 79
     )  # fmt: skip
+
+
+def test_count_unpushed_distinguishes_counted_missing_and_unreadable(
+    agent_repo: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 1. Reachable remote with branch: counts exact unpushed commits (1).
+    counted = pac.count_unpushed_commits(str(agent_repo["remote"]), "feature", sleep_seconds=0)
+    assert counted.status == pac.COUNT_OK
+    assert counted.count == 1
+
+    # 2. Reachable remote without branch yet: distinguishes branch_missing and counts HEAD.
+    missing = pac.count_unpushed_commits(
+        str(agent_repo["remote"]), "brand-new-branch", sleep_seconds=0
+    )
+    assert missing.status == pac.COUNT_BRANCH_MISSING
+    assert missing.count == 2  # base + agent commit
+
+    # 3. Unreachable remote: retries limited times, preserves commits, names HEAD, exits 1.
+    artifact_dir = tmp_path / "preserved"
+    status = pac.main(
+        [
+            "count-unpushed",
+            "--remote",
+            str(tmp_path / "does-not-exist.git"),
+            "--branch",
+            "feature",
+            "--attempts",
+            "2",
+            "--sleep-seconds",
+            "0",
+            "--artifact-dir",
+            str(artifact_dir),
+        ]
+    )
+    assert status == 1
+    err = capsys.readouterr().err
+    head_sha = _git(agent_repo["work"], "rev-parse", "HEAD")
+    assert "attempt 1/2" in err and "attempt 2/2" in err
+    assert head_sha in err
+    assert (artifact_dir / "unpushed-commits.bundle").is_file()
+    assert (artifact_dir / "unpushed-commits.patch").is_file()
+    assert (artifact_dir / "receipt.txt").is_file()
+    assert _outputs(agent_repo["output"])["unpushed-commits-artifact"] == str(artifact_dir)
+
+
+def test_count_unpushed_retries_transient_fetch_failure(
+    agent_repo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = 0
+    real_fetch = pac.fetch_branch_status
+
+    def flaky_fetch(remote: str, branch: str) -> tuple[str, str]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return pac.COUNT_UNREADABLE, "transient network error"
+        return real_fetch(remote, branch)
+
+    monkeypatch.setattr(pac, "fetch_branch_status", flaky_fetch)
+    result = pac.count_unpushed_commits(
+        str(agent_repo["remote"]), "feature", attempts=3, sleep_seconds=0
+    )
+    assert calls == 2
+    assert result.status == pac.COUNT_OK
+    assert result.count == 1
+
+
+def test_sanitize_git_output_strips_https_credentials() -> None:
+    raw = "fatal: unable to access 'https://x-access-token:ghs_secret123@github.com/o/r.git/': err"
+    sanitized = pac._sanitize_git_output(raw)
+    assert "ghs_secret123" not in sanitized
+    assert "https://***@github.com/o/r.git/" in sanitized
