@@ -1,0 +1,57 @@
+name: Agents Gate Pending
+
+on:
+  # zizmor: ignore[dangerous-triggers] trusted default-branch code only; no PR checkout
+  pull_request_target:
+    types:
+      - opened
+      - reopened
+      - synchronize
+
+permissions:
+  statuses: write
+
+concurrency:
+  group: agents-gate-pending-${{ github.event.pull_request.head.sha || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  pending:
+    name: Placeholder Gate status
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - name: Ensure pending Gate / gate when absent
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const GATE_CONTEXT = 'Gate / gate';
+            const PENDING_DESCRIPTION = 'Gate has not reported yet';
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const sha = context.payload.pull_request?.head?.sha;
+
+            if (!sha) {
+              core.info('No pull request head SHA; skipping Gate pending placeholder.');
+              return;
+            }
+
+            const statuses = await github.paginate(
+              github.rest.repos.listCommitStatusesForRef,
+              { owner, repo, ref: sha, per_page: 100 },
+            );
+
+            if (statuses.some((status) => status?.context === GATE_CONTEXT)) {
+              core.info(`${GATE_CONTEXT} already present on ${sha}; leaving unchanged.`);
+              return;
+            }
+
+            await github.rest.repos.createCommitStatus({
+              owner,
+              repo,
+              sha,
+              state: 'pending',
+              context: GATE_CONTEXT,
+              description: PENDING_DESCRIPTION,
+            });
