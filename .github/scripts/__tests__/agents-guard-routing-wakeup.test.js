@@ -1,8 +1,6 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
-const { join } = require('node:path');
 const test = require('node:test');
 const { evaluateRoutingWakeup } = require('../agents-guard-routing-wakeup.js');
 
@@ -20,7 +18,11 @@ const labelEvent = {
 };
 
 function fixture({ updateRun = () => {}, updateTimeline = () => {} } = {}) {
-  const workflow = { id: 218465302, path: '.github/workflows/agents-keepalive-loop.yml' };
+  const workflow = {
+    id: 218465302,
+    name: 'Agents Keepalive Loop',
+    path: '.github/workflows/agents-keepalive-loop.yml',
+  };
   const repo = { id: repoId, full_name: 'stranske/Workflows', default_branch: 'main' };
   const pr = {
     id: 5519741750, number: 5304, state: 'open', changed_files: 1,
@@ -143,7 +145,7 @@ test('rejects unrelated, rerun, and feature-ref wakeups', async () => {
   for (const fields of [{ path: '.github/workflows/pr-00-gate.yml' }, { run_attempt: 2 }, { event: 'workflow_run' }]) {
     await assert.rejects(
       evaluateRoutingWakeup(fixture({ updateRun: (run) => Object.assign(run, fields) })),
-      /does not match the installed Keepalive workflow/,
+      /does not match the installed Agents Keepalive Loop workflow/,
     );
   }
   const subject = fixture();
@@ -225,23 +227,8 @@ test('rapid routing and sync labels can reconcile the real current same-head eve
   assert.equal(evidence.head, head);
 });
 
-function lmsReceiverTimelineFixture({ changedPolicy = false } = {}) {
-  const root = join(__dirname, '../../..');
-  const text = readFileSync(join(root, 'templates/consumer-repo/.github/workflows/agents-guard.yml'), 'utf8');
-  const marker = '          script: &resolve_lms_evidence |\n';
-  const start = text.indexOf(marker) + marker.length;
-  const end = text.indexOf('\n  guard:', start);
-  assert.ok(start >= marker.length && end > start);
-  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-  const preflight = new AsyncFunction('github', 'context', 'core', 'require', 'process',
-    text.slice(start, end).split('\n').map(line => line.slice(12)).join('\n'));
-  const trustedPrefix = './.health45-trusted-helpers/.github/scripts/';
-  const loadTrusted = name => {
-    assert.ok(name.startsWith(trustedPrefix));
-    return require(join(root, '.github/scripts', name.slice(trustedPrefix.length)));
-  };
-
-  // Native LMS Event Hub run 46815483677 and open #891. The label history is modeled.
+function eventHubReceiverFixture({ changedPolicy = false } = {}) {
+  // Native Event Hub run 46815483677 and open #891. The label history is modeled.
   const repository = { id: 1248800035, full_name: 'stranske/learning-management-system', default_branch: 'main' };
   const workflow = { id: 282663604, name: 'Agents PR Event Hub', path: '.github/workflows/agents-80-pr-event-hub.yml' };
   const headSha = '140478117fd935c69deb76ee64cd21a8c5583424';
@@ -310,23 +297,28 @@ function lmsReceiverTimelineFixture({ changedPolicy = false } = {}) {
       },
     },
   };
-  const outputs = {};
-  const core = { info() {}, setOutput: (key, value) => { outputs[key] = value; } };
-  const env = { GITHUB_WORKFLOW_SHA: sha,
-    GITHUB_WORKFLOW_REF: repository.full_name + '/.github/workflows/agents-guard.yml@refs/heads/main' };
-  return { outputs, cursors, check: () => preflight(github, context, core, loadTrusted, { env }) };
+  const core = { info() {} };
+  const wakeupArgs = {
+    github,
+    context,
+    core,
+    workflowRef: 'stranske/learning-management-system/.github/workflows/agents-guard.yml@refs/heads/main',
+    workflowSha: sha,
+    wakeupWorkflowPath: workflow.path,
+    wakeupWorkflowName: workflow.name,
+  };
+  return { cursors, run: () => evaluateRoutingWakeup(wakeupArgs) };
 }
 
-test('LMS receiver finds the unchanged head on a preceding native timeline page', async () => {
-  const h = lmsReceiverTimelineFixture();
-  await h.check();
-  assert.equal(h.outputs.head_sha, '140478117fd935c69deb76ee64cd21a8c5583424');
-  assert.equal(JSON.parse(h.outputs.evidence).change.id, 'modeled-existing-head-route');
+test('Event Hub receiver finds the unchanged head on a preceding native timeline page', async () => {
+  const h = eventHubReceiverFixture();
+  const { evidence } = await h.run();
+  assert.equal(evidence.head, '140478117fd935c69deb76ee64cd21a8c5583424');
+  assert.equal(evidence.change.id, 'modeled-existing-head-route');
   assert.deepEqual(h.cursors, [null, '22', null, '22']);
 });
 
-test('LMS receiver fails closed if native labels change between paginated snapshots', async () => {
-  const h = lmsReceiverTimelineFixture({ changedPolicy: true });
-  await assert.rejects(h.check(), /routing-label evidence changed before Guard publication/);
-  assert.deepEqual(h.outputs, {});
+test('Event Hub receiver fails closed if native labels change between paginated snapshots', async () => {
+  const h = eventHubReceiverFixture({ changedPolicy: true });
+  await assert.rejects(h.run(), /routing-label evidence changed before Guard publication/);
 });

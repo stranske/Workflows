@@ -927,6 +927,8 @@ jobs:
                 github, context, core,
                 workflowRef: process.env.GITHUB_WORKFLOW_REF,
                 workflowSha: process.env.GITHUB_WORKFLOW_SHA,
+                wakeupWorkflowPath: '.github/workflows/agents-80-pr-event-hub.yml',
+                wakeupWorkflowName: 'Agents PR Event Hub',
               });
               if (!refreshed || JSON.stringify(refreshed.evidence) !== JSON.stringify(expected)) {
                 throw new Error('Routing evidence changed after read-only verification; status withheld.');

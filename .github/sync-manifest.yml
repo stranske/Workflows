@@ -490,6 +490,18 @@ scripts:
   - source: .github/scripts/agents-guard.js
     description: "Health 45 agents guard logic used by the workflow protections"
 
+  - source: .github/scripts/agents-guard-readonly-eval.js
+    description: "Read-only Health 45 policy evaluation and routing-label binding for Guard wakeups and fork-status publication"
+    requires:
+      - .github/agents/registry.yml
+
+  - source: .github/scripts/agents-guard-routing-wakeup.js
+    description: "Recomputes exact-head routing evidence from native Event Hub or Keepalive wakeups for Health 45 publication"
+    requires:
+      - .github/agents/registry.yml
+      - .github/scripts/agents-guard-readonly-eval.js
+      - .github/scripts/github-api-with-retry.js
+
   - source: .github/scripts/coverage-normalize.js
     description: "Normalizes coverage data across different report formats"
 
@@ -1333,6 +1345,8 @@ runtime_fetched:
 
 
 excluded:
+  - path: .github/workflows
+    reason: "Disposition only: retired the pr46-legacy managed directory overlay (#6559); fleet Health 45 and PR 46 workflows are copy-synced per file from the consumer template."
   - path: .github/copilot-skills/
     reason: "Existing numbered Markdown notes are receiver-owned. Managed Copilot instructions link the immutable Workflows archive."
 
