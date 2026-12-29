@@ -43,6 +43,15 @@ test('node --test log names the failing test', () => {
   assert.doesNotMatch(excerpt, /node --test path-classifier/);
 });
 
+test('node 24 default reporter log names the failing test and error', () => {
+  const excerpt = extractFailedJobLines(readFixture('node-test-gate-node24.log'));
+  assert.match(excerpt, /specific root cause/);
+  assert.match(excerpt, /test at gate-node24\.cjs:1:33/);
+  assert.match(excerpt, /Error: specific root cause/);
+  assertWithinLimits(excerpt);
+  assert.doesNotMatch(excerpt, /node --test --test-timeout/);
+});
+
 test('format check log names the reformatted file', () => {
   const excerpt = extractFailedJobLines(readFixture('format-check.log'));
   assert.match(excerpt, /would reformat scripts\/check_deliberate_break\.py/);

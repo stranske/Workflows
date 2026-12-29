@@ -1,0 +1,12 @@
+2026-12-29T05:14:02.3589664Z ##[group]Run node --test .github/scripts/__tests__/*.test.js
+2026-12-29T05:14:02.3590000Z ##[36;1mnode --test --test-timeout=60000 .github/scripts/__tests__/*.test.js
+2026-12-29T05:14:30.1000000Z ✖ specific root cause (0.369834ms)
+2026-12-29T05:14:31.1000000Z ℹ tests 1
+2026-12-29T05:14:34.1000000Z ℹ fail 1
+2026-12-29T05:14:40.1000000Z ✖ failing tests:
+2026-12-29T05:14:42.1000000Z test at gate-node24.cjs:1:33
+2026-12-29T05:14:43.1000000Z ✖ specific root cause (0.369834ms)
+2026-12-29T05:14:44.1000000Z   Error: specific root cause
+2026-12-29T05:14:45.1000000Z       at TestContext.<anonymous> (/private/tmp/gate-node24.cjs:1:71)
+2026-12-29T05:14:46.1000000Z       at Test.runInAsyncScope (node:async_hooks:214:14)
+2026-12-29T05:14:02.3650532Z ##[error]Process completed with exit code 1.

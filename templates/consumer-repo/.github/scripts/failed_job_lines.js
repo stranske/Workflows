@@ -35,6 +35,29 @@ function isDeliberateBreakJson(line) {
   }
 }
 
+function lineTrimmed(line) {
+  return stripLine(line).trimStart();
+}
+
+/** Node 20+ default reporter (Gate runs `node --test` on Node 24 without TAP). */
+function isNodeTestReporterFailureLine(line) {
+  const trimmed = lineTrimmed(line);
+  if (!trimmed) {
+    return false;
+  }
+  if (/^test at \S+:\d+(?::\d+)?/.test(trimmed)) {
+    return true;
+  }
+  if (trimmed.startsWith('\u2716') || trimmed.startsWith('✖')) {
+    const label = trimmed.replace(/^[\u2716✖]\s*/, '');
+    if (/^failing tests:?$/i.test(label)) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 function isPrimaryLine(line) {
   const stripped = stripLine(line);
   if (!stripped || isScriptEcho(line)) {
@@ -46,13 +69,16 @@ function isPrimaryLine(line) {
   if (/^not ok \d+/.test(stripped)) {
     return true;
   }
+  if (isNodeTestReporterFailureLine(line)) {
+    return true;
+  }
   if (stripped.includes('would reformat')) {
     return true;
   }
   if (/:\d+(?::\d+)?: error:/.test(stripped)) {
     return true;
   }
-  if (stripped.startsWith('error:') || stripped.startsWith('Error:')) {
+  if (/^error:/i.test(lineTrimmed(line))) {
     return true;
   }
   if (stripped.startsWith('E   ')) {
@@ -66,11 +92,14 @@ function isAssertionLine(line) {
   if (!stripped || isScriptEcho(line)) {
     return false;
   }
+  const trimmed = lineTrimmed(line);
   return (
     stripped.startsWith('>') ||
+    trimmed.startsWith('Error:') ||
     stripped.includes('AssertionError') ||
     stripped.startsWith('assert ') ||
-    /^E\s+/.test(stripped)
+    /^E\s+/.test(stripped) ||
+    (trimmed.startsWith('at ') && /\(.+\)/.test(trimmed))
   );
 }
 
