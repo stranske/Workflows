@@ -1955,6 +1955,15 @@ function isAdditionalPrTasksHeading(line) {
   return null;
 }
 
+function maskInlineCodeSpansForHtmlScan(text) {
+  // A Markdown code span closes with a backtick run of the same length.
+  // Preserve offsets for slicing the original line around HTML tags.
+  const codeSpan = /\\[\\`]|(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)/g;
+  return text.replace(codeSpan, (match, delimiter, content) => (
+    delimiter ? `${delimiter}${' '.repeat(content.length)}${delimiter}` : match
+  ));
+}
+
 function advanceSourceIssueDetailsState(line, state) {
   const text = String(line || '');
   const applySummaryLabel = (rawLabel) => {
@@ -1969,7 +1978,7 @@ function advanceSourceIssueDetailsState(line, state) {
 
   let remaining = text;
   if (state.pendingSummary !== null) {
-    const closeIdx = remaining.search(/<\/summary>/i);
+    const closeIdx = maskInlineCodeSpansForHtmlScan(remaining).search(/<\/summary>/i);
     if (closeIdx < 0) {
       state.pendingSummary += ` ${remaining}`;
       return;
@@ -1982,8 +1991,9 @@ function advanceSourceIssueDetailsState(line, state) {
 
   let cursor = 0;
   const tagRe = /<details\b[^>]*>|<\/details>|<summary\b[^>]*>([\s\S]*?)<\/summary>|<summary\b[^>]*>/gi;
+  const scanRemaining = maskInlineCodeSpansForHtmlScan(remaining);
   let match;
-  while ((match = tagRe.exec(remaining)) !== null) {
+  while ((match = tagRe.exec(scanRemaining)) !== null) {
     const before = remaining.slice(cursor, match.index).trim();
     if (before && state.stack.length > 0) {
       state.stack[state.stack.length - 1].awaitingSummary = false;
@@ -2021,9 +2031,13 @@ function isAutomationWrittenTaskEcho(
   return Boolean(inCollapsedSourceIssueCopy || inAdditionalPrTasks);
 }
 
-function stripAutomationTaskEchoesFromTasksSection(tasksMarkdown) {
+function stripAutomationTaskEchoesFromTasksSection(tasksMarkdown, acceptanceMarkdown) {
   const lines = String(tasksMarkdown || '').split('\n');
-  const checkedCanonicalTaskKeys = new Set();
+  const checkedCanonicalTaskKeys = new Set(
+    extractChecklistItems(acceptanceMarkdown)
+      .filter((item) => item.checked && isActionableChecklistItemText(item.text))
+      .map((item) => normaliseTaskKey(item.text)),
+  );
   let inAdditional = false;
   let hasAdditionalSection = false;
   for (const line of lines) {
@@ -2112,7 +2126,7 @@ function parseKeepaliveChecklistSections(body) {
   for (const key of ['tasks', 'acceptance']) {
     sections[key] = visibleChecklistContent(sections[key]);
   }
-  const canonicalTasks = stripAutomationTaskEchoesFromTasksSection(sections.tasks);
+  const canonicalTasks = stripAutomationTaskEchoesFromTasksSection(sections.tasks, sections.acceptance);
   sections.tasks = canonicalTasks.tasks;
   const { checkedCanonicalTaskKeys } = canonicalTasks;
   const outside = String(body || '').replace(
@@ -2126,22 +2140,35 @@ function parseKeepaliveChecklistSections(body) {
   let capturing = false;
   const detailsState = { stack: [], pendingSummary: null };
   let additionalPrTasksDepth = null;
+  let additionalPrTasksHasChecklistItem = false;
   for (const line of visibleChecklistContent(outside).split('\n')) {
     advanceSourceIssueDetailsState(line, detailsState);
-    if (additionalPrTasksDepth !== null && detailsState.stack.length < additionalPrTasksDepth) {
+    if (additionalPrTasksDepth !== null && detailsState.stack.length !== additionalPrTasksDepth) {
       additionalPrTasksDepth = null;
+      additionalPrTasksHasChecklistItem = false;
     }
     const headingState = isAdditionalPrTasksHeading(line);
     if (headingState === 'enter') {
       additionalPrTasksDepth = detailsState.stack.length;
+      additionalPrTasksHasChecklistItem = false;
     } else if (headingState === 'exit') {
       additionalPrTasksDepth = null;
+      additionalPrTasksHasChecklistItem = false;
+    }
+    const item = extractChecklistItems(line)[0];
+    if (additionalPrTasksDepth !== null && line.trim() && headingState !== 'enter'
+      && (/^#{1,6}\s/.test(line.trim())
+        || (additionalPrTasksHasChecklistItem && !item && !/^\s+\S/.test(line)))) {
+      additionalPrTasksDepth = null;
+      additionalPrTasksHasChecklistItem = false;
+    }
+    if (additionalPrTasksDepth !== null && item) {
+      additionalPrTasksHasChecklistItem = true;
     }
     const echoContext = {
       inCollapsedSourceIssueCopy: detailsState.stack.some((frame) => frame.isSourceIssueCopy),
       inAdditionalPrTasks: additionalPrTasksDepth !== null,
     };
-    const item = extractChecklistItems(line)[0];
     if (item) {
       const echo = isAutomationWrittenTaskEcho(item, checkedCanonicalTaskKeys, echoContext);
       capturing = !echo
@@ -7615,6 +7642,7 @@ module.exports = {
   summarizeDispatchRefusedStopsForPullRequests,
   agentRoundRanForZeroActivity,
   isDispatchRefusalRound,
+  advanceSourceIssueDetailsState,
   // Rate limit detection for testing
   logContainsRateLimit,
 };

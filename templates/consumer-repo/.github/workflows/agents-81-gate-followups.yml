@@ -127,13 +127,13 @@ jobs:
             cp -R "$NPM_INSTALL_DIR/node_modules/." node_modules/
             rm -rf "$NPM_INSTALL_DIR"
           fi
-          echo "NODE_PATH=${GITHUB_WORKSPACE}/.github/scripts/node_modules" >> "$GITHUB_ENV"
 
       - name: Collect Gate blocker inputs
         id: discover
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           GATE_JOB_LOGS_DIR: ${{ runner.temp }}/gate_job_logs
+          NODE_PATH: ${{ github.workspace }}/.github/scripts/node_modules
         with:
           script: |
             const { prepareGateBlockerPublish } = require('./.github/scripts/maint-post-ci.js');
@@ -162,6 +162,7 @@ jobs:
           SUMMARY_BODY: ${{ steps.render.outputs.body || '' }}
           PR_NUMBER: ${{ steps.discover.outputs.pr_number }}
           HEAD_SHA: ${{ steps.discover.outputs.head_sha }}
+          NODE_PATH: ${{ github.workspace }}/.github/scripts/node_modules
         with:
           script: |
             const { upsertGateBlockerComment } = require('./.github/scripts/maint-post-ci.js');
@@ -1009,6 +1010,8 @@ jobs:
               const replyBody = buildReplyBody(payload, headSha);
               for (const thread of threads) {
                 if (alreadyNotified(thread, headSha)) continue;
+                // The guard above blocks Node for minutes, so GitHub may have closed the idle connection.
+                // A repeated reply is harmless: same text, and alreadyNotified stops later runs.
                 await withRetry((client) => client.graphql(
                   `mutation($input: AddPullRequestReviewThreadReplyInput!) {
                     addPullRequestReviewThreadReply(input: $input) {
@@ -1021,7 +1024,7 @@ jobs:
                       body: replyBody,
                     },
                   },
-                ));
+                ), { allowNonIdempotentRetries: true, core });
               }
             }
 

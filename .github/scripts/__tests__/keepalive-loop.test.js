@@ -1605,6 +1605,190 @@ test('evaluateKeepaliveLoop resumes a reopened outside task despite saved comple
   assert.match(reopened.taskAppendix, /- \[ \] Exercise the retry path/);
 });
 
+function assertCollapsedEchoProgressRegressions(snapshotFor, { summary, taskA, modulePath }) {
+  const tasks = ['Task 1', 'Task 2', 'Task 3', 'Task 4', 'Task 5'];
+  const acceptance = ['AC 1', 'AC 2', 'AC 3', 'AC 4'];
+  const orchestratorStyleBody = [
+    '<!-- auto-status-summary:start -->',
+    '## Tasks',
+    ...tasks.map((t) => `- [x] ${t}`),
+    '## Acceptance Criteria',
+    ...acceptance.map((a) => `- [x] ${a}`),
+    '<!-- auto-status-summary:end -->',
+    '',
+    '<details>',
+    '<summary>Full Issue Text</summary>',
+    '### Tasks',
+    ...tasks.map((t) => `- [ ] ${t}`),
+    '### Acceptance Criteria',
+    ...acceptance.map((a) => `- [ ] ${a}`),
+    '</details>',
+  ].join('\n');
+  const orchestratorSnapshot = snapshotFor(orchestratorStyleBody);
+  assert.deepEqual(
+    { total: orchestratorSnapshot.total, completed: orchestratorSnapshot.completed },
+    { total: 9, completed: 9 },
+    `${modulePath} must not count unchecked acceptance echoes in Full Issue Text`,
+  );
+
+  const backtickDetailsBody = [
+    summary,
+    '',
+    '<details>',
+    '<summary>Full Issue Text</summary>',
+    'Avoid raw `` `<details>` `` tokens in prose.',
+    '</details>',
+    '',
+    `- [ ] ${taskA}`,
+  ].join('\n');
+  const backtickSnapshot = snapshotFor(backtickDetailsBody);
+  assert.deepEqual(
+    { total: backtickSnapshot.total, completed: backtickSnapshot.completed },
+    { total: 4, completed: 3 },
+    `${modulePath} must count reviewer follow-ups after Full Issue Text with backtick-wrapped details tokens`,
+  );
+
+  const taskB = 'Named regression test passes';
+  const twoTaskSummary = [
+    '<!-- auto-status-summary:start -->',
+    '## Tasks',
+    `- [x] ${taskA}`,
+    `- [x] ${taskB}`,
+    '<!-- auto-status-summary:end -->',
+  ].join('\n');
+  const minimalBacktickBody = [
+    twoTaskSummary,
+    '',
+    '<details>',
+    '<summary>Full Issue Text</summary>',
+    'Avoid raw `` `<details>` `` tokens in prose.',
+    '</details>',
+    '',
+    `- [ ] ${taskA}`,
+  ].join('\n');
+  const minimalBacktickSnapshot = snapshotFor(minimalBacktickBody);
+  assert.deepEqual(
+    { total: minimalBacktickSnapshot.total, completed: minimalBacktickSnapshot.completed },
+    { total: 3, completed: 2 },
+    `${modulePath} must count reviewer follow-up when backtick <details> prose would stall at {2,2}`,
+  );
+}
+
+function isInCollapsedSourceIssueCopy(detailsState) {
+  return detailsState.stack.some((frame) => frame.isSourceIssueCopy);
+}
+
+test('advanceSourceIssueDetailsState ignores backtick-wrapped details tags (#6471)', () => {
+  for (const modulePath of [
+    '../keepalive_loop.js',
+    '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js',
+  ]) {
+    const { advanceSourceIssueDetailsState: advanceDetails } = require(modulePath);
+    const lines = [
+      '<details>',
+      '<summary>Full Issue Text</summary>',
+      'Avoid raw `` `<details>` `` tokens in prose.',
+      '</details>',
+      '',
+      '- [ ] reviewer follow-up after closed block',
+    ];
+    const detailsState = { stack: [], pendingSummary: null };
+    let inCopyOnFollowUp = null;
+    for (const line of lines) {
+      advanceDetails(line, detailsState);
+      if (/reviewer follow-up/.test(line)) {
+        inCopyOnFollowUp = isInCollapsedSourceIssueCopy(detailsState);
+      }
+    }
+    assert.equal(
+      inCopyOnFollowUp,
+      false,
+      `${modulePath} must clear source-issue copy before post-details checklist lines`,
+    );
+    assert.equal(detailsState.stack.length, 0);
+  }
+});
+
+test('buildTaskProgressSnapshot ignores collapsed issue echoes (Orchestrator #2020)', () => {
+  const taskA = 'Wire the primary reader before downstream consumers run';
+  const summary = [
+    '<!-- auto-status-summary:start -->',
+    '## Tasks',
+    `- [x] ${taskA}`,
+    `- [x] Named regression test passes`,
+    '## Acceptance Criteria',
+    '- [x] Verify delivery end to end',
+    '<!-- auto-status-summary:end -->',
+  ].join('\n');
+  for (const modulePath of [
+    '../keepalive_loop.js',
+    '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js',
+  ]) {
+    const { buildTaskProgressSnapshot: snapshotFor } = require(modulePath);
+    assertCollapsedEchoProgressRegressions(snapshotFor, { summary, taskA, modulePath });
+  }
+});
+
+test('buildTaskProgressSnapshot ignores acceptance echoes embedded in Additional PR tasks (#6471)', () => {
+  const body = [
+    '<!-- auto-status-summary:start -->',
+    '#### Tasks',
+    '- [x] Implement the retry path',
+    '### Additional PR tasks',
+    '- [ ] Verify the retry path',
+    '  Stale continuation copied from the source issue.',
+    '- [ ] Exercise the timeout path',
+    '#### Acceptance Criteria',
+    '- [x] Verify the retry path',
+    '<!-- auto-status-summary:end -->',
+  ].join('\n');
+  for (const modulePath of [
+    '../keepalive_loop.js',
+    '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js',
+  ]) {
+    const { buildTaskProgressSnapshot: snapshotFor } = require(modulePath);
+    const { total, completed } = snapshotFor(body);
+    assert.deepEqual({ total, completed }, { total: 3, completed: 2 }, modulePath);
+  }
+});
+
+test('buildTaskProgressSnapshot respects matching backtick runs in source-issue details (#6471)', () => {
+  const summary = [
+    '<!-- auto-status-summary:start -->',
+    '## Tasks',
+    '- [x] Implement the retry path',
+    '## Acceptance Criteria',
+    '- [x] Verify the retry path',
+    '<!-- auto-status-summary:end -->',
+  ];
+  const issueCopies = [
+    ['Opening tag in code', 'Example ``<details> with a literal ` delimiter``.', '</details>'],
+    ['Closing tag in code', 'Example ``</details> with a literal ` delimiter``.',
+      '- [ ] Verify the retry path', '</details>'],
+    ['Unmatched backtick before a real tag', 'A stray ` before </details>'],
+    ['Differently sized backtick runs around a real tag', 'Two `` before </details> and one `'],
+    ['Escaped backtick before a real tag', 'A literal \\` before </details> and a stray `'],
+  ];
+  for (const modulePath of [
+    '../keepalive_loop.js',
+    '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js',
+  ]) {
+    const { buildTaskProgressSnapshot: snapshotFor } = require(modulePath);
+    for (const [label, ...issueCopy] of issueCopies) {
+      const body = [
+        ...summary,
+        '<details>',
+        '<summary>Full Issue Text</summary>',
+        ...issueCopy,
+        '## Reviewer follow-up',
+        '- [ ] Implement the retry path',
+      ].join('\n');
+      const { total, completed } = snapshotFor(body);
+      assert.deepEqual({ total, completed }, { total: 3, completed: 2 }, `${modulePath}: ${label}`);
+    }
+  }
+});
+
 test('automation-written echoes of checked tasks do not hold progress', async () => {
   const taskA = 'Wire the primary reader before downstream consumers run';
   const taskB = 'Named regression test passes';
@@ -1698,6 +1882,8 @@ test('automation-written echoes of checked tasks do not hold progress', async ()
       { total: 4, completed: 3 },
       `${modulePath} must keep counting reviewer work inside non-source-issue details blocks`,
     );
+
+    assertCollapsedEchoProgressRegressions(snapshotFor, { summary, taskA, modulePath });
   }
   const result = await evaluateKeepaliveLoop({
     github,
@@ -1707,6 +1893,67 @@ test('automation-written echoes of checked tasks do not hold progress', async ()
   assert.equal(result.action, 'stop');
   assert.equal(result.reason, 'tasks-complete');
   assert.deepEqual(result.checkboxCounts, { total: 3, checked: 3, unchecked: 0 });
+});
+
+test('reviewer follow-up after Additional PR tasks is not treated as automation echo', async () => {
+  const taskA = 'Wire the primary reader before downstream consumers run';
+  const taskB = 'Named regression test passes';
+  const body = [
+    '<!-- auto-status-summary:start -->',
+    '## Tasks',
+    `- [x] ${taskA}`,
+    `- [x] ${taskB}`,
+    '## Acceptance Criteria',
+    '- [x] Verify delivery end to end',
+    '<!-- auto-status-summary:end -->',
+    '',
+    '### Additional PR tasks',
+    `- [ ] ${taskA}`,
+    `- [ ] ${taskB}`,
+    '',
+    '<details>',
+    '<summary>Reviewer follow-up</summary>',
+    `- [ ] ${taskA}`,
+    '  and apply the reviewer-requested correction',
+    '</details>',
+  ].join('\n');
+  for (const modulePath of [
+    '../keepalive_loop.js',
+    '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js',
+  ]) {
+    const { buildTaskProgressSnapshot: snapshotFor } = require(modulePath);
+    const snapshot = snapshotFor(body);
+    assert.ok(
+      snapshot.total - snapshot.completed >= 1,
+      `${modulePath} must leave reviewer follow-up unchecked`,
+    );
+    assert.deepEqual(
+      { total: snapshot.total, completed: snapshot.completed },
+      { total: 4, completed: 3 },
+      `${modulePath} reviewer snapshot`,
+    );
+  }
+  const pr = {
+    number: 6470,
+    head: { ref: 'codex/issue-6470', sha: 'reviewer-followup-head' },
+    labels: [{ name: 'agent:codex' }],
+    body,
+  };
+  const github = buildGithubStub({
+    pr,
+    comments: [{ id: 23, body: formatStateComment({ verification: { status: 'done' } }) }],
+    workflowRuns: [{ head_sha: pr.head.sha, conclusion: 'success' }],
+  });
+  const result = await evaluateKeepaliveLoop({
+    github,
+    context: buildContext(pr.number),
+    core: buildCore(),
+  });
+  assert.equal(result.action, 'run');
+  assert.equal(result.reason, 'ready');
+  assert.ok(result.checkboxCounts.unchecked >= 1);
+  assert.notEqual(result.reason, 'tasks-complete');
+  assert.match(result.taskAppendix, /and apply the reviewer-requested correction/);
 });
 
 test('evaluateKeepaliveLoop ignores outside examples and metrics but counts visible duplicate work', async () => {
