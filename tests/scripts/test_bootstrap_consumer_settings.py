@@ -999,6 +999,76 @@ def test_resolve_pull_request_target_policy_propagates_metadata_read_failure() -
         _REAL_RESOLVE_PULL_REQUEST_TARGET_POLICY_OPERATION("stranske/Foo")
 
 
+def test_resolve_pull_request_target_policy_skips_private_repo() -> None:
+    with patch.object(bcs, "_run_gh_json", return_value={"private": True}):
+        assert _REAL_RESOLVE_PULL_REQUEST_TARGET_POLICY_OPERATION("stranske/Foo") is None
+
+
+def test_resolve_pull_request_target_policy_create_when_no_policy() -> None:
+    expected = bcs._discover_template_pull_request_target_workflow_paths()
+
+    def fake_run_gh_json(command: list[str]) -> object:
+        if command[-1] == "/repos/stranske/Foo":
+            return {"private": False}
+        raise AssertionError(command)
+
+    with (
+        patch.object(bcs, "_run_gh_json", side_effect=fake_run_gh_json),
+        patch.object(bcs, "_list_action_policies", return_value=[]),
+    ):
+        op = _REAL_RESOLVE_PULL_REQUEST_TARGET_POLICY_OPERATION("stranske/Foo")
+    assert op is not None
+    assert op["command"][op["command"].index("--method") + 1] == "POST"
+    body = json.loads(str(op["stdin"]))
+    assert sorted(body["conditions"]["workflow_path"]["include"]) == sorted(expected)
+
+
+def test_resolve_pull_request_target_policy_skips_when_paths_complete() -> None:
+    expected = bcs._discover_template_pull_request_target_workflow_paths()
+    summary_policy = {"name": bcs.PULL_REQUEST_TARGET_POLICY_NAME, "id": 7}
+    detail_policy = {
+        "name": bcs.PULL_REQUEST_TARGET_POLICY_NAME,
+        "conditions": {"workflow_path": {"include": expected, "exclude": []}},
+        "rules": [],
+    }
+
+    def fake_run_gh_json(command: list[str]) -> object:
+        if command[-1] == "/repos/stranske/Foo":
+            return {"private": False}
+        if command[-1] == "/repos/stranske/Foo/actions/policies/7":
+            return detail_policy
+        raise AssertionError(command)
+
+    with (
+        patch.object(bcs, "_run_gh_json", side_effect=fake_run_gh_json),
+        patch.object(bcs, "_list_action_policies", return_value=[summary_policy]),
+    ):
+        assert _REAL_RESOLVE_PULL_REQUEST_TARGET_POLICY_OPERATION("stranske/Foo") is None
+
+
+def test_main_execute_delivers_policy_stdin_to_subprocess() -> None:
+    expected = bcs._discover_template_pull_request_target_workflow_paths()
+    resolved = {
+        "id": "pull_request_target_policy",
+        "description": "policy op",
+        "command": bcs._pull_request_target_policy_create_command("stranske/Foo"),
+        "stdin": json.dumps(bcs._pull_request_target_policy_payload(expected)),
+    }
+    with (
+        patch("sys.argv", ["bcs", "--repo", "stranske/Foo", "--execute"]),
+        patch("subprocess.run") as mock_run,
+        patch(
+            "scripts.bootstrap_consumer_settings.resolve_pull_request_target_policy_operation",
+            return_value=resolved,
+        ),
+        patch("scripts.bootstrap_consumer_settings.apply_priority_labels"),
+    ):
+        assert bcs.main() == 0
+    policy_call = mock_run.call_args_list[4]
+    assert policy_call.kwargs["input"] == resolved["stdin"]
+    assert policy_call.kwargs["text"] is True
+
+
 def test_private_plan_omits_pull_request_target_policy() -> None:
     plan = bcs.build_bootstrap_plan("stranske/Foo", is_private=True)
     assert all(op["id"] != "pull_request_target_policy" for op in plan)

@@ -964,9 +964,8 @@ def main() -> int:
                 run_kwargs["input"] = stdin_payload
                 run_kwargs["text"] = True
             # argv list only; repo path segments passed _split_repo's allowlist.
-            subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
-                cmd, check=True, **run_kwargs
-            )
+            # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
+            subprocess.run(cmd, check=True, **run_kwargs)
         apply_priority_labels(args.repo)
         return 0
 
