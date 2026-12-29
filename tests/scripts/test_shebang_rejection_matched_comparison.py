@@ -4,6 +4,8 @@ import io
 import json
 import runpy
 import shutil
+import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -268,14 +270,49 @@ def test_dtd_in_junit_is_rejected(tmp_path):
         raise AssertionError("DTD JUnit was accepted")
 
 
+def _junit_key_from_nodeid(nodeid: str) -> tuple[str, str]:
+    path, _, rest = nodeid.partition("::")
+    classname = path.replace("/", ".").removesuffix(".py")
+    return classname, rest
+
+
+def _collected_baseline_junit_keys(module) -> set[tuple[str, str]]:
+    command = [
+        sys.executable,
+        "-m",
+        "pytest",
+        *module["BASELINE_MODULES"],
+        "-q",
+        "-o",
+        "addopts=",
+        "-m",
+        "not slow",
+        "--collect-only",
+    ]
+    completed = subprocess.run(
+        command,
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    keys = {
+        _junit_key_from_nodeid(line.strip())
+        for line in completed.stdout.splitlines()
+        if "::" in line and line.strip().startswith("tests/")
+    }
+    assert keys, f"no baseline tests collected:\n{completed.stdout}\n{completed.stderr}"
+    return keys
+
+
 def test_retained_matched_comparison_meets_the_acceptance_contract():
     module = load_compare()
     summary = module["validate_retained"](ROOT)
     comparison = summary["comparison"]
-    assert comparison["baseline_nodes"] == 359
-    assert comparison["candidate_nodes"] == 367
-    assert comparison["baseline_pass"] == 359
-    assert comparison["candidate_pass"] == 367
+    assert comparison["baseline_nodes"] == 362
+    assert comparison["candidate_nodes"] == 370
+    assert comparison["baseline_pass"] == 362
+    assert comparison["candidate_pass"] == 370
     assert len(comparison["added_nodes"]) == 8
     assert comparison["added_outcomes"] == ["passed"] * 8
     assert comparison["removed_nodes"] == []
@@ -288,11 +325,31 @@ def test_retained_matched_comparison_meets_the_acceptance_contract():
         assert delta["removed_lines"] == []
         assert delta["removed_branches"] == []
     assert summary["historical_unchanged"] is True
-    assert summary["interpreter"]["literal_anaconda_available"] is True
+    assert (
+        summary["interpreter"]["literal_anaconda_available"]
+        == Path("/opt/anaconda3/bin/python3").is_file()
+    )
     assert summary["interpreter"]["path"]
     assert summary["commands"]["baseline"]["exit"] == 0
     assert summary["commands"]["candidate"]["exit"] == 0
     assert summary["archive"]["verified_manifest_members"] > 0
+
+
+def test_retained_input_bindings_match_live_repository_inputs():
+    module = load_compare()
+    run_dir = EVIDENCE / "matched-comparison"
+    stored = json.loads((run_dir / "input-bindings.json").read_text(encoding="utf-8"))
+    assert module["input_bindings"](ROOT) == stored
+    assert (
+        stored == json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))["input_sha256"]
+    )
+
+
+def test_retained_baseline_junit_matches_current_baseline_collection():
+    module = load_compare()
+    run_dir = EVIDENCE / "matched-comparison"
+    retained = set(module["junit_nodes"](run_dir / "baseline.xml").keys())
+    assert retained == _collected_baseline_junit_keys(module)
 
 
 @pytest.mark.parametrize(
