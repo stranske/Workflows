@@ -30,7 +30,7 @@ def test_cursor_cannot_create_prs_and_every_push_requires_an_open_target():
     assert run_index < gate_index
     assert "always()" in gate["if"]
     assert gate["env"]["PR_NUMBER"] == "${{ inputs.pr_number }}"
-    assert "github.rest.pulls.get" in gate["with"]["script"]
+    assert "client.rest.pulls.get" in gate["with"]["script"]
     assert "pull.state === 'open'" in gate["with"]["script"]
     pushes = [i for i, step in enumerate(steps) if _pushes(step)]
     assert pushes, "Expected the existing workflow push paths"
