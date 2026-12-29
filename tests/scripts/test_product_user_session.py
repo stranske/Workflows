@@ -1801,3 +1801,47 @@ def test_wrong_commit_from_the_agent_is_refused(
     assert wrong_commit in attempt["detail"]
     assert head_commit in attempt["detail"]
     assert attempt["queue_file"] is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "cli_args", "include_repo_after_foreign"),
+    [
+        ("namespace", ["--help"], False),
+        ("namespace", ["next", "--today", "2026-12-24"], False),
+        ("package", ["next", "--today", "2026-12-24"], False),
+        ("package", ["next", "--today", "2026-12-24"], True),
+    ],
+)
+def test_direct_cli_ignores_foreign_scripts_package_on_pythonpath(
+    tmp_path: Path,
+    kind: str,
+    cli_args: list[str],
+    include_repo_after_foreign: bool,
+) -> None:
+    """#6633: a ``scripts/`` dir on PYTHONPATH must not shadow this repo's scripts."""
+    import os
+    import subprocess
+    import sys
+
+    foreign = tmp_path / "foreign"
+    (foreign / "scripts").mkdir(parents=True)
+    if kind == "package":
+        (foreign / "scripts" / "__init__.py").write_text("", encoding="utf-8")
+
+    repo_root = Path(__file__).resolve().parents[2]
+    script = repo_root / "scripts" / "product_user_session.py"
+    pythonpath = f"{foreign}{os.pathsep}{repo_root}" if include_repo_after_foreign else str(foreign)
+    env = {**os.environ, "PYTHONPATH": pythonpath}
+    cwd = tmp_path if cli_args == ["--help"] else repo_root
+    result = subprocess.run(
+        [sys.executable, str(script), *cli_args],
+        cwd=str(cwd),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert "ImportError" not in result.stderr
+    assert result.returncode == 0, result.stderr
+    if cli_args[0] == "next":
+        assert "products due" in result.stdout
