@@ -154,8 +154,10 @@ const exec = { getExecOutput: async (file, args) => ({
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 (async () => {
   try {
-    await new AsyncFunction('require', 'github', 'context', 'core', 'exec', script)(
+    const getOctokit = () => github;
+    await new AsyncFunction('require', 'github', 'context', 'core', 'exec', 'getOctokit', script)(
       require, github, { repo: { owner: 'stranske', repo: 'Workflows' }, runId: 123 }, core, exec,
+      getOctokit,
     );
   } catch (error) { result.error = error.message; }
   process.stdout.write(JSON.stringify(result));
@@ -439,3 +441,130 @@ def test_blocked_delivery_preserves_commits_and_working_tree(tmp_path):
     assert (restore / "tracked.txt").read_text() == "base\nunstaged edit\n"
     assert (restore / "new dir" / "untracked file.txt").read_text() == "untracked\n"
     assert not (restore / ".workflows-lib").exists()
+
+
+def _target_pr_script():
+    steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["cursor"]["steps"]
+    return next(step for step in steps if step.get("id") == "target_pr")["with"]["script"]
+
+
+def _run_target_pr_script(tmp_path, *, scenario, env=None):
+    helper = tmp_path / ".workflows-lib/.github/scripts/source_context.js"
+    helper.parent.mkdir(parents=True, exist_ok=True)
+    helper.symlink_to(ROOT / ".github/scripts/source_context.js")
+    harness = r"""
+const fs = require('fs');
+const { execFileSync } = require('child_process');
+const { script, scenario } = JSON.parse(fs.readFileSync(0, 'utf8'));
+const result = {
+  outputs: {}, comments: [], reads: [], tokenReads: [], notices: [], warnings: [], summary: '',
+};
+const openPull = { state: 'open', merged: false, body: 'Closes #4562' };
+const workflowGithub = {
+  rest: {
+    pulls: { get: async args => {
+      result.tokenReads.push('workflow');
+      result.reads.push(args);
+      if (scenario === 'workflow-rate-limit') {
+        throw Object.assign(new Error('API rate limit exceeded'), {
+          status: 403,
+          response: { data: { message: 'API rate limit exceeded' }, headers: { 'x-ratelimit-reset': '4102444800' } },
+        });
+      }
+      if (scenario === 'other-403') {
+        throw Object.assign(new Error('Resource not accessible by integration'), { status: 403 });
+      }
+      if (scenario === 'push-rate-then-open'
+          && result.tokenReads.filter(t => t === 'push').length === 0) {
+        throw Object.assign(new Error('API rate limit exceeded'), {
+          status: 403,
+          response: { data: { message: 'API rate limit exceeded' }, headers: { 'x-ratelimit-reset': '4102444800' } },
+        });
+      }
+      return { data: openPull };
+    } },
+    issues: { listComments: () => {}, createComment: async () => {} },
+  },
+};
+const pushGithub = {
+  rest: {
+    pulls: { get: async args => {
+      result.tokenReads.push('push');
+      result.reads.push(args);
+      if (scenario === 'push-rate-then-open' || scenario === 'both-rate-limited') {
+        throw Object.assign(new Error('API rate limit exceeded'), {
+          status: 403,
+          response: { data: { message: 'API rate limit exceeded' }, headers: { 'x-ratelimit-reset': '4102358400' } },
+        });
+      }
+      if (scenario === 'other-403') {
+        throw Object.assign(new Error('Resource not accessible by integration'), { status: 403 });
+      }
+      return { data: openPull };
+    } },
+    issues: { listComments: () => {}, createComment: async () => {} },
+  },
+};
+const core = {
+  setOutput: (key, value) => { result.outputs[key] = value; },
+  info: () => {},
+  notice: value => result.notices.push(value),
+  warning: value => result.warnings.push(value),
+  summary: {
+    addRaw: value => { result.summary += value; return core.summary; },
+    write: async () => {},
+  },
+};
+const exec = { getExecOutput: async () => ({ stdout: '' }) };
+const getOctokit = token => {
+  if (token === 'push-secret') return pushGithub;
+  return workflowGithub;
+};
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+(async () => {
+  try {
+    await new AsyncFunction('require', 'github', 'context', 'core', 'exec', 'getOctokit', script)(
+      require, workflowGithub, { repo: { owner: 'stranske', repo: 'Workflows' }, runId: 123 }, core, exec,
+      getOctokit,
+    );
+  } catch (error) { result.error = error.message; }
+  process.stdout.write(JSON.stringify(result));
+})();
+"""
+    base_env = {
+        **os.environ,
+        "PR_NUMBER": "42",
+        "START_SHA": "deadbeef",
+        "RECOVERY_ARTIFACT": "cursor-blocked-delivery-123-1",
+        "LOOKUP_ATTEMPTS": "3",
+        "LOOKUP_DELAY_MS": "0",
+        "PUSH_TOKEN": "push-secret",
+    }
+    if env:
+        base_env.update(env)
+    completed = subprocess.run(
+        ["node", "-e", harness],
+        input=json.dumps({"script": _target_pr_script(), "scenario": scenario}),
+        env=base_env,
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=10,
+    )
+    return json.loads(completed.stdout)
+
+
+def test_rate_limited_lookup_uses_the_push_token(tmp_path):
+    result = _run_target_pr_script(tmp_path, scenario="push-rate-then-open")
+    assert result["outputs"]["push_allowed"] == "true"
+    assert result["tokenReads"] == ["push", "workflow"]
+    assert "error" not in result
+
+
+def test_other_403_still_withholds_the_push(tmp_path):
+    result = _run_target_pr_script(tmp_path, scenario="other-403")
+    assert result["outputs"]["push_allowed"] == "false"
+    assert result["tokenReads"] == ["push"]
+    assert result["reads"]
+    assert any("blocking=target_pr_unknown" in w for w in result["warnings"])
