@@ -13,6 +13,7 @@ from types import ModuleType
 _ISSUE_ACCEPTANCE_MODULE_NAMES: dict[int, str] = {
     6054: "scripts.issue_6054_acceptance",
     6358: "scripts.issue_6358_acceptance",
+    6642: "scripts.issue_6642_acceptance",
 }
 
 
