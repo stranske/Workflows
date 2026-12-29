@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+from pathlib import Path
 
 ISSUE_NUMBER = 6642
 REPO = "stranske/Workflows"
@@ -165,3 +168,62 @@ def pr_body_with_keepalive_gates(body: str) -> str:
         else:
             patched = patched.rstrip() + "\n\n" + ISSUE_6642_TASK_TRACKING.strip() + "\n"
     return patched
+
+
+_CHECKBOX_LINE_RE = re.compile(r"^(- \[[ xX]\]) ")
+_LEGACY_STREAK_AC_MARKER = "streak regression test for three Gate waits"
+_LEGACY_TASK_LINK_AC_MARKER = "two separate PR checkboxes links"
+
+_DOCUMENTED_GATES = (
+    STREAK_REGRESSION_GATE,
+    LIVE_STREAK_OBSERVATION_GATE,
+    TASK_CHECKBOX_LINK_GATE,
+    SUMMARY_GATE_WAIT_GATE,
+    EVALUATE_DISPATCH_GATE,
+)
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _set_checkbox(line: str, checked: bool) -> str:
+    match = _CHECKBOX_LINE_RE.match(line)
+    if not match:
+        return line
+    prefix = "- [x] " if checked else "- [ ] "
+    return prefix + line[match.end() :]
+
+
+def all_documented_gates_pass(env: dict[str, str] | None = None) -> bool:
+    """Return True when every canonical #6642 acceptance gate command exits 0."""
+    gate_env = {**os.environ, **(env or {})}
+    gate_env.setdefault("PYTEST_ADDOPTS", _PYTEST_GATE_ADDOPTS.strip('"'))
+    for gate in _DOCUMENTED_GATES:
+        completed = subprocess.run(
+            gate,
+            cwd=_REPO_ROOT,
+            shell=True,
+            check=False,
+            env=gate_env,
+        )
+        if completed.returncode != 0:
+            return False
+    return True
+
+
+def pr_body_with_reconciled_passing_gates(body: str, *, gates_pass: bool | None = None) -> str:
+    """Patch PR prose to canonical gates and check acceptance when all gates pass."""
+    patched = pr_body_with_keepalive_gates(body)
+    if gates_pass is None:
+        gates_pass = all_documented_gates_pass()
+    if not gates_pass:
+        return patched
+    updated: list[str] = []
+    for line in patched.splitlines():
+        if _CHECKBOX_LINE_RE.match(line) and (
+            "`" in line or _LEGACY_STREAK_AC_MARKER in line or _LEGACY_TASK_LINK_AC_MARKER in line
+        ):
+            updated.append(_set_checkbox(line, True))
+        else:
+            updated.append(line)
+    suffix = "\n" if body.endswith("\n") else ""
+    return "\n".join(updated) + suffix

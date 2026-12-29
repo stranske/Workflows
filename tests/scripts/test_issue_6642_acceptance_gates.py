@@ -15,8 +15,10 @@ from scripts.issue_6642_acceptance import (
     STREAK_REGRESSION_GATE,
     SUMMARY_GATE_WAIT_GATE,
     TASK_CHECKBOX_LINK_GATE,
+    all_documented_gates_pass,
     issue_body_with_keepalive_gates,
     pr_body_with_keepalive_gates,
+    pr_body_with_reconciled_passing_gates,
 )
 from scripts.runner_lib.acceptance_gate import (
     Command,
@@ -128,3 +130,24 @@ def test_issue_6642_live_streak_observation_recorded() -> None:
 def test_issue_6642_patch_issue_body_yields_gates() -> None:
     patched = issue_body_with_keepalive_gates("## Tasks\n- [x] Review streak\n")
     assert extract_commands(patched) == extract_commands(ISSUE_6642_ACCEPTANCE_CRITERIA)
+
+
+def test_issue_6642_documented_gates_all_pass() -> None:
+    gate_env = {**os.environ, "PYTEST_ADDOPTS": '-m "not slow"'}
+    assert all_documented_gates_pass(gate_env)
+
+
+def test_issue_6642_pr_body_reconciles_when_gates_pass() -> None:
+    legacy_tasks = (
+        "- [x] Test the streak increment on Gate waits with no agent run at "
+        "`.github/scripts/keepalive_loop.js:5046`. Track it in a separate PR checkbox.\n"
+        "- [x] Test the additional streak increment before dispatch at "
+        "`.github/scripts/keepalive_loop.js:4158`. Track it in a separate PR checkbox.\n"
+    )
+    body = ISSUE_6642_LEGACY_ACCEPTANCE_CRITERIA + f"\n### Tasks\n{legacy_tasks}"
+    reconciled = pr_body_with_reconciled_passing_gates(body, gates_pass=True)
+    assert "210bc146e" in reconciled
+    assert reconciled.count("deliberate-break:") >= 2
+    acceptance = reconciled.split("### Acceptance Criteria", 1)[1].split("### Recently", 1)[0]
+    assert "- [ ]" not in acceptance.split("### Tasks")[0]
+    assert STREAK_REGRESSION_GATE in reconciled

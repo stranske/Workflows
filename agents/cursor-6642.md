@@ -14,7 +14,8 @@ then the next dispatch appendix shows ``Rounds without ticking a task: 0`` (not 
 | --- | --- | --- |
 | 2026-12-29 (round facts in agent prompt) | 3 | **Rounds without ticking a task: 2** |
 | 2026-12-29 (agent round) | 3 | **Rounds without ticking a task: 5** |
-| 2026-12-29 (keepalive iteration 4, this round) | 4 | **Rounds without ticking a task: 7** |
+| 2026-12-29 (keepalive iteration 4) | 4 | **Rounds without ticking a task: 7** |
+| 2026-12-29 (keepalive iteration 5, this round) | 5 | **Rounds without ticking a task: 8** |
 
 The live values are cumulative counters on this PR's keepalive history (multiple agent rounds without ticking a
 task checkbox), not a replay of the isolated three-Gate-wait protocol. They do **not** reproduce the pre-fix
@@ -22,10 +23,15 @@ task checkbox), not a replay of the isolated three-Gate-wait protocol. They do *
 regression gate ``three gate waits after a task tick do not inflate the next agent prompt streak`` guards that
 scenario.
 
-### Streak regression gate (2026-12-29, keepalive iteration 4)
+### Streak regression gate (2026-12-29, keepalive iteration 4–5)
 
 ``node --test --test-name-pattern='three gate waits after a task tick' .github/scripts/__tests__/keepalive-loop.test.js`` → **pass** (exit 0).
 Next-dispatch appendix in the test shows ``Rounds without ticking a task: 0`` after one task-ticking agent round and three ``gate-pending`` waits (not ``4``).
+
+### PR body reconciliation (keepalive iteration 5)
+
+``pr_body_with_reconciled_passing_gates`` (``scripts/issue_6642_acceptance.py``) patches legacy acceptance prose to the five canonical gate commands and checks every acceptance checkbox when ``all_documented_gates_pass()`` is true.
+``pytest tests/scripts/test_issue_6642_acceptance_gates.py::test_issue_6642_pr_body_reconciles_when_gates_pass -m "not slow"`` → **pass**.
 
 ### PR task checkbox links (codex #6460)
 
