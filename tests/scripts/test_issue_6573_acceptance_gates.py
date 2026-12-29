@@ -45,12 +45,17 @@ CLEARING_GATE = (
     f"{_GATE_PENDING}::test_registered_fleet_gate_copies_include_report_commit_status_step "
     f"-q {_NOT_SLOW}"
 )
+ORCHESTRATOR_SYNC_GATE = (
+    f"python -m pytest {_GATE_PENDING}::test_orchestrator_sync_receives_agents_gate_pending_workflow "
+    f"-q {_NOT_SLOW}"
+)
 
 ISSUE_6573_ACCEPTANCE_CRITERIA = f"""
 ## Acceptance Criteria
 - [ ] `{PENDING_SCRIPT_GATE}` passes: no status on the head yields one pending `Gate / gate`; existing success/failure is unchanged.
 - [ ] `{DELIBERATE_BREAK_GATE}` passes: removing the existing-status guard would overwrite terminal Gate statuses again.
 - [ ] `{CONTEXT_GATE}` passes: pending workflow and Gate template share one commit-status context.
+- [ ] `{ORCHESTRATOR_SYNC_GATE}` passes: maint-68 sync delivers `agents-gate-pending.yml` to `stranske/Orchestrator`, so new PR heads can show pending `Gate / gate` before Gate starts.
 - [ ] `{SEPARATION_GATE}` passes: placeholder is its own workflow, not agents-81 gate followups.
 - [ ] `{CLEARING_GATE}` passes: Gate workflows publish `Report Gate commit status` on `Gate / gate`.
 """
@@ -73,8 +78,9 @@ def test_issue_6573_acceptance_exposes_pytest_gates() -> None:
         Command(0, PENDING_SCRIPT_GATE),
         Command(1, DELIBERATE_BREAK_GATE),
         Command(2, CONTEXT_GATE),
-        Command(3, SEPARATION_GATE),
-        Command(4, CLEARING_GATE),
+        Command(3, ORCHESTRATOR_SYNC_GATE),
+        Command(4, SEPARATION_GATE),
+        Command(5, CLEARING_GATE),
     ]
 
 
@@ -90,6 +96,7 @@ def test_issue_6573_legacy_acceptance_resolves_to_passing_regression_gates() -> 
         PENDING_SCRIPT_GATE,
         DELIBERATE_BREAK_GATE,
         CONTEXT_GATE,
+        ORCHESTRATOR_SYNC_GATE,
         SEPARATION_GATE,
         CLEARING_GATE,
     ]
@@ -111,6 +118,7 @@ def test_issue_6573_documented_gate_commands_pass() -> None:
         PENDING_SCRIPT_GATE,
         DELIBERATE_BREAK_GATE,
         CONTEXT_GATE,
+        ORCHESTRATOR_SYNC_GATE,
         SEPARATION_GATE,
         CLEARING_GATE,
     ):

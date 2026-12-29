@@ -857,7 +857,7 @@ The PR is complete when ALL of these are satisfied:
     return { data: { body: issueBody } };
   };
   const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
-  assert.equal(plan.total, 5);
+  assert.equal(plan.total, 6);
   assert.match(
     plan.commands[0].command,
     /test_a_head_without_a_gate_run_shows_a_pending_gate/,
@@ -865,6 +865,10 @@ The PR is complete when ALL of these are satisfied:
   assert.match(
     plan.commands[1].command,
     /test_deliberate_break_skipping_existing_gate_guard_writes_over_terminal/,
+  );
+  assert.match(
+    plan.commands[3].command,
+    /test_orchestrator_sync_receives_agents_gate_pending_workflow/,
   );
 });
 

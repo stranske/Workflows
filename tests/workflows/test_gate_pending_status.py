@@ -24,6 +24,7 @@ GATE_TEMPLATE = (
 )
 WORKFLOWS_GATE = REPO_ROOT / ".github" / "workflows" / "pr-00-gate.yml"
 GATE_TARGET = ".github/workflows/pr-00-gate.yml"
+PENDING_WORKFLOW_TARGET = ".github/workflows/agents-gate-pending.yml"
 FOLLOWUPS_WORKFLOW = (
     REPO_ROOT
     / "templates"
@@ -241,6 +242,30 @@ def test_gate_pending_placeholder_is_a_separate_workflow_from_gate_followups() -
 def test_gate_commit_status_overwrites_pending_placeholder_context(workflow_path: Path) -> None:
     """Gate clears the placeholder by publishing a verdict on the same context."""
     _assert_gate_publishes_commit_status(workflow_path)
+
+
+def test_orchestrator_sync_receives_agents_gate_pending_workflow() -> None:
+    """Maint-68 delivers agents-gate-pending to Orchestrator for post-sync PR heads (#6573)."""
+    from scripts.consumer_sync.check_consumer_sync_drift import manifest_skip_reason
+    from scripts.list_registered_consumer_repos import extract_repos
+    from scripts.sync_manifest_compiler import compile_manifest
+
+    repos = extract_repos(MAINT68)
+    assert "stranske/Orchestrator" in repos
+
+    compiled = compile_manifest(REPO_ROOT / ".github/sync-manifest.yml", repo_root=REPO_ROOT)
+    pending_entry = next(
+        entry for entry in compiled.section("workflows") if entry.target == PENDING_WORKFLOW_TARGET
+    )
+    assert manifest_skip_reason(pending_entry, "stranske/Orchestrator") == ""
+    template_path = REPO_ROOT / "templates" / "consumer-repo" / pending_entry.target
+    assert template_path.is_file()
+    document = yaml.safe_load(template_path.read_text(encoding="utf-8"))
+    triggers = document.get("on", document.get(True))
+    assert isinstance(triggers, dict)
+    pr_target = triggers.get("pull_request_target") or {}
+    assert isinstance(pr_target, dict)
+    assert {"opened", "reopened", "synchronize"}.issubset(set(pr_target.get("types") or []))
 
 
 def test_registered_fleet_gate_copies_include_report_commit_status_step() -> None:
