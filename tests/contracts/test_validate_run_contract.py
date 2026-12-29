@@ -1890,13 +1890,16 @@ def _check_contract_record_corpus(
     rejected: Counter[str] = Counter()
     seen_workflow_records: set[str] = set()
     for path in sorted(directory.rglob("*")):
-        if path.suffix not in {".json", ".jsonl", ".ndjson", ".md"} or path.is_relative_to(
-            SCHEMA_DIR
+        if (
+            not path.is_file()
+            or path.suffix not in {".json", ".jsonl", ".ndjson", ".md"}
+            or path.is_relative_to(SCHEMA_DIR)
+            # Deliberately malformed input for the review-result parser.
+            or path == FIXTURES.parent / "review_result" / "review-invalid.json"
         ):
             continue
+        # Match discriminators after JSON decoding so escaped versions are included.
         contents = path.read_text(encoding="utf-8")
-        if not any(f'"{version}"' in contents for version in validators):
-            continue
         if path.suffix == ".md":
             documents = re.findall(r"^```json[ \t]*\n(.*?)^```[ \t]*$", contents, re.M | re.S)
         elif path.suffix in {".jsonl", ".ndjson"}:
@@ -1979,6 +1982,23 @@ def test_workflow_record_audit_rejects_records_with_non_string_timestamps(tmp_pa
     (tmp_path / "manifest.json").write_text(manifest, encoding="utf-8")
 
     with pytest.raises(AssertionError, match=r"run\.json.*\$\.recorded_at.*type"):
+        _check_contract_record_corpus(
+            tmp_path,
+            minimum_per_type=1,
+            emitted_types={"run-contract/v1", "artifact-manifest/v1"},
+        )
+
+
+def test_workflow_record_audit_checks_escaped_contract_versions(tmp_path: Path) -> None:
+    for name in ("valid_run.json", "valid_manifest.json"):
+        (tmp_path / name).write_bytes((FIXTURES / name).read_bytes())
+
+    envelope = json.loads((FIXTURES / "valid_run.json").read_text(encoding="utf-8"))
+    envelope["recorded_at"] = "2026-05-29T18:00:00"
+    escaped_record = json.dumps(envelope).replace("run-contract/v1", r"run-contract\/v1")
+    (tmp_path / "escaped.json").write_text(escaped_record, encoding="utf-8")
+
+    with pytest.raises(AssertionError, match=r"escaped\.json.*\$\.recorded_at"):
         _check_contract_record_corpus(
             tmp_path,
             minimum_per_type=1,
