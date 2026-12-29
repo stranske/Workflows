@@ -34,7 +34,7 @@ fingerprint_refreshed = 2026-12-23
 main = .github/workflows/agents-guard.yml
 template = templates/consumer-repo/.github/workflows/agents-guard.yml
 diff_sha256 = 41387fa70bc446a64cdf50977acc94670eefe2b8adf9b7a840ccf6aac8e8ebcc
-divergence = One receiver version 2026-12-29 (#6559): reviewed. Root keeps its routing preflight and workflow_run wakeup for its own Agents Keepalive Loop; every receiver gets the plain pull_request and pull_request_target guard with the same policy and publisher. The learning-management-system trial copy and the peer override are gone.
+divergence = Reviewed 2026-12-29 (#6559), one receiver version. Root keeps its routing preflight and workflow_run wakeup for its own Agents Keepalive Loop; every receiver gets the plain pull_request and pull_request_target guard with the same policy and publisher. The learning-management-system trial copy and the peer override are gone.
 divergence_reviewed = 2026-12-29
 fingerprint_refreshed = 2026-12-29
 
@@ -129,7 +129,7 @@ fingerprint_refreshed = 2026-11-29
 main = .github/workflows/pr-46-dependency-repair-contract.yml
 template = templates/consumer-repo/.github/workflows/pr-46-dependency-repair-contract.yml
 diff_sha256 = a5b654d730def487163b6605b62be2c21820cb98aed83b247f464d0c31f7dc2e
-divergence = One receiver version 2026-12-29 (#6559): reviewed. Root resolves its own dependency pull requests after the Gate and on a timer; every receiver runs the shared contract on pull_request_target, so the result appears on the pull request it judged. The learning-management-system trial copy and the peer override are gone.
+divergence = Reviewed 2026-12-29 (#6559), one receiver version. Root resolves its own dependency pull requests after the Gate and on a timer; every receiver runs the shared contract on pull_request_target, so the result appears on the pull request it judged. The learning-management-system trial copy and the peer override are gone.
 divergence_reviewed = 2026-12-29
 fingerprint_refreshed = 2026-12-29
 
