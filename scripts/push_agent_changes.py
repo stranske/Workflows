@@ -48,7 +48,11 @@ import urllib.error
 from pathlib import Path
 from typing import Any
 
-from scripts.api_client import request_json_once
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from scripts.api_client import request_json_once  # noqa: E402
 
 WORKFLOW_DIR = ".github/workflows/"
 PATCH_NAME = "refused-workflow-files.patch"
@@ -785,6 +789,16 @@ def assert_open_target_pr_for_push(
     return 79
 
 
+def _cmd_assert_open_target_pr(args: argparse.Namespace) -> int:
+    return assert_open_target_pr_for_push(
+        args.repo,
+        args.pr_number,
+        os.environ.get("PUSH_TOKEN", ""),
+        attempts=args.attempts,
+        delay_ms=args.delay_ms,
+    )
+
+
 def _cmd_comment(args: argparse.Namespace) -> int:
     patch_path = Path(args.patch_file)
     files = [path for path in args.files.split(",") if path]
@@ -855,6 +869,13 @@ def main(argv: list[str] | None = None) -> int:
     check_pr.add_argument("--attempts", type=int, default=3)
     check_pr.add_argument("--delay-ms", type=int, default=2000)
     check_pr.set_defaults(func=_cmd_check_target_pr)
+
+    assert_open = sub.add_parser("assert-open-target-pr")
+    assert_open.add_argument("--repo", required=True)
+    assert_open.add_argument("--pr-number", required=True)
+    assert_open.add_argument("--attempts", type=int, default=3)
+    assert_open.add_argument("--delay-ms", type=int, default=2000)
+    assert_open.set_defaults(func=_cmd_assert_open_target_pr)
 
     args = parser.parse_args(argv)
     return int(args.func(args))

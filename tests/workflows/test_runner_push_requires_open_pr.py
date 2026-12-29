@@ -18,8 +18,16 @@ OPEN_CHECK_MARKERS = (
     "check-target-pr",
     "github.rest.pulls.get",
     "assert_open_target_pr_for_push",
+    "assert-open-target-pr",
 )
-PUSH_GUARD = "steps.target_pr.outputs.push_allowed == 'true'"
+PUSH_GUARD_CURSOR = "steps.target_pr.outputs.push_allowed == 'true'"
+PUSH_GUARD = "steps.target_pr.outputs.push-allowed == 'true'"
+
+
+def _push_guard(path: Path) -> str:
+    if path.name == "reusable-cursor-run.yml":
+        return PUSH_GUARD_CURSOR
+    return PUSH_GUARD
 
 
 def _workflow_steps(path: Path) -> list[dict]:
@@ -59,11 +67,12 @@ def test_every_hosted_runner_checks_open_state_before_push() -> None:
         commit = next((step for step in steps if step.get("id") == "commit"), None)
         assert commit is not None, path.name
         assert _pushes(commit), path.name
-        assert PUSH_GUARD in commit.get("if", ""), path.name
+        assert _push_guard(path) in commit.get("if", ""), path.name
         commit_index = steps.index(commit)
         assert target_index < commit_index, path.name
         if path.name == "reusable-codex-run.yml":
-            assert "assert_open_target_pr_for_push" in path.read_text(encoding="utf-8")
+            text = path.read_text(encoding="utf-8")
+            assert "assert-open-target-pr" in text or "assert_open_target_pr_for_push" in text
 
 
 def _init_repo(path: Path) -> str:
