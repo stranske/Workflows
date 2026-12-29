@@ -1956,21 +1956,12 @@ function isAdditionalPrTasksHeading(line) {
 }
 
 function maskInlineCodeSpansForHtmlScan(text) {
-  const s = String(text || '');
-  let out = '';
-  let inCode = false;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (c === '`') {
-      inCode = !inCode;
-      out += c;
-    } else if (inCode) {
-      out += ' ';
-    } else {
-      out += c;
-    }
-  }
-  return out;
+  // A Markdown code span closes with a backtick run of the same length.
+  // Preserve offsets for slicing the original line around HTML tags.
+  const codeSpan = /\\[\\`]|(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)/g;
+  return text.replace(codeSpan, (match, delimiter, content) => (
+    delimiter ? `${delimiter}${' '.repeat(content.length)}${delimiter}` : match
+  ));
 }
 
 function advanceSourceIssueDetailsState(line, state) {
@@ -2040,9 +2031,13 @@ function isAutomationWrittenTaskEcho(
   return Boolean(inCollapsedSourceIssueCopy || inAdditionalPrTasks);
 }
 
-function stripAutomationTaskEchoesFromTasksSection(tasksMarkdown) {
+function stripAutomationTaskEchoesFromTasksSection(tasksMarkdown, acceptanceMarkdown) {
   const lines = String(tasksMarkdown || '').split('\n');
-  const checkedCanonicalTaskKeys = new Set();
+  const checkedCanonicalTaskKeys = new Set(
+    extractChecklistItems(acceptanceMarkdown)
+      .filter((item) => item.checked && isActionableChecklistItemText(item.text))
+      .map((item) => normaliseTaskKey(item.text)),
+  );
   let inAdditional = false;
   let hasAdditionalSection = false;
   for (const line of lines) {
@@ -2131,14 +2126,9 @@ function parseKeepaliveChecklistSections(body) {
   for (const key of ['tasks', 'acceptance']) {
     sections[key] = visibleChecklistContent(sections[key]);
   }
-  const canonicalTasks = stripAutomationTaskEchoesFromTasksSection(sections.tasks);
+  const canonicalTasks = stripAutomationTaskEchoesFromTasksSection(sections.tasks, sections.acceptance);
   sections.tasks = canonicalTasks.tasks;
   const { checkedCanonicalTaskKeys } = canonicalTasks;
-  for (const item of extractChecklistItems(sections.acceptance || '')) {
-    if (item.checked && isActionableChecklistItemText(item.text)) {
-      checkedCanonicalTaskKeys.add(normaliseTaskKey(item.text));
-    }
-  }
   const outside = String(body || '').replace(
     /<!-- auto-status-summary:start -->[\s\S]*?<!-- auto-status-summary:end -->/g, '',
   );

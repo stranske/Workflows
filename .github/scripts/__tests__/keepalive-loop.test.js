@@ -1729,6 +1729,66 @@ test('buildTaskProgressSnapshot ignores collapsed issue echoes (Orchestrator #20
   }
 });
 
+test('buildTaskProgressSnapshot ignores acceptance echoes embedded in Additional PR tasks (#6471)', () => {
+  const body = [
+    '<!-- auto-status-summary:start -->',
+    '#### Tasks',
+    '- [x] Implement the retry path',
+    '### Additional PR tasks',
+    '- [ ] Verify the retry path',
+    '  Stale continuation copied from the source issue.',
+    '- [ ] Exercise the timeout path',
+    '#### Acceptance Criteria',
+    '- [x] Verify the retry path',
+    '<!-- auto-status-summary:end -->',
+  ].join('\n');
+  for (const modulePath of [
+    '../keepalive_loop.js',
+    '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js',
+  ]) {
+    const { buildTaskProgressSnapshot: snapshotFor } = require(modulePath);
+    const { total, completed } = snapshotFor(body);
+    assert.deepEqual({ total, completed }, { total: 3, completed: 2 }, modulePath);
+  }
+});
+
+test('buildTaskProgressSnapshot respects matching backtick runs in source-issue details (#6471)', () => {
+  const summary = [
+    '<!-- auto-status-summary:start -->',
+    '## Tasks',
+    '- [x] Implement the retry path',
+    '## Acceptance Criteria',
+    '- [x] Verify the retry path',
+    '<!-- auto-status-summary:end -->',
+  ];
+  const issueCopies = [
+    ['Opening tag in code', 'Example ``<details> with a literal ` delimiter``.', '</details>'],
+    ['Closing tag in code', 'Example ``</details> with a literal ` delimiter``.',
+      '- [ ] Verify the retry path', '</details>'],
+    ['Unmatched backtick before a real tag', 'A stray ` before </details>'],
+    ['Differently sized backtick runs around a real tag', 'Two `` before </details> and one `'],
+    ['Escaped backtick before a real tag', 'A literal \\` before </details> and a stray `'],
+  ];
+  for (const modulePath of [
+    '../keepalive_loop.js',
+    '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js',
+  ]) {
+    const { buildTaskProgressSnapshot: snapshotFor } = require(modulePath);
+    for (const [label, ...issueCopy] of issueCopies) {
+      const body = [
+        ...summary,
+        '<details>',
+        '<summary>Full Issue Text</summary>',
+        ...issueCopy,
+        '## Reviewer follow-up',
+        '- [ ] Implement the retry path',
+      ].join('\n');
+      const { total, completed } = snapshotFor(body);
+      assert.deepEqual({ total, completed }, { total: 3, completed: 2 }, `${modulePath}: ${label}`);
+    }
+  }
+});
+
 test('automation-written echoes of checked tasks do not hold progress', async () => {
   const taskA = 'Wire the primary reader before downstream consumers run';
   const taskB = 'Named regression test passes';
