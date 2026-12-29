@@ -1,13 +1,13 @@
 name: Health 71 Sync Health Check
 
-# Daily check that consumer repo sync is healthy
+# Daily check that consumer repo sync, durable trackers, and fleet scheduled workflows are healthy
 #
-# This workflow monitors the sync workflow and creates an issue if:
-# 1. The last N sync runs have all failed
-# 2. The sync hasn't run successfully in X days
-#
-# This catches silent failures where the sync workflow keeps failing
-# but nobody notices because it's not blocking any PRs.
+# This workflow:
+# 1. Monitors the sync workflow and creates/closes an issue when recent runs fail or sync is stale
+# 2. Asserts durable tracker workflow liveness (config/durable_tracker_liveness.yml)
+# 3. Detects dead scheduled workflows fleet-wide via OWNER_PR_PAT, opening up to 3
+#    priority:normal issues per UTC day (oldest failure first) and auto-closing on
+#    recovery, workflow file deletion, or workflow disablement (see docs/ci/WORKFLOWS.md).
 
 on:
   schedule:
@@ -411,3 +411,25 @@ jobs:
                   "no liveness disposition was inferred."
               )
           PY
+
+      - name: Manage dead scheduled workflows
+        id: dead_schedules
+        if: ${{ !cancelled() }}
+        env:
+          # GITHUB_TOKEN reaches this repository only; OWNER_PR_PAT reaches the fleet ones.
+          GH_TOKEN: ${{ secrets.OWNER_PR_PAT }}
+        run: |
+          set -euo pipefail
+          if ! python3 -c "import yaml, requests" 2>/dev/null; then
+            pip install pyyaml
+            requests_pin=$(grep -E '^requests==' requirements.txt)
+            if [ -z "${requests_pin}" ]; then
+              echo "::error::no requests== pin found in requirements.txt"
+              exit 1
+            fi
+            pip install --quiet "${requests_pin}"
+          fi
+          python3 scripts/check_durable_tracker_liveness.py \
+            --dead-schedules \
+            --repo "$GITHUB_REPOSITORY" \
+            --summary-file "$GITHUB_STEP_SUMMARY"

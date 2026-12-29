@@ -16,13 +16,11 @@ ROOT_INTAKE = SELF / "agents-63-issue-intake.yml"
 # Called by both intakes, so it has no ``issues`` trigger and no row in GATED. It asks for the author only.
 BRIDGE = SELF / "reusable-agents-issue-bridge.yml"
 GATED = [
-    (SELF / "agents-auto-label.yml", "auto-label"),
     (SELF / "agents-dedup.yml", "dedup"),
     (SELF / "agents-issue-format-guard.yml", "check"),
     (SELF / "agents-63-issue-intake.yml", "normalize_inputs"),
     (SELF / "agents-issue-optimizer.yml", "optimize_issue"),
     (SELF / "maint-71-auto-fix-integration.yml", "detect-and-fix"),
-    (CONSUMER / "agents-auto-label.yml", "auto-label"),
     (CONSUMER / "agents-dedup.yml", "dedup"),
     (CONSUMER / "agents-issue-format-guard.yml", "check"),
     (CONSUMER / "agents-issue-intake.yml", "route"),

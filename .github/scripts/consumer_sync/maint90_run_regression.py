@@ -39,7 +39,9 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 from defusedxml import ElementTree as DefusedET
 from defusedxml.common import DefusedXmlException
@@ -203,6 +205,41 @@ def file_in_tree(name: str, tree: Path) -> str:
     return name
 
 
+def _escape_ident(value: str, extra: str = "") -> str:
+    escaped = value.replace("\\", "\\\\").replace(":", "\\:")
+    for char in extra:
+        escaped = escaped.replace(char, f"\\{char}")
+    return escaped
+
+
+def _iter_testcases(root: Any) -> Iterator[tuple[tuple[str, ...], str, Any]]:
+    """Yield `(suite_path, file, testcase)` in document order without recursion limits."""
+    stack: list[tuple[Any, tuple[str, ...], str]] = [(root, (), "")]
+    while stack:
+        element, suites, suite_file = stack.pop()
+        if element.tag == "testsuite":
+            suites = (*suites, element.get("name", ""))
+            suite_file = element.get("file") or suite_file
+        elif element.tag == "testcase":
+            yield suites, element.get("file") or suite_file, element
+            continue
+        for child in reversed(list(element)):
+            stack.append((child, suites, suite_file))
+
+
+def _testcase_ident(file: str, suites: tuple[str, ...], classname: str, name: str) -> str:
+    """Lossless JUnit test identity preserving file, suite hierarchy, classname, and name."""
+    suite_path = "".join(f"[{_escape_ident(suite, '[]')}]" for suite in suites)
+    return "::".join(
+        (
+            _escape_ident(file),
+            suite_path,
+            _escape_ident(classname),
+            _escape_ident(name),
+        )
+    )
+
+
 def read_results(path: Path, tree: Path) -> dict | None:
     """Per-test outcomes from a JUnit report, or None when there is no usable report."""
     try:
@@ -212,16 +249,12 @@ def read_results(path: Path, tree: Path) -> dict | None:
     except (OSError, DefusedET.ParseError, DefusedXmlException):
         return None
     outcome: dict[str, list[str]] = {"passed": [], "failed": [], "errors": [], "skipped": []}
-    for case in root.iter("testcase"):
-        file = case.get("file", "")
-        ident = "::".join(
-            part
-            for part in (
-                file and file_in_tree(file, tree),
-                case.get("classname", ""),
-                case.get("name", ""),
-            )
-            if part
+    for suites, file, case in _iter_testcases(root):
+        ident = _testcase_ident(
+            file_in_tree(file, tree) if file else "",
+            suites,
+            case.get("classname", ""),
+            case.get("name", ""),
         )
         if case.find("error") is not None:
             outcome["errors"].append(ident)
