@@ -440,10 +440,10 @@ def _classify_reply(reply: str) -> str:
     first_five = " ".join(_WORD_RE.findall(reply)[:5])
     if _FIX_REPLY_RE.search(first_five) is not None:
         return "fix"
-    if _WRONG_REPLY_RE.search(reply) is not None:
-        return "wrong"
     if _FIX_REPLY_RE.search(reply) is not None:
         return "fix"
+    if _WRONG_REPLY_RE.search(reply) is not None:
+        return "wrong"
     return "unclear"
 
 
