@@ -14,8 +14,6 @@ from scripts import push_agent_changes as pac
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNNER_WORKFLOWS = sorted(ROOT.glob(".github/workflows/reusable-*-run.yml"))
-# Gemini open-state wiring is follow-up for #6555; this salvage keeps pushes working there.
-OPEN_CHECK_DEFERRED_RUNNERS = frozenset({"reusable-gemini-run.yml"})
 OPEN_CHECK_MARKERS = (
     "check-target-pr",
     "github.rest.pulls.get",
@@ -55,28 +53,58 @@ def _step_blob(step: dict) -> str:
 
 def test_every_hosted_runner_checks_open_state_before_push() -> None:
     assert len(RUNNER_WORKFLOWS) >= 5
-    checked = [path for path in RUNNER_WORKFLOWS if path.name not in OPEN_CHECK_DEFERRED_RUNNERS]
-    assert len(checked) >= 4
-    for path in checked:
+    for path in RUNNER_WORKFLOWS:
         steps = _workflow_steps(path)
-        target_index = next(
-            (index for index, step in enumerate(steps) if step.get("id") == "target_pr"),
-            None,
-        )
-        assert target_index is not None, f"missing target_pr step in {path.name}"
-        target = steps[target_index]
-        blob = _step_blob(target)
+        ids = [step.get("id") for step in steps]
+        assert "target_pr" in ids, f"missing target_pr step in {path.name}"
+        target_index = ids.index("target_pr")
+        blob = _step_blob(steps[target_index])
         assert any(marker in blob for marker in OPEN_CHECK_MARKERS), path.name
-        assert "preserve_blocked" in {step.get("id") for step in steps}, path.name
-        commit = next((step for step in steps if step.get("id") == "commit"), None)
-        assert commit is not None, path.name
-        assert _pushes(commit), path.name
-        assert _push_guard(path) in commit.get("if", ""), path.name
-        commit_index = steps.index(commit)
-        assert target_index < commit_index, path.name
-        if path.name == "reusable-codex-run.yml":
-            text = path.read_text(encoding="utf-8")
-            assert "assert-open-target-pr" in text or "assert_open_target_pr_for_push" in text
+        assert "preserve_blocked" in ids, path.name
+        pushing = [index for index, step in enumerate(steps) if _pushes(step)]
+        assert ids.index("commit") in pushing, path.name
+        for index in pushing:
+            step = steps[index]
+            if path.name == "reusable-codex-run.yml" and step.get("id") != "commit":
+                # The publisher and the pre-timeout watchdog run before the check step; the
+                # publisher they share asks for the state itself, in every mode.
+                continue
+            assert index > target_index, f"{path.name}: {step.get('name')} runs before the check"
+            assert _push_guard(path) in step.get("if", ""), f"{path.name}: {step.get('name')}"
+
+
+def test_codex_publisher_checks_the_state_before_its_direct_push() -> None:
+    text = (ROOT / ".github/workflows/reusable-codex-run.yml").read_text(encoding="utf-8")
+    direct = text[text.index('if [ "$mode" != keepalive ]') :]
+    assert direct.index("assert-open-target-pr") < direct.index("git push ")
+
+
+def test_runners_ask_receivers_for_no_issue_permission() -> None:
+    """A called workflow may not ask for more than its caller grants, or GitHub starts no run.
+
+    Receivers call these files at ``main``, and their own copies grant ``issues`` to the Cursor
+    runner only. The notice on the source issue is posted with the push token instead.
+    """
+    for path in RUNNER_WORKFLOWS:
+        if path.name == "reusable-cursor-run.yml":
+            continue
+        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+        scopes = [workflow, *workflow["jobs"].values()]
+        for scope in scopes:
+            assert "issues" not in (scope.get("permissions") or {}), path.name
+
+
+def test_notice_is_posted_with_the_push_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+    monkeypatch.setattr(pac, "_extract_issue_number_from_pull", lambda _pull: 5)
+
+    def fake_gh(token: str, *_args: str, stdin: str | None = None) -> str:
+        seen.append(token)
+        return ""
+
+    monkeypatch.setattr(pac, "_gh_with_token", fake_gh)
+    pac.notify_blocked_delivery("o/r", {}, token="push-token", body="b", marker="m")
+    assert seen == ["push-token", "push-token"]
 
 
 def _init_repo(path: Path) -> str:

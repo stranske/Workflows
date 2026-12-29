@@ -803,7 +803,6 @@ jobs:
     name: Run Codex autofix
     permissions:
       contents: write
-      issues: write
       pull-requests: write
       actions: write
       models: read
@@ -837,7 +836,6 @@ jobs:
     name: Run Claude autofix
     permissions:
       contents: write
-      issues: write
       pull-requests: write
       actions: write
       models: read
@@ -900,7 +898,6 @@ jobs:
     name: Run Muse autofix
     permissions:
       contents: write
-      issues: write
       pull-requests: write
       actions: write
       models: read

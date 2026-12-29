@@ -28,7 +28,6 @@ ZIZMOR_WRITE_SCOPES = frozenset({"contents", "issues", "pull-requests", "actions
 
 REUSABLE_CODEX_JOB_PERMISSIONS = {
     "contents": "write",
-    "issues": "write",
     "pull-requests": "write",
     "actions": "write",
     "models": "read",

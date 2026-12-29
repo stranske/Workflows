@@ -48,9 +48,12 @@ import urllib.error
 from pathlib import Path
 from typing import Any
 
-_REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(_REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT))
+# The runners start this file by path from inside another repository, which can have its own
+# ``scripts`` package. Put this checkout first, wherever it already sits on the path (#6633).
+_REPO_ROOT = str(Path(__file__).resolve().parents[1])
+if _REPO_ROOT in sys.path:
+    sys.path.remove(_REPO_ROOT)
+sys.path.insert(0, _REPO_ROOT)
 
 from scripts.api_client import request_json_once  # noqa: E402
 
