@@ -1851,8 +1851,10 @@ async function fetchVerifierEvidence({
     !historicalExplicitRunIds.has(runId)
     && !historicalBaselineBindings.has(runId)
     && !pendingManualBindings.has(runId));
+  // Baseline-only and manual-only requests intentionally collect their named
+  // historical evidence. A same-PR failure citation needs separate current proof.
   const completeExplicitReferences = (
-    hasEligibleCurrentProof
+    (historicalExplicitRunIds.size === 0 || hasEligibleCurrentProof)
     && accountedExplicitRunIds.length > 0
     && accountedExplicitRunIds.length === explicitEvidenceRunIds.size
     && allRunIds.length === referencedRunIds.length
