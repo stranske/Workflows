@@ -2169,10 +2169,14 @@ def test_all_receivers_get_one_guard_version():
                 resolved = source
             assert resolved is not None, f"{repo} has no manifest source for {target}"
             by_repo[repo] = resolved
+        canonical = f"templates/consumer-repo/{target}"
         assert len(set(by_repo.values())) == 1, (
             f"{target} resolves to multiple sources for registered receivers: "
             f"{sorted(set(by_repo.values()))}"
         )
+        assert set(by_repo.values()) == {
+            canonical
+        }, f"{target} must deliver from {canonical}; got {sorted(set(by_repo.values()))}"
 
 
 def test_delivered_guard_workflows_have_no_lms_repository_job_conditions():

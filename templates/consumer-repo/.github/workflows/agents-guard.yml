@@ -206,7 +206,7 @@ jobs:
         if: >-
           steps.eligibility.outputs.should-run == 'true' &&
           github.event_name == 'pull_request_target'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout-cone-mode: false
@@ -287,7 +287,7 @@ jobs:
         if: >-
           steps.eligibility.outputs.should-run == 'true' &&
           github.event_name == 'pull_request_target'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const path = require('path');
@@ -305,7 +305,7 @@ jobs:
         if: >-
           steps.eligibility.outputs.should-run == 'true' &&
           github.event_name == 'pull_request'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -385,7 +385,7 @@ jobs:
       - name: Evaluate protected file changes
         if: steps.eligibility.outputs.should-run == 'true'
         id: evaluate
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const fs = require('fs');
@@ -729,7 +729,7 @@ jobs:
         if: >-
           steps.eligibility.outputs.should-run == 'true' &&
           steps.evaluate.outputs.blocked == 'true'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           COMMENT_BODY_B64: ${{ steps.evaluate.outputs.comment_body_b64 }}
           COMMENT_MARKER: ${{ steps.evaluate.outputs.marker }}
@@ -887,7 +887,7 @@ jobs:
           always() && (github.event_name == 'pull_request_target' ||
           (github.event_name == 'workflow_run' && needs.routing_preflight.result == 'success') ||
           github.event.pull_request.head.repo.full_name == github.repository)
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           ROUTING_EVIDENCE: ${{ needs.routing_preflight.outputs.evidence }}
           ELIGIBLE: ${{ steps.eligibility.outputs.should-run }}

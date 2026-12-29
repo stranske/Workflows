@@ -253,10 +253,10 @@ The four historical removals cover [Maint 63](https://github.com/stranske/Workfl
 The successor register tracks these additional files separately from the November 19 counts.
 
 - [.github/workflows/maint-90-sync-finding-assessment.yml](../../.github/workflows/maint-90-sync-finding-assessment.yml) · New hosted finding-assessment producer for sync PRs. Its first manual run saw one sync PR, zero outstanding findings and zero eligible. Await a genuine assessment or documented owner escalation.
-- [templates/consumer-repo/overrides/pr46-legacy/pr-46-dependency-repair-contract.yml](../../templates/consumer-repo/overrides/pr46-legacy/pr-46-dependency-repair-contract.yml) · Removed 2026-12-29 (#6559). Fleet delivery now uses the canonical consumer-template PR 46 workflow for every receiver.
+- [templates/consumer-repo/.github/workflows/pr-46-dependency-repair-contract.yml](../../templates/consumer-repo/.github/workflows/pr-46-dependency-repair-contract.yml) · Canonical fleet PR 46 workflow (overlay removed 2026-12-29, #6559).
 - [.github/workflows/maint-94-interop-refresh-pins.yml](../../.github/workflows/maint-94-interop-refresh-pins.yml) · Root manifest-owned source for scheduled or manual interop fixture refresh and one compatibility PR per reader. Native Workflows ID 440146946 is active with zero runs observed. The real CLI rejects --ready on PR creation and editing. PR #5697 corrects both calls and currently conflicts with main. A changed receiving refresh remains unverified.
 - [templates/consumer-repo/.github/workflows/maint-94-interop-refresh-pins.yml](../../templates/consumer-repo/.github/workflows/maint-94-interop-refresh-pins.yml) · Exact template limited to Manager-Mosaic and Deliverable-Render. Shares the root workflow blob to avoid separate schedule and publication changes. Both reader defaults contain inputs and lack the workflow at readback.
-- [templates/consumer-repo/overrides/pr46-legacy/agents-guard.yml](../../templates/consumer-repo/overrides/pr46-legacy/agents-guard.yml) · Removed 2026-12-29 (#6559). Peers adopt the generalized consumer-template Guard with Event Hub routing-label wakeups.
+- [templates/consumer-repo/.github/workflows/agents-guard.yml](../../templates/consumer-repo/.github/workflows/agents-guard.yml) · Canonical fleet Health 45 Guard with Event Hub routing-label wakeups (overlay removed 2026-12-29, #6559).
 
 ### LMS pilot end — Health 45 and PR 46 (#6559, 2026-12-29)
 
