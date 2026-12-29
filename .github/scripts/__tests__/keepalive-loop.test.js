@@ -11554,6 +11554,135 @@ test('a dispatch-refused stop clears by new head, other agent or time', async ()
   assert.equal(clearedByTime.action, 'run');
 });
 
+test('a forced retry restarts a pull request stopped by dispatch refusals', async () => {
+  const headSha = 'sha-dispatch-refused-forced';
+  const evaluate = (forceRetry) => evaluateKeepaliveLoop({
+    github: buildGithubStub({
+      pr: {
+        number: 64212,
+        head: { ref: 'feature/dispatch-refused-forced', sha: headSha },
+        labels: [{ name: 'agent:codex' }],
+        body: prBodyFixture,
+      },
+      comments: [{
+        id: 64212,
+        body: formatStateComment({
+          trace: 'fixture-trace',
+          iteration: 3,
+          max_iterations: 12,
+          failure_threshold: 3,
+          consecutive_dispatch_refusals: 2,
+          last_dispatch_refusal_at: new Date(Date.now() - 60_000).toISOString(),
+          dispatch_refusal_head_sha: headSha,
+          dispatch_refusal_agent: 'codex',
+          current_agent: 'codex',
+          head_sha: headSha,
+          tasks: { total: 2, unchecked: 2 },
+        }),
+        html_url: 'https://example.com/64212',
+      }],
+      workflowRuns: [{ head_sha: headSha, conclusion: 'success' }],
+    }),
+    context: buildContext(64212),
+    core: buildCore(),
+    forceRetry,
+  });
+
+  assert.equal((await evaluate(false)).reason, 'dispatch-refused');
+  const forced = await evaluate(true);
+  assert.equal(forced.action, 'run');
+  assert.notEqual(forced.reason, 'dispatch-refused');
+});
+
+test('dispatch refusals of an independent verifier pause that verifier and survive a waiting round', async () => {
+  const headSha = 'sha-dispatch-refused-verifier';
+  const buildVerifierGithub = ({ refusedAgent, verifierAgent = 'claude', body }) => buildGithubStub({
+    pr: {
+      number: 64213,
+      head: { ref: 'feature/dispatch-refused-verifier', sha: headSha },
+      labels: [{ name: 'agent:codex' }],
+      body: [
+        '<!-- keepalive-config:start -->',
+        JSON.stringify({ verifier_agent: verifierAgent }),
+        '<!-- keepalive-config:end -->',
+        '',
+        '## Tasks',
+        '- [x] Completed implementation',
+      ].join('\n'),
+    },
+    comments: [{
+      id: 64213,
+      body: body || formatStateComment({
+        trace: 'trace-refused-verifier',
+        iteration: 3,
+        max_iterations: 12,
+        failure_threshold: 3,
+        consecutive_dispatch_refusals: 2,
+        last_dispatch_refusal_at: new Date(Date.now() - 60_000).toISOString(),
+        dispatch_refusal_head_sha: headSha,
+        dispatch_refusal_agent: refusedAgent,
+        current_agent: 'codex',
+        head_sha: headSha,
+      }),
+      html_url: 'https://example.com/64213',
+    }],
+    workflowRuns: [{ head_sha: headSha, conclusion: 'success' }],
+  });
+  const evaluate = (github) => evaluateKeepaliveLoop({
+    github, context: buildContext(64213), core: buildCore(),
+  });
+
+  const refusedVerifier = await evaluate(buildVerifierGithub({ refusedAgent: 'claude' }));
+  assert.equal(refusedVerifier.action, 'stop');
+  assert.equal(refusedVerifier.reason, 'dispatch-refused');
+  assert.equal(refusedVerifier.agentType, 'claude');
+
+  const refusedImplementer = await evaluate(buildVerifierGithub({ refusedAgent: 'codex' }));
+  assert.equal(refusedImplementer.action, 'run', 'refusals of the implementer must not stop another verifier');
+  assert.equal(refusedImplementer.reason, 'verify-acceptance');
+
+  const summarise = async (overrides) => {
+    const github = buildVerifierGithub({ refusedAgent: 'claude' });
+    await updateKeepaliveLoopSummary({
+      github,
+      context: buildContext(64213),
+      core: buildCore(),
+      inputs: {
+        prNumber: 64213,
+        head_sha: headSha,
+        action: 'wait',
+        reason: 'gate-pending',
+        runResult: 'skipped',
+        agent_execution_started: false,
+        agent_type: 'codex',
+        gateConclusion: '',
+        tasksTotal: 1,
+        tasksUnchecked: 0,
+        keepaliveEnabled: true,
+        iteration: 3,
+        maxIterations: 12,
+        failureThreshold: 3,
+        trace: 'trace-refused-verifier',
+        ...overrides,
+      },
+    });
+    return github.actions.filter((entry) => entry.type === 'update').at(-1).body;
+  };
+  const saved = await summarise({});
+  assert.equal(parseStateComment(saved).data.consecutive_dispatch_refusals, 2);
+  assert.equal(parseStateComment(saved).data.dispatch_refusal_agent, 'claude');
+  assert.equal((await evaluate(buildVerifierGithub({ body: saved }))).reason, 'dispatch-refused');
+
+  const cancelled = await summarise({
+    action: 'run', reason: 'ready', runResult: 'cancelled', agent_execution_started: true,
+  });
+  assert.equal(
+    parseStateComment(cancelled).data.consecutive_dispatch_refusals,
+    0,
+    'another agent that really started clears the earlier refusals',
+  );
+});
+
 test('no pull request is stopped by refusals prints zero', async () => {
   const { summarizeDispatchRefusedStopsForPullRequests } = require('../keepalive_loop.js');
   const summary = await summarizeDispatchRefusedStopsForPullRequests({ pullRequests: [] });
