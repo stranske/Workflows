@@ -75,10 +75,19 @@ def _job_script_paths(workflow_path: Path, job_name: str) -> list[str]:
             step.get("run", ""),
         ]
         for body in bodies:
+            path_vars: dict[str, str] = {}
+            for match in re.finditer(
+                r"(?:const|let|var)\s+(\w+)\s*=\s*['\"](\./\.github/[^'\"]+)['\"]",
+                body,
+            ):
+                path_vars[match.group(1)] = _normalize_github_script(match.group(2))
             paths.update(
                 _normalize_github_script(match.group(1))
                 for match in re.finditer(r"require\(\s*['\"](\./\.github/[^'\"]+)['\"]", body)
             )
+            for match in re.finditer(r"require\(\s*(\w+)\s*\)", body):
+                if match.group(1) in path_vars:
+                    paths.add(path_vars[match.group(1)])
             paths.update(
                 _normalize_github_script(match.group(1))
                 for match in re.finditer(r"\bnode (\.?/?\.github/[^\s]+)", body)
