@@ -1786,12 +1786,29 @@ def _contract_records(
             version = value.get(key)
             if isinstance(version, str) and (key, version) in discriminators:
                 yield version, value
-                return
+                break
         for child in value.values():
             yield from _contract_records(child, discriminators)
     elif isinstance(value, list):
         for child in value:
             yield from _contract_records(child, discriminators)
+
+
+def test_record_scan_includes_nested_contracts() -> None:
+    manifest = {"schema_version": "artifact-manifest/v1"}
+    envelope = {
+        "schema_version": "run-contract/v1",
+        "outputs": {"summary": {"records": [manifest]}},
+    }
+    discriminators = {
+        ("schema_version", "run-contract/v1"),
+        ("schema_version", "artifact-manifest/v1"),
+    }
+
+    assert list(_contract_records(envelope, discriminators)) == [
+        ("run-contract/v1", envelope),
+        ("artifact-manifest/v1", manifest),
+    ]
 
 
 def _format_error_paths(errors: Iterator[ValidationError]) -> Iterator[str]:
