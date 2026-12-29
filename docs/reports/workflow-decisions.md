@@ -267,6 +267,7 @@ Measured on 29 December in the last 100 runs of each file, and on the last 60 pu
 | Runs that failed to start, guard and PR 46 | 0 and 0 | 0 and 0 | 0 and 0 |
 | Dependency pull requests with a PR 46 result on them | 0 of 7 | 12 of 12 | 6 of 6 |
 | Pull requests with no guard status on the last commit | 22 of 60 | 24 of 60 | 31 of 60 |
+| Label changes on an already judged commit that got a new guard result | 11 of 11 | 3 of 3 | 4 of 4 |
 | Guard runs that were extra wakeups | 74 of 100 | none | none |
 | PR 46 runs started by the hourly timer | 79 of 100 | none | none |
 | Job minutes per guard run, sample of 12 | 0.09 | 0.20 | 0.17 |
@@ -275,5 +276,5 @@ Measured on 29 December in the last 100 runs of each file, and on the last 60 pu
 - The trial began because GitHub refused to start `pull_request_target` runs. None of the 600 runs read here failed to start.
 - The trial PR 46 check runs after the Gate or on a timer, on the default branch, so its result does not appear on the pull request it judged.
 - The trial guard is cheaper per run only because most of its runs are wakeups with nothing to do.
-- The guard status is missing about as often in both versions, so that does not separate them.
+- The guard status is missing about as often in both versions, and both give a new result after a label change on the same commit. The extra wakeup adds nothing the kept version lacks. The label row counts `agent:*` and `agents:keepalive` changes on the last 40 pull requests.
 - The trial guard named one repository and one workflow number, so it could not be delivered to the others as it was.
