@@ -102,6 +102,17 @@ def test_bare_named_test_token_pairs_separate_file_backtick(helper) -> None:
     assert spec.test_id != "tests/foo/test_bar.py::tests/foo/test_bar.py"
 
 
+def test_bare_parametrized_named_test_token_keeps_double_colon(helper) -> None:
+    body = (
+        "## Acceptance Criteria\n"
+        "- [ ] Named test: `test_edge[left::right]` in `tests/test_app.py`.\n"
+        "- [ ] Deliberate-break: revert `src/widget.py`.\n"
+    )
+    spec = helper["parse_deliberate_break_spec"](body)
+    assert spec is not None
+    assert spec.test_id == "tests/test_app.py::test_edge[left::right]"
+
+
 def test_ignore_extras_deliberate_break_selects_pa_core_config(helper) -> None:
     """Regression guard for #6521 named_test_id parsing and PAEM ignore-extras prose."""
 

@@ -613,6 +613,10 @@ def test_fallback_test_name_parser_rejects_near_misses_and_accepts_valid_tokens(
         == "test_edge[case]"
     ), "named-test token with parametrized node must not truncate at ["
     assert (
+        _extract_fallback_test_name("Named test: `test_edge[left::right]` in `tests/test_app.py`.")
+        == "test_edge[left::right]"
+    )
+    assert (
         _extract_fallback_test_name("Named test: `tests/test_app.py` with `test_widget`.")
         == "test_widget"
     )
@@ -661,7 +665,11 @@ def _load_consumer_deliberate_break_helpers() -> dict[str, object]:
 def test_consumer_template_fallback_test_name_matches_main_parser() -> None:
     consumer_extract = _load_consumer_deliberate_break_helpers()["_extract_fallback_test_name"]
 
+    parametrized_name = "Named test: `test_edge[left::right]` in `tests/test_app.py`."
+    assert consumer_extract(parametrized_name) == "test_edge[left::right]"
+
     for sample in (
+        parametrized_name,
         "Named test: `test_primary` with `test_secondary`.",
         "Named test: `custom.py::test_edge[case]`.",
         "Named test: `tests/test_app.py::test_widget`.",
