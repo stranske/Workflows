@@ -13,6 +13,7 @@ from scripts.check_deliberate_break import (
     VERDICT_BROKEN,
     VERDICT_HOLLOW,
     VERDICT_PASS,
+    _acceptance_criteria,
     _extract_fallback_test_name,
     _infer_break_file,
     parse_deliberate_break_spec,
@@ -708,6 +709,36 @@ def test_infer_break_file_ignore_extras_selects_pa_core_config() -> None:
         )
         == "pa_core/config.py"
     )
+
+
+def test_acceptance_criteria_strips_auto_status_summary_suffix() -> None:
+    """Runtime AC parsing must drop prose after the auto-status summary end marker."""
+
+    section = _acceptance_criteria(
+        "## Acceptance Criteria\n"
+        "<!-- auto-status-summary:start -->\n"
+        "- [ ] test_name = _extract_fallback_test_name(named_line)\n"
+        "<!-- auto-status-summary:end -->\n"
+        "- [ ] Named test: `tests/pa_core/test_config.py::test_model_config_ignore_extras`.\n"
+        "- [ ] Deliberate-break: revert `pa_core/config.py`.\n"
+    )
+    assert "Named test:" not in section
+    assert "Deliberate-break:" not in section
+    assert "test_name = _extract_fallback_test_name" in section
+
+
+def test_named_test_id_pairs_bare_function_token_with_later_file_backtick() -> None:
+    """A leading ``test_*`` named-test token must pair with a later test-file backtick."""
+
+    spec = parse_deliberate_break_spec(
+        "## Acceptance Criteria\n"
+        "- [ ] Named test: `test_only` with `tests/foo/test_bar.py`.\n"
+        "- [ ] Deliberate-break: revert `src/widget.py`.\n"
+    )
+    assert spec is not None
+    assert spec.test_file == "tests/foo/test_bar.py"
+    assert spec.test_id == "tests/foo/test_bar.py::test_only"
+    assert spec.break_file == "src/widget.py"
 
 
 def test_auto_status_task_slice_does_not_trigger_fallback_deliberate_break() -> None:
