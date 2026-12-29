@@ -133,19 +133,24 @@ for (const modulePath of [
 
       t.mock.timers.tick(60_000);
       doc.generated_at = new Date().toISOString();
-      doc.capacity[verifier].state = 'ok';
+      doc.capacity[verifier] = {
+        state: 'ok',
+        pacing: { state: 'shed', period_end: Math.floor(Date.now() / 1000) + 60 },
+      };
+      const readsBeforeRelease = fetchWeights.mock.callCount();
       assert.deepEqual([...heldAgentsFromRouteWeights(doc)], [implementingAgent]);
       const resumed = await evaluateKeepaliveLoop({ github, context, core });
-      assert.equal(resumed.action, 'run');
+      assert.equal(resumed.action, 'run', 'the aggregate release permits verification while pacing forecasts shed');
       assert.equal(resumed.reason, pendingReason);
       assert.equal(resumed.agentType, verifier);
       assert.deepEqual(resumed.state.verification, verification);
+      assert.equal(fetchWeights.mock.callCount(), readsBeforeRelease + 1);
       assert.equal(warnings.some((message) => /capacity holds unreadable/.test(message)), false,
         'the fresh publisher release must be read successfully');
 
       t.mock.timers.tick(60_000);
       doc.generated_at = new Date().toISOString();
-      doc.capacity[verifier].state = 'shed';
+      doc.capacity[verifier] = { state: 'shed', pacing: { state: 'ok', period_end: pacingReset } };
       await completeHeldRound('after the publisher reapplies the hold on the same head');
 
       doc.capacity[verifier].state = 'exhausted';
