@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Download Maint 89 corpus-trial artifacts for blind session adjudication.
 
-After a ``corpus_adjudicator: session`` dispatch judges every case, ratings still happen
-outside Actions (``docs/ops/VERIFIER_SHADOW.md``). This helper pulls the shard JSON
-artifacts from a workflow run and can emit blind prompts for the next step.
+After a ``corpus_adjudicator: session`` dispatch judges every case,
+ratings still happen outside Actions (``docs/ops/VERIFIER_SHADOW.md``).
+This helper pulls the shard JSON artifacts from a workflow run and can
+emit blind prompts for the next step.
 """
 
 from __future__ import annotations
@@ -209,7 +210,8 @@ def build_download_argv(*, run_id: str, dest: Path) -> list[str]:
 
 
 def discover_record_paths(dest: Path) -> list[Path]:
-    """Return corpus shard record files under ``dest`` (artifact layout may nest)."""
+    """Return corpus shard record files under ``dest`` (artifact layout may
+    nest)."""
     paths = sorted(dest.glob("**/corpus-*.json"))
     usable: list[Path] = []
     for path in paths:

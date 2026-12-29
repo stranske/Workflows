@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Apply a verifier corpus trial MEETS result to config/model_registry.json.
 
-Session adjudication and ``verifier_shadow_corpus report`` produce a JSON report whose
-candidate row must read **MEETS**. This helper records that evidence and advances the
-matching ``selections`` entry (same pathway as the 2026-12-13 gpt-6.2-sol promotion).
-It does not run judges or adjudicators.
+Session adjudication and ``verifier_shadow_corpus report`` produce a
+JSON report whose candidate row must read **MEETS**. This helper records
+that evidence and advances the matching ``selections`` entry (same
+pathway as the 2026-12-13 gpt-6.2-sol promotion). It does not run judges
+or adjudicators.
 """
 
 from __future__ import annotations
@@ -93,7 +94,8 @@ def apply_corpus_promotion(
     applied_count: int | None = None,
     issue_ref: str = "stranske/Workflows#5356",
 ) -> dict[str, Any]:
-    """Return a new registry after advancing ``provider``'s selection to ``model_id``."""
+    """Return a new registry after advancing ``provider``'s selection to
+    ``model_id``."""
     row = candidate_row(report, provider=provider, model_id=model_id)
     if str(row.get("status", "")).strip() != "MEETS":
         raise ValueError(

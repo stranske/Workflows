@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Dispatch Maint 89's labelled verifier corpus trial (operator helper).
 
-Session adjudication still happens outside this command; see docs/ops/VERIFIER_SHADOW.md.
+Session adjudication still happens outside this command; see
+docs/ops/VERIFIER_SHADOW.md.
 """
 
 from __future__ import annotations
@@ -115,12 +116,15 @@ def dispatch_via_github_api(
 
 
 def validate_corpus_dispatch(candidates: str) -> None:
-    """Refuse a dispatch that would not grade the candidate against the registry incumbent.
+    """Refuse a dispatch that would not grade the candidate against the
+    registry incumbent.
 
-    The corpus trial always runs the production pair from ``config/model_registry.json``
-    ``selections`` at the dispatched ref. If the Anthropic selection already names the
-    candidate (as on maint-89 run 52457431226), both production judges are the new models
-    and blind adjudication cannot compare the candidate to the incumbent.
+    The corpus trial always runs the production pair from
+    ``config/model_registry.json`` ``selections`` at the dispatched ref.
+    If the Anthropic selection already names the candidate (as on
+    maint-89 run 52457431226), both production judges are the new models
+    and blind adjudication cannot compare the candidate to the
+    incumbent.
     """
     from tools.verifier_shadow_corpus import production_judges
 
@@ -185,7 +189,8 @@ def operator_runbook_lines(
     adjudicator: str,
     corpus_fresh: bool,
 ) -> list[str]:
-    """Operator steps after dispatch through registry promotion (session adjudication path)."""
+    """Operator steps after dispatch through registry promotion (session
+    adjudication path)."""
     dispatch_cmd = subprocess.list2cmdline(
         build_gh_argv(
             ref=ref,

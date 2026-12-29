@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Report Maint 89 corpus-trial progress for a PR branch (dispatch vs adjudication vs
-MEETS).
+"""Report Maint 89 corpus-trial progress for a PR branch (dispatch vs
+adjudication vs MEETS).
 
-The labelled corpus trial is a two-step operator process after Maint 77 holds a registry
-selection pin: workflow dispatch judges every case; blind session adjudication grades
-them. This helper uses the public Actions API for run/artifact presence and, when
-GH_TOKEN is set, downloads corpus-report.json to read candidate status.
+The labelled corpus trial is a two-step operator process after Maint 77
+holds a registry selection pin: workflow dispatch judges every case;
+blind session adjudication grades them. This helper uses the public
+Actions API for run/artifact presence and, when GH_TOKEN is set,
+downloads corpus-report.json to read candidate status.
 """
 
 from __future__ import annotations
