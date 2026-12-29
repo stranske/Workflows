@@ -626,6 +626,7 @@ jobs:
             outputs.max_attempts = String(maxAttempts);
 
             const failingJobs = [];
+            const failedJobNames = [];
             let triggerJob = null;
             let triggerStep = null;
             for (const job of jobs) {
@@ -651,6 +652,7 @@ jobs:
               if (failingSteps.length > 0) {
                 detailLines.push(`  - steps: ${failingSteps.join('; ')}`);
               }
+              failedJobNames.push(String(job.name || ''));
               failingJobs.push(detailLines.join('\n'));
 
               if (!triggerJob) {
@@ -708,6 +710,48 @@ jobs:
 
             if (failingJobs.length === 0) {
               return stop('Gate has no failing jobs', 'no_failing_jobs');
+            }
+
+            // Formatter-first (#6477): if every failed job except summary is
+            // lint-format/lint-ruff, the free formatter (autofix.yml) is already
+            // repairing this Gate. Wait up to 5m, polling the PR head every 30s;
+            // if the head moved and a Gate run exists for the new head, stop as
+            // formatter_first before any autofix:escalated label is written.
+            const ffMaxWaitMs = Math.max(0, Number(process.env.FORMATTER_FIRST_MAX_WAIT_MS || 300000) || 0);
+            const ffPollMs = Math.max(1, Number(process.env.FORMATTER_FIRST_POLL_MS || 30000) || 30000);
+            const ffIsSummary = (n) => { const v = String(n || '').trim().toLowerCase(); return v === 'summary' || v.endsWith('/ summary'); };
+            const ffIsLint = (n) => { const v = String(n || '').trim().toLowerCase(); return v.endsWith('lint-format') || v.endsWith('lint-ruff'); };
+            const ffNonSummary = failedJobNames.filter((n) => !ffIsSummary(n));
+            const ffOnly = ffNonSummary.length > 0 && ffNonSummary.every(ffIsLint);
+            if (ffOnly && ffMaxWaitMs > 0) {
+              const ffStarted = Date.now();
+              let ffHit = false;
+              let ffHead = headSha;
+              while (Date.now() - ffStarted < ffMaxWaitMs) {
+                await new Promise((r) => setTimeout(r, ffPollMs));
+                let cur = '';
+                try {
+                  const lp = await withRetry(() => github.rest.pulls.get({ owner, repo, pull_number: prNumber }));
+                  cur = String(lp.data?.head?.sha || '');
+                } catch (e) { core.warning(`Formatter-first head check failed: ${e.message}`); continue; }
+                if (!cur || cur === headSha) continue;
+                ffHead = cur;
+                try {
+                  const gr = await paginateWithRetry(github, github.rest.actions.listWorkflowRuns, { owner, repo, workflow_id: run.workflow_id, head_sha: cur, per_page: 20 });
+                  if (Array.isArray(gr) && gr.length > 0) { ffHit = true; break; }
+                } catch (e) { core.warning(`Formatter-first Gate check failed: ${e.message}`); }
+              }
+              const ffWaitedMs = Date.now() - ffStarted;
+              if (ffHit) {
+                const line = `formatter_first: waited ${ffWaitedMs}ms; head moved ${headSha} -> ${ffHead}; Gate exists for new head; agent not started.`;
+                core.info(line);
+                try {
+                  if (core.summary && typeof core.summary.addRaw === 'function') { await core.summary.addRaw(line + '\n').addEOL().write(); }
+                  else if (process.env.GITHUB_STEP_SUMMARY) { fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, line + '\n'); }
+                } catch (e) { core.warning(`Formatter-first summary write failed: ${e.message}`); }
+                return stop('formatter pushed a fix and a new Gate started', 'formatter_first');
+              }
+              core.info(`Formatter-first wait ended after ${ffWaitedMs}ms; starting agent.`);
             }
 
             // Auto-escalation: only after confirming real failed/timed-out Gate jobs.
