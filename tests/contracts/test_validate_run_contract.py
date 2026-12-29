@@ -1823,9 +1823,41 @@ _FORMAT_AUDIT_CORPORA = [
     pytest.param(ROOT / "tests/fixtures", None, id="fixtures"),
     pytest.param(ROOT / "docs/contracts", None, id="contract-docs"),
 ]
-# Supply extracted records from recent, distinct workflow runs for every emitted type.
+# Supply artifacts from recent workflow runs and inventory the types from the
+# producer outputs before sampling so an omitted type still has a required count.
 if workflow_records := os.environ.get("BACKPLANE_WORKFLOW_RECORDS"):
     _FORMAT_AUDIT_CORPORA.append(pytest.param(Path(workflow_records), 20, id="workflow-artifacts"))
+
+
+def _assert_workflow_record_counts(
+    checked: Counter[str], emitted_types: set[str], known_types: set[str], minimum: int
+) -> None:
+    assert emitted_types, "Set BACKPLANE_WORKFLOW_RECORD_TYPES to the space-separated emitted types"
+    unknown_types = emitted_types - known_types
+    assert not unknown_types, f"Unknown workflow record types: {sorted(unknown_types)}"
+
+    # The reference-run artifact always includes an envelope and a manifest.
+    required_types = emitted_types | {"run-contract/v1", "artifact-manifest/v1"} | set(checked)
+    undersampled = {
+        version: checked[version]
+        for version in sorted(required_types)
+        if checked[version] < minimum
+    }
+    assert not undersampled, f"Fewer than {minimum} records: {undersampled}"
+
+
+@pytest.mark.parametrize("sample_size", [0, 19, 20])
+def test_workflow_record_audit_requires_each_emitted_type(sample_size: int) -> None:
+    counts = Counter({"run-contract/v1": 20, "artifact-manifest/v1": 20})
+    emitted_types = set(counts) | {"identity-map/v1"}
+    if sample_size:
+        counts["identity-map/v1"] = sample_size
+
+    if sample_size < 20:
+        with pytest.raises(AssertionError, match=rf"'identity-map/v1': {sample_size}\b"):
+            _assert_workflow_record_counts(counts, emitted_types, emitted_types, 20)
+    else:
+        _assert_workflow_record_counts(counts, emitted_types, emitted_types, 20)
 
 
 @pytest.mark.parametrize(("directory", "minimum_per_type"), _FORMAT_AUDIT_CORPORA)
@@ -1888,16 +1920,8 @@ def test_contract_record_corpora_for_format_regressions(
     assert checked, f"No contract records found in {directory}"
     assert failures == expected_failures
     if minimum_per_type is not None:
-        sampled_types = [
-            version for version in sorted(checked) if validators[version].format_checker is not None
-        ]
-        assert sampled_types, "No workflow records with format checks were found"
-        undersampled = {
-            version: checked[version]
-            for version in sampled_types
-            if checked[version] < minimum_per_type
-        }
-        assert not undersampled, f"Fewer than {minimum_per_type} records: {undersampled}"
+        emitted_types = set(os.environ.get("BACKPLANE_WORKFLOW_RECORD_TYPES", "").split())
+        _assert_workflow_record_counts(checked, emitted_types, set(validators), minimum_per_type)
 
 
 def test_validator_discovers_nested_format_in_new_schema(tmp_path: Path) -> None:
