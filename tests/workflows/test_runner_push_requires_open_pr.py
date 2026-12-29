@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 RUNNER_WORKFLOWS = sorted(ROOT.glob(".github/workflows/reusable-*-run.yml"))
 OPEN_CHECK_MARKERS = (
     "check-target-pr",
-    "github.rest.pulls.get",
+    ".rest.pulls.get(",
     "assert_open_target_pr_for_push",
     "assert-open-target-pr",
 )
