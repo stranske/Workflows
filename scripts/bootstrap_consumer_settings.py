@@ -426,6 +426,7 @@ def resolve_pull_request_target_policy_operation(
             f"workflow paths: {', '.join(missing)}"
         ),
         "command": _pull_request_target_policy_update_command(repo, policy_id),
+        "policy_id": policy_id,
         "stdin": json.dumps(body),
     }
 
@@ -841,6 +842,46 @@ def _format_command(cmd: list[str]) -> str:
     return " ".join(shlex.quote(part) for part in cmd)
 
 
+def _execute_settings_operation(
+    repo: str,
+    op_id: str,
+    *,
+    bot: str = DEFAULT_BOT,
+    keepalive_logins: str | None = None,
+    stdin_json: str | None = None,
+    policy_id: int | None = None,
+) -> None:
+    """Run one bootstrap settings ``gh`` command rebuilt from ``op_id`` (not plan dict argv)."""
+    _split_repo(repo)
+    logins = keepalive_logins or _default_keepalive_logins(repo)
+    run_kwargs: dict[str, Any] = {"check": True}
+    if stdin_json is not None:
+        run_kwargs["input"] = stdin_json
+        run_kwargs["text"] = True
+
+    if op_id == "workflow_permissions":
+        command = _workflow_permissions_command(repo)
+    elif op_id == "var_use_consolidated_workflows":
+        command = _variable_command(
+            repo, "USE_CONSOLIDATED_WORKFLOWS", USE_CONSOLIDATED_WORKFLOWS_VALUE
+        )
+    elif op_id == "var_allowed_keepalive_logins":
+        command = _variable_command(repo, "ALLOWED_KEEPALIVE_LOGINS", logins)
+    elif op_id == "bot_collaborator":
+        command = _collaborator_command(repo, bot)
+    elif op_id == "pull_request_target_policy":
+        if stdin_json is None:
+            raise SystemExit("internal: pull_request_target_policy execute requires stdin JSON")
+        if policy_id is None:
+            command = _pull_request_target_policy_create_command(repo)
+        else:
+            command = _pull_request_target_policy_update_command(repo, policy_id)
+    else:
+        raise SystemExit(f"Unsupported bootstrap settings operation: {op_id!r}")
+
+    subprocess.run(command, **run_kwargs)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Automate fresh-consumer bootstrap GitHub-settings toggles via gh CLI."
@@ -946,26 +987,36 @@ def main() -> int:
 
     if args.execute:
         for op in plan:
-            if str(op["id"]).startswith("label_"):
+            op_id = str(op["id"])
+            if op_id.startswith("label_"):
                 continue
-            current_op = op
-            if op["id"] == "pull_request_target_policy":
+            print(f"# {op['description']}")
+            if op_id == "pull_request_target_policy":
                 resolved = resolve_pull_request_target_policy_operation(args.repo)
                 if resolved is None:
                     print(f"# skip {op['description']}")
                     continue
-                current_op = resolved
-            cmd = current_op["command"]
-            assert isinstance(cmd, list)
-            stdin_payload = current_op.get("stdin")
-            print(f"# {current_op['description']}")
-            run_kwargs: dict[str, Any] = {}
-            if isinstance(stdin_payload, str):
-                run_kwargs["input"] = stdin_payload
-                run_kwargs["text"] = True
-            # argv list only; repo path segments passed _split_repo's allowlist.
-            # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
-            subprocess.run(cmd, check=True, **run_kwargs)
+                stdin_payload = resolved.get("stdin")
+                if not isinstance(stdin_payload, str):
+                    raise SystemExit("internal: resolved policy op missing stdin")
+                resolved_policy_id = resolved.get("policy_id")
+                if resolved_policy_id is not None and not isinstance(resolved_policy_id, int):
+                    raise ValueError("resolved policy op has invalid policy_id")
+                _execute_settings_operation(
+                    args.repo,
+                    op_id,
+                    bot=args.bot,
+                    keepalive_logins=args.keepalive_logins,
+                    stdin_json=stdin_payload,
+                    policy_id=resolved_policy_id if isinstance(resolved_policy_id, int) else None,
+                )
+                continue
+            _execute_settings_operation(
+                args.repo,
+                op_id,
+                bot=args.bot,
+                keepalive_logins=args.keepalive_logins,
+            )
         apply_priority_labels(args.repo)
         return 0
 
