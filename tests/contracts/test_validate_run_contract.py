@@ -23,6 +23,7 @@ from referencing.jsonschema import DRAFT202012
 ROOT = Path(__file__).resolve().parent.parent.parent
 SCHEMA_DIR = ROOT / "docs" / "contracts" / "schemas"
 FIXTURES = ROOT / "tests" / "fixtures" / "backplane"
+INTEROP_FIXTURES = FIXTURES.parent / "interop_self_check"
 REGISTRY = ROOT / "config" / "backplane_participants.json"
 VALIDATOR = ROOT / "scripts" / "validate_run_contract.py"
 
@@ -1731,6 +1732,24 @@ def test_every_schema_format_is_enforced() -> None:
     assert checked > 0
 
 
+@pytest.mark.parametrize(
+    "path",
+    sorted(
+        path.relative_to(INTEROP_FIXTURES)
+        for pattern in ("run.json", "manifest.json", "facts*.json")
+        for path in INTEROP_FIXTURES.rglob(pattern)
+        if path != INTEROP_FIXTURES / "level0" / "run.json"  # Deliberately omits manifest_ref.
+    ),
+    ids=Path.as_posix,
+)
+def test_interop_contract_examples_pass_format_aware_validation(path: Path) -> None:
+    record = json.loads((INTEROP_FIXTURES / path).read_text(encoding="utf-8"))
+    schema_name = f"{record['schema_version'].replace('/', '-')}.schema.json"
+    validator = _import_validator()._validator_for_schema(SCHEMA_DIR, schema_name)
+
+    validator.validate(record)
+
+
 def test_validator_discovers_nested_format_in_new_schema(tmp_path: Path) -> None:
     schema = {
         "type": "object",
@@ -1750,7 +1769,7 @@ def test_validator_discovers_nested_format_in_new_schema(tmp_path: Path) -> None
 
 def test_fact_set_enforces_format_in_referenced_schema() -> None:
     mod = _import_validator()
-    path = FIXTURES.parent / "interop_self_check" / "level1" / "facts.json"
+    path = INTEROP_FIXTURES / "level1" / "facts.json"
     fact_set = json.loads(path.read_text())
     fact_set["facts"][0]["extracted_at"] = "next tuesday"
 
