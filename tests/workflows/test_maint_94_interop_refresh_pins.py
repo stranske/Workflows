@@ -378,6 +378,8 @@ def test_three_outcomes_print_differently(
     assert "pr\ncreate" not in gh_log
 
 
+@pytest.mark.slow
+@pytest.mark.requires_network
 def test_gh_pr_view_body_jq_shape_2026_12_23(tmp_path: Path) -> None:
     """Regression: gh 2.94 treats -r as --jq expr and .body as extra positional (#6093)."""
     merge_run = _step_run("merge a green refresh")

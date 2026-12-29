@@ -401,6 +401,14 @@ def test_maint52_sync_artifact_upload_and_download_names_are_paired() -> None:
 def test_legacy_frozen_source_wave_hash_red_then_fixed() -> None:
     """Pre-pairing source commits must keep the two-input hash; four-input hash is invalid."""
     legacy = LEGACY_PAIRING_SOURCE_SHA
+    if (
+        subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "cat-file", "-e", f"{legacy}^{{commit}}"],
+            capture_output=True,
+        ).returncode
+        != 0
+    ):
+        pytest.skip(f"{legacy} not available (shallow clone or missing ref)")
     for rel in PAIRED_WAVE_HASH_INPUTS[2:]:
         assert not _object_exists_at(legacy, rel), f"unexpected {rel} at legacy source {legacy}"
 

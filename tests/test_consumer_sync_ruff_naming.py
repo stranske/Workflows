@@ -783,6 +783,7 @@ def test_cr1309_sync_core_classifier_cli_stdin_clears_green(monkeypatch, capsys)
 
 
 @pytest.mark.slow
+@pytest.mark.requires_network
 def test_live_cr1309_named_gate_matches_acceptance_state() -> None:
     """Live GitHub state must satisfy #5816 acceptance or remain pinned pre-regeneration."""
     gate = fetch_cr1309_lint_ruff_gate()
@@ -804,6 +805,7 @@ def test_live_cr1309_named_gate_matches_acceptance_state() -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.requires_network
 def test_live_cr1309_sync_core_clearance_matches_named_gate() -> None:
     gate = fetch_cr1309_lint_ruff_gate()
     classifies_cleared = not sync_core_should_report_cr1309_finding(gate)
