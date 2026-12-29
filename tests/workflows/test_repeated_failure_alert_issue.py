@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -87,13 +89,23 @@ process.stdout.write(mod.issueTitle({json.dumps(workflow_name)}));
 
 
 def _validate_issue_format(body: str) -> None:
-    body_path = REPO / ".tmp-issue-body.md"
-    body_path.write_text(body, encoding="utf-8")
-    subprocess.run(
-        ["python3", str(ISSUE_FORMAT), str(body_path)],
-        cwd=REPO,
-        check=True,
-    )
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        suffix=".md",
+        dir=REPO,
+        delete=False,
+    ) as handle:
+        handle.write(body)
+        body_path = Path(handle.name)
+    try:
+        subprocess.run(
+            [sys.executable, str(ISSUE_FORMAT), str(body_path)],
+            cwd=REPO,
+            check=True,
+        )
+    finally:
+        body_path.unlink(missing_ok=True)
 
 
 @pytest.mark.parametrize("workflow_name", WATCHED)
