@@ -1235,7 +1235,7 @@ def _artifact_selection_contract(selection: dict[str, Any], selection_path: Path
     else:
         missing_priority_families = []
 
-    return {
+    contract: dict[str, Any] = {
         "schema": selection.get("schema") or "unknown",
         "path": selection_path.as_posix(),
         "status": selection.get("status") or "unknown",
@@ -1245,6 +1245,10 @@ def _artifact_selection_contract(selection: dict[str, Any], selection_path: Path
         "terminal_artifact_families": statuses,
         "missing_terminal_artifact_families": missing_terminal,
     }
+    family_week_coverage = selection.get("family_week_coverage")
+    if isinstance(family_week_coverage, dict):
+        contract["family_week_coverage"] = family_week_coverage
+    return contract
 
 
 def _read_artifact_selection_contract(selection_path: Path) -> dict[str, Any] | None:
@@ -1347,26 +1351,61 @@ def build_summary(
     codex_cli_freshness = _summarise_codex_cli_freshness(buckets["codex_cli_freshness"])
 
     now = _dt.datetime.now(_dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    coverage_warning = ""
+    if timestamps:
+        span_days = (max(timestamps) - min(timestamps)).total_seconds() / 86_400
+        if span_days < 6:
+            coverage_warning = (
+                "This report is not a weekly figure; the aggregated data spans "
+                f"{span_days:.1f} days."
+            )
     lines = [
         "# Agent Metrics Summary",
         "",
-        f"Generated: {now}",
-        (
-            f"Records: {len(entries)} "
-            f"(keepalive {keepalive['runs']}, autofix {autofix['attempts']}, "
-            f"verifier {verifier['runs']}, "
-            f"terminal dispositions {verifier['terminal_records']}, "
-            f"verifier follow-up ledgers {verifier['ledger_records']}, "
-            f"codex CLI freshness {codex_cli_freshness['records']}, "
-            f"unknown {len(buckets['unknown'])})"
-        ),
-        f"Parse errors: {errors}",
     ]
+    if coverage_warning:
+        lines.append(coverage_warning)
+    lines.extend(
+        [
+            f"Generated: {now}",
+            (
+                f"Records: {len(entries)} "
+                f"(keepalive {keepalive['runs']}, autofix {autofix['attempts']}, "
+                f"verifier {verifier['runs']}, "
+                f"terminal dispositions {verifier['terminal_records']}, "
+                f"verifier follow-up ledgers {verifier['ledger_records']}, "
+                f"codex CLI freshness {codex_cli_freshness['records']}, "
+                f"unknown {len(buckets['unknown'])})"
+            ),
+            f"Parse errors: {errors}",
+        ]
+    )
 
     if timestamps:
         earliest = min(timestamps).isoformat().replace("+00:00", "Z")
         latest = max(timestamps).isoformat().replace("+00:00", "Z")
         lines.append(f"Range: {earliest} to {latest}")
+
+    family_week_coverage = None
+    if artifact_selection and isinstance(artifact_selection.get("family_week_coverage"), dict):
+        family_week_coverage = artifact_selection["family_week_coverage"]
+    if family_week_coverage:
+        lines.append("")
+        lines.append("## Artifact family coverage")
+        for family, coverage in sorted(family_week_coverage.items()):
+            if not isinstance(coverage, dict):
+                continue
+            estimated = _safe_int(coverage.get("estimated_in_week")) or 0
+            read_count = _safe_int(coverage.get("read")) or 0
+            earliest_iso = str(coverage.get("earliest_iso") or "").strip()
+            latest_iso = str(coverage.get("latest_iso") or "").strip()
+            if earliest_iso and latest_iso:
+                time_covered = f"{earliest_iso} to {latest_iso}"
+            elif earliest_iso or latest_iso:
+                time_covered = earliest_iso or latest_iso
+            else:
+                time_covered = "n/a"
+            lines.append(f"- {family}: {time_covered}; read {read_count} of {estimated}")
 
     if parse_error_details:
         lines.extend(_format_parse_error_details(parse_error_details))
