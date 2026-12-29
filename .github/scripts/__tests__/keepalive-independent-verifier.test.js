@@ -293,8 +293,9 @@ for (const modulePath of [
         schema: 'orchestrator.route-weights/v1',
         generated_at: new Date(now - 60_000).toISOString(),
         capacity: {
-          codex: { state: 'shed', pacing: { state: 'ok', period_end: elapsedReset } },
-          claude: { state: 'shed', pacing: { state: 'ok', period_end: elapsedReset } },
+          // Keep the fallback held independently of the verifier's shed state.
+          [implementingAgent]: { state: 'exhausted' },
+          [verifier]: { state: 'shed', pacing: { state: 'ok', period_end: elapsedReset } },
         },
       };
       t.mock.method(globalThis, 'fetch', async () => ({ status: 200, json: async () => doc }));
@@ -321,6 +322,7 @@ for (const modulePath of [
         return result;
       };
       const deferred = await evaluateHeldVerification();
+      assert.deepEqual([...heldAgentsFromRouteWeights(doc)], [implementingAgent, verifier]);
       await updateKeepaliveLoopSummary({ github, context, core, inputs: {
         pr_number: pr.number,
         action: deferred.action,
