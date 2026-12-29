@@ -5,13 +5,13 @@
     "coverage",
     "json",
     "--rcfile=docs/evidence/issue-3743/shebang-rejection/coverage.ini",
-    "--data-file=/tmp/shebang-matched-comparison-6ws84n7t/candidate.coverage",
+    "--data-file=/tmp/shebang-matched-comparison-3_5ougtm/candidate.coverage",
     "-o",
     "/home/runner/work/Workflows/Workflows/docs/evidence/issue-3743/shebang-rejection/matched-comparison/candidate.json"
   ],
   "cwd": "/home/runner/work/Workflows/Workflows",
   "exit": 0,
-  "duration_seconds": 0.343,
+  "duration_seconds": 0.25,
   "env_overrides": {
     "PYTEST_ADDOPTS": null,
     "COVERAGE_FILE": null
