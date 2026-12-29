@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { reconcileCanaryStuckIssue } = require('../consumer_sync/consumer_sync_canary_stuck_issue.js');
+const { withRetry } = require('../github-api-with-retry.js');
 
 function mockGithub({ issues = [] } = {}) {
   const calls = { createdIssues: [], updatedIssues: [] };
@@ -84,7 +85,10 @@ function cleanReport() {
 
 const context = { repo: { owner: 'stranske', repo: 'Workflows' } };
 const core = { info() {}, notice() {} };
-const withRetry = async (fn) => fn(mockGithub().rest);
+
+function withRetryFor(github) {
+  return async (fn, opts = {}) => fn(opts.github || github);
+}
 
 test('reconcileCanaryStuckIssue opens once and updates on a second stuck run', async () => {
   const github = mockGithub();
@@ -93,7 +97,7 @@ test('reconcileCanaryStuckIssue opens once and updates on a second stuck run', a
     context,
     core,
     report: stuckReport(),
-    withRetry: async (fn) => fn(github),
+    withRetry: withRetryFor(github),
     runUrl: 'https://example/run/1',
   });
   assert.equal(first.opened, true);
@@ -117,7 +121,7 @@ test('reconcileCanaryStuckIssue opens once and updates on a second stuck run', a
     context,
     core,
     report: stuckReport(),
-    withRetry: async (fn) => fn(github2),
+    withRetry: withRetryFor(github2),
     runUrl: 'https://example/run/2',
   });
   assert.equal(second.opened, true);
@@ -143,7 +147,7 @@ test('reconcileCanaryStuckIssue closes the alert when no canary is past the limi
     context,
     core,
     report: cleanReport(),
-    withRetry: async (fn) => fn(github),
+    withRetry,
     runUrl: 'https://example/run/3',
   });
   assert.equal(result.closed, true);

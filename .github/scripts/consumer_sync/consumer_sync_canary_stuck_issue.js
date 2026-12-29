@@ -94,13 +94,15 @@ async function reconcileCanaryStuckIssue({
       core.info('No open canary stuck-delivery issue to close.');
       return { closed: false };
     }
-    await withRetry((client) =>
-      client.rest.issues.update({
-        ...context.repo,
-        issue_number: tracker.number,
-        state: 'closed',
-        state_reason: 'completed',
-      }),
+    await withRetry(
+      (client) =>
+        client.rest.issues.update({
+          ...context.repo,
+          issue_number: tracker.number,
+          state: 'closed',
+          state_reason: 'completed',
+        }),
+      { github },
     );
     core.notice(`Closed canary stuck-delivery alert #${tracker.number}`);
     return { closed: true, number: tracker.number };

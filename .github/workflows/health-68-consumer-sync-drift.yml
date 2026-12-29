@@ -339,7 +339,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup API client
-        uses: ./.github/actions/setup-api-client
+        uses: $/.github/actions/setup-api-client
         with:
           github_token: ${{ github.token }}
 
@@ -350,7 +350,7 @@ jobs:
           path: artifacts
 
       - name: Open, update, or close canary stuck-delivery issue
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const fs = require('fs');

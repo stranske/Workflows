@@ -1038,21 +1038,67 @@ def record_content_error(
     errors.add(f"{repo}: {target} (HTTP {status_code})")
 
 
+def current_plan_sync_pr_for_repo(
+    repo: str,
+    open_sync_prs: list[dict[str, object]],
+    *,
+    candidate_repos: set[str],
+    expected_branch: str,
+    current_plan_id: str,
+    now: datetime,
+) -> dict[str, object] | None:
+    """Return the oldest-age current-plan sync PR for a repo, if any."""
+    repo_expected_branch = SYNC_CANDIDATE_BRANCH if repo in candidate_repos else expected_branch
+    current = [
+        pr
+        for pr in open_sync_prs
+        if str(pr.get("repo", "")) == repo
+        and pr.get("branch") == repo_expected_branch
+        and pr.get("head_repo") == repo
+        and bool(current_plan_id)
+        and pr.get("plan_id") == current_plan_id
+    ]
+    if not current:
+        return None
+    oldest: tuple[timedelta, dict[str, object]] | None = None
+    for pr in current:
+        created = parse_github_timestamp(pr.get("created_at"))
+        age = timedelta(0) if created is None else now - created
+        if oldest is None or age > oldest[0]:
+            oldest = (age, pr)
+    return oldest[1] if oldest is not None else None
+
+
 def build_canary_delivery_watch(
     *,
     candidate_repos: set[str],
     remediation_states: dict[str, dict[str, object]],
+    open_sync_prs: list[dict[str, object]],
+    sync_pr_lookup_errors: list[str],
+    expected_branch: str,
+    current_plan_id: str,
     now: datetime,
 ) -> dict[str, object]:
     """Summarize open current-plan canary delivery PRs and who is past the 24h lease."""
+    lookup_failed = {item.split(":", 1)[0] for item in sync_pr_lookup_errors}
     entries: list[dict[str, object]] = []
     for repo in sorted(candidate_repos):
-        state = remediation_states.get(repo, {})
-        if not isinstance(state, dict):
+        if repo in lookup_failed:
             continue
-        if str(state.get("state")) not in {"covered", "stuck", "unknown"}:
-            continue
-        pr = state.get("pr")
+        pr = current_plan_sync_pr_for_repo(
+            repo,
+            open_sync_prs,
+            candidate_repos=candidate_repos,
+            expected_branch=expected_branch,
+            current_plan_id=current_plan_id,
+            now=now,
+        )
+        if not isinstance(pr, dict):
+            state = remediation_states.get(repo, {})
+            if isinstance(state, dict) and isinstance(state.get("pr"), dict):
+                pr = state["pr"]
+            else:
+                continue
         if not isinstance(pr, dict):
             continue
         created = parse_github_timestamp(pr.get("created_at"))
@@ -1150,6 +1196,10 @@ def build_report(
     canary_delivery_watch = build_canary_delivery_watch(
         candidate_repos=candidate_repos or set(),
         remediation_states=remediation_states,
+        open_sync_prs=open_sync_prs,
+        sync_pr_lookup_errors=sync_pr_lookup_errors,
+        expected_branch=expected_branch,
+        current_plan_id=current_plan_id,
         now=current_time,
     )
     state_values = {str(item["state"]) for item in remediation_states.values()}
