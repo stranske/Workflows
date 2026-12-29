@@ -299,7 +299,10 @@ for (const modulePath of [
           [verifier]: { state: 'shed', pacing: { state: 'ok', period_end: pacingReset } },
         },
       };
-      t.mock.method(globalThis, 'fetch', async () => ({ status: 200, json: async () => doc }));
+      t.mock.method(globalThis, 'fetch', async () => {
+        const snapshot = structuredClone(doc);
+        return { status: 200, json: async () => snapshot };
+      });
       const verification = pendingReason === 'verify-acceptance'
         ? { attempt_count: 1 }
         : { status: 'failed', iteration: 2, attempt_count: 1, last_result: 'failure' };
@@ -315,23 +318,15 @@ for (const modulePath of [
       const completeHeldRound = async (phase) => {
         const firstAction = github.actions.length;
         const result = await evaluateKeepaliveLoop({ github, context, core });
-        assert.deepEqual(
-          {
-            heldAgents: [...heldAgentsFromRouteWeights(doc)],
-            action: result.action,
-            reason: result.reason,
-            agent: result.agentType,
-            profile: result.executionProfile,
-          },
-          {
-            heldAgents: [implementingAgent, verifier],
-            action: 'defer',
-            reason: 'verification-capacity-held',
-            agent: '',
-            profile: null,
-          },
-          `Verification must stay deferred ${phase} while the aggregate hold is active`,
+        assert.equal(
+          result.action,
+          'defer',
+          `Keepalive must defer ${pendingReason} ${phase} while ${verifier} is held`,
         );
+        assert.equal(result.reason, 'verification-capacity-held');
+        assert.equal(result.agentType, '');
+        assert.equal(result.executionProfile, null);
+        assert.deepEqual([...heldAgentsFromRouteWeights(doc)].sort(), [implementingAgent, verifier].sort());
         assert.deepEqual(result.state.verification, verification);
         await updateKeepaliveLoopSummary({ github, context, core, inputs: {
           pr_number: pr.number,
@@ -343,7 +338,11 @@ for (const modulePath of [
           agent_execution_started: false,
         } });
         const roundActions = github.actions.slice(firstAction);
-        assert.equal(roundActions.some(({ type }) => type === 'workflow-dispatch'), false);
+        assert.equal(
+          roundActions.some(({ type }) => type === 'workflow-dispatch'),
+          false,
+          `Keepalive must not dispatch a workflow ${phase} while ${verifier} is held`,
+        );
         const summary = roundActions.find(({ type }) => type === 'update' || type === 'create');
         assert.ok(summary, 'each held round must save the pending verification state');
         const state = parseStateComment(summary.body).data;
