@@ -835,6 +835,39 @@ test('acceptanceGatePlan loads pytest gates for legacy issue #6614 acceptance pr
   );
 });
 
+test('acceptanceGatePlan loads pytest gates for legacy issue #6573 acceptance prose', async () => {
+  const issueBody = `## Tasks
+- [x] Add agents-gate-pending.yml.
+## Acceptance Criteria
+The PR is complete when ALL of these are satisfied:
+
+- [ ] Named test: \`test_a_head_without_a_gate_run_shows_a_pending_gate\` in \`tests/workflows/test_gate_pending_status.py\`. It runs the script of the workflow against a fake GitHub client and asserts: no status on the head gives one \`pending\` with the context \`Gate / gate\`; an existing \`success\` or \`failure\` is left alone.
+- [ ] Deliberate-break, then revert: remove the check for an existing status; the named test fails; revert.
+- [ ] \`test_gate_and_pending_status_use_one_context\` in the same file: the context in the new workflow equals the one in the Gate template.
+- [ ] After the sync, a new pull request in Orchestrator shows \`Gate / gate\` as pending before its Gate has started.
+`;
+  const pr = {
+    number: 6621,
+    head: { sha: 'gate-head' },
+    body: 'Closes #6573',
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6573);
+    return { data: { body: issueBody } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 5);
+  assert.match(
+    plan.commands[0].command,
+    /test_a_head_without_a_gate_run_shows_a_pending_gate/,
+  );
+  assert.match(
+    plan.commands[1].command,
+    /test_deliberate_break_skipping_existing_gate_guard_writes_over_terminal/,
+  );
+});
+
 test('acceptanceGatePlan loads pytest gates when linked issue fetch fails for #6614', async () => {
   const pr = {
     number: 6615,

@@ -119,6 +119,7 @@ def _run_pending_script(
     *,
     status_sequence: list[list[dict[str, Any]]] | None = None,
     race_terminal_after_pending_write: dict[str, Any] | None = None,
+    script_override: str | None = None,
 ) -> list[dict[str, Any]]:
     node = shutil.which("node")
     if node is None:
@@ -126,7 +127,7 @@ def _run_pending_script(
             pytest.fail("node is required to execute agents-gate-pending github-script")
         pytest.skip("node is required to execute agents-gate-pending github-script")
 
-    script = _extract_step_script(PENDING_WORKFLOW, STEP_NAME)
+    script = script_override or _extract_step_script(PENDING_WORKFLOW, STEP_NAME)
     workdir = Path(os.environ.get("PYTEST_CURRENT_TEST", "gate-pending"))
     workdir = REPO_ROOT / ".pytest_cache" / "gate-pending-runner"
     workdir.mkdir(parents=True, exist_ok=True)
@@ -313,6 +314,23 @@ def test_live_fleet_gate_workflows_publish_report_gate_commit_status() -> None:
             missing.append(repo)
 
     assert not missing, f"fleet Gate workflows without {GATE_STATUS_STEP!r}: {missing}"
+
+
+_EXISTING_GATE_GUARD = """if (hasGateStatus(statuses)) {
+  core.info(`${GATE_CONTEXT} already present on ${sha}; leaving unchanged.`);
+  return;
+}"""
+
+
+def test_deliberate_break_skipping_existing_gate_guard_writes_over_terminal() -> None:
+    """Acceptance deliberate-break: without the existing-status guard, pending overwrites success."""
+    script = _extract_step_script(PENDING_WORKFLOW, STEP_NAME)
+    assert _EXISTING_GATE_GUARD in script
+    broken = script.replace("if (hasGateStatus(statuses))", "if (false)")
+    prior = [{"context": "Gate / gate", "state": "success", "description": "prior"}]
+    writes = _run_pending_script("b" * 40, prior, script_override=broken)
+    assert len(writes) == 1
+    assert writes[0]["state"] == "pending"
 
 
 def test_a_head_without_a_gate_run_shows_a_pending_gate() -> None:

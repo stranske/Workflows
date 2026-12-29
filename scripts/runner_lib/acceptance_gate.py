@@ -147,6 +147,7 @@ def _repository_root() -> Path:
 
 _CANONICAL_ACCEPTANCE_TEST_MODULES: dict[int, str] = {
     6358: "tests.scripts.test_issue_6358_acceptance_gates",
+    6573: "tests.scripts.test_issue_6573_acceptance_gates",
     6614: "tests.scripts.test_issue_6614_acceptance_gates",
 }
 
