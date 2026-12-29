@@ -14,6 +14,7 @@ from scripts.check_deliberate_break import (
     VERDICT_HOLLOW,
     VERDICT_PASS,
     _extract_fallback_test_name,
+    _infer_break_file,
     parse_deliberate_break_spec,
     verify_spec,
 )
@@ -679,6 +680,19 @@ def test_consumer_template_infer_break_file_prefers_workflow_path() -> None:
             ),
         )
         == ".github/workflows/reusable-ci.yml"
+    )
+
+
+def test_infer_break_file_ignore_extras_selects_pa_core_config() -> None:
+    markdown = "## Scope\nMutation target: `pa_core/config.py:42` in acceptance prose.\n"
+    break_line = "- [ ] Deliberate-break: ignore extras in pydantic model_config."
+    assert (
+        _infer_break_file(
+            break_line=break_line,
+            named_line="- [ ] Named test: `tests/pa_core/test_config.py::test_model_config`",
+            markdown=markdown,
+        )
+        == "pa_core/config.py"
     )
 
 

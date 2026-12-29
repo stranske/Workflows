@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from datetime import timedelta
@@ -13,6 +14,10 @@ from scripts.consumer_sync import check_consumer_sync_drift
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MAINT_68_PATH = REPO_ROOT / ".github" / "workflows" / "maint-68-sync-consumer-repos.yml"
+HEALTH_71_PATH = REPO_ROOT / ".github" / "workflows" / "health-71-sync-health-check.yml"
+_HEALTH_71_MAX_AGE_FALLBACK = re.compile(
+    r"MAX_AGE_HOURS:\s*\$\{\{\s*inputs\.max_age_hours\s*\|\|\s*(\d+)\s*\}\}"
+)
 
 _DOW_NAMES = {
     "sun": 0,
@@ -257,6 +262,46 @@ def _candidate_pr(repo: str, number: int, *, source_commit: str, plan_id: str) -
         "base": {"repo": {"full_name": repo}},
         "body": f"<!-- sync-pr-delivery-record:v1 {json.dumps(record)} -->\n",
     }
+
+
+def _health_71_max_age_hours() -> tuple[int, int]:
+    doc = yaml.safe_load(HEALTH_71_PATH.read_text(encoding="utf-8"))
+    triggers = doc.get("on") if "on" in doc else doc.get(True)
+    assert isinstance(triggers, dict), "Health 71 workflow must declare an `on` mapping"
+    dispatch = triggers.get("workflow_dispatch") or {}
+    inputs = dispatch.get("inputs") or {}
+    max_age_input = inputs.get("max_age_hours") or {}
+    default_raw = max_age_input.get("default")
+    assert default_raw is not None, "Health 71 must declare workflow_dispatch max_age_hours default"
+    default_hours = int(default_raw)
+
+    text = HEALTH_71_PATH.read_text(encoding="utf-8")
+    match = _HEALTH_71_MAX_AGE_FALLBACK.search(text)
+    assert match, "Health 71 must declare MAX_AGE_HOURS fallback for workflow_dispatch input"
+    fallback_hours = int(match.group(1))
+    return default_hours, fallback_hours
+
+
+def test_health_71_age_exceeds_longest_schedule_gap() -> None:
+    doc = _load_maint_68()
+    triggers = _workflow_triggers(doc)
+    schedule_entries = triggers.get("schedule") or []
+    crons = [entry["cron"] for entry in schedule_entries if isinstance(entry, dict)]
+    assert crons, "Maint 68 workflow must declare at least one schedule cron entry"
+
+    longest_gap = _longest_weekly_schedule_gap(crons)
+    min_hours = int(longest_gap.total_seconds() // 3600) + 1
+    default_hours, fallback_hours = _health_71_max_age_hours()
+
+    assert default_hours == fallback_hours, (
+        f"Health 71 max_age_hours default ({default_hours}) must match "
+        f"MAX_AGE_HOURS fallback ({fallback_hours})"
+    )
+    assert default_hours >= min_hours, (
+        f"Health 71 max_age_hours ({default_hours}) must be at least "
+        f"one hour beyond the longest Maint 68 schedule gap ({longest_gap}, min {min_hours}h)"
+    )
+    assert fallback_hours >= min_hours
 
 
 def test_coverage_age_exceeds_longest_schedule_gap() -> None:

@@ -33,7 +33,6 @@ TRIP_PLANNER_BLACK_SHIPMENT_PATHS: tuple[str, ...] = (
     "scripts/interop_self_check.py",
     "scripts/langchain/issue_formatter.py",
     "scripts/langchain/issue_pr_context.py",
-    "scripts/langchain/progress_reviewer.py",
     "scripts/langchain/trace_utils.py",
     "scripts/ledger_validate.py",
     "scripts/runner_lib/acceptance_gate.py",

@@ -13,6 +13,9 @@ dependencies = [
     "pytest-regressions>=2.8",
 ]
 
+[project.optional-dependencies]
+golden = ["numpy<3.0", "pandas"]
+
 [tool.setuptools.packages.find]
 include = ["baseline_kit*"]
 

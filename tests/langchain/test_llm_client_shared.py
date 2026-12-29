@@ -476,32 +476,6 @@ def test_consumers_keep_chat_routing_with_subscription_enabled(
     assert subscription_process.calls == []
 
 
-def test_auxiliary_progress_review_ignores_chat_overrides(monkeypatch, subscription_process):
-    from scripts.langchain.progress_reviewer import review_progress_with_llm
-
-    monkeypatch.setenv("LANGCHAIN_PROVIDER", "github-models")
-    monkeypatch.setenv("LANGCHAIN_MODEL", "api-model")
-    monkeypatch.setitem(sys.modules, "langchain_core", None)
-    fake = _install_fake_langchain_client(monkeypatch, info=_fake_info())
-    subscription_process.content = json.dumps(
-        {
-            "recommendation": "CONTINUE",
-            "confidence": 0.9,
-            "alignment_score": 8,
-            "trajectory": "advancing",
-            "analysis": {"prep_work_identified": [], "scope_drift_identified": []},
-            "feedback_for_agent": "Continue",
-            "summary": "On track",
-        }
-    )
-
-    result = review_progress_with_llm(["Add tests"], ["Added tests"], ["test.py"], 1)
-
-    assert result.recommendation == "CONTINUE"
-    assert subscription_process.calls
-    assert fake.calls == []
-
-
 @pytest.mark.parametrize("consumer", ["analyze", "apply"])
 def test_subscription_mode_preserves_consumer_openai_retry(
     monkeypatch, subscription_process, chat_process, consumer

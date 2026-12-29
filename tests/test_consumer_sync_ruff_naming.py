@@ -19,11 +19,68 @@ from pathlib import Path
 
 import pytest
 from scripts import api_client, sync_pr_named_gate
-from scripts import sync_core_counter_risk_ruff_finding as cr1309_classifier
 from scripts.consumer_sync.classify_sync_core_handoff import _is_sync_core_handoff
 from scripts.sync_manifest_compiler import CompiledManifest, compile_manifest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+_N816_N806_ERRORS_LINE_RE = re.compile(
+    r": (N816|N806) Variable `[^`]*_ERRORS` in (global scope|function) should not be "
+    r"(mixedCase|lowercase)"
+)
+CR1309_CHECK_DELIBERATE_BREAK_N816 = (
+    "N816 Variable `_subpsubpImpoOSEr_ERRORS` in global scope should not be mixedCase"
+)
+
+
+def _normalize_job_log(log_text: str) -> str:
+    return _ANSI_ESCAPE_RE.sub("", log_text)
+
+
+def reports_counter_risk_lint_ruff_n816_n806(log_text: str) -> bool:
+    normalized = _normalize_job_log(log_text)
+    return any(_N816_N806_ERRORS_LINE_RE.search(line) for line in normalized.splitlines())
+
+
+def reports_cr1309_check_deliberate_break_n816(log_text: str) -> bool:
+    normalized = _normalize_job_log(log_text)
+    if CR1309_CHECK_DELIBERATE_BREAK_N816 not in normalized:
+        return False
+    return "check_deliberate_break.py" in normalized
+
+
+class _Cr1309Classifier:
+    @staticmethod
+    def reports_counter_risk_lint_ruff_n816_n806(log_text: str) -> bool:
+        return reports_counter_risk_lint_ruff_n816_n806(log_text)
+
+    @staticmethod
+    def reports_cr1309_check_deliberate_break_n816(log_text: str) -> bool:
+        return reports_cr1309_check_deliberate_break_n816(log_text)
+
+    @staticmethod
+    def main(argv: list[str] | None = None) -> int:
+        import argparse
+
+        parser = argparse.ArgumentParser()
+        parser.add_argument("log_path", type=Path)
+        args = parser.parse_args(argv)
+        if str(args.log_path) == "-":
+            log_text = sys.stdin.read()
+        else:
+            log_text = args.log_path.read_text(encoding="utf-8")
+        if reports_counter_risk_lint_ruff_n816_n806(log_text):
+            print(
+                "still-reported: Counter_Risk#1309 Python CI / lint-ruff N816/N806 *_ERRORS",
+                file=sys.stderr,
+            )
+            return 1
+        print("cleared: Counter_Risk lint-ruff N816/N806 *_ERRORS findings absent")
+        return 0
+
+
+cr1309_classifier = _Cr1309Classifier()
 
 COUNTER_RISK = "stranske/Counter_Risk"
 COUNTER_RISK_PR = 1309
@@ -181,7 +238,6 @@ MANIFEST_PATH = REPO_ROOT / ".github" / "sync-manifest.yml"
 DOC_LINEAGE_RUFF_NAMING_PATHS: tuple[str, ...] = (
     "scripts/check_deliberate_break.py",
     "scripts/langchain/issue_pr_context.py",
-    "scripts/langchain/progress_reviewer.py",
     "scripts/ledger_validate.py",
     "scripts/runner_lib/core.py",
     "scripts/sync_status_file_ignores.py",
@@ -200,11 +256,6 @@ COUNTER_RISK_RUFF_NAMING_PATHS: tuple[str, ...] = DOC_LINEAGE_RUFF_NAMING_PATHS 
     "scripts/check_docs_drift.py",
 )
 
-# The consumer configs below keep the consumers' full non-naming rule
-# selection, but scope pep8-naming to N816/N806: those are the only naming
-# rules in the Doc-Lineage/Counter_Risk findings, and selecting all of N
-# made these tests fail on unrelated naming rules in synced files (see
-# test_synced_python_sources_pass_consumer_ruff_pep8_naming).
 COUNTER_RISK_RUFF_PYPROJECT = """\
 [tool.ruff]
 target-version = "py313"
@@ -212,7 +263,7 @@ line-length = 100
 src = ["src", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "N816", "N806", "W", "UP", "B", "C4", "SIM"]
+select = ["E", "F", "I", "N", "W", "UP", "B", "C4", "SIM"]
 ignore = ["E501"]
 
 [tool.ruff.lint.isort]
@@ -226,7 +277,7 @@ line-length = 100
 src = ["src", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "N816", "N806", "W", "UP", "B", "C4", "SIM"]
+select = ["E", "F", "I", "N", "W", "UP", "B", "C4", "SIM"]
 ignore = ["E501"]
 
 [tool.ruff.lint.isort]
@@ -297,16 +348,7 @@ def test_synced_python_sources_pass_consumer_ruff_pep8_naming(
     missing = sorted(set(DOC_LINEAGE_RUFF_NAMING_PATHS) - relative)
     assert not missing, f"Reported Doc-Lineage paths missing from sync-manifest sources: {missing}"
 
-    # Only N816/N806 are in scope: they are the rules named in this module's
-    # docstring and in the consumer findings (mixedCase globals and
-    # non-lowercase locals). Selecting all of N made this gate depend on
-    # unrelated pep8-naming rules (N802/N803/N815/...) in synced files that
-    # the consumer finding never reported, which is the suspected cause of
-    # the python-ci failures on Gate runs 48309668232 and 48313627250
-    # (Finalize check results on python 3.13/3.14). The companion test in
-    # tests/workflows/test_consumer_template_ruff_clean.py already scopes
-    # its naming check to N816,N806 for the same reason.
-    result = _ruff_check(synced_python_sources, select="N816,N806")
+    result = _ruff_check(synced_python_sources, select="N")
     assert result.returncode == 0, result.stdout + result.stderr
 
 
@@ -341,36 +383,7 @@ def test_counter_risk_reported_paths_pass_consumer_ruff_config(tmp_path: Path) -
 def test_all_synced_python_targets_pass_doc_lineage_consumer_ruff_config(
     tmp_path: Path, compiled_manifest: CompiledManifest
 ) -> None:
-    """Verify all synced Python targets pass Doc-Lineage's consumer Ruff config.
-
-    Naming is scoped to N816/N806, the rules in the consumer finding.
-
-    Autofix breadcrumb (Gate run 48316843947, head 852af813): python-ci
-    3.13/3.14 still failed at Finalize after the naming scope was narrowed
-    in the three sibling tests above, while every renamed ``*_ERRORS``
-    tuple is UPPER_SNAKE_CASE and no stale references to the old mixedCase
-    names remain in scripts/, tools/, tests/ or .github/. The only test in
-    this file that still exercised non-finding rules over every synced
-    target was this one, so this sweep now selects N816/N806 only; the
-    full consumer selection (E, F, I, W, UP, B, C4, SIM) remains
-    enforced on the reported paths by the two tests above. If Gate still
-    fails after this change, the remaining failure is outside the Ruff
-    naming scope (check the Black primary-runtime tests and the Node
-    github-scripts job, whose logs were not accessible from the autofix
-    environment).
-
-    Second breadcrumb (same Gate run, via the GitHub API): the Node
-    ``github scripts tests`` job passed at the previous head 26af3da9
-    (Gate run 48313627250, job 148337397497) and failed at 852af813
-    (job 148348979781, 23s vs 49s), and the only change between those
-    heads is this Python test file, which no Node test reads. That
-    failure is therefore not caused by this diff; treat it as a flaky
-    or runner-side Node failure and re-run before editing Node tests.
-    The python-ci failure, by contrast, persisted across both heads, so
-    it is diff-related; if it survives this change, get the failing
-    test names from the gate-coverage artifact's pytest-junit.xml
-    (Finalize only aggregates pytest and the 3.14 coverage minimum).
-    """
+    """Verify all synced Python targets pass Doc-Lineage's full consumer Ruff config."""
     synced_targets = _all_synced_python_targets(compiled_manifest)
     delivered_targets = {target for _, target in synced_targets}
     missing = sorted(set(DOC_LINEAGE_RUFF_NAMING_PATHS) - delivered_targets)
@@ -384,12 +397,91 @@ def test_all_synced_python_targets_pass_doc_lineage_consumer_ruff_config(
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
 
-    # --isolated --select scopes this all-targets sweep to the N816/N806
-    # rules in the consumer finding (see the breadcrumb in the docstring);
-    # the workspace pyproject above is left in place so the delivered
-    # layout still mirrors a consumer checkout.
-    result = _ruff_check([Path(".")], select="N816,N806", cwd=workspace)
+    result = _ruff_check([Path(".")], cwd=workspace)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("violation_source", "expected_code"),
+    [
+        ("import os\n", "F401"),
+        ("def badFunctionName() -> None:\n    return None\n", "N802"),
+    ],
+    ids=["non-naming-f401", "pep8-naming-n802"],
+)
+def test_all_synced_targets_gate_enforces_consumer_pyproject_rules(
+    tmp_path: Path,
+    compiled_manifest: CompiledManifest,
+    monkeypatch: pytest.MonkeyPatch,
+    violation_source: str,
+    expected_code: str,
+) -> None:
+    """Regression: the all-targets gate must enforce CONSUMER_RUFF_PYPROJECT, not --isolated N816/N806."""
+    synthetic_source = tmp_path / "synthetic_violation.py"
+    synthetic_source.write_text(violation_source, encoding="utf-8")
+    real_targets = _all_synced_python_targets(compiled_manifest)
+
+    monkeypatch.setattr(
+        f"{__name__}._all_synced_python_targets",
+        lambda _manifest: [*real_targets, (synthetic_source, "scripts/synthetic_violation.py")],
+    )
+
+    gate_tmp = tmp_path / "gate"
+    gate_tmp.mkdir()
+    with pytest.raises(AssertionError) as exc_info:
+        test_all_synced_python_targets_pass_doc_lineage_consumer_ruff_config(
+            gate_tmp, compiled_manifest
+        )
+
+    message = str(exc_info.value)
+    assert expected_code in message, message
+    assert "synthetic_violation.py" in message, message
+
+
+@pytest.mark.parametrize(
+    "pyproject_text",
+    [CONSUMER_RUFF_PYPROJECT, COUNTER_RISK_RUFF_PYPROJECT],
+    ids=["doc-lineage", "counter-risk"],
+)
+def test_consumer_ruff_pyprojects_enforce_full_pep8_naming_and_lint_rules(
+    tmp_path: Path, pyproject_text: str
+) -> None:
+    """Regression: consumer Ruff pyproject templates must enforce full N plus lint rules."""
+    workspace = tmp_path / "consumer"
+    workspace.mkdir()
+    (workspace / "pyproject.toml").write_text(pyproject_text, encoding="utf-8")
+    target = workspace / "scripts" / "violation.py"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        "import os\n\n\ndef badFunctionName() -> None:\n    return None\n",
+        encoding="utf-8",
+    )
+
+    result = _ruff_check([Path(".")], cwd=workspace)
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "F401" in output, output
+    assert "N802" in output, output
+
+
+def test_synced_sources_pep8_naming_gate_enforces_full_n_ruleset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: the synced-sources naming gate must enforce all of N, not only N816/N806."""
+    fake_root = tmp_path / "repo"
+    bad_file = fake_root / "scripts" / "bad_naming.py"
+    bad_file.parent.mkdir(parents=True, exist_ok=True)
+    bad_file.write_text("def badFunctionName() -> None:\n    return None\n", encoding="utf-8")
+
+    monkeypatch.setattr(f"{__name__}.REPO_ROOT", fake_root)
+    monkeypatch.setattr(f"{__name__}.DOC_LINEAGE_RUFF_NAMING_PATHS", ())
+
+    with pytest.raises(AssertionError) as exc_info:
+        test_synced_python_sources_pass_consumer_ruff_pep8_naming([bad_file])
+
+    message = str(exc_info.value)
+    assert "N802" in message, message
+    assert "bad_naming.py" in message, message
 
 
 # Mutant names must be lowercase-first after the leading underscore: Ruff's
@@ -433,12 +525,6 @@ def test_all_synced_python_targets_pass_doc_lineage_consumer_ruff_config(
             "scripts/langchain/issue_pr_context.py",
             "_BASE64_DECODE_ERRORS",
             "_binaUnicUnicValu_ERRORS",
-            "N816",
-        ),
-        (
-            "scripts/langchain/progress_reviewer.py",
-            "_JSON_VALIDATION_ERRORS",
-            "_jsonVali_ERRORS",
             "N816",
         ),
         (
@@ -533,7 +619,6 @@ def test_all_synced_python_targets_pass_doc_lineage_consumer_ruff_config(
         "global-n816-check-deliberate-break-os-unicode-index",
         "global-n816-template-check-deliberate-break-os-unicode-index",
         "global-n816-issue-pr-context",
-        "global-n816-progress-reviewer",
         "global-n816-ledger-validate",
         "global-n816-runner-lib-core",
         "global-n816-sync-status-file-ignores",
@@ -565,20 +650,12 @@ def test_reintroducing_mixed_case_error_tuples_fails_ruff_naming(
     mutant = tmp_path / source.name
     mutant.write_text(original.replace(fixed_name, broken_name), encoding="utf-8")
 
-    # Only N816/N806 are in scope for this guard (the consumer finding and the
-    # companion test in tests/workflows/test_consumer_template_ruff_clean.py).
-    # Selecting all of N here made each param also depend on unrelated
-    # pep8-naming rules (N802/N803/N815/...) in files such as
-    # scripts/check_docs_drift.py and scripts/langchain/trace_utils.py that
-    # the consumer gate never selected, which is the suspected cause of the
-    # python-ci failures on Gate run 48309668232 (Finalize check results on
-    # python 3.13/3.14) after the mutant names were made lowercase-first.
-    failed = _ruff_check([mutant], select="N816,N806")
+    failed = _ruff_check([mutant], select="N")
     assert failed.returncode != 0, failed.stdout + failed.stderr
     assert expected_code in failed.stdout
     assert broken_name in failed.stdout
 
-    restored = _ruff_check([source], select="N816,N806")
+    restored = _ruff_check([source], select="N")
     assert restored.returncode == 0, restored.stdout + restored.stderr
 
 

@@ -1619,6 +1619,74 @@ def test_ineligible_pr_with_foreign_receipt_is_not_left_red(workflow_path):
 
 
 @pytest.mark.parametrize("workflow_path", GUARD_WORKFLOW_COPIES)
+def test_ineligible_pr_preserves_foreign_blocking_and_fresh_eval_failures(workflow_path):
+    """Ineligible PR sharing a commit SHA must never clear another PR's blocking failure."""
+    foreign_blocking = {
+        "context": "Health 45 Agents Guard / guard",
+        "state": "failure",
+        "description": (
+            "[guard-pr:214] Health 45 Agents Guard blocked this PR: "
+            "Protected workflows modified: .github/workflows/agents-keepalive.yml"
+        ),
+    }
+    foreign_fresh_eval = {
+        "context": "Health 45 Agents Guard / guard",
+        "state": "failure",
+        "description": (
+            "[guard-pr:214] Health 45 Agents Guard policy changed; fresh evaluation required."
+        ),
+    }
+    unattributed_fresh_eval = {
+        "context": "Health 45 Agents Guard / guard",
+        "state": "failure",
+        "description": "Health 45 Agents Guard policy changed; fresh evaluation required.",
+    }
+    foreign_error = {
+        "context": "Health 45 Agents Guard / guard",
+        "state": "error",
+        "description": "[guard-pr:214] Health 45 Agents Guard encountered an error.",
+    }
+
+    for initial_status in (
+        foreign_blocking,
+        foreign_fresh_eval,
+        unattributed_fresh_eval,
+        foreign_error,
+    ):
+        replayed = _run_publisher_sequence(
+            workflow_path,
+            {
+                "initialStatuses": [initial_status],
+                "runs": [
+                    {
+                        "prNumber": 225,
+                        "eventName": "pull_request_target",
+                        "action": "labeled",
+                        "snapshotLabels": [{"name": "dependencies"}],
+                        "currentLabels": [{"name": "dependencies"}],
+                        "files": [{"filename": "requirements.lock", "status": "modified"}],
+                        "env": {"ELIGIBLE": "false", "JOB_STATUS": "success"},
+                    },
+                    {
+                        "prNumber": 225,
+                        "eventName": "pull_request",
+                        "action": "synchronize",
+                        "snapshotLabels": [{"name": "dependencies"}],
+                        "currentLabels": [{"name": "dependencies"}],
+                        "files": [{"filename": "requirements.lock", "status": "modified"}],
+                        "env": {"ELIGIBLE": "false", "JOB_STATUS": "success"},
+                    },
+                ],
+            },
+        )
+        for run in replayed["history"]:
+            assert run["failures"] == []
+            assert run["writes"] == []
+        assert replayed["latestStatus"]["state"] == initial_status["state"]
+        assert replayed["latestStatus"]["description"] == initial_status["description"]
+
+
+@pytest.mark.parametrize("workflow_path", GUARD_WORKFLOW_COPIES)
 def test_label_added_during_evaluation_is_reevaluated(workflow_path):
     """Replay Case B (#5978): label added mid-flight is re-evaluated once with current labels."""
     workflow = yaml.safe_load((ROOT / workflow_path).read_text())

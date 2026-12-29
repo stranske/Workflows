@@ -1,9 +1,42 @@
 import ast
+import json
+import os
 import shutil
+import subprocess
+import sys
 import threading
 from pathlib import Path
 
 import yaml
+
+
+def _maint68_result_script() -> str:
+    repo_root = Path(__file__).resolve().parents[2]
+    workflow = yaml.load(
+        (repo_root / ".github/workflows/maint-68-sync-consumer-repos.yml").read_text(),
+        Loader=yaml.BaseLoader,
+    )
+    code = next(
+        step["run"]
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+        if step.get("name") == "Write sync result artifact"
+    )
+    return code.split("<< 'RESULT_SCRIPT'\n", 1)[1].split("\nRESULT_SCRIPT", 1)[0]
+
+
+def _maint68_step_script(step_name: str, marker: str) -> str:
+    root = Path(__file__).resolve().parents[2]
+    workflow = yaml.safe_load(
+        (root / ".github/workflows/maint-68-sync-consumer-repos.yml").read_text(encoding="utf-8")
+    )
+    code = next(
+        step["run"]
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+        if step.get("name") == step_name
+    )
+    return code.split(f"<< '{marker}'\n", 1)[1].split(f"\n{marker}", 1)[0]
 
 
 def _top_level_concurrency(source: str) -> tuple[str, str]:
@@ -431,3 +464,281 @@ def test_ordinary_sync_keeps_mode_when_only_the_mode_differs(tmp_path):
     assert namespace["sync_file"](source, receiver, "Registry") is True
     assert receiver.read_bytes() == source.read_bytes()
     assert receiver.stat().st_mode & 0o777 == 0o755
+
+
+def test_one_failed_consumer_does_not_stop_the_handover():
+    """Maint 71 must start when at least one repository delivered, not when the matrix is green."""
+    repo_root = Path(__file__).resolve().parents[2]
+    maint68 = (repo_root / ".github/workflows/maint-68-sync-consumer-repos.yml").read_text()
+    workflow = yaml.load(maint68, Loader=yaml.BaseLoader)
+    continuation = workflow["jobs"]["continue-delivery"]
+    summary = workflow["jobs"]["summary"]
+    cond = continuation["if"]
+
+    assert set(continuation["needs"]) == {"prepare", "sync", "summary"}
+    assert "needs.sync.result=='success'" not in cond.replace(" ", "")
+    assert "needs.summary.outputs.has_delivered_repositories == 'true'" in cond
+    assert summary["outputs"]["has_delivered_repositories"] == (
+        "${{ steps.sync_run_report.outputs.has_delivered_repositories }}"
+    )
+    assert summary["outputs"]["failed_repositories"] == (
+        "${{ steps.sync_run_report.outputs.failed_repositories }}"
+    )
+    assert "id: sync_run_report" in maint68
+    assert "Fail when sync repositories did not all succeed" in maint68
+    assert "Record partial-sync failures in handover summary" in maint68
+    assert "Maint 71 handover proceeds after sync failures" in maint68
+
+    snippet = """
+    const { buildSyncRunReport } = require('./.github/scripts/consumer_sync/sync_run_contract');
+    const partial = buildSyncRunReport({
+      targetRepos: ['stranske/Ready', 'stranske/Orchestrator'],
+      results: [
+        { repo: 'stranske/Ready', status: 'created_pr' },
+        { repo: 'stranske/Orchestrator', status: 'sync_failed' },
+      ],
+    });
+    const none = buildSyncRunReport({
+      targetRepos: ['stranske/Orchestrator'],
+      results: [{ repo: 'stranske/Orchestrator', status: 'sync_failed' }],
+    });
+    console.log(JSON.stringify({
+      partial_handover: partial.has_delivered_repositories,
+      none_handover: none.has_delivered_repositories,
+      partial_failed: partial.failed_repositories,
+    }));
+    """
+    proc = subprocess.run(
+        ["node", "-e", snippet],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payload = json.loads(proc.stdout)
+    assert payload["partial_handover"] is True
+    assert payload["none_handover"] is False
+    assert payload["partial_failed"] == ["stranske/Orchestrator"]
+
+
+def test_pre_sync_and_job_failures_record_sync_failed_not_no_changes(tmp_path: Path):
+    """Skipped sync after clone failure must not be classified as no_changes (#6428)."""
+    repo_root = Path(__file__).resolve().parents[2]
+    maint68 = (repo_root / ".github/workflows/maint-68-sync-consumer-repos.yml").read_text()
+    write_step = next(
+        step
+        for job in yaml.load(maint68, Loader=yaml.BaseLoader)["jobs"].values()
+        for step in job.get("steps", [])
+        if step.get("name") == "Write sync result artifact"
+    )
+    assert write_step["env"]["JOB_STATUS"] == "${{ job.status }}"
+    assert write_step["env"]["OPEN_PR_OUTCOME"] == "${{ steps.open_pr.outcome || 'skipped' }}"
+
+    result_script = _maint68_result_script()
+    (tmp_path / "artifacts/consumer-sync-results").mkdir(parents=True)
+    clone_fail_env = {
+        **os.environ,
+        "REPO": "stranske/CloneFailed",
+        "SYNC_OUTCOME": "skipped",
+        "JOB_STATUS": "failure",
+        "OPEN_PR_OUTCOME": "skipped",
+        "LABELS_OUTCOME": "skipped",
+        "CREATE_PR_OUTCOME": "skipped",
+        "DRY_RUN": "false",
+        "HAS_CHANGES": "false",
+    }
+    completed = subprocess.run(
+        [sys.executable, "-B", "-c", result_script],
+        cwd=tmp_path,
+        env=clone_fail_env,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr + completed.stdout
+    artifact = json.loads(
+        (tmp_path / "artifacts/consumer-sync-results/stranske-CloneFailed.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert artifact["status"] == "sync_failed"
+
+    plan_id = f"sha256:{'a' * 64}"
+    source_commit = "b" * 40
+    head_sha = "c" * 40
+    delivered = {
+        "repo": "stranske/Delivered",
+        "status": "no_changes",
+        "plan_id": plan_id,
+        "plan_scope": "full",
+        "scope_base_sha": "",
+        "source_commit": source_commit,
+        "consumer_head_sha": head_sha,
+    }
+    clone_failed = {"repo": "stranske/CloneFailed", "status": "sync_failed"}
+    snippet = f"""
+    const {{
+      buildSyncRunReport,
+      buildNoChangeEvidence,
+    }} = require('./.github/scripts/consumer_sync/sync_run_contract');
+    const planId = {json.dumps(plan_id)};
+    const sourceCommit = {json.dumps(source_commit)};
+    const partial = buildSyncRunReport({{
+      targetRepos: ['stranske/Delivered', 'stranske/CloneFailed'],
+      results: [{json.dumps(delivered)}, {json.dumps(clone_failed)}],
+    }});
+    const allFailed = buildSyncRunReport({{
+      targetRepos: ['stranske/CloneFailed', 'stranske/OtherFailed'],
+      results: [
+        {{ repo: 'stranske/CloneFailed', status: 'sync_failed' }},
+        {{ repo: 'stranske/OtherFailed', status: 'sync_failed' }},
+      ],
+    }});
+    const delivery = buildNoChangeEvidence({{
+      results: [{json.dumps(delivered)}, {json.dumps(clone_failed)}],
+      expectedRepositories: ['stranske/Delivered', 'stranske/CloneFailed'],
+      planId,
+      planScope: 'full',
+      scopeBaseSha: '',
+      sourceCommit,
+    }});
+    console.log(JSON.stringify({{
+      partial_handover: partial.has_delivered_repositories,
+      partial_failed: partial.failed_repositories,
+      all_failed_handover: allFailed.has_delivered_repositories,
+      delivery_ok: delivery.ok,
+      delivery_repos: delivery.evidence.results.map((row) => row.repo),
+      delivery_errors: delivery.errors,
+    }}));
+    """
+    proc = subprocess.run(
+        ["node", "-e", snippet],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payload = json.loads(proc.stdout)
+    assert payload["partial_handover"] is True
+    assert payload["partial_failed"] == ["stranske/CloneFailed"]
+    assert payload["all_failed_handover"] is False
+    assert payload["delivery_ok"] is True
+    assert payload["delivery_repos"] == ["stranske/Delivered"]
+    assert not any("no_change_delivery_head_invalid" in err for err in payload["delivery_errors"])
+
+
+def test_failed_clone_skipped_sync_not_recorded_as_no_change_for_promote_handover(tmp_path):
+    """Partial promote run: clone failure must not masquerade as no-change delivery evidence."""
+    repo_root = Path(__file__).resolve().parents[2]
+    result_script = _maint68_step_script("Write sync result artifact", "RESULT_SCRIPT")
+    artifacts = tmp_path / "artifacts/consumer-sync-results"
+    artifacts.mkdir(parents=True)
+    plan_id = "sha256:" + "a" * 64
+    source_commit = "b" * 40
+    scope_base_sha = "c" * 40
+    delivered_head = "d" * 40
+    common_env = {
+        "TEMPLATE_HASH": "e" * 12,
+        "PLAN_ID": plan_id,
+        "PLAN_SCOPE": "full",
+        "SCOPE_BASE_SHA": scope_base_sha,
+        "SOURCE_COMMIT": source_commit,
+        "SYNC_PHASE": "promote",
+        "DRY_RUN": "false",
+        "FORCE": "false",
+        "LABELS_OUTCOME": "skipped",
+        "CREATE_PR_OUTCOME": "skipped",
+        "LEGACY_IN_FLIGHT": "false",
+    }
+
+    def write_result(
+        repo: str,
+        *,
+        sync_outcome: str,
+        status_hint: str,
+        consumer_head_sha: str,
+        has_changes: str,
+    ) -> dict:
+        env = {
+            **os.environ,
+            **common_env,
+            "REPO": repo,
+            "SYNC_OUTCOME": sync_outcome,
+            "CREATE_PR_STATUS": status_hint,
+            "CONSUMER_HEAD_SHA": consumer_head_sha,
+            "HAS_CHANGES": has_changes,
+            "CHANGES_COUNT": "1" if has_changes == "true" else "0",
+            "PR_NUMBER": "99" if status_hint == "created_pr" else "",
+            "PR_URL": f"https://github.com/{repo}/pull/99" if status_hint == "created_pr" else "",
+        }
+        completed = subprocess.run(
+            [sys.executable, "-B", "-c", result_script],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert completed.returncode == 0, completed.stderr + completed.stdout
+        safe_repo = repo.replace("/", "-")
+        return json.loads((artifacts / f"{safe_repo}.json").read_text(encoding="utf-8"))
+
+    orchestrator = write_result(
+        "stranske/Orchestrator",
+        sync_outcome="skipped",
+        status_hint="",
+        consumer_head_sha="",
+        has_changes="false",
+    )
+    ready = write_result(
+        "stranske/Ready",
+        sync_outcome="success",
+        status_hint="created_pr",
+        consumer_head_sha=delivered_head,
+        has_changes="true",
+    )
+    assert orchestrator["status"] == "sync_failed"
+    assert ready["status"] == "created_pr"
+
+    node_snippet = """
+    const fs = require('fs');
+    const path = require('path');
+    const {
+      buildSyncRunReport,
+      buildNoChangeEvidence,
+    } = require('./.github/scripts/consumer_sync/sync_run_contract.js');
+    const resultsDir = process.argv[1];
+    const planId = process.argv[2];
+    const sourceCommit = process.argv[3];
+    const scopeBaseSha = process.argv[4];
+    const results = fs.readdirSync(resultsDir)
+      .filter((name) => name.endsWith('.json'))
+      .sort()
+      .map((name) => JSON.parse(fs.readFileSync(path.join(resultsDir, name), 'utf8')));
+    const targetRepos = ['stranske/Ready', 'stranske/Orchestrator'];
+    const report = buildSyncRunReport({ targetRepos, results });
+    const noChange = buildNoChangeEvidence({
+      results,
+      expectedRepositories: targetRepos,
+      planId,
+      planScope: 'full',
+      scopeBaseSha,
+      sourceCommit,
+    });
+    console.log(JSON.stringify({
+      failed: report.failed_repositories,
+      delivered: report.has_delivered_repositories,
+      no_change_ok: noChange.ok,
+      no_change_errors: noChange.errors,
+    }));
+    """
+    proc = subprocess.run(
+        ["node", "-e", node_snippet, str(artifacts), plan_id, source_commit, scope_base_sha],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payload = json.loads(proc.stdout)
+    assert payload["failed"] == ["stranske/Orchestrator"]
+    assert payload["delivered"] is True
+    assert payload["no_change_ok"] is True
+    assert payload["no_change_errors"] == []

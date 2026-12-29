@@ -6,6 +6,101 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.68.0](https://github.com/stranske/Workflows/compare/v1.67.1...v1.68.0) (2026-12-29)
+
+
+### Features
+
+* deliver experiment tick-1798425814-stranske-workflows-6458 ([#6494](https://github.com/stranske/Workflows/issues/6494)) ([0d167f4](https://github.com/stranske/Workflows/commit/0d167f4de43b0181e8a1f79c7500c66ac2171a0c))
+* **health-68:** report canary sync deliveries stuck past 24h ([#6539](https://github.com/stranske/Workflows/issues/6539)) ([#6611](https://github.com/stranske/Workflows/issues/6611)) ([e114198](https://github.com/stranske/Workflows/commit/e11419867d0e68f9c156071c9a03abaef94c8636))
+
+
+### Bug Fixes
+
+* **#6533:** correct agent:retry docs and stop test writing repo root ([#6608](https://github.com/stranske/Workflows/issues/6608)) ([d60dc4e](https://github.com/stranske/Workflows/commit/d60dc4e4163dd00ebf7710fd38484fb75475d5eb))
+* **#6572:** the assertion guard repeats a reply that hit a closed connection ([#6599](https://github.com/stranske/Workflows/issues/6599)) ([eda696f](https://github.com/stranske/Workflows/commit/eda696f2392a8ed6551228babdfe99d41dc8ef9e))
+* **#6617:** carry F1 reference-run wording upstream from Portable-Alpha-Extension-Model ([#6625](https://github.com/stranske/Workflows/issues/6625)) ([0069b17](https://github.com/stranske/Workflows/commit/0069b176fe4805559d422004a818122a84837577))
+* **app-baseline-kit:** add golden extra for num_regression deps ([#6580](https://github.com/stranske/Workflows/issues/6580)) ([867da4e](https://github.com/stranske/Workflows/commit/867da4e51313c3d71312a94f29c23165042ace2b))
+* **gate-fork-status:** defer same-repo Gate commit status after quota miss ([#6426](https://github.com/stranske/Workflows/issues/6426)) ([#6462](https://github.com/stranske/Workflows/issues/6462)) ([4ec439e](https://github.com/stranske/Workflows/commit/4ec439e28127e4fc01e6e76883e51a592ad9e035))
+* **gate:** fail Gate when any upstream job fails (issue [#6425](https://github.com/stranske/Workflows/issues/6425)) ([#6583](https://github.com/stranske/Workflows/issues/6583)) ([87f3a47](https://github.com/stranske/Workflows/commit/87f3a47713dc40b398be5bdfa5a3fd5e8b5b0a89))
+* **health-68:** measure sync coverage lease from oldest undelivered change ([#6036](https://github.com/stranske/Workflows/issues/6036)) ([#6364](https://github.com/stranske/Workflows/issues/6364)) ([57e0bc9](https://github.com/stranske/Workflows/commit/57e0bc904c832cebf8ce768274ce42004be519fc))
+* **health-86:** order runs by latest attempt time so rerun success clears streak ([#6602](https://github.com/stranske/Workflows/issues/6602)) ([26b7378](https://github.com/stranske/Workflows/commit/26b737890a4ebf64a19328415420a50bcf7c0d98))
+* **keepalive:** scope Additional PR tasks echo suppression to its section ([#6590](https://github.com/stranske/Workflows/issues/6590)) ([722e3fa](https://github.com/stranske/Workflows/commit/722e3fab59c71f83889cd17a5b1ad3745b8ce81c))
+* **maint-68:** failed clone must not record no_changes ([#6553](https://github.com/stranske/Workflows/issues/6553)) ([#6609](https://github.com/stranske/Workflows/issues/6609)) ([92a365a](https://github.com/stranske/Workflows/commit/92a365aa0a56a4005f6340a61941e72a86a049f3))
+* **maint-68:** report failed step, error excerpt, and failed repos in sync alarm ([#6515](https://github.com/stranske/Workflows/issues/6515)) ([#6601](https://github.com/stranske/Workflows/issues/6601)) ([9a3445f](https://github.com/stranske/Workflows/commit/9a3445f10bcab9003f04295ca708ed94b7908add))
+* **maint-71:** campaign authorization with repo-local delivery checks_failed ([#6474](https://github.com/stranske/Workflows/issues/6474)) ([#6591](https://github.com/stranske/Workflows/issues/6591)) ([3fa2197](https://github.com/stranske/Workflows/commit/3fa21977072f1b426fbdcf54cfa96d81b278d1b6))
+* **merge-gate:** evaluate check runs per check_suite so failing suites are not hidden ([#6586](https://github.com/stranske/Workflows/issues/6586)) ([#6620](https://github.com/stranske/Workflows/issues/6620)) ([0b20880](https://github.com/stranske/Workflows/commit/0b20880a10da4ac1ce8243d8dcbbe293a68b65f5))
+* **renovate:** let lock refreshes use uv's age limit in eight more repos ([#6606](https://github.com/stranske/Workflows/issues/6606)) ([f394184](https://github.com/stranske/Workflows/commit/f394184658ca1c0172aa4dfabbc73d4e100a4176))
+* **sync:** complete Maint 52 paired-wave verification for trip-planner ([#6231](https://github.com/stranske/Workflows/issues/6231)) ([#6376](https://github.com/stranske/Workflows/issues/6376)) ([0df9cd8](https://github.com/stranske/Workflows/commit/0df9cd8589715f94776384afb7e8d4c79947998c))
+* **verifier:** block issue closure when a sibling PR is still open ([#6424](https://github.com/stranske/Workflows/issues/6424)) ([#6451](https://github.com/stranske/Workflows/issues/6451)) ([9ab1706](https://github.com/stranske/Workflows/commit/9ab1706394836cb9120cdcb6342e38409afa21b6))
+* **weekly-metrics:** stop pinning github.token on download and tracker post ([#6532](https://github.com/stranske/Workflows/issues/6532)) ([#6610](https://github.com/stranske/Workflows/issues/6610)) ([f003e98](https://github.com/stranske/Workflows/commit/f003e9825d267658344f0c8a4adf380907040b3c))
+
+## [1.67.1](https://github.com/stranske/Workflows/compare/v1.67.0...v1.67.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* finish stranske/Workflows[#6353](https://github.com/stranske/Workflows/issues/6353) (closer repair) ([#6569](https://github.com/stranske/Workflows/issues/6569)) ([cf29e2c](https://github.com/stranske/Workflows/commit/cf29e2c29987ca08cb347366264c5914cfcf40ff))
+* **health-44:** stop scanning repository artifacts ([#6548](https://github.com/stranske/Workflows/issues/6548)) ([21be4c8](https://github.com/stranske/Workflows/commit/21be4c896213ffc7ed0bc56a0ef2412ffd6e2ef2))
+* **keepalive:** check dispatch refusals against the dispatched agent and honour forced retries ([#6574](https://github.com/stranske/Workflows/issues/6574)) ([0fb202f](https://github.com/stranske/Workflows/commit/0fb202f5b8de10f359dc1d4a453d08028ab9680d))
+* **keepalive:** remove consumer gate-followups test-job placeholder ([#6434](https://github.com/stranske/Workflows/issues/6434)) ([#6570](https://github.com/stranske/Workflows/issues/6570)) ([31b75c5](https://github.com/stranske/Workflows/commit/31b75c568c4781de44908de5d92e4e43ad27f655))
+
+## [1.67.0](https://github.com/stranske/Workflows/compare/v1.66.1...v1.67.0) (2026-12-28)
+
+
+### Features
+
+* **repo-review:** top-up files confirmed product session faults ([#6502](https://github.com/stranske/Workflows/issues/6502)) ([#6552](https://github.com/stranske/Workflows/issues/6552)) ([e426130](https://github.com/stranske/Workflows/commit/e4261307a6dc64330483d30147376a9f2007a432))
+
+
+### Bug Fixes
+
+* finish stranske/Workflows[#6135](https://github.com/stranske/Workflows/issues/6135) (closer repair) ([#6352](https://github.com/stranske/Workflows/issues/6352)) ([e7d7c40](https://github.com/stranske/Workflows/commit/e7d7c408d848074f5eaa460b15fcf24b3771e6c7))
+* **gate:** run the Python tests when a lock file changes, and when asked to run everything ([#6546](https://github.com/stranske/Workflows/issues/6546)) ([28451cd](https://github.com/stranske/Workflows/commit/28451cd592d066c2b3b0557a42404c8aba040544))
+* **maint-90:** match Node tests between the fixed and the reverted tree ([#6561](https://github.com/stranske/Workflows/issues/6561)) ([1d777d6](https://github.com/stranske/Workflows/commit/1d777d6109d533486fb79abc01ab948e0e52ccd2))
+* strengthen [#6302](https://github.com/stranske/Workflows/issues/6302) coverage gap tests and verify deliberate breaks ([#6385](https://github.com/stranske/Workflows/issues/6385)) ([f68027d](https://github.com/stranske/Workflows/commit/f68027da7c9abe892c1dc98260b86281cdbe5cc1))
+* **sync:** hold undeclared dev tools at the CI version during lock refreshes ([#6550](https://github.com/stranske/Workflows/issues/6550)) ([bcf57d4](https://github.com/stranske/Workflows/commit/bcf57d45d7cb4bc4082583ba353005534b92aff6))
+
+## [1.66.1](https://github.com/stranske/Workflows/compare/v1.66.0...v1.66.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **maint-90:** recognize the second stock ending of Codex receipts ([#6537](https://github.com/stranske/Workflows/issues/6537)) ([061402a](https://github.com/stranske/Workflows/commit/061402a616ceaec499a64d3bb2dc92882f6d27a8))
+* **sync:** let Renovate refresh every requirements.lock, and widen the uv age rule ([#6538](https://github.com/stranske/Workflows/issues/6538)) ([a1f8530](https://github.com/stranske/Workflows/commit/a1f85309a6dd7e3760e2b583f26bb6a4f2e53c5b))
+
+## [1.66.0](https://github.com/stranske/Workflows/compare/v1.65.3...v1.66.0) (2026-12-28)
+
+
+### Features
+
+* **health-86:** report repeated Merge Sync PRs / Maint 52 failures ([#6480](https://github.com/stranske/Workflows/issues/6480)) ([d82bcb8](https://github.com/stranske/Workflows/commit/d82bcb83d81cd55b9f50c19f2d18c5614929811d))
+
+
+### Bug Fixes
+
+* **deps:** update non-major updates ([#6498](https://github.com/stranske/Workflows/issues/6498)) ([02663b4](https://github.com/stranske/Workflows/commit/02663b46999be849d4c1eceb50c9ee1c56df7f3a))
+* **keepalive-sweep:** check out the receipt file that keepalive_loop.js needs ([#6488](https://github.com/stranske/Workflows/issues/6488)) ([3b2d543](https://github.com/stranske/Workflows/commit/3b2d54328211a38ca1a4ced2f4b0cb0c5b7d1b7c))
+* **maint-68:** tolerate exhausted quota on health-71 check ([#6469](https://github.com/stranske/Workflows/issues/6469)) ([1a0d9d4](https://github.com/stranske/Workflows/commit/1a0d9d40d733f1c98752754c4d08ca03eb60c340))
+
+## [1.65.3](https://github.com/stranske/Workflows/compare/v1.65.2...v1.65.3) (2026-12-28)
+
+
+### Bug Fixes
+
+* **keepalive:** drop progress-review and keep agent rounds ([#6423](https://github.com/stranske/Workflows/issues/6423)) ([#6460](https://github.com/stranske/Workflows/issues/6460)) ([2940fe0](https://github.com/stranske/Workflows/commit/2940fe04b99f2cb0b89195dfed8f58a94eb6771c))
+
+## [1.65.2](https://github.com/stranske/Workflows/compare/v1.65.1...v1.65.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* **health-71:** align sync stale threshold with Maint 68 cadence ([#6410](https://github.com/stranske/Workflows/issues/6410)) ([afd4f7a](https://github.com/stranske/Workflows/commit/afd4f7ab8e10a8062570652ce1afc4389db33493))
+* **issue-bridge:** apply the issue author rule in the shared bridge ([#6456](https://github.com/stranske/Workflows/issues/6456)) ([dbd74f6](https://github.com/stranske/Workflows/commit/dbd74f668e79316b33a1316cc6c81f8c921fe51f))
+* **keepalive:** strip line refs from scope path patterns (Closes [#6413](https://github.com/stranske/Workflows/issues/6413)) ([#6441](https://github.com/stranske/Workflows/issues/6441)) ([afa8dec](https://github.com/stranske/Workflows/commit/afa8dec79c2cefbc9e6eb94a853360249c96dcbb))
+* **maint-68:** continue Maint 71 handover after partial sync failures ([#6428](https://github.com/stranske/Workflows/issues/6428)) ([#6463](https://github.com/stranske/Workflows/issues/6463)) ([5dd1042](https://github.com/stranske/Workflows/commit/5dd10429d1525e7608b92c3170b3b0afb25b161b))
+* **sync:** wire Maint 68 to preserve product edits in template copy ([#6134](https://github.com/stranske/Workflows/issues/6134)) ([#6366](https://github.com/stranske/Workflows/issues/6366)) ([b346f01](https://github.com/stranske/Workflows/commit/b346f01d0865bac836aa0a277b2c5f2908b48111))
+
 ## [1.65.1](https://github.com/stranske/Workflows/compare/v1.65.0...v1.65.1) (2026-12-27)
 
 

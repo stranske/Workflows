@@ -1934,6 +1934,46 @@ function adoptFinalCheckEvidence(deliveryContext, gate) {
     state: evidence.declaredContexts?.state || 'none',
     ...(evidence.classification?.declared_contexts || {}),
   };
+  const failureScope = String(evidence.classification?.failure_scope || '').trim();
+  if (failureScope) {
+    deliveryContext.failure_scope = failureScope;
+  }
+}
+
+function exactHeadCheckGateDispositionFields(reason, classification = {}) {
+  if (reason === 'checks_pending') {
+    return {
+      delivery_disposition: 'awaiting-checks',
+      blocker_owner: 'consumer',
+      next_command: 'rerun-after-gate-completes',
+    };
+  }
+  if (reason !== 'checks_failed') {
+    return {};
+  }
+  const failureScope = String(classification.failure_scope || '').trim().toLowerCase();
+  if (failureScope === 'shared-source') {
+    return {
+      delivery_disposition: 'shared-source-failure',
+      blocker_owner: 'source',
+      next_command: 'repair-shared-source-and-redeliver',
+      failure_scope: 'shared-source',
+    };
+  }
+  if (failureScope === 'repo-local') {
+    return {
+      delivery_disposition: 'repo-local-failure',
+      blocker_owner: 'repo',
+      next_command: 'repair-required-checks',
+      failure_scope: 'repo-local',
+    };
+  }
+  return {
+    delivery_disposition: 'check-failed',
+    blocker_owner: 'consumer',
+    next_command: 'repair-failing-gate',
+    ...(failureScope ? { failure_scope: failureScope } : {}),
+  };
 }
 
 function hasCompleteReviewThreadEvidence(connection) {
@@ -4442,8 +4482,8 @@ function sealedPromotionHealth({ candidates = [], runs = [], now = Date.now(), d
 
 // Publish an independent check: an overdue health verdict must not turn the
 // recovery promotion itself red, which would prevent a successful receipt.
-async function publishPromotionHealthCheck({ github, context, health }) {
-  return github.rest.checks.create({
+async function publishPromotionHealthCheck({ github, context, health, withRetry }) {
+  const checkParams = {
     owner: context.repo.owner,
     repo: context.repo.repo,
     name: 'health-71',
@@ -4456,7 +4496,10 @@ async function publishPromotionHealthCheck({ github, context, health }) {
       title: health?.line || 'plans sealed awaiting promotion: UNKNOWN',
       summary: health?.line || 'Promotion health could not be measured; inspect the Maint 68 summary.',
     },
-  });
+  };
+  return withRetry
+    ? withRetry((client) => client.rest.checks.create(checkParams))
+    : github.rest.checks.create(checkParams);
 }
 
 async function reportSealedPromotionHealth({ withRetry, context, core, expectedCanaries, now = Date.now() }) {
@@ -7714,13 +7757,7 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
           const finalClassification = finalGate.finalCheckEvidence?.classification || {};
           results.push({
             ...deliveryContext,
-            delivery_disposition: finalGate.reason === 'checks_failed'
-              ? 'check-failed'
-              : 'awaiting-checks',
-            blocker_owner: 'consumer',
-            next_command: finalGate.reason === 'checks_failed'
-              ? 'repair-failing-gate'
-              : 'rerun-after-gate-completes',
+            ...exactHeadCheckGateDispositionFields(finalGate.reason, finalClassification),
             status: finalGate.reason,
             failed_checks: (finalClassification.failed || []).map((check) => check.name),
             pending_checks: (finalClassification.pending || []).map((check) => check.name),

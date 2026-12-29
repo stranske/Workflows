@@ -276,7 +276,6 @@ def test_workflow_display_names_are_unique():
 EXPECTED_NAMES = {
     "agents-model-profile-trial.yml": "Agents Model Profile Trial",
     "agents-autofix-loop.yml": "Agents 67 Autofix Loop",
-    "agents-auto-label.yml": "Auto-Label Issues",
     "agents-bot-comment-handler.yml": "Agents Bot Comment Handler",
     "agents-dedup.yml": "Duplicate Detection",
     "agents-guard.yml": "Health 45 Agents Guard",
@@ -340,6 +339,7 @@ EXPECTED_NAMES = {
     "health-83-dependency-sync-efficiency.yml": "Health 83 Dependency Sync Efficiency",
     "health-84-langsmith-observability.yml": "Health 84 LangSmith Observability",
     "health-85-ci-time-budget.yml": "Health 85 CI Time Budget",
+    "health-86-repeated-failure-alert.yml": "Health 86 Repeated Failure Alert",
     "maint-68-sync-consumer-repos.yml": "Maint 68 Sync Consumer Repos",
     "maint-69-sync-integration-repo.yml": "Maint 69 Sync Integration Repo",
     "maint-69-sync-labels.yml": "Maint 69 Sync Labels",
