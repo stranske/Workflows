@@ -76,7 +76,8 @@ def test_fetch_named_check_gate_uses_caller_supplied_pr_not_hardcoded(
         seen["pr"] = pr
         return {"head": {"sha": "abc"}, "body": "", "state": "closed"}
 
-    def _checks(_owner: str, _repo: str, _sha: str, _token: str | None) -> dict:
+    def _checks(owner: str, repo: str, sha: str, _token: str | None) -> dict:
+        assert (owner, repo, sha) == ("stranske", "Doc-Lineage", "abc")
         return {
             "check_runs": [
                 {
