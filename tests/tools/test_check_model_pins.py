@@ -606,6 +606,7 @@ def test_selection_corpus_operator_hints_include_dispatch_runbook(monkeypatch) -
     ]
     lines = cmp.selection_corpus_operator_hints(stale)
     joined = "\n".join(lines)
+    assert "verifier_corpus_trial_status.py" in joined
     assert "dispatch_verifier_corpus_trial.py" in joined
     assert "--ref orch/issue-6490" in joined
     assert "anthropic:claude-sonnet-5-6" in joined

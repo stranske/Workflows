@@ -153,6 +153,7 @@ NOT_PIN_SOURCES: dict[str, str] = {
     "tools/langchain_client.py": "per-model API quirks keyed on ids, not a selection",
     "tools/apply_verifier_corpus_registry_promotion.py": "ids in operator CLI help and docstring examples",
     "tools/verifier_corpus_fetch_run.py": "ids in operator CLI help and docstring examples",
+    "tools/verifier_corpus_trial_status.py": "ids in operator CLI help and docstring examples",
 }
 
 _YAML_KEY_RE = re.compile(r"^([^:#]+?):(?:\s+(.*))?$")
@@ -1373,6 +1374,9 @@ def selection_corpus_operator_hints(stale_items: list[dict[str, Any]]) -> list[s
             [
                 "",
                 f"OPERATOR: verifier corpus trial required before updating {location}.",
+                "  Check dispatch vs session-adjudication progress:",
+                f"    python3 tools/verifier_corpus_trial_status.py --ref {ref} "
+                f"--candidate {candidates}",
                 "  Dispatch and session-adjudication runbook:",
                 f"    python3 tools/dispatch_verifier_corpus_trial.py --ref {ref} "
                 f"--candidates {candidates} --print-runbook",
