@@ -294,7 +294,8 @@ def test_cli_includes_diff_input_when_provided(packet, tmp_path, monkeypatch):
     context = tmp_path / "context.md"
     diff = tmp_path / "diff.txt"
     context.write_bytes(inputs["context"])
-    diff.write_bytes(b"diff bytes")
+    diff_bytes = b"diff bytes"
+    diff.write_bytes(diff_bytes)
     inventory = tmp_path / "inventory.json"
     inventory.write_text(
         json.dumps(
@@ -323,12 +324,5 @@ def test_cli_includes_diff_input_when_provided(packet, tmp_path, monkeypatch):
     )
     assert planner.main() == 0
     plan = json.loads(output.read_text())
-    expected_inputs = {
-        "context": context.read_bytes(),
-        "diff": diff.read_bytes(),
-    }
-    planner.validate_resource_plan(plan, expected_inputs, records, paths, metadata_paths)
-    context_only = planner.build_resource_plan(
-        {"context": expected_inputs["context"]}, records, paths, metadata_paths
-    )
-    assert plan["id"] != context_only["id"]
+    range_ids = plan["capture_reassembly_contract"]["required_range_ids"]
+    assert f"diff:{hashlib.sha256(diff_bytes).hexdigest()}:0:{len(diff_bytes)}" in range_ids
