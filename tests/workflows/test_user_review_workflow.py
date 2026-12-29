@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import copy
 import json
 import os
 import re
-import shlex
 import subprocess
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -264,25 +261,11 @@ def test_review_job_cannot_write() -> None:
     checkout_steps = [
         step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@")
     ]
-    assert len(checkout_steps) == 2
-    head_checkout = next(
-        step
-        for step in checkout_steps
-        if step.get("name") == "Checkout PR head without credentials"
-    )
-    checkout_with = head_checkout.get("with", {})
+    assert len(checkout_steps) == 1
+    checkout_with = checkout_steps[0].get("with", {})
     assert checkout_with.get("ref") == "${{ needs.prepare.outputs.head_sha }}"
     assert checkout_with.get("persist-credentials") is False
     assert checkout_with.get("submodules") is False
-    table_checkout = next(
-        step for step in checkout_steps if step.get("name") == "Checkout shared model table"
-    )
-    assert table_checkout.get("id") == "model_table_checkout"
-    assert table_checkout.get("continue-on-error") is True
-    table_with = table_checkout.get("with", {})
-    assert table_with.get("repository") == "stranske/Workflows"
-    assert table_with.get("path") == ".workflows-lib"
-    assert table_with.get("persist-credentials") is False
 
     # Inline helper steps must run outside the untrusted PR checkout.
     for step in steps:
@@ -320,25 +303,16 @@ def test_review_job_cannot_write() -> None:
     assert claude_settings.get("disableAllHooks") is True
     assert claude_settings.get("enableAllProjectMcpServers") is False
 
-    assert claude_with.get("claude_args") == "${{ steps.claude_args.outputs.args }}"
-    assemble_step = next(
-        step for step in steps if isinstance(step, dict) and step.get("id") == "claude_args"
-    )
-    assemble_run = str(assemble_step["run"])
-    assert '"--tools" "Read,Grep,Glob"' in assemble_run
-    claude_args = assemble_run
-    assert '"--allowedTools" "Read,Grep,Glob"' in claude_args
+    claude_args = str(claude_with.get("claude_args", ""))
+    assert "--tools Read,Grep,Glob" in claude_args
+    assert "--allowedTools Read,Grep,Glob" in claude_args
     assert "--setting-sources user" in claude_args
     assert """--mcp-config '{"mcpServers":{}}'""" in claude_args
     assert "--strict-mcp-config" in claude_args
     assert "--add-dir '${{ runner.temp }}/user-review-context'" in claude_args
     assert "--disallowedTools" in claude_args
-    disallowed_match = re.search(
-        r'"--disallowedTools"\s+"([^"]+)"',
-        claude_args,
-    )
-    assert disallowed_match is not None
-    disallowed_tools = set(disallowed_match.group(1).split(","))
+    disallowed_segment = claude_args.split("--disallowedTools", 1)[1].split()[0]
+    disallowed_tools = set(disallowed_segment.split(","))
     for blocked_tool in (
         "Bash",
         "Edit",
@@ -490,142 +464,3 @@ new AsyncFunction('github', 'core', 'context', 'require', source)(github, core, 
 
     assert reason("someone-else") == "eligible"
     assert reason("github-actions[bot]") == "already_reviewed"
-
-
-def _review_job_steps() -> dict[str, dict[str, Any]]:
-    review_job = _load_workflow()["jobs"]["review"]
-    return {
-        step["id"]: step
-        for step in review_job.get("steps") or []
-        if isinstance(step, dict) and step.get("id")
-    }
-
-
-def _run_assemble_claude_args_script(
-    *,
-    model: str = "",
-    effort: str = "",
-    fallback: str = "",
-) -> list[str]:
-    script = str(_review_job_steps()["claude_args"]["run"])
-    with tempfile.NamedTemporaryFile("w+", encoding="utf-8") as handle:
-        github_output = handle.name
-        env = {
-            **os.environ,
-            "MODEL": model,
-            "MODEL_EFFORT": effort,
-            "MODEL_FALLBACK": fallback,
-            "GITHUB_OUTPUT": github_output,
-        }
-        subprocess.run(["bash", "-c", script], check=True, env=env)
-        handle.seek(0)
-        output_text = handle.read()
-    match = re.search(r"^args<<([^\n]+)\n(.*)\n\1\n?$", output_text, re.MULTILINE | re.DOTALL)
-    assert match is not None, output_text
-    serialized = match.group(2).strip()
-    assert serialized, output_text
-    return shlex.split(serialized)
-
-
-def _claude_action_step() -> dict[str, Any]:
-    return next(
-        step
-        for step in _load_workflow()["jobs"]["review"]["steps"]
-        if isinstance(step, dict)
-        and str(step.get("uses", "")).startswith("anthropics/claude-code-action@")
-    )
-
-
-def test_review_model_comes_from_the_model_table() -> None:
-    """User review passes table full tier, high effort, and fallback through claude_args."""
-    from scripts import agent_model_table as amt
-
-    steps = _review_job_steps()
-    resolve_run = str(steps["model_table"]["run"])
-    model_table_env = steps["model_table"].get("env") or {}
-    assert model_table_env.get("WORKSPACE_DIR") == "${{ github.workspace }}"
-    assert model_table_env["CHECKOUT_OUTCOME"] == "${{ steps.model_table_checkout.outcome }}"
-    assert "$WORKSPACE_DIR/.workflows-lib/scripts/agent_model_table.py" in resolve_run
-    assert (
-        'CHECKOUT_OUTCOME" = "success"' in resolve_run
-        or '[ "$CHECKOUT_OUTCOME" = "success" ]' in resolve_run
-    )
-    assert "python3 -I" in resolve_run
-    assert "--agent claude --surface hosted --work-kind implement" in resolve_run
-
-    load_prompt_run = str(steps["load-prompt"]["run"])
-    assert ".workflows-lib" in load_prompt_run
-    assert "rm -rf" in load_prompt_run
-
-    table = amt.load_table()
-    expected = amt.resolve(table, "claude", "hosted", work_kind="implement")
-    assert expected["tier"] == "full"
-    assert expected["reasoning_effort"] == "high"
-
-    assert _claude_action_step()["with"]["claude_args"] == "${{ steps.claude_args.outputs.args }}"
-
-    args = _run_assemble_claude_args_script(
-        model=expected["model"],
-        effort=expected["reasoning_effort"],
-        fallback=expected["fallback_model"],
-    )
-    model_index = args.index("--model")
-    assert args[model_index + 1] == expected["model"]
-    effort_index = args.index("--effort")
-    assert args[effort_index + 1] == "high"
-    if expected["fallback_model"]:
-        fallback_index = args.index("--fallback-model")
-        assert args[fallback_index + 1] == expected["fallback_model"]
-
-    table2 = copy.deepcopy(table)
-    table2["work_kinds"]["implement"]["effort"] = "medium"
-    expected2 = amt.resolve(table2, "claude", "hosted", work_kind="implement")
-    args2 = _run_assemble_claude_args_script(
-        model=expected2["model"],
-        effort=expected2["reasoning_effort"],
-        fallback=expected2["fallback_model"],
-    )
-    assert args2[args2.index("--effort") + 1] == "medium"
-
-    table3 = copy.deepcopy(table)
-    table3["providers"]["claude"]["models"]["full"] = "claude-opus-test-only"
-    expected3 = amt.resolve(table3, "claude", "hosted", work_kind="implement")
-    args3 = _run_assemble_claude_args_script(
-        model=expected3["model"],
-        effort=expected3["reasoning_effort"],
-        fallback=expected3["fallback_model"],
-    )
-    assert args3[args3.index("--model") + 1] == "claude-opus-test-only"
-
-    assemble_run = str(steps["claude_args"]["run"])
-    assert "shlex.join" in assemble_run
-    mcp_index = args.index("--mcp-config")
-    assert args[mcp_index + 1] == '{"mcpServers":{}}'
-    schema_index = args.index("--json-schema")
-    assert '"type":"object"' in args[schema_index + 1]
-
-
-def test_unreadable_table_still_reviews() -> None:
-    """Missing model table drops pin args but keeps the read-only review."""
-    steps = _review_job_steps()
-    resolve_run = str(steps["model_table"]["run"])
-    assert "GITHUB_STEP_SUMMARY" in resolve_run
-    assert "without \\`--model\\`, \\`--effort\\`, or \\`--fallback-model\\`" in resolve_run
-
-    assemble_run = str(steps["claude_args"]["run"])
-    assert '[ -n "${MODEL:-}" ]' in assemble_run
-    assert '[ -n "${MODEL_EFFORT:-}" ]' in assemble_run
-    assert '[ -n "${MODEL_FALLBACK:-}" ]' in assemble_run
-
-    args = _run_assemble_claude_args_script()
-    assert "--model" not in args
-    assert "--effort" not in args
-    assert "--fallback-model" not in args
-    tools_index = args.index("--tools")
-    assert args[tools_index + 1] == "Read,Grep,Glob"
-
-    claude_step = _claude_action_step()
-    assert claude_step.get("if") is None
-    assert str(claude_step["with"].get("claude_args", "")).startswith(
-        "${{ steps.claude_args.outputs.args"
-    )
