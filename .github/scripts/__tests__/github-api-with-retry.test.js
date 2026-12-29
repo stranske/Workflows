@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
 
 const {
@@ -1305,4 +1306,34 @@ test('fetch requester deadline remains active through response body reads', asyn
     }),
   });
   await assert.rejects(() => request('POST', '/resource'), /body read aborted/);
+});
+
+test('a posted reply survives one connection closed while the process was blocked', async () => {
+  const workflow = fs.readFileSync(path.join(
+    __dirname, '../../../templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml',
+  ), 'utf8');
+  const call = workflow.slice(workflow.indexOf('addPullRequestReviewThreadReply(input: $input)'));
+  const [, written = '{}'] = call.match(/\n\s*\)(?:, (\{[^\n]*\}))?\);\n/);
+  const core = { warning() {}, info() {}, error() {}, debug() {} };
+  const options = new Function('core', `return ${written};`)(core);
+
+  let calls = 0;
+  const posted = [];
+  const client = {
+    async graphql(_query, { input }) {
+      calls++;
+      if (calls === 1) {
+        throw Object.assign(new Error('write EPIPE'), { status: 500, request: { method: 'POST' } });
+      }
+      posted.push(input.body);
+      return { addPullRequestReviewThreadReply: { comment: { id: 'reply' } } };
+    },
+  };
+  await withRetry(
+    (github) => github.graphql('mutation', { input: { body: 'notice' } }),
+    { ...options, github: client, initialDelay: 1 },
+  );
+
+  assert.equal(calls, 2);
+  assert.deepEqual(posted, ['notice']);
 });
