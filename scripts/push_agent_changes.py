@@ -285,38 +285,62 @@ def count_unpushed_commits(
     return UnpushedCount(COUNT_UNREADABLE, None, last_detail)
 
 
-def _unpushed_commit_range(branch: str) -> tuple[list[str], list[str], list[str]]:
-    """Return ``(commit_summaries, bundle_args, format_patch_args)`` for local commits."""
+@dataclasses.dataclass(frozen=True)
+class _PreservedRange:
+    base_sha: str
+    summaries: list[str]
+    bundle_args: list[str]
+    patch_args: list[str]
+
+
+def _unpushed_commit_range(branch: str) -> _PreservedRange:
+    """Return the commit range metadata to bundle and format-patch for local commits."""
     head_summary = _git("log", "-1", "--format=%H %s", "HEAD", check=False).stdout.strip()
-    tracking_ref = f"refs/remotes/origin/{branch}"
-    if (
-        branch
-        and _git("rev-parse", "--verify", "--quiet", tracking_ref, check=False).returncode == 0
-        and _git("merge-base", "--is-ancestor", tracking_ref, "HEAD", check=False).returncode == 0
-    ):
-        ahead = _git("rev-list", f"{tracking_ref}..HEAD", "--count", check=False)
+    candidate_refs = [f"refs/remotes/origin/{branch}"] if branch else []
+    candidate_refs.append("@{upstream}")
+    for ref in candidate_refs:
+        if _git("rev-parse", "--verify", "--quiet", ref, check=False).returncode != 0:
+            continue
+        merge_base = _git("merge-base", ref, "HEAD", check=False)
+        if merge_base.returncode != 0:
+            continue
+        base_sha = merge_base.stdout.strip()
+        if not base_sha:
+            continue
+        ahead = _git("rev-list", f"{base_sha}..HEAD", "--count", check=False)
         if ahead.returncode == 0 and ahead.stdout.strip().isdigit():
             ahead_count = int(ahead.stdout.strip())
             if ahead_count > 0:
                 summaries = [
                     line
                     for line in _git(
-                        "log", "--format=%H %s", f"{tracking_ref}..HEAD", check=False
+                        "log", "--format=%H %s", f"{base_sha}..HEAD", check=False
                     ).stdout.splitlines()
                     if line.strip()
                 ]
-                return summaries, ["HEAD", f"^{tracking_ref}"], [f"{tracking_ref}..HEAD"]
-            # HEAD matches the local tracking ref; keep only the tip commit so the bundle stays small.
-            if _git("rev-parse", "--verify", "--quiet", "HEAD^", check=False).returncode == 0:
-                return (
-                    [head_summary] if head_summary else [],
-                    ["HEAD", "^HEAD^"],
-                    ["-1", "HEAD"],
+                return _PreservedRange(
+                    base_sha=base_sha,
+                    summaries=summaries,
+                    bundle_args=["HEAD", f"^{base_sha}"],
+                    patch_args=[f"{base_sha}..HEAD"],
                 )
-    return (
-        [head_summary] if head_summary else [],
-        ["HEAD"],
-        ["--root", "-1", "HEAD"],
+            # HEAD matches or is behind the local tracking ref; keep only the tip commit so the
+            # bundle stays small.
+            parent = _git("rev-parse", "--verify", "--quiet", "HEAD^", check=False)
+            if parent.returncode == 0 and parent.stdout.strip():
+                parent_sha = parent.stdout.strip()
+                return _PreservedRange(
+                    base_sha=parent_sha,
+                    summaries=[head_summary] if head_summary else [],
+                    bundle_args=["HEAD", f"^{parent_sha}"],
+                    patch_args=[f"{parent_sha}..HEAD"],
+                )
+        break
+    return _PreservedRange(
+        base_sha="",
+        summaries=[head_summary] if head_summary else [],
+        bundle_args=["HEAD"],
+        patch_args=["--root", "-1", "HEAD"],
     )
 
 
@@ -325,7 +349,7 @@ def preserve_unpushed_commits(
 ) -> tuple[str, list[str]]:
     """Save local commits into ``artifact_dir`` as a bundle, patch, and receipt."""
     head_sha = _git("rev-parse", "HEAD", check=False).stdout.strip()
-    summaries, bundle_args, patch_args = _unpushed_commit_range(branch)
+    preserved = _unpushed_commit_range(branch)
     artifact_dir.mkdir(parents=True, exist_ok=True)
     bundle_path = artifact_dir / "unpushed-commits.bundle"
     patch_path = artifact_dir / "unpushed-commits.patch"
@@ -333,13 +357,15 @@ def preserve_unpushed_commits(
 
     bundle_note = "not created (no HEAD commit)"
     if head_sha:
-        bundle_proc = _git("bundle", "create", str(bundle_path), *bundle_args, check=False)
+        bundle_proc = _git(
+            "bundle", "create", str(bundle_path), *preserved.bundle_args, check=False
+        )
         if bundle_proc.returncode == 0:
             bundle_note = str(bundle_path)
         else:
             bundle_note = f"bundle failed: {_sanitize_git_output(bundle_proc.stderr)}"
         patch_proc = subprocess.run(
-            ["git", "format-patch", "--stdout", *patch_args],
+            ["git", "format-patch", "--stdout", *preserved.patch_args],
             capture_output=True,
             check=False,
             env=_git_env(),
@@ -347,19 +373,37 @@ def preserve_unpushed_commits(
         if patch_proc.returncode == 0 and patch_proc.stdout:
             patch_path.write_bytes(patch_proc.stdout)
 
-    commit_lines = "\n".join(f"  - {entry}" for entry in summaries) or f"  - {head_sha or 'none'}"
+    commit_lines = (
+        "\n".join(f"  - {entry}" for entry in preserved.summaries) or f"  - {head_sha or 'none'}"
+    )
+    if not head_sha:
+        base_line = "none"
+        recovery_cmd = "none (no HEAD commit)"
+    elif preserved.base_sha:
+        base_line = preserved.base_sha
+        recovery_cmd = (
+            f"git fetch unpushed-commits.bundle HEAD && "
+            f"git cherry-pick {preserved.base_sha}..FETCH_HEAD"
+        )
+    else:
+        base_line = "none (full history)"
+        recovery_cmd = "git fetch unpushed-commits.bundle HEAD && git cherry-pick HEAD..FETCH_HEAD"
+
     receipt_path.write_text(
         f"branch: {branch}\n"
+        f"base: {base_line}\n"
         f"head: {head_sha or 'unknown'}\n"
         f"bundle: {bundle_note}\n"
         f"reason: {_sanitize_git_output(reason)}\n"
         f"commits:\n{commit_lines}\n"
         "\nRecovery:\n"
-        "  git fetch unpushed-commits.bundle HEAD && git cherry-pick FETCH_HEAD\n",
+        f"  {recovery_cmd}\n",
         encoding="utf-8",
     )
     _write_outputs(unpushed_commits_artifact=str(artifact_dir))
-    return (summaries[0] if summaries else head_sha or "HEAD"), summaries
+    return (
+        preserved.summaries[0] if preserved.summaries else head_sha or "HEAD"
+    ), preserved.summaries
 
 
 def sync_onto_remote(remote: str, branch: str) -> None:

@@ -709,3 +709,62 @@ def test_sanitize_git_output_strips_https_credentials() -> None:
     sanitized = pac._sanitize_git_output(raw)
     assert "ghs_secret123" not in sanitized
     assert "https://***@github.com/o/r.git/" in sanitized
+
+
+@pytest.mark.parametrize("with_tracking_ref", [True, False])
+def test_preserve_unpushed_commits_recovery_restores_full_commit_range(
+    agent_repo: dict[str, Any], tmp_path: Path, with_tracking_ref: bool
+) -> None:
+    work = _reset_to_base(agent_repo)
+    base = agent_repo["base"]
+    if with_tracking_ref:
+        _git(work, "update-ref", "refs/remotes/origin/feature", base)
+
+    # Create two unpushed commits adding separate files; the second also builds on the first.
+    (work / "src/first.py").write_text("FIRST = 1\n", encoding="utf-8")
+    _git(work, "add", "src/first.py")
+    _git(work, "commit", "-q", "-m", "first unpushed commit")
+    first_sha = _git(work, "rev-parse", "HEAD")
+
+    (work / "src/first.py").write_text("FIRST = 2\n", encoding="utf-8")
+    (work / "src/second.py").write_text("SECOND = 1\n", encoding="utf-8")
+    _git(work, "add", "src/first.py", "src/second.py")
+    _git(work, "commit", "-q", "-m", "second unpushed commit")
+    second_sha = _git(work, "rev-parse", "HEAD")
+
+    artifact_dir = tmp_path / f"preserved-{with_tracking_ref}"
+    pac.preserve_unpushed_commits("feature", artifact_dir, reason="network timeout")
+
+    receipt = (artifact_dir / "receipt.txt").read_text(encoding="utf-8")
+    if with_tracking_ref:
+        assert f"base: {base}\n" in receipt
+        assert first_sha in receipt and second_sha in receipt
+        expected_cmd = (
+            f"git fetch unpushed-commits.bundle HEAD && git cherry-pick {base}..FETCH_HEAD"
+        )
+    else:
+        assert "base: none (full history)\n" in receipt
+        expected_cmd = "git fetch unpushed-commits.bundle HEAD && git cherry-pick HEAD..FETCH_HEAD"
+    assert f"  {expected_cmd}\n" in receipt
+
+    # Follow the exact receipt recovery command in a fresh clone (including one that has moved
+    # ahead on an unrelated file) and verify both preserved commits are restored in order.
+    recovery_repo = tmp_path / f"recovery-{with_tracking_ref}"
+    subprocess.run(
+        ["git", "clone", "-q", str(agent_repo["remote"]), str(recovery_repo)], check=True
+    )
+    (recovery_repo / "src/concurrent.py").write_text("CONCURRENT = True\n", encoding="utf-8")
+    _git(recovery_repo, "add", "src/concurrent.py")
+    _git(recovery_repo, "commit", "-q", "-m", "concurrent remote commit")
+
+    bundle_copy = recovery_repo / "unpushed-commits.bundle"
+    bundle_copy.write_bytes((artifact_dir / "unpushed-commits.bundle").read_bytes())
+    subprocess.run(["sh", "-c", expected_cmd], cwd=recovery_repo, check=True)
+
+    assert (recovery_repo / "src/concurrent.py").read_text(
+        encoding="utf-8"
+    ) == "CONCURRENT = True\n"
+    assert (recovery_repo / "src/first.py").read_text(encoding="utf-8") == "FIRST = 2\n"
+    assert (recovery_repo / "src/second.py").read_text(encoding="utf-8") == "SECOND = 1\n"
+    subjects = _git(recovery_repo, "log", "-2", "--format=%s").splitlines()
+    assert subjects == ["second unpushed commit", "first unpushed commit"]
