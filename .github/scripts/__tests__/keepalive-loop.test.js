@@ -10941,6 +10941,8 @@ for (const loopPath of keepaliveLoopPaths) {
     const { classifyCompletion } = require(loopPath);
     for (const output of [
       "You've hit your usage limit. Try again at 9:01 PM",
+      "You've hit your session limit",
+      'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 6m25s.',
       'Cursor request failed: HTTP 429 Too Many Requests',
       'Implemented regressions for "provider quota exceeded" and "HTTP 429" responses.',
     ]) {
