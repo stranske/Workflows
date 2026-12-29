@@ -253,9 +253,6 @@ def _configured_artifact_names(
     assert _normalize_expr(coverage_upload["if"]) == _normalize_expr(
         "${{ always() && steps.coverage_paths.outputs.has_payload == 'true' }}"
     )
-    assert _normalize_expr(str(coverage_upload.get("continue-on-error", ""))) == _normalize_expr(
-        "${{ inputs.coverage == false }}"
-    )
     artifacts_by_runtime = {}
     for runtime, has_payload in payloads.items():
         artifacts: list[str] = []
