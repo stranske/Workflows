@@ -1735,15 +1735,23 @@ def test_every_schema_format_is_enforced() -> None:
 @pytest.mark.parametrize(
     "path",
     sorted(
-        path.relative_to(INTEROP_FIXTURES)
-        for pattern in ("run.json", "manifest.json", "facts*.json")
-        for path in INTEROP_FIXTURES.rglob(pattern)
-        if path != INTEROP_FIXTURES / "level0" / "run.json"  # Deliberately omits manifest_ref.
+        {
+            *FIXTURES.glob("valid_*.json"),
+            *(
+                path
+                for pattern in ("run.json", "manifest.json", "facts*.json")
+                for path in INTEROP_FIXTURES.rglob(pattern)
+            ),
+        }
+        - {
+            FIXTURES / "valid_render_store_document_paths.json",  # Companion path map.
+            INTEROP_FIXTURES / "level0" / "run.json",  # Deliberately omits manifest_ref.
+        }
     ),
-    ids=Path.as_posix,
+    ids=lambda path: path.relative_to(FIXTURES.parent).as_posix(),
 )
-def test_interop_contract_examples_pass_format_aware_validation(path: Path) -> None:
-    record = json.loads((INTEROP_FIXTURES / path).read_text(encoding="utf-8"))
+def test_contract_examples_pass_format_aware_validation(path: Path) -> None:
+    record = json.loads(path.read_text(encoding="utf-8"))
     schema_name = f"{record['schema_version'].replace('/', '-')}.schema.json"
     validator = _import_validator()._validator_for_schema(SCHEMA_DIR, schema_name)
 
