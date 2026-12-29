@@ -91,9 +91,9 @@ def _git_show_main_keepalive_loop() -> str:
 
 def test_issue_6614_pre_fix_main_passed_combined_checklist_to_helper() -> None:
     """#6214 reproduced on main: combinedChecklist made the helper see open acceptance paths."""
-    # Parent of fix(keepalive): workflow refusal skip uses tasks checklist only (#6614).
+    # Parent of the #6614 squash merge on main (Cursor bootstrap for #6614, #6615).
     result = subprocess.run(
-        ["git", "show", "ba020ad31^:.github/scripts/keepalive_loop.js"],
+        ["git", "show", "32db79aaf^:.github/scripts/keepalive_loop.js"],
         capture_output=True,
         text=True,
         cwd=_REPO_ROOT,
