@@ -14,6 +14,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 HELPER = ROOT / "scripts/stage_agent_changes.py"
+PUSH_HELPER = ROOT / "scripts/push_agent_changes.py"
 
 
 def git(repo, *args):
@@ -521,7 +522,7 @@ def test_deletion_and_rename_are_staged(repo):
     assert git(repo, "ls-tree", "--name-only", "HEAD") == b"coverage.xml\nrenamed source.py\n"
 
 
-def run_host_commit_stage(repo, tmp_path_factory, agent):
+def run_host_commit_stage(repo, tmp_path_factory, agent, *, remote=None):
     workflow = yaml.safe_load((ROOT / f".github/workflows/reusable-{agent}-run.yml").read_text())
     script = next(
         s["run"]
@@ -534,13 +535,19 @@ def run_host_commit_stage(repo, tmp_path_factory, agent):
         "\n", script.index('git commit -m "', script.index("stage_agent_changes.py"))
     )
     block = script[:end].replace(".workflows-lib/scripts/stage_agent_changes.py", str(HELPER))
+    block = block.replace(".workflows-lib/scripts/push_agent_changes.py", str(PUSH_HELPER))
     block = block.replace("${{ github.repository }}", "owner/repo")
     tools = tmp_path_factory.mktemp("host-commit-tools")
     real_git = shutil.which("git")
     assert real_git
+    blocked = "push|pull|rebase" if remote is not None else "fetch|push|pull|rebase"
+    if remote is not None:
+        https_base = "https://x-access-token:not-a-real-token@github.com/owner/repo"
+        git(repo, "config", "--local", "--add", f"url.{remote}.insteadOf", f"{https_base}.git")
+        git(repo, "config", "--local", "--add", f"url.{remote}.insteadOf", https_base)
     wrapper = tools / "git"
     wrapper.write_text(
-        '#!/bin/sh\ncase "$1" in fetch|push|pull|rebase) exit 99;; esac\n'
+        f'#!/bin/sh\ncase "$1" in {blocked}) exit 99;; esac\n'
         f'exec {shlex.quote(real_git)} "$@"\n'
     )
     wrapper.chmod(0o755)
@@ -549,6 +556,8 @@ def run_host_commit_stage(repo, tmp_path_factory, agent):
         "PATH": str(tools) + os.pathsep + os.environ["PATH"],
         "GITHUB_OUTPUT": str(tools / "output"),
         "GITHUB_REPOSITORY": "owner/repo",
+        "RUNNER_TEMP": str(tools),
+        "PUSH_FETCH_RETRY_SLEEP": "0",
         "MODE": "keepalive",
         "PR_NUMBER": "1",
         "PR_REF": git(repo, "branch", "--show-current").decode().strip(),
@@ -581,9 +590,13 @@ def test_muse_bootstrap_only_skip_remains_outside_merges(repo, tmp_path_factory)
     write(repo, "agents/test.md", "baseline\n")
     git(repo, "add", "agents/test.md")
     git(repo, "commit", "-qm", "bootstrap baseline")
+    branch = git(repo, "branch", "--show-current").decode().strip()
+    remote = tmp_path_factory.mktemp("muse-remote") / "remote.git"
+    git(remote.parent, "init", "-q", "--bare", "-b", branch, str(remote))
+    git(repo, "push", "-q", str(remote), f"HEAD:refs/heads/{branch}")
     before = git(repo, "rev-parse", "HEAD")
     write(repo, "agents/test.md", "ordinary bootstrap noise\n")
-    result = run_host_commit_stage(repo, tmp_path_factory, "muse")
+    result = run_host_commit_stage(repo, tmp_path_factory, "muse", remote=remote)
     assert result.returncode == 0, result.stdout + result.stderr
     assert b"skipping commit to reduce noise" in result.stdout
     assert git(repo, "rev-parse", "HEAD") == before
