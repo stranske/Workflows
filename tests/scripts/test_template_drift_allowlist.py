@@ -171,16 +171,14 @@ def test_read_allowlist_prefers_divergence_and_supports_legacy_reason(tmp_path: 
 [pair.current]
 main = root.yml
 template = template.yml
-main_sha256 = main-current
-template_sha256 = template-current
+diff_sha256 = diff-current
 divergence = current rationale
 reason = superseded legacy rationale
 
 [pair.legacy]
 main = legacy-root.yml
 template = legacy-template.yml
-main_sha256 = main-legacy
-template_sha256 = template-legacy
+diff_sha256 = diff-legacy
 reason = legacy rationale
 """.strip() + "\n",
         encoding="utf-8",
