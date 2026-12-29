@@ -37,125 +37,74 @@ function findGateResult(results, command) {
       || result.original_command === (command.original_command ?? null)));
 }
 
-async function patchMarkdownForCanonicalGates(issueNumber, markdown, mode) {
-  if (!issueNumber || !markdown) return markdown;
-  const preliminary = await extractAcceptanceCommands(markdown);
-  if (preliminary.length > 0) return markdown;
-  const repoRoot = path.resolve(__dirname, '../..');
-  const helper = path.join(repoRoot, 'scripts/runner_lib/keepalive_canonical_acceptance.py');
-  if (!fs.existsSync(helper)) return markdown;
-  const flag = mode === 'pr' ? '--patch-pr' : '--patch';
+async function persistCanonicalAcceptanceBodiesIfNeeded({ pr }) {
+  return pr;
+}
+
+const ACCEPTANCE_GATE_SCRIPT = path.resolve(__dirname, '../../scripts/runner_lib/acceptance_gate.py');
+
+async function resolveAcceptanceMarkdown(markdown, issueNumber) {
+  if (!issueNumber) return markdown;
+  const body = markdown || '';
+  const commands = await extractAcceptanceCommands(body);
+  if (commands.length > 0) return markdown;
   const stdout = await new Promise((resolve, reject) => {
-    const child = execFile(process.env.PYTHON || 'python3', [helper, flag, String(issueNumber)], {
-      encoding: 'utf8',
-      timeout: 30000,
-      cwd: repoRoot,
-      env: { ...process.env, PYTHONPATH: repoRoot },
-    }, (error, output, stderr) => {
+    const child = execFile(process.env.PYTHON || 'python3', [
+      ACCEPTANCE_GATE_SCRIPT, '--resolve-markdown', '--issue', String(issueNumber),
+    ], { encoding: 'utf8', timeout: 30000 }, (error, output, stderr) => {
       if (error) {
-        reject(new Error(`Canonical acceptance patch failed: ${error.message || stderr}`));
+        reject(new Error(`Acceptance markdown resolution failed: ${error.message || stderr}`));
       } else {
         resolve(output);
       }
     });
     child.stdin.on('error', (error) => {
-      reject(new Error(`Canonical acceptance patch failed: ${error.message}`));
+      reject(new Error(`Acceptance markdown resolution failed: ${error.message}`));
     });
-    child.stdin.end(markdown);
+    child.stdin.end(body);
   });
-  return stdout || markdown;
-}
-
-async function patchIssueMarkdownForCanonicalGates(issueNumber, markdown) {
-  return patchMarkdownForCanonicalGates(issueNumber, markdown, 'issue');
-}
-
-async function patchPullMarkdownForCanonicalGates(issueNumber, markdown) {
-  return patchMarkdownForCanonicalGates(issueNumber, markdown, 'pr');
-}
-
-/**
- * When a linked issue defines repo-local canonical acceptance (pytest gates) but GitHub
- * still has legacy prose, persist patched issue/PR bodies so extractAcceptanceCommands and
- * operators see the same runnable commands.
- */
-async function persistCanonicalAcceptanceBodiesIfNeeded({ github, context, core, pr }) {
-  const issueNumber = extractIssueNumberFromPull(pr);
-  if (!issueNumber) return pr;
-
-  if ((await extractAcceptanceCommands(pr.body || '')).length > 0) {
-    return pr;
+  if (!stdout || stdout.trimEnd() === body.trimEnd()) {
+    return markdown;
   }
-
-  let patchedIssueBody = null;
-  try {
-    const { data: issue } = await github.rest.issues.get({
-      ...context.repo,
-      issue_number: issueNumber,
-    });
-    const issueBody = issue.body || '';
-    const candidate = await patchIssueMarkdownForCanonicalGates(issueNumber, issueBody);
-    if (
-      candidate !== issueBody
-      && (await extractAcceptanceCommands(candidate)).length > 0
-    ) {
-      patchedIssueBody = candidate;
-    }
-  } catch (error) {
-    core?.warning?.(
-      `Could not load issue #${issueNumber} for canonical acceptance refresh: ${error.message}`,
-    );
-  }
-
-  const patchedPrBody = await patchPullMarkdownForCanonicalGates(issueNumber, pr.body || '');
-  const prHasGates = (await extractAcceptanceCommands(patchedPrBody)).length > 0;
-  const prNeedsUpdate = prHasGates && patchedPrBody !== (pr.body || '');
-
-  if (!patchedIssueBody && !prNeedsUpdate) {
-    return pr;
-  }
-
-  if (patchedIssueBody) {
-    await github.rest.issues.update({
-      ...context.repo,
-      issue_number: issueNumber,
-      body: patchedIssueBody,
-    });
-    core?.info?.(
-      `Updated issue #${issueNumber} acceptance criteria with extractable pytest gates.`,
-    );
-  }
-  if (prNeedsUpdate) {
-    const { data: updatedPull } = await github.rest.pulls.update({
-      ...context.repo,
-      pull_number: pr.number,
-      body: patchedPrBody,
-    });
-    core?.info?.(
-      `Updated PR #${pr.number} acceptance criteria with extractable pytest gates.`,
-    );
-    return { ...pr, body: updatedPull.body || patchedPrBody };
-  }
-  return pr;
+  return stdout.trimEnd();
 }
 
 async function acceptanceGatePlan({ github, context, pr, state, markdown: issueSnapshot }) {
   const issueNumber = extractIssueNumberFromPull(pr);
   // Deliberately bypass the API cache: edits must affect this verify round.
-  let markdown = issueSnapshot ?? (issueNumber
-    ? (await github.rest.issues.get({ ...context.repo, issue_number: issueNumber })).data.body || ''
-    : pr.body || '');
-  if (issueNumber) {
-    markdown = await patchIssueMarkdownForCanonicalGates(issueNumber, markdown);
-  }
-  let commands = await extractAcceptanceCommands(markdown);
-  if (commands.length === 0 && issueNumber && pr.body) {
-    const patchedPr = await patchPullMarkdownForCanonicalGates(issueNumber, pr.body);
-    const prCommands = await extractAcceptanceCommands(patchedPr);
-    if (prCommands.length > 0) {
-      markdown = patchedPr;
-      commands = prCommands;
+  let linkedIssueFetchFailed = false;
+  let markdown = issueSnapshot;
+  if (markdown == null) {
+    if (issueNumber) {
+      try {
+        markdown = (await github.rest.issues.get({ ...context.repo, issue_number: issueNumber })).data.body || '';
+      } catch (error) {
+        linkedIssueFetchFailed = true;
+        markdown = '';
+      }
+    } else {
+      markdown = pr.body || '';
     }
+  }
+  markdown = await resolveAcceptanceMarkdown(markdown, issueNumber);
+  let commands = await extractAcceptanceCommands(markdown);
+  // Acceptance often lives only on the PR; fall back before reporting 0/0 gates.
+  if (commands.length === 0 && pr.body) {
+    const prAcceptance = parseScopeTasksAcceptanceSections(pr.body).acceptance;
+    if (prAcceptance?.trim()) {
+      const resolvedPr = await resolveAcceptanceMarkdown(
+        `### Acceptance Criteria\n${prAcceptance.trim()}`,
+        issueNumber,
+      );
+      const prCommands = await extractAcceptanceCommands(resolvedPr);
+      if (prCommands.length > 0) {
+        markdown = resolvedPr;
+        commands = prCommands;
+      }
+    }
+  }
+  if (linkedIssueFetchFailed && commands.length === 0) {
+    throw new Error('Linked issue unavailable');
   }
   const authored = markdown.replace(/(?:\n)?^Deterministic gates: \d+\/\d+ passed[^\S\n]*\n?(?:Criterion \d+:.*\n?)*/gm, '');
   const sections = parseScopeTasksAcceptanceSections(authored);
@@ -340,7 +289,7 @@ function classifyCompletion(output, exitCode, producedWork = false, pushOutcome 
   // Muse words it "API error 429 ...: Subscription quota exhausted ... (rate_limit_error)"; until
   // 2026-12-10 none of these matched it, so a spent weekly window read as "failed" and was retried.
   if (Number(exitCode) === 429 ||
-      /\b(?:HTTP(?:\/\d(?:\.\d)?)?\s*[:=]?\s*429|API\s+error\s+429|you['’]ve\s+hit\s+your\s+usage\s+limits?|rate[ -]?limit(?:s|ed)?\s+exceeded|usage\s+limits?\s+exceeded|quota\s+(?:exceeded|exhausted)|insufficient_quota|rate_limit_error)\b/i.test(text)) {
+      /\b(?:HTTP(?:\/\d(?:\.\d)?)?\s*[:=]?\s*429|API\s+error\s+429|you['’]ve\s+hit\s+your\s+(?:usage\s+limits?|(?:session|weekly)\s+limit)|individual\s+quota\s+reached|rate[ -]?limit(?:s|ed)?\s+exceeded|usage\s+limits?\s+exceeded|quota\s+(?:exceeded|exhausted)|insufficient_quota|rate_limit_error)\b/i.test(text)) {
     return 'rate_limited';
   }
   if (exitCode !== undefined && exitCode !== null && exitCode !== '' && Number(exitCode) !== 0) {
@@ -2007,6 +1956,15 @@ function isAdditionalPrTasksHeading(line) {
   return null;
 }
 
+function maskInlineCodeSpansForHtmlScan(text) {
+  // A Markdown code span closes with a backtick run of the same length.
+  // Preserve offsets for slicing the original line around HTML tags.
+  const codeSpan = /\\[\\`]|(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)/g;
+  return text.replace(codeSpan, (match, delimiter, content) => (
+    delimiter ? `${delimiter}${' '.repeat(content.length)}${delimiter}` : match
+  ));
+}
+
 function advanceSourceIssueDetailsState(line, state) {
   const text = String(line || '');
   const applySummaryLabel = (rawLabel) => {
@@ -2021,7 +1979,7 @@ function advanceSourceIssueDetailsState(line, state) {
 
   let remaining = text;
   if (state.pendingSummary !== null) {
-    const closeIdx = remaining.search(/<\/summary>/i);
+    const closeIdx = maskInlineCodeSpansForHtmlScan(remaining).search(/<\/summary>/i);
     if (closeIdx < 0) {
       state.pendingSummary += ` ${remaining}`;
       return;
@@ -2034,8 +1992,9 @@ function advanceSourceIssueDetailsState(line, state) {
 
   let cursor = 0;
   const tagRe = /<details\b[^>]*>|<\/details>|<summary\b[^>]*>([\s\S]*?)<\/summary>|<summary\b[^>]*>/gi;
+  const scanRemaining = maskInlineCodeSpansForHtmlScan(remaining);
   let match;
-  while ((match = tagRe.exec(remaining)) !== null) {
+  while ((match = tagRe.exec(scanRemaining)) !== null) {
     const before = remaining.slice(cursor, match.index).trim();
     if (before && state.stack.length > 0) {
       state.stack[state.stack.length - 1].awaitingSummary = false;
@@ -2073,9 +2032,13 @@ function isAutomationWrittenTaskEcho(
   return Boolean(inCollapsedSourceIssueCopy || inAdditionalPrTasks);
 }
 
-function stripAutomationTaskEchoesFromTasksSection(tasksMarkdown) {
+function stripAutomationTaskEchoesFromTasksSection(tasksMarkdown, acceptanceMarkdown) {
   const lines = String(tasksMarkdown || '').split('\n');
-  const checkedCanonicalTaskKeys = new Set();
+  const checkedCanonicalTaskKeys = new Set(
+    extractChecklistItems(acceptanceMarkdown)
+      .filter((item) => item.checked && isActionableChecklistItemText(item.text))
+      .map((item) => normaliseTaskKey(item.text)),
+  );
   let inAdditional = false;
   let hasAdditionalSection = false;
   for (const line of lines) {
@@ -2164,7 +2127,7 @@ function parseKeepaliveChecklistSections(body) {
   for (const key of ['tasks', 'acceptance']) {
     sections[key] = visibleChecklistContent(sections[key]);
   }
-  const canonicalTasks = stripAutomationTaskEchoesFromTasksSection(sections.tasks);
+  const canonicalTasks = stripAutomationTaskEchoesFromTasksSection(sections.tasks, sections.acceptance);
   sections.tasks = canonicalTasks.tasks;
   const { checkedCanonicalTaskKeys } = canonicalTasks;
   const outside = String(body || '').replace(
@@ -2178,22 +2141,35 @@ function parseKeepaliveChecklistSections(body) {
   let capturing = false;
   const detailsState = { stack: [], pendingSummary: null };
   let additionalPrTasksDepth = null;
+  let additionalPrTasksHasChecklistItem = false;
   for (const line of visibleChecklistContent(outside).split('\n')) {
     advanceSourceIssueDetailsState(line, detailsState);
-    if (additionalPrTasksDepth !== null && detailsState.stack.length < additionalPrTasksDepth) {
+    if (additionalPrTasksDepth !== null && detailsState.stack.length !== additionalPrTasksDepth) {
       additionalPrTasksDepth = null;
+      additionalPrTasksHasChecklistItem = false;
     }
     const headingState = isAdditionalPrTasksHeading(line);
     if (headingState === 'enter') {
       additionalPrTasksDepth = detailsState.stack.length;
+      additionalPrTasksHasChecklistItem = false;
     } else if (headingState === 'exit') {
       additionalPrTasksDepth = null;
+      additionalPrTasksHasChecklistItem = false;
+    }
+    const item = extractChecklistItems(line)[0];
+    if (additionalPrTasksDepth !== null && line.trim() && headingState !== 'enter'
+      && (/^#{1,6}\s/.test(line.trim())
+        || (additionalPrTasksHasChecklistItem && !item && !/^\s+\S/.test(line)))) {
+      additionalPrTasksDepth = null;
+      additionalPrTasksHasChecklistItem = false;
+    }
+    if (additionalPrTasksDepth !== null && item) {
+      additionalPrTasksHasChecklistItem = true;
     }
     const echoContext = {
       inCollapsedSourceIssueCopy: detailsState.stack.some((frame) => frame.isSourceIssueCopy),
       inAdditionalPrTasks: additionalPrTasksDepth !== null,
     };
-    const item = extractChecklistItems(line)[0];
     if (item) {
       const echo = isAutomationWrittenTaskEcho(item, checkedCanonicalTaskKeys, echoContext);
       capturing = !echo
@@ -2395,19 +2371,20 @@ function mergeCanonicalAcceptanceSections(sections, deterministicGates) {
  */
 async function resolveAppendixAcceptanceSections(normalisedSections, deterministicGates, pr) {
   const merged = mergeCanonicalAcceptanceSections(normalisedSections, deterministicGates);
-  if (deterministicGates?.markdown) return merged;
   const issueNumber = extractIssueNumberFromPull(pr);
   if (!issueNumber || !merged?.acceptance) return merged;
-  const gateScript = path.join(path.resolve(__dirname, '../..'), 'scripts/runner_lib/acceptance_gate.py');
-  if (!fs.existsSync(gateScript)) return merged;
-  const preliminary = await extractAcceptanceCommands(merged.acceptance);
-  if (preliminary.length > 0) return merged;
-  const patchedPr = await patchPullMarkdownForCanonicalGates(issueNumber, pr.body || '');
-  const patchedSections = parseKeepaliveChecklistSections(patchedPr);
-  if (!patchedSections?.acceptance || patchedSections.acceptance === merged.acceptance) {
-    return merged;
+  if (!fs.existsSync(ACCEPTANCE_GATE_SCRIPT)) return merged;
+  const acceptanceCommands = await extractAcceptanceCommands(merged.acceptance);
+  if (acceptanceCommands.length > 0) return merged;
+  const resolved = await resolveAcceptanceMarkdown(
+    `### Acceptance Criteria\n${merged.acceptance}`,
+    issueNumber,
+  );
+  const gated = parseKeepaliveChecklistSections(resolved);
+  if (gated?.acceptance) {
+    return { ...merged, acceptance: gated.acceptance };
   }
-  return { ...merged, acceptance: patchedSections.acceptance };
+  return merged;
 }
 
 /**
@@ -3190,7 +3167,18 @@ function logContainsRateLimit(data) {
     return false;
   }
   const sample = text.length > 500000 ? `${text.slice(0, 250000)}\n${text.slice(-250000)}` : text;
-  return hasRateLimitSignal(sample);
+
+  const lines = sample.split('\n');
+  // Pattern to identify error lines: ##[error] or HTTP 403/429 or status 403/429 or plain-text Error:
+  const errorIndicatorPattern = /##\[error\]|HTTP(?:\/\d(?:\.\d)?)?\s*[:=]?\s*(?:403|429)\b|status\s*[:=]?\s*(?:403|429)\b|\bError:/i;
+
+  for (const line of lines) {
+    const normalisedLine = normalise(line);
+    if (errorIndicatorPattern.test(normalisedLine) && hasRateLimitSignal(normalisedLine)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 async function detectRateLimitCancellation({ github, context, runId, core }) {
@@ -4411,7 +4399,7 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
         action = 'stop';
         reason = 'tasks-complete';
       }
-    } else if (shouldStopForDispatchRefusal) {
+    } else if (shouldStopForDispatchRefusal && !forceRetry) {
       action = 'stop';
       reason = 'dispatch-refused';
       if (core) {
@@ -4435,28 +4423,13 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       reason = 'ready';
     }
 
-    if (
-      shouldStopForDispatchRefusal &&
-      ['run', 'fix'].includes(action) &&
-      !forceRetry
-    ) {
-      action = 'stop';
-      reason = 'dispatch-refused';
-      if (core) {
-        core.warning(
-          `Dispatcher refused ${dispatchRefusalStop.count} consecutive agent starts on this head — stopping until ` +
-          'a new head, a different agent, or 24 hours since the last refusal.',
-        );
-      }
-    }
-
     // Another hosted round would repeat work GitHub already refused for this exact head, whether it
     // would be reached as a normal round, a Gate-failure fix, or a Gate bypass. Forced retries stay.
     if (
       ['run', 'fix'].includes(action) &&
       !forceRetry &&
       tasksRemaining &&
-      workflowRefusalBlocksHead(completion, pr.head.sha, combinedChecklist)
+      workflowRefusalBlocksHead(completion, pr.head.sha, normalisedSections?.tasks)
     ) {
       core?.info?.(
         `Head ${pr.head.sha} already had its workflow-file changes refused and every open ` +
@@ -4541,6 +4514,23 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       }
     }
     const resolvedAgentType = isVerificationReason ? verifierAgentType : agentType;
+
+    // Refusals are recorded against the agent that was dispatched, which for an independent
+    // verification round is the verifier, so check the pause against that same agent.
+    const executionRefusalStop = evaluateDispatchRefusalStop(state, {
+      headSha: pr.head.sha,
+      agentType: resolvedAgentType,
+    });
+    if (executionRefusalStop.stopped && ['run', 'fix'].includes(action) && !forceRetry) {
+      action = 'stop';
+      reason = 'dispatch-refused';
+      if (core) {
+        core.warning(
+          `Dispatcher refused ${executionRefusalStop.count} consecutive agent starts on this head — stopping until ` +
+          'a new head, a different agent, or 24 hours since the last refusal.',
+        );
+      }
+    }
 
     // Apply the failure-threshold pause against the final chosen execution
     // action and agent (after scope enforcement, rate-limit deferral, and
@@ -5432,12 +5422,16 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       headSha: resolvedHeadSha,
       agentType,
     });
-    if (dispatchRefusalPause.headChanged || dispatchRefusalPause.agentChanged) {
+    const refusedThisRound = isDispatchRefusalRound({ action, runResult, agentExecutionStarted });
+    // Waiting rounds report the implementing agent, so only a dispatched round shows a real change
+    // of agent; otherwise one Gate wait would erase the refusals of an independent verifier.
+    const agentWasDispatched = refusedThisRound || agentExecutionStarted === true;
+    if (dispatchRefusalPause.headChanged || (dispatchRefusalPause.agentChanged && agentWasDispatched)) {
       consecutiveDispatchRefusals = 0;
       lastDispatchRefusalAt = '';
       dispatchRefusalHeadSha = '';
       dispatchRefusalAgent = '';
-    } else if (isDispatchRefusalRound({ action, runResult, agentExecutionStarted })) {
+    } else if (refusedThisRound) {
       consecutiveDispatchRefusals += 1;
       lastDispatchRefusalAt = new Date().toISOString();
       dispatchRefusalHeadSha = normalise(resolvedHeadSha);
@@ -5705,12 +5699,11 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
 
     // LLM analysis details - show which provider was used for task completion detection
     if (llmAnalysisRun && llmProvider) {
-      const providerIcon = llmProvider === 'github-models' ? '✅' :
-        llmProvider === 'openai' ? '⚠️' :
-          llmProvider === 'regex-fallback' ? '🔶' : 'ℹ️';
-      const providerLabel = llmProvider === 'github-models' ? 'GitHub Models (primary)' :
-        llmProvider === 'openai' ? 'OpenAI (fallback)' :
-          llmProvider === 'regex-fallback' ? 'Regex (fallback)' : llmProvider;
+      const providerIcon = llmProvider === 'regex-fallback' ? '🔶' : '✅';
+      const providerLabel = llmProvider === 'github-models' ? 'GitHub Models' :
+        llmProvider === 'openai' ? 'OpenAI' :
+          llmProvider === 'anthropic' ? 'Anthropic' :
+            llmProvider === 'regex-fallback' ? 'Regex (fallback)' : llmProvider;
       const confidencePercent = Math.round(llmConfidence * 100);
 
       summaryLines.push(
@@ -5772,10 +5765,10 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         );
       }
 
-      if (llmProvider !== 'github-models') {
+      if (llmProvider === 'regex-fallback') {
         summaryLines.push(
           '',
-          `> ⚠️ Primary provider (GitHub Models) was unavailable; used ${providerLabel} instead.`,
+          `> ⚠️ No LLM provider was available; used ${providerLabel} instead. Task detection quality may be reduced.`,
         );
       }
     } else if (agentChangesMade === 'true' && iteration > 0) {
@@ -7176,10 +7169,18 @@ async function analyzeTaskCompletion({ github: rawGithub, context, prNumber, bas
 
     // Check for explicit file creation (high confidence if exact file was created)
     const exactFileMatch = cleanFileRefs.some(ref => {
-      const refBase = ref.split('/').pop(); // Get just filename
+      // Normalize relative path references (e.g., ./src/config.md -> src/config.md)
+      const normalizedRef = ref.replace(/^\.\//, '');
+      const refBase = normalizedRef.split('/').pop(); // Get just filename
+      const hasFolder = normalizedRef.includes('/');
       return filesChanged.some(f => {
         const fBase = f.split('/').pop().toLowerCase();
-        return fBase === refBase || f.toLowerCase().endsWith(ref);
+        // When task names a path with folder, require changed file ends with that path.
+        // Compare the bare name only when the task names no folder.
+        if (hasFolder) {
+          return f.toLowerCase().endsWith(normalizedRef);
+        }
+        return fBase === refBase || f.toLowerCase().endsWith(normalizedRef);
       });
     });
 
@@ -7610,6 +7611,7 @@ module.exports = {
   completionProducedWork,
   loadLatestCompletion,
   acceptanceGatePlan,
+  resolveAcceptanceMarkdown,
   persistCanonicalAcceptanceBodiesIfNeeded,
   renderDeterministicGates,
   countCheckboxes,
@@ -7649,4 +7651,7 @@ module.exports = {
   summarizeDispatchRefusedStopsForPullRequests,
   agentRoundRanForZeroActivity,
   isDispatchRefusalRound,
+  advanceSourceIssueDetailsState,
+  // Rate limit detection for testing
+  logContainsRateLimit,
 };

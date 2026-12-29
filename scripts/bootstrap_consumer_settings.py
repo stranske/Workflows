@@ -3,9 +3,11 @@
 
 Registering a new first-party consumer requires several manual GitHub-settings
 steps (see ``templates/consumer-repo/docs/SETUP_CHECKLIST.md`` sections 3.1,
-3.3, and 3.3.1) that are easy to skip silently. Skipping them produces distinct
-hard failures:
+3.3, 3.3.1, and 3.3.2) that are easy to skip silently. Skipping them produces
+distinct hard failures:
 
+* 3.3.2 - public repositories block ``pull_request_target`` until an Actions
+  policy allows it for named workflow files; agent hubs and autofix never start.
 * 3.3.1 - leaving ``default_workflow_permissions`` at GitHub's ``read`` default
   makes every reusable-calling workflow (Gate, ``ci.yml``) hit ``startup_failure``
   before any job runs.
@@ -64,6 +66,16 @@ SYSTEMIC_API_ERROR_MARKERS = (
     "secondary rate limit",
 )
 REPO_COMPONENT_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+CONSUMER_TEMPLATE_WORKFLOWS_DIR = REPO_ROOT / "templates/consumer-repo/.github/workflows"
+PULL_REQUEST_TARGET_POLICY_NAME = "Allow pull_request_target for named agent workflows"
+_PULL_REQUEST_TARGET_ON_TRIGGER_RE = re.compile(r"(?m)^  pull_request_target\s*:")
+_PULL_REQUEST_TARGET_ALLOWED_EVENTS = (
+    "issue_comment",
+    "pull_request",
+    "pull_request_target",
+    "workflow_dispatch",
+    "workflow_run",
+)
 
 
 def _decode_simple_yaml_scalar(raw: str, *, path: Path, line_number: int) -> str:
@@ -214,6 +226,223 @@ def _variable_command(repo: str, name: str, value: str) -> list[str]:
         "--body",
         value,
     ]
+
+
+def _discover_template_pull_request_target_workflow_paths() -> list[str]:
+    """Return ``.github/workflows/...`` paths for template files that listen on ``pull_request_target``."""
+    include_paths: list[str] = []
+    for workflow_path in sorted(CONSUMER_TEMPLATE_WORKFLOWS_DIR.glob("*.yml")):
+        text = workflow_path.read_text(encoding="utf-8")
+        if _PULL_REQUEST_TARGET_ON_TRIGGER_RE.search(text):
+            include_paths.append(f".github/workflows/{workflow_path.name}")
+    return include_paths
+
+
+def _pull_request_target_policy_payload(include_paths: list[str]) -> dict[str, Any]:
+    return {
+        "name": PULL_REQUEST_TARGET_POLICY_NAME,
+        "target": "actions",
+        "enforcement": "active",
+        "conditions": {
+            "workflow_path": {
+                "exclude": [],
+                "include": include_paths,
+            }
+        },
+        "rules": [
+            {
+                "type": "restrict_action_events",
+                "parameters": {"allowed_events": list(_PULL_REQUEST_TARGET_ALLOWED_EVENTS)},
+            }
+        ],
+    }
+
+
+def _pull_request_target_policy_create_command(repo: str) -> list[str]:
+    return [
+        "gh",
+        "api",
+        "--method",
+        "POST",
+        f"/repos/{repo}/actions/policies",
+        "--input",
+        "-",
+    ]
+
+
+def _pull_request_target_policy_update_command(repo: str, policy_id: int) -> list[str]:
+    return [
+        "gh",
+        "api",
+        "--method",
+        "PUT",
+        f"/repos/{repo}/actions/policies/{policy_id}",
+        "--input",
+        "-",
+    ]
+
+
+def _repo_metadata_command(repo: str) -> list[str]:
+    return ["gh", "api", f"/repos/{repo}"]
+
+
+def _action_policy_detail_command(repo: str, policy_id: int) -> list[str]:
+    return ["gh", "api", f"/repos/{repo}/actions/policies/{policy_id}"]
+
+
+def _list_action_policies(repo: str) -> list[dict[str, Any]]:
+    """List every repository Actions policy (paginated list summaries)."""
+    proc = subprocess.run(
+        ["gh", "api", "--paginate", "--slurp", f"/repos/{repo}/actions/policies?per_page=100"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    payload = json.loads(proc.stdout)
+    if not isinstance(payload, list):
+        raise ValueError("Malformed policies list payload")
+    policies: list[dict[str, Any]] = []
+    for page in payload:
+        if isinstance(page, dict):
+            chunk = page.get("policies", [])
+            if not isinstance(chunk, list):
+                raise ValueError("Malformed policies page payload")
+            policies.extend(chunk)
+        else:
+            raise ValueError("Unexpected policies list page shape")
+    return [policy for policy in policies if isinstance(policy, dict)]
+
+
+def _run_gh_json(command: list[str]) -> Any:
+    proc = subprocess.run(command, check=True, capture_output=True, text=True)
+    return json.loads(proc.stdout)
+
+
+def _policy_include_paths(policy: dict[str, Any]) -> list[str]:
+    workflow_path = policy.get("conditions", {}).get("workflow_path", {})
+    include = workflow_path.get("include", [])
+    if not isinstance(include, list):
+        raise ValueError("policy workflow_path.include must be a list")
+    return [path for path in include if isinstance(path, str)]
+
+
+def _find_pull_request_target_policy(policies: list[dict[str, Any]]) -> dict[str, Any] | None:
+    for policy in policies:
+        if policy.get("name") == PULL_REQUEST_TARGET_POLICY_NAME:
+            return policy
+    return None
+
+
+def _pull_request_target_policy_update_body(
+    policy_detail: dict[str, Any],
+    include_paths: list[str],
+) -> dict[str, Any]:
+    """Build a PUT body from an existing policy, changing only include paths."""
+    conditions = policy_detail.get("conditions")
+    if not isinstance(conditions, dict):
+        conditions = {}
+    workflow_path = conditions.get("workflow_path")
+    if not isinstance(workflow_path, dict):
+        workflow_path = {}
+    exclude = workflow_path.get("exclude", [])
+    if not isinstance(exclude, list):
+        exclude = []
+    rules = policy_detail.get("rules")
+    if not isinstance(rules, list):
+        rules = []
+    return {
+        "name": policy_detail.get("name", PULL_REQUEST_TARGET_POLICY_NAME),
+        "target": policy_detail.get("target", "actions"),
+        "enforcement": policy_detail.get("enforcement", "active"),
+        "conditions": {
+            **conditions,
+            "workflow_path": {
+                **workflow_path,
+                "exclude": exclude,
+                "include": include_paths,
+            },
+        },
+        "rules": rules,
+    }
+
+
+def _pull_request_target_policy_findings(
+    repo: str,
+) -> tuple[bool, list[str]]:
+    """Return whether the named policy covers every template path, and any missing paths."""
+    expected = _discover_template_pull_request_target_workflow_paths()
+    try:
+        metadata = _run_gh_json(_repo_metadata_command(repo))
+        if metadata.get("private") is True:
+            return True, []
+        policy = _find_pull_request_target_policy(_list_action_policies(repo))
+        if policy is None:
+            return False, expected
+        policy_id = policy.get("id")
+        if not isinstance(policy_id, int):
+            raise ValueError("Existing pull_request_target policy is missing an id")
+        detail = _run_gh_json(_action_policy_detail_command(repo, policy_id))
+        current = set(_policy_include_paths(detail))
+        missing = sorted(set(expected) - current)
+        return not missing, missing
+    except (subprocess.CalledProcessError, json.JSONDecodeError, ValueError):
+        return False, expected
+
+
+def resolve_pull_request_target_policy_operation(
+    repo: str,
+) -> dict[str, object] | None:
+    """Return a create/update operation, or None when bootstrap should skip the policy."""
+    expected = _discover_template_pull_request_target_workflow_paths()
+    metadata = _run_gh_json(_repo_metadata_command(repo))
+    if metadata.get("private") is True:
+        return None
+    policy = _find_pull_request_target_policy(_list_action_policies(repo))
+    if policy is None:
+        body = _pull_request_target_policy_payload(expected)
+        return {
+            "id": "pull_request_target_policy",
+            "description": (
+                "3.3.2 create Actions policy allowing pull_request_target for "
+                "named agent workflow files"
+            ),
+            "command": _pull_request_target_policy_create_command(repo),
+            "stdin": json.dumps(body),
+        }
+    policy_id = policy.get("id")
+    if not isinstance(policy_id, int):
+        raise ValueError("Existing pull_request_target policy is missing an id")
+    detail = _run_gh_json(_action_policy_detail_command(repo, policy_id))
+    current = set(_policy_include_paths(detail))
+    missing = sorted(set(expected) - current)
+    if not missing:
+        return None
+    merged = sorted(current | set(expected))
+    body = _pull_request_target_policy_update_body(detail, merged)
+    return {
+        "id": "pull_request_target_policy",
+        "description": (
+            "3.3.2 update Actions policy to add missing pull_request_target "
+            f"workflow paths: {', '.join(missing)}"
+        ),
+        "command": _pull_request_target_policy_update_command(repo, policy_id),
+        "policy_id": policy_id,
+        "stdin": json.dumps(body),
+    }
+
+
+def _pull_request_target_policy_plan_operation(repo: str) -> dict[str, object]:
+    expected = _discover_template_pull_request_target_workflow_paths()
+    body = _pull_request_target_policy_payload(expected)
+    return {
+        "id": "pull_request_target_policy",
+        "description": (
+            "3.3.2 create Actions policy allowing pull_request_target for "
+            "named agent workflow files"
+        ),
+        "command": _pull_request_target_policy_create_command(repo),
+        "stdin": json.dumps(body),
+    }
 
 
 def _collaborator_command(repo: str, bot: str) -> list[str]:
@@ -505,12 +734,14 @@ def verify_bootstrap_settings(
     bot: str = DEFAULT_BOT,
     keepalive_logins: str | None = None,
 ) -> dict[str, bool]:
-    """Check whether all four bootstrap settings are in place for *repo*.
+    """Check whether all bootstrap settings are in place for *repo*.
 
     Returns a mapping of setting id → bool (True = correctly configured).
     Each check is independent; a failure in one does not prevent the others.
     """
     results: dict[str, bool] = {}
+    pull_request_target_ok, _missing_paths = _pull_request_target_policy_findings(repo)
+    results["pull_request_target_policy"] = pull_request_target_ok
 
     # 3.3.1 - workflow permissions
     try:
@@ -568,6 +799,7 @@ def build_bootstrap_plan(
     *,
     keepalive_logins: str | None = None,
     bot: str = DEFAULT_BOT,
+    is_private: bool = False,
 ) -> list[dict[str, object]]:
     """Build the ordered list of bootstrap operations for ``repo``.
 
@@ -601,11 +833,53 @@ def build_bootstrap_plan(
             "command": _collaborator_command(repo, bot),
         },
     ]
+    if not is_private:
+        settings_plan.append(_pull_request_target_policy_plan_operation(repo))
     return settings_plan + build_label_plan(repo)
 
 
 def _format_command(cmd: list[str]) -> str:
     return " ".join(shlex.quote(part) for part in cmd)
+
+
+def _execute_settings_operation(
+    repo: str,
+    op_id: str,
+    *,
+    bot: str = DEFAULT_BOT,
+    keepalive_logins: str | None = None,
+    stdin_json: str | None = None,
+    policy_id: int | None = None,
+) -> None:
+    """Run one bootstrap settings ``gh`` command rebuilt from ``op_id`` (not plan dict argv)."""
+    _split_repo(repo)
+    logins = keepalive_logins or _default_keepalive_logins(repo)
+    run_kwargs: dict[str, Any] = {"check": True}
+    if stdin_json is not None:
+        run_kwargs["input"] = stdin_json
+        run_kwargs["text"] = True
+
+    if op_id == "workflow_permissions":
+        command = _workflow_permissions_command(repo)
+    elif op_id == "var_use_consolidated_workflows":
+        command = _variable_command(
+            repo, "USE_CONSOLIDATED_WORKFLOWS", USE_CONSOLIDATED_WORKFLOWS_VALUE
+        )
+    elif op_id == "var_allowed_keepalive_logins":
+        command = _variable_command(repo, "ALLOWED_KEEPALIVE_LOGINS", logins)
+    elif op_id == "bot_collaborator":
+        command = _collaborator_command(repo, bot)
+    elif op_id == "pull_request_target_policy":
+        if stdin_json is None:
+            raise SystemExit("internal: pull_request_target_policy execute requires stdin JSON")
+        if policy_id is None:
+            command = _pull_request_target_policy_create_command(repo)
+        else:
+            command = _pull_request_target_policy_update_command(repo, policy_id)
+    else:
+        raise SystemExit(f"Unsupported bootstrap settings operation: {op_id!r}")
+
+    subprocess.run(command, **run_kwargs)
 
 
 def main() -> int:
@@ -644,7 +918,7 @@ def main() -> int:
     parser.add_argument(
         "--verify",
         action="store_true",
-        help="Check all four bootstrap settings and report pass/fail (no mutations).",
+        help="Check all bootstrap settings and report pass/fail (no mutations).",
     )
     parser.add_argument(
         "--labels-only",
@@ -689,11 +963,17 @@ def main() -> int:
             keepalive_logins=args.keepalive_logins,
         )
         all_ok = True
+        missing_pull_request_target: list[str] = []
+        if not status.get("pull_request_target_policy", True):
+            _, missing_pull_request_target = _pull_request_target_policy_findings(args.repo)
         for setting, ok in status.items():
             mark = "OK" if ok else "FAIL"
             print(f"[{mark}] {setting}")
             if not ok:
                 all_ok = False
+            if setting == "pull_request_target_policy" and not ok and missing_pull_request_target:
+                missing = ", ".join(missing_pull_request_target)
+                print(f"  missing workflow paths: {missing}")
         return 0 if all_ok else 1
 
     if args.labels_only:
@@ -707,15 +987,36 @@ def main() -> int:
 
     if args.execute:
         for op in plan:
-            if str(op["id"]).startswith("label_"):
+            op_id = str(op["id"])
+            if op_id.startswith("label_"):
                 continue
-            cmd = op["command"]
-            assert isinstance(cmd, list)
             print(f"# {op['description']}")
-            # The command is an argv list (never a shell string), and every repo
-            # component has already passed _split_repo's strict allowlist.
-            # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
-            subprocess.run(cmd, check=True)
+            if op_id == "pull_request_target_policy":
+                resolved = resolve_pull_request_target_policy_operation(args.repo)
+                if resolved is None:
+                    print(f"# skip {op['description']}")
+                    continue
+                stdin_payload = resolved.get("stdin")
+                if not isinstance(stdin_payload, str):
+                    raise SystemExit("internal: resolved policy op missing stdin")
+                resolved_policy_id = resolved.get("policy_id")
+                if resolved_policy_id is not None and not isinstance(resolved_policy_id, int):
+                    raise ValueError("resolved policy op has invalid policy_id")
+                _execute_settings_operation(
+                    args.repo,
+                    op_id,
+                    bot=args.bot,
+                    keepalive_logins=args.keepalive_logins,
+                    stdin_json=stdin_payload,
+                    policy_id=resolved_policy_id if isinstance(resolved_policy_id, int) else None,
+                )
+                continue
+            _execute_settings_operation(
+                args.repo,
+                op_id,
+                bot=args.bot,
+                keepalive_logins=args.keepalive_logins,
+            )
         apply_priority_labels(args.repo)
         return 0
 
@@ -724,6 +1025,8 @@ def main() -> int:
         assert isinstance(cmd, list)
         print(f"# {op['description']}")
         print(_format_command(cmd))
+        if op.get("stdin"):
+            print("# (stdin JSON policy body emitted on --execute)")
 
     return 0
 

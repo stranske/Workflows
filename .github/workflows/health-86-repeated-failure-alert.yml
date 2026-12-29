@@ -1,0 +1,41 @@
+name: Health 86 Repeated Failure Alert
+
+# Files an agent-ready issue when Merge Sync PRs or Maint 52 Sync Dev Versions fails
+# three times in a row on main. Closes the issue on the next success.
+
+"on":
+  # zizmor: ignore[dangerous-triggers] trusted default-branch code only; job `if` enforces main.
+  workflow_run:
+    workflows:
+      - Merge Sync PRs
+      - Maint 52 Sync Dev Versions
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+  issues: write
+
+concurrency:
+  group: health-86-repeated-failure-${{ github.event.workflow_run.name }}
+  cancel-in-progress: false
+
+jobs:
+  alert:
+    name: Repeated failure alert
+    if: github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Octokit for alert script
+        run: npm ci --prefix .github/scripts/.octokit-install --ignore-scripts
+
+      - name: Evaluate workflow streak
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TRIGGERED_WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          NODE_PATH: ${{ github.workspace }}/.github/scripts/.octokit-install/node_modules
+        run: node .github/scripts/repeated_failure_alert.js

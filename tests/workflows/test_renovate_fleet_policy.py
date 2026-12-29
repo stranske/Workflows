@@ -44,12 +44,56 @@ def test_fleet_renovate_intake_budget_is_bounded_to_the_weekly_window() -> None:
     assert preset["minimumReleaseAge"] == "3 days"
 
 
-def test_trusted_action_digests_are_grouped() -> None:
-    rule = _rule(_preset(), matchManagers=["github-actions"])
+def _assert_github_actions_digest_pin_skips_release_age(preset: dict) -> None:
+    digest_pin = _rule(
+        preset,
+        matchManagers=["github-actions"],
+        matchUpdateTypes=["digest", "pin"],
+    )
+    minor_patch = _rule(
+        preset,
+        matchManagers=["github-actions"],
+        matchUpdateTypes=["minor", "patch"],
+    )
 
-    assert rule["matchUpdateTypes"] == ["digest", "pin", "minor", "patch"]
-    assert rule["groupName"] == "github-actions"
-    assert rule["automerge"] is True
+    assert "minimumReleaseAge" in digest_pin and digest_pin["minimumReleaseAge"] is None
+    assert minor_patch["minimumReleaseAge"] == preset["minimumReleaseAge"] == "3 days"
+    assert "6540" in digest_pin["description"]
+
+
+def test_trusted_action_digests_are_grouped() -> None:
+    preset = _preset()
+    digest_pin = _rule(
+        preset,
+        matchManagers=["github-actions"],
+        matchUpdateTypes=["digest", "pin"],
+    )
+    minor_patch = _rule(
+        preset,
+        matchManagers=["github-actions"],
+        matchUpdateTypes=["minor", "patch"],
+    )
+
+    for rule in (digest_pin, minor_patch):
+        assert rule["groupName"] == "github-actions"
+        assert rule["automerge"] is True
+
+
+def test_action_digests_do_not_wait_for_a_release_age() -> None:
+    _assert_github_actions_digest_pin_skips_release_age(_preset())
+
+
+def test_deliberate_break_github_actions_digest_without_null_fails_release_age_policy() -> None:
+    """Acceptance deliberate-break: dropping minimumReleaseAge: null lets digests inherit the 3-day wait."""
+    preset = _preset()
+    digest_pin = _rule(
+        preset,
+        matchManagers=["github-actions"],
+        matchUpdateTypes=["digest", "pin"],
+    )
+    digest_pin.pop("minimumReleaseAge", None)
+    with pytest.raises(AssertionError):
+        _assert_github_actions_digest_pin_skips_release_age(preset)
 
 
 def test_fleet_preset_keeps_workflows_owned_dev_tool_pins_out_of_renovate() -> None:
@@ -95,6 +139,29 @@ def test_lock_file_maintenance_has_the_same_explicit_weekly_cadence() -> None:
         "groupName": "weekly lock file maintenance",
         "schedule": _preset()["schedule"],
     }
+
+
+def test_python_lock_refreshes_do_not_share_a_branch_with_npm_and_cargo() -> None:
+    """renovate/stability-days is one status per branch, so an npm or cargo entry, which keeps
+    the Renovate age check, holds every Python refresh that shares its branch."""
+    preset = _preset()
+
+    def effective(manager: str) -> dict:
+        config = dict(preset["lockFileMaintenance"])
+        config["minimumReleaseAge"] = preset["minimumReleaseAge"]
+        for rule in preset["packageRules"]:  # Renovate applies matching rules in order
+            if "lockFileMaintenance" in rule.get("matchUpdateTypes", []) and manager in rule.get(
+                "matchManagers", []
+            ):
+                config.update({k: v for k, v in rule.items() if not k.startswith("match")})
+        return config
+
+    python = [effective("pip-compile"), effective("pep621")]
+    other = [effective("npm"), effective("cargo")]
+    assert {c["groupName"] for c in python} == {"weekly lock file maintenance"}
+    assert {c["groupName"] for c in other} == {"weekly npm and cargo lock file maintenance"}
+    assert {c["minimumReleaseAge"] for c in python} == {None}
+    assert {c["minimumReleaseAge"] for c in other} == {"3 days"}
 
 
 def test_workflows_and_consumer_entrypoints_share_the_bounded_fleet_policy() -> None:
@@ -195,7 +262,7 @@ def test_lock_refresh_age_limit_lives_in_uv(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#6136: Renovate's age check can never clear on a whole-lock refresh, so the preset
-    drops it for pip-compile lock maintenance only and uv enforces the same age instead.
+    drops it for lock maintenance only and uv enforces the same age instead.
     The two settings are one change: the preset may drop its own age check only while the
     sync rule writes the same limit into the product pyproject.toml.
     """
@@ -203,16 +270,30 @@ def test_lock_refresh_age_limit_lives_in_uv(
     limit = preset["minimumReleaseAge"]
     assert limit == "3 days"
 
-    # Renovate side: exactly one rule drops the age, and only for pip-compile lock refreshes.
+    # Renovate side: lock maintenance and grouped github-actions digest/pin drop the age.
     dropped = [
         rule
         for rule in preset["packageRules"]
         if "minimumReleaseAge" in rule and rule["minimumReleaseAge"] is None
     ]
-    assert len(dropped) == 1
-    rule = dropped[0]
-    assert rule["matchUpdateTypes"] == ["lockFileMaintenance"]
-    assert rule["matchManagers"] == ["pip-compile"]
+    assert len(dropped) == 2
+    lock_rule = _rule(
+        preset,
+        matchManagers=["pip-compile", "pep621"],
+        matchUpdateTypes=["lockFileMaintenance"],
+        minimumReleaseAge=None,
+    )
+    assert lock_rule["matchUpdateTypes"] == ["lockFileMaintenance"]
+    actions_digest = _rule(
+        preset,
+        matchManagers=["github-actions"],
+        matchUpdateTypes=["digest", "pin"],
+        minimumReleaseAge=None,
+    )
+    assert actions_digest["groupName"] == "github-actions"
+    rule = lock_rule
+    # requirements.lock and uv.lock share one refresh branch, and both resolve through uv.
+    assert rule["matchManagers"] == ["pip-compile", "pep621"]
     assert set(rule) <= {
         "description",
         "matchRepositories",

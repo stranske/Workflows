@@ -54,8 +54,9 @@ def _heading_slugs(markdown: str) -> set[str]:
         if not match:
             continue
         heading = re.sub(r"`([^`]*)`", r"\1", match.group(1).strip().lower())
-        slug = re.sub(r"[^a-z0-9\s-]", "", heading)
-        slug = re.sub(r"\s+", "-", slug).strip("-")
+        slug = re.sub(r"[^\w\s-]", "", heading)
+        # GitHub replaces each space, including those on both sides of removed punctuation.
+        slug = slug.replace(" ", "-")
         slugs.add(slug)
     return slugs
 
@@ -98,6 +99,13 @@ def test_operator_docs_link_to_existing_targets() -> None:
             assert _repo_path_is_valid(
                 relative
             ), f"{doc_path}: backticked repo path does not resolve: {relative}"
+
+
+def test_heading_slugs_preserve_spaces_around_removed_punctuation() -> None:
+    assert _heading_slugs("## Coverage Guardrails & Follow-ups\n## A  B") == {
+        "coverage-guardrails--follow-ups",
+        "a--b",
+    }
 
 
 def test_missing_backticked_repo_path_is_detected(tmp_path: Path) -> None:
