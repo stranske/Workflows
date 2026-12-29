@@ -5,6 +5,9 @@ name: Agents Gate Pending
 # drops waiting runs) and does not subscribe to pull_request_target opened.
 # This workflow posts the pending Gate / gate placeholder from default-branch
 # code without checkout so a held pr-00-gate.yml change cannot block it.
+# pr-00-gate.yml step "Report Gate commit status" overwrites the same context
+# with success/failure when Gate finishes; while a Gate run is held, pending
+# remains. The placeholder is not a required check — merges are still allowed.
 
 on:
   # zizmor: ignore[dangerous-triggers] trusted default-branch code only; no PR checkout

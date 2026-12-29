@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -21,6 +22,8 @@ PENDING_WORKFLOW = (
 GATE_TEMPLATE = (
     REPO_ROOT / "templates" / "consumer-repo" / ".github" / "workflows" / "pr-00-gate.yml"
 )
+WORKFLOWS_GATE = REPO_ROOT / ".github" / "workflows" / "pr-00-gate.yml"
+GATE_TARGET = ".github/workflows/pr-00-gate.yml"
 FOLLOWUPS_WORKFLOW = (
     REPO_ROOT
     / "templates"
@@ -157,6 +160,19 @@ def _gate_context_from_pending_script() -> str:
     return match.group(1)
 
 
+def _assert_gate_publishes_commit_status(workflow: Path) -> str:
+    """Return Gate / gate context after asserting the workflow publishes it."""
+    assert _job_step_names(workflow, GATE_STATUS_STEP) == [GATE_STATUS_STEP]
+    script = _extract_step_script(workflow, GATE_STATUS_STEP)
+    match = re.search(r"context:\s*'([^']+)'", script)
+    assert match, f"{workflow} must publish a commit-status context"
+    gate_context = match.group(1)
+    assert gate_context == "Gate / gate"
+    assert "github.rest.repos.createCommitStatus" in script
+    assert f"context: '{gate_context}'" in script
+    return gate_context
+
+
 def _gate_context_from_gate_template() -> str:
     script = _extract_step_script(GATE_TEMPLATE, GATE_STATUS_STEP)
     match = re.search(r"context:\s*'([^']+)'", script)
@@ -216,28 +232,87 @@ def test_gate_pending_placeholder_is_a_separate_workflow_from_gate_followups() -
     assert "agents-gate-pending.yml" not in followups_text
 
 
-def test_gate_commit_status_overwrites_pending_placeholder_context() -> None:
+@pytest.mark.parametrize(
+    "workflow_path",
+    [WORKFLOWS_GATE, GATE_TEMPLATE],
+    ids=["workflows-root", "consumer-template"],
+)
+def test_gate_commit_status_overwrites_pending_placeholder_context(workflow_path: Path) -> None:
     """Gate clears the placeholder by publishing a verdict on the same context."""
-    gate_context = _gate_context_from_gate_template()
-    assert gate_context == "Gate / gate"
-
-    status_names = _job_step_names(GATE_TEMPLATE, "Report Gate commit status")
-    assert status_names == [GATE_STATUS_STEP]
-
-    script = _extract_step_script(GATE_TEMPLATE, GATE_STATUS_STEP)
-    assert "github.rest.repos.createCommitStatus" in script
-    assert f"context: '{gate_context}'" in script
+    _assert_gate_publishes_commit_status(workflow_path)
 
 
-def test_registered_consumer_gate_template_reports_commit_status() -> None:
-    """Fleet Gate copies inherit the step that overwrites Gate / gate (#6573)."""
+def test_registered_fleet_gate_copies_include_report_commit_status_step() -> None:
+    """Maint-68 consumers inherit or retain Gate / gate publication (#6573)."""
+    from scripts.consumer_sync.check_consumer_sync_drift import manifest_skip_reason
     from scripts.list_registered_consumer_repos import extract_repos
+    from scripts.sync_manifest_compiler import compile_manifest
 
+    compiled = compile_manifest(REPO_ROOT / ".github/sync-manifest.yml", repo_root=REPO_ROOT)
+    gate_entry = next(
+        entry for entry in compiled.section("workflows") if entry.target == GATE_TARGET
+    )
     repos = extract_repos(MAINT68)
     assert len(repos) >= 10
 
-    status_names = _job_step_names(GATE_TEMPLATE, GATE_STATUS_STEP)
-    assert status_names == [GATE_STATUS_STEP]
+    _assert_gate_publishes_commit_status(GATE_TEMPLATE)
+
+    skipped = [repo for repo in repos if manifest_skip_reason(gate_entry, repo)]
+    assert skipped == ["stranske/Manager-Database"]
+    standard_repos = [repo for repo in repos if not manifest_skip_reason(gate_entry, repo)]
+    assert len(standard_repos) >= 10
+
+
+LIVE_FLEET_SKIP = "GH_TOKEN or GITHUB_TOKEN required to read fleet Gate workflows from GitHub"
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(
+    not (os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")),
+    reason=LIVE_FLEET_SKIP,
+)
+def test_live_fleet_gate_workflows_publish_report_gate_commit_status() -> None:
+    """Every registered consumer Gate on main still defines Report Gate commit status."""
+    from scripts.list_registered_consumer_repos import extract_repos
+
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    assert token
+    repos = extract_repos(MAINT68)
+    missing: list[str] = []
+
+    for repo in repos:
+        owner, name = repo.split("/", 1)
+        try:
+            encoded = subprocess.check_output(
+                [
+                    "gh",
+                    "api",
+                    f"repos/{owner}/{name}/contents/{GATE_TARGET}",
+                    "-f",
+                    "ref=main",
+                    "-q",
+                    ".content",
+                ],
+                text=True,
+                env={**os.environ, "GH_TOKEN": token},
+                stderr=subprocess.PIPE,
+            )
+        except subprocess.CalledProcessError as exc:
+            missing.append(f"{repo} (unreadable: {exc.stderr.strip() or exc})")
+            continue
+
+        workflow_text = base64.b64decode("".join(encoded.split())).decode("utf-8")
+        document = yaml.safe_load(workflow_text)
+        step_names = [
+            str(step["name"])
+            for job in (document.get("jobs") or {}).values()
+            for step in (job.get("steps") or [])
+            if isinstance(step, dict) and step.get("name") == GATE_STATUS_STEP
+        ]
+        if step_names != [GATE_STATUS_STEP]:
+            missing.append(repo)
+
+    assert not missing, f"fleet Gate workflows without {GATE_STATUS_STEP!r}: {missing}"
 
 
 def test_a_head_without_a_gate_run_shows_a_pending_gate() -> None:
