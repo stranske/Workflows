@@ -1,0 +1,92 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const {
+  MAX_CHARS,
+  MAX_LINES,
+  LOG_EXCERPT_HEADER,
+  decorateFailingJobDetail,
+  extractFailedJobLines,
+} = require('../failed_job_lines.js');
+
+const FIXTURES = path.join(__dirname, 'fixtures', 'failed-job-lines');
+
+function readFixture(name) {
+  return fs.readFileSync(path.join(FIXTURES, name), 'utf8');
+}
+
+function assertWithinLimits(excerpt) {
+  assert.ok(excerpt.length <= MAX_CHARS, `expected <= ${MAX_CHARS} chars, got ${excerpt.length}`);
+  assert.ok(
+    excerpt.split('\n').length <= MAX_LINES,
+    `expected <= ${MAX_LINES} lines, got ${excerpt.split('\n').length}`,
+  );
+}
+
+test('pytest shard log names the failed test', () => {
+  const excerpt = extractFailedJobLines(readFixture('pytest-shard.log'));
+  assert.match(excerpt, /FAILED tests\/workflows\/test_gate_trigger_contract\.py::/);
+  assert.match(excerpt, /AssertionError/);
+  assertWithinLimits(excerpt);
+  assert.doesNotMatch(excerpt, /\x1b\[36;1m/);
+  assert.doesNotMatch(excerpt, /^2026-/m);
+});
+
+test('node --test log names the failing test', () => {
+  const excerpt = extractFailedJobLines(readFixture('node-test.log'));
+  assert.match(excerpt, /not ok 1 - classifies docs-only changes/);
+  assertWithinLimits(excerpt);
+  assert.doesNotMatch(excerpt, /node --test path-classifier/);
+});
+
+test('format check log names the reformatted file', () => {
+  const excerpt = extractFailedJobLines(readFixture('format-check.log'));
+  assert.match(excerpt, /would reformat scripts\/check_deliberate_break\.py/);
+  assertWithinLimits(excerpt);
+});
+
+test('deliberate-break log keeps the JSON verdict line', () => {
+  const excerpt = extractFailedJobLines(readFixture('deliberate-break.log'));
+  assert.match(excerpt, /"verdict":"FAIL_BROKEN"/);
+  assert.match(excerpt, /test_post_ci_summary\.py::test_summary_names_first_error_for_failed_job/);
+  assertWithinLimits(excerpt);
+});
+
+test('unreadable log leaves job metadata intact and records read failure', () => {
+  const base = [
+    '- python ci / python 3.13 (failure)',
+    '  - steps: Finalize check results (failure)',
+  ];
+  const decorated = decorateFailingJobDetail(base, { logError: 'permission denied' });
+  assert.deepEqual(decorated.slice(0, 2), base);
+  assert.match(decorated[2], /log unavailable: permission denied/);
+  assert.equal(extractFailedJobLines(''), '');
+  assert.equal(extractFailedJobLines(null), '');
+});
+
+test('empty excerpt does not remove job and step names', () => {
+  const base = ['- summary (failure)', '  - steps: Enforce explicit Gate success (failure)'];
+  assert.deepEqual(decorateFailingJobDetail(base, { logText: 'no matching lines here' }), base);
+});
+
+test('line and character limits are enforced on noisy logs', () => {
+  const lines = [];
+  for (let index = 0; index < 80; index += 1) {
+    lines.push(
+      `2026-12-28T08:00:00.0000000Z FAILED tests/example/test_file.py::test_case_${index} - AssertionError: boom ${'x'.repeat(200)}`,
+    );
+  }
+  const excerpt = extractFailedJobLines(lines.join('\n'));
+  assertWithinLimits(excerpt);
+});
+
+test('decorate uses the masked log header', () => {
+  const decorated = decorateFailingJobDetail(['- lint (failure)'], {
+    logText: readFixture('format-check.log'),
+  });
+  assert.ok(decorated.some((line) => line.includes(LOG_EXCERPT_HEADER)));
+});

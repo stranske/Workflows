@@ -517,6 +517,9 @@ scripts:
   - source: .github/scripts/agent_registry.js
     description: "Agent registry helper - loads registry and resolves agent key from labels"
 
+  - source: .github/scripts/failed_job_lines.js
+    description: "Extract masked CI failure excerpts for hosted autofix prompts"
+
   - source: .github/scripts/belt_claim_reclaim.js
     description: "Shared stale belt-claim timeout and audited reclaim logic for scheduled health sweeps"
 

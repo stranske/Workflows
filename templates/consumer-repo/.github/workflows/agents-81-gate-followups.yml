@@ -2171,6 +2171,7 @@ jobs:
             scripts/state_fingerprint.py
             scripts/reference_packs.py
             .github/scripts/agent_registry.js
+            .github/scripts/failed_job_lines.js
             .github/agents/registry.yml
           sparse-checkout-cone-mode: false
 
@@ -2499,9 +2500,16 @@ jobs:
             outputs.attempts = String(attemptCount);
             outputs.max_attempts = String(maxAttempts);
 
+            const {
+              APPENDIX_LOG_DATA_NOTE,
+              decodeJobLogBuffer,
+              decorateFailingJobDetail,
+            } = require('./.github/scripts/failed_job_lines.js');
+
             const failingJobs = [];
             let triggerJob = null;
             let triggerStep = null;
+            let nonSummaryLogJobsFetched = 0;
             for (const job of jobs) {
               const conclusion = (job.conclusion || job.status || '').toLowerCase();
               if (!isFailure(conclusion)) {
@@ -2520,10 +2528,38 @@ jobs:
                         )
                   : [];
 
-              const detailLines = [`- ${job.name} (${job.conclusion || job.status || 'unknown'})`];
+              let detailLines = [`- ${job.name} (${job.conclusion || job.status || 'unknown'})`];
               if (failingSteps.length > 0) {
                 detailLines.push(`  - steps: ${failingSteps.join('; ')}`);
               }
+
+              const isSummaryJob = String(job.name || '').toLowerCase() === 'summary';
+              if (!isSummaryJob && nonSummaryLogJobsFetched < 3) {
+                nonSummaryLogJobsFetched += 1;
+                if (!job.id || !github.rest.actions?.downloadJobLogsForWorkflowRun) {
+                  detailLines = decorateFailingJobDetail(detailLines, {
+                    logError: 'log download unavailable',
+                  });
+                } else {
+                  try {
+                    const { data } = await withRetry(() =>
+                      github.rest.actions.downloadJobLogsForWorkflowRun({
+                        owner,
+                        repo,
+                        job_id: job.id,
+                      })
+                    );
+                    detailLines = decorateFailingJobDetail(detailLines, {
+                      logText: decodeJobLogBuffer(data),
+                    });
+                  } catch (error) {
+                    detailLines = decorateFailingJobDetail(detailLines, {
+                      logError: error.message,
+                    });
+                  }
+                }
+              }
+
               failingJobs.push(detailLines.join('\n'));
 
               if (!triggerJob) {
@@ -2572,7 +2608,7 @@ jobs:
             ];
 
             if (failingJobs.length > 0) {
-              appendixLines.push('Failing jobs:', ...failingJobs);
+              appendixLines.push(APPENDIX_LOG_DATA_NOTE, 'Failing jobs:', ...failingJobs);
             } else {
               appendixLines.push('Failing jobs: none reported.');
             }
