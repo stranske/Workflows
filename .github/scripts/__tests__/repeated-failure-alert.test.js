@@ -338,6 +338,44 @@ test('december replay alerts each outage at the third failure and at most two ti
   }
 });
 
+test('a watched workflow with a run-name is found by its file path', async () => {
+  const runName = 'Merge Sync PRs [candidate]\ncontinuation-key-abc123';
+  const workflowPath = '.github/workflows/maint-71-merge-sync-prs.yml';
+  const workflowFile = WATCHED_WORKFLOWS['Merge Sync PRs'].workflowFile;
+  const failures = [
+    run({ id: 3, conclusion: 'failure', created_at: '2026-12-27T12:00:00Z', name: runName, path: workflowPath }),
+    run({ id: 2, conclusion: 'failure', created_at: '2026-12-27T11:00:00Z', name: runName, path: workflowPath }),
+    run({ id: 1, conclusion: 'failure', created_at: '2026-12-27T10:00:00Z', name: runName, path: workflowPath }),
+  ];
+  const state = makeStore();
+  seedRuns(state, workflowFile, failures);
+  const octokit = makeOctokit(state);
+  const result = await processRepeatedFailureAlert({
+    octokit, owner: 'stranske', repo: 'Workflows', workflowPath: failures[0].path,
+  });
+  assert.equal(result.action, 'opened');
+  assert.equal(state.issues.length, 1);
+  assert.equal(state.issues[0].title, 'Merge Sync PRs failed 3 times in a row or more');
+
+  const state2 = makeStore();
+  seedRuns(state2, workflowFile, failures);
+  const result2 = await processRepeatedFailureAlert({
+    octokit: makeOctokit(state2), owner: 'stranske', repo: 'Workflows',
+    workflowPath: `${workflowPath}@main`,
+  });
+  assert.equal(result2.action, 'opened');
+  assert.equal(state2.issues.length, 1);
+  assert.equal(state2.issues[0].title, 'Merge Sync PRs failed 3 times in a row or more');
+
+  await assert.rejects(
+    () => processRepeatedFailureAlert({
+      octokit: makeOctokit(makeStore()), owner: 'stranske', repo: 'Workflows',
+      workflowPath: '.github/workflows/unknown-workflow.yml',
+    }),
+    /Unknown watched workflow:/,
+  );
+});
+
 test('composed bodies include agent-format sections', () => {
   const workflowName = 'Merge Sync PRs';
   const config = WATCHED_WORKFLOWS[workflowName];

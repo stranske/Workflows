@@ -17,7 +17,7 @@ permissions:
   issues: write
 
 concurrency:
-  group: health-86-repeated-failure-${{ github.event.workflow_run.name }}
+  group: health-86-repeated-failure-${{ github.event.workflow_run.path }}
   cancel-in-progress: false
 
 jobs:
@@ -36,6 +36,6 @@ jobs:
       - name: Evaluate workflow streak
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          TRIGGERED_WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          TRIGGERED_WORKFLOW_PATH: ${{ github.event.workflow_run.path }}
           NODE_PATH: ${{ github.workspace }}/.github/scripts/.octokit-install/node_modules
         run: node .github/scripts/repeated_failure_alert.js
