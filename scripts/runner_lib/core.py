@@ -43,6 +43,7 @@ PROMPT_PROVIDERS = {"claude", "codex", "cursor", "gemini", "muse"}
 TERMINAL_STATUSES = {"completed", "error"}
 TASK_PROGRESS_SCHEMA = 1
 TASK_PROGRESS_FINGERPRINT_RE = re.compile(r"^[0-9a-f]{64}$")
+_IDENTIFIED_FAILURE_SIGNALS_PREFIX = "Identified failure signals (from masked log excerpts"
 PENDING_STALE_AFTER_SECONDS = 30 * 60
 # A runner can exit 0 having produced nothing — the codex sandbox failing to initialize
 # (`bwrap: loopback: Failed RTM_NEWADDR`) reports itself as a SUCCESSFUL run with no commit.
@@ -633,6 +634,36 @@ def materialize_orchestrator_skill(
     )
 
 
+def _binding_codex_autofix_diagnostics_block(appendix: str) -> str:
+    """Repeat condensed CI signals beside the task prompt so Codex cannot miss them."""
+    text = appendix.strip()
+    if not text or _IDENTIFIED_FAILURE_SIGNALS_PREFIX not in text:
+        return ""
+    lines = text.splitlines()
+    start = next(
+        index
+        for index, line in enumerate(lines)
+        if line.startswith(_IDENTIFIED_FAILURE_SIGNALS_PREFIX)
+    )
+    block_lines: list[str] = []
+    for line in lines[start:]:
+        if line.startswith(_IDENTIFIED_FAILURE_SIGNALS_PREFIX) or line.startswith("- "):
+            block_lines.append(line)
+        elif block_lines:
+            break
+    if len(block_lines) < 2:
+        return ""
+    quoted = "\n".join(block_lines)
+    return (
+        "\n\n## Binding CI diagnostics\n\n"
+        "The following lines were extracted from failed CI job logs. "
+        "Treat them as confirmed failure targets. "
+        "Do not end your run with wording that the failure could not be identified "
+        "while these lines are present.\n\n"
+        f"{quoted}\n"
+    )
+
+
 def assemble_prompt(
     reference_pack_name: str | None, context: dict[str, Any], provider: str
 ) -> RunnerPrompt:
@@ -696,6 +727,11 @@ def assemble_prompt(
             task_path = workspace / task_path
         if task_path.is_file() and task_path.stat().st_size > 0:
             appendix = _read_text(task_path)
+
+    if provider == "codex" and mode == "autofix" and appendix:
+        binding = _binding_codex_autofix_diagnostics_block(appendix)
+        if binding:
+            parts.append(binding)
 
     if appendix:
         parts.extend(["\n\n## Run context\n", appendix.rstrip()])

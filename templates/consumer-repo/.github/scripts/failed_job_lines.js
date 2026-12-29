@@ -341,6 +341,33 @@ function agentClaimedFailureUnidentified(message) {
   return FAILURE_COULD_NOT_BE_IDENTIFIED_RE.test(String(message || ''));
 }
 
+function extractFailureSignalsSection(appendixText) {
+  const lines = String(appendixText || '').split('\n');
+  const startIndex = lines.findIndex((line) => line.startsWith(FAILURE_SIGNALS_HEADER));
+  if (startIndex < 0) {
+    return '';
+  }
+  const block = [];
+  for (let index = startIndex; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (index === startIndex || line.startsWith('- ')) {
+      block.push(line);
+      continue;
+    }
+    if (block.length > 0) {
+      break;
+    }
+  }
+  return block.length > 1 ? block.join('\n') : '';
+}
+
+function repairGiveUpContradictsExcerpts(appendixText, agentMessage) {
+  return (
+    appendixHadLogExcerpts(appendixText) &&
+    agentClaimedFailureUnidentified(agentMessage)
+  );
+}
+
 function decorateFailingJobDetail(detailLines, { logText = null, logError = null } = {}) {
   const result = Array.isArray(detailLines) ? [...detailLines] : [];
   if (logError) {
@@ -370,6 +397,7 @@ module.exports = {
   MAX_LINES,
   agentClaimedFailureUnidentified,
   appendixHadLogExcerpts,
+  extractFailureSignalsSection,
   buildRepairAppendixLines,
   decodeJobLogBuffer,
   decorateFailingJobDetail,
@@ -378,6 +406,7 @@ module.exports = {
   isFailingJobStep,
   isSummaryJobName,
   logFetchPriority,
+  repairGiveUpContradictsExcerpts,
   sortFailedJobsForLogProcessing,
   sortFailingJobDetailsForAppendix,
   summarizeFailingJobDetailsForAppendix,

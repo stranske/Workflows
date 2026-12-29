@@ -11,6 +11,8 @@ const {
   FAILURE_SIGNALS_HEADER,
   LOG_EXCERPT_HEADER,
   agentClaimedFailureUnidentified,
+  extractFailureSignalsSection,
+  repairGiveUpContradictsExcerpts,
   decorateFailingJobDetail,
   extractFailedJobLines,
   isSummaryJobName,
@@ -180,6 +182,39 @@ test('agentClaimedFailureUnidentified matches the Codex give-up phrase', () => {
     true,
   );
   assert.equal(agentClaimedFailureUnidentified('Fixed scripts/foo.py after pytest failure.'), false);
+});
+
+test('extractFailureSignalsSection returns the condensed bullet list', () => {
+  const withExcerpt = decorateFailingJobDetail(['- lint (failure)'], {
+    logText: readFixture('format-check.log'),
+  }).join('\n');
+  const failureSignals = summarizeFailingJobDetailsForAppendix([withExcerpt]);
+  const appendix = buildRepairAppendixLines({
+    metadataLines: ['Gate run: https://example.test/runs/1'],
+    failureSignals,
+    failingJobDetails: [withExcerpt],
+  }).join('\n');
+  const section = extractFailureSignalsSection(appendix);
+  assert.match(section, new RegExp(FAILURE_SIGNALS_HEADER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.match(section, /lint \(failure\): would reformat/);
+});
+
+test('repairGiveUpContradictsExcerpts is true only when excerpts were present', () => {
+  const withExcerpt = decorateFailingJobDetail(['- lint (failure)'], {
+    logText: readFixture('format-check.log'),
+  }).join('\n');
+  const appendix = buildRepairAppendixLines({
+    metadataLines: ['Gate run: https://example.test/runs/1'],
+    failureSignals: summarizeFailingJobDetailsForAppendix([withExcerpt]),
+    failingJobDetails: [withExcerpt],
+  }).join('\n');
+  const unidentified = 'The failure could not be identified from the logs.';
+  assert.equal(repairGiveUpContradictsExcerpts(appendix, unidentified), true);
+  assert.equal(
+    repairGiveUpContradictsExcerpts('- pytest (failure)\n  - steps: test (failure)', unidentified),
+    false,
+  );
+  assert.equal(repairGiveUpContradictsExcerpts(appendix, 'Fixed black formatting.'), false);
 });
 
 test('runner ANSI script echo lines are excluded even when they contain error tokens', () => {

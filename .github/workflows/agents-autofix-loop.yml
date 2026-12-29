@@ -1232,6 +1232,7 @@ jobs:
           MUSE_AUTOFIX_RESULT: ${{ needs.autofix-muse.result }}
           REPAIR_APPENDIX: ${{ needs.prepare.outputs.appendix }}
           CODEX_FINAL_MESSAGE_SUMMARY: ${{ needs.autofix.outputs.final-message-summary }}
+          CODEX_FINAL_MESSAGE_B64: ${{ needs.autofix.outputs.final-message }}
         with:
           github-token: ${{ env.WRITE_TOKEN }}
           script: |
@@ -1240,6 +1241,7 @@ jobs:
             const {
               agentClaimedFailureUnidentified,
               appendixHadLogExcerpts,
+              repairGiveUpContradictsExcerpts,
             } = require('./.github/scripts/failed_job_lines.js');
             const retryHelperPath = './.github/scripts/github-api-with-retry.js';
             const retryHelpers = fs.existsSync(retryHelperPath)
@@ -1343,11 +1345,29 @@ jobs:
             }
 
             const repairAppendix = process.env.REPAIR_APPENDIX || '';
-            const codexFinalSummary = process.env.CODEX_FINAL_MESSAGE_SUMMARY || '';
+            let codexFinalText = process.env.CODEX_FINAL_MESSAGE_SUMMARY || '';
+            const codexFinalMessageB64 = process.env.CODEX_FINAL_MESSAGE_B64 || '';
+            if (
+              codexAutofixResult &&
+              codexAutofixResult !== 'skipped' &&
+              codexFinalMessageB64
+            ) {
+              try {
+                codexFinalText = Buffer.from(codexFinalMessageB64, 'base64').toString('utf8');
+              } catch (error) {
+                core.warning(
+                  `Failed to decode Codex final message for identification metrics: ${error.message}`,
+                );
+              }
+            }
             const repairAppendixHadLogExcerpts = appendixHadLogExcerpts(repairAppendix);
             const codexClaimedFailureUnidentified =
               codexAutofixResult && codexAutofixResult !== 'skipped'
-                ? agentClaimedFailureUnidentified(codexFinalSummary)
+                ? agentClaimedFailureUnidentified(codexFinalText)
+                : false;
+            const codexRepairGiveUpContradictsExcerpts =
+              codexAutofixResult && codexAutofixResult !== 'skipped'
+                ? repairGiveUpContradictsExcerpts(repairAppendix, codexFinalText)
                 : false;
 
             const metrics = {
@@ -1368,6 +1388,7 @@ jobs:
               recorded_at: new Date().toISOString(),
               repair_appendix_had_log_excerpts: repairAppendixHadLogExcerpts,
               codex_failure_could_not_be_identified: codexClaimedFailureUnidentified,
+              codex_repair_give_up_contradicts_excerpts: codexRepairGiveUpContradictsExcerpts,
             };
 
             core.setOutput('metrics_json', JSON.stringify(metrics));
