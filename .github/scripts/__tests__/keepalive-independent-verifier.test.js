@@ -288,14 +288,15 @@ for (const modulePath of [
         body: '## Tasks\n- [x] Implement change\n## Acceptance Criteria\n- [x] Gate passes',
       };
       const now = Date.now();
-      const elapsedReset = Math.floor(now / 1000) - 120;
+      t.mock.timers.enable({ apis: ['Date'], now });
+      const pacingReset = Math.floor(now / 1000) + 60;
       const doc = {
         schema: 'orchestrator.route-weights/v1',
-        generated_at: new Date(now - 60_000).toISOString(),
+        generated_at: new Date().toISOString(),
         capacity: {
           // Keep the fallback held independently of the verifier's shed state.
           [implementingAgent]: { state: 'exhausted' },
-          [verifier]: { state: 'shed', pacing: { state: 'ok', period_end: elapsedReset } },
+          [verifier]: { state: 'shed', pacing: { state: 'ok', period_end: pacingReset } },
         },
       };
       t.mock.method(globalThis, 'fetch', async () => ({ status: 200, json: async () => doc }));
@@ -311,14 +312,26 @@ for (const modulePath of [
       const context = buildContext(pr.number);
       const warnings = [];
       const core = { ...buildCore(), warning: (message) => warnings.push(message) };
-      const completeHeldRound = async () => {
+      const completeHeldRound = async (phase) => {
         const firstAction = github.actions.length;
         const result = await evaluateKeepaliveLoop({ github, context, core });
         assert.deepEqual(
-          { action: result.action, reason: result.reason, agent: result.agentType, profile: result.executionProfile },
-          { action: 'defer', reason: 'verification-capacity-held', agent: '', profile: null },
+          {
+            heldAgents: [...heldAgentsFromRouteWeights(doc)],
+            action: result.action,
+            reason: result.reason,
+            agent: result.agentType,
+            profile: result.executionProfile,
+          },
+          {
+            heldAgents: [implementingAgent, verifier],
+            action: 'defer',
+            reason: 'verification-capacity-held',
+            agent: '',
+            profile: null,
+          },
+          `Verification must stay deferred ${phase} while the aggregate hold is active`,
         );
-        assert.deepEqual([...heldAgentsFromRouteWeights(doc)], [implementingAgent, verifier]);
         assert.deepEqual(result.state.verification, verification);
         await updateKeepaliveLoopSummary({ github, context, core, inputs: {
           pr_number: pr.number,
@@ -340,10 +353,13 @@ for (const modulePath of [
         comments[0].body = summary.body;
       };
 
-      await completeHeldRound();
-      doc.generated_at = new Date(now).toISOString();
-      await completeHeldRound();
+      await completeHeldRound('before the pacing reset');
+      t.mock.timers.tick(120_000);
+      doc.generated_at = new Date().toISOString();
+      await completeHeldRound('after the pacing reset');
 
+      t.mock.timers.tick(60_000);
+      doc.generated_at = new Date().toISOString();
       doc.capacity[verifier].state = 'ok';
       assert.deepEqual([...heldAgentsFromRouteWeights(doc)], [implementingAgent]);
       const resumed = await evaluateKeepaliveLoop({ github, context, core });
