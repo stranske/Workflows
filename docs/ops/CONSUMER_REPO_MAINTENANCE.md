@@ -2591,6 +2591,9 @@ the `harness` version (`ASSESSMENT_HARNESS` in `maint71_finding_assessment.js`);
 only an attempt by the current harness ends retries, so a harness repair
 assesses each handed-off finding once more (a verification posted before that
 older hand-off is not re-dispatched; the new assessment publishes its own).
+Harness 4 compares tests by their file's path inside the tree. Node 24.12 and later
+write the absolute path in the JUnit report, and the trees are different directories,
+so no `node --test` command could give a negative control before.
 Harness 3 asks the assessment for a test that the fix commit alone makes pass
 (the bracket the runner applies when the revert conflicts; named test files stay
 at head). The assessment's sandbox is read-only, so it checks this by reading

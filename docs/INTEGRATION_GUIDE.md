@@ -751,10 +751,12 @@ For a public repository with a zero-job `pull_request_target` startup failure
 and no matching check run, the diagnostic prints the run link in `next_check`
 and exits with code 2. The cause still needs confirmation from the run page.
 If the annotation names GitHub’s default event policy, the event was blocked
-before the workflow could request a token. Consult the repository’s Actions
-policy owner about the affected workflow. If the annotation names a reusable
-workflow permission, compare the permission requested by the called workflow
-with the permission supplied by its caller.
+before the workflow could request a token. New public consumers must add the
+named workflow policy from
+[`SETUP_CHECKLIST.md` section 3.3.2](https://github.com/stranske/Workflows/blob/main/templates/consumer-repo/docs/SETUP_CHECKLIST.md#332-allow-pull_request_target-for-named-agent-workflows-public-repos)
+via `scripts/bootstrap_consumer_settings.py` (or apply the equivalent Actions policy
+by hand). If the annotation names a reusable workflow permission, compare the
+permission requested by the called workflow with the permission supplied by its caller.
 
 [GitHub’s default event policy](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)
 · [Workflow execution policies](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution)
