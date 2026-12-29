@@ -1864,7 +1864,7 @@ jobs:
 
       - name: Checkout unreadable workflow checker from base branch
         if: ${{ needs.resolve-pr.result == 'success' && needs.resolve-pr.outputs.pull_request != 'null' }}
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository }}
           ref: ${{ fromJSON(needs.resolve-pr.outputs.pull_request || 'null').base.ref }}
