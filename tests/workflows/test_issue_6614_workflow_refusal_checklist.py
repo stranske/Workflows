@@ -97,8 +97,10 @@ def test_issue_6614_pre_fix_main_passed_combined_checklist_to_helper() -> None:
         capture_output=True,
         text=True,
         cwd=_REPO_ROOT,
-        check=True,
+        check=False,
     )
+    if result.returncode != 0:
+        pytest.skip("pre-#6614 parent commit unavailable in shallow Gate checkout (fetch-depth 1)")
     assert _WORKFLOW_REFUSAL_COMBINED in result.stdout
     assert _WORKFLOW_REFUSAL_TASKS_ONLY not in result.stdout
 
