@@ -1506,8 +1506,9 @@ def test_muse_cli_honors_model_flag_and_ignores_malformed_event_lines(tmp_path, 
     outcome = screen.MuseCliJudge(muse=fake, model="muse-custom").invoke("PROMPT")
     assert outcome.payload["verdict"] == "PASS"
     argv = model_dump.read_text().split()
-    assert "--model" in argv
-    assert argv[argv.index("--model") + 1] == "muse-custom"
+    assert argv[0] == "exec"
+    model_index = argv.index("--model")
+    assert argv[model_index + 1] == "muse-custom"
 
 
 def test_cursor_cli_honors_model_flag_and_reports_non_json_stdout(tmp_path, monkeypatch):
