@@ -93,7 +93,7 @@ def test_issue_6614_pre_fix_main_passed_combined_checklist_to_helper() -> None:
     """#6214 reproduced on main: combinedChecklist made the helper see open acceptance paths."""
     # Parent of fix(keepalive): workflow refusal skip uses tasks checklist only (#6614).
     result = subprocess.run(
-        ["git", "show", "ba020ad31^:.github/scripts/keepalive_loop.js"],
+        ["git", "show", "069912caa:.github/scripts/keepalive_loop.js"],
         capture_output=True,
         text=True,
         cwd=_REPO_ROOT,
