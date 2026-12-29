@@ -85,7 +85,15 @@ function latestRoutingChange({ pull, routingLabels, head, base, number, actorId,
     : null;
 }
 
-async function evaluateRoutingWakeup({ github, context, core, workflowRef, workflowSha }) {
+async function evaluateRoutingWakeup({
+  github,
+  context,
+  core,
+  workflowRef,
+  workflowSha,
+  wakeupWorkflowPath = WAKEUP_WORKFLOW,
+  wakeupWorkflowName = 'Agents Keepalive Loop',
+}) {
   const { owner, repo } = context.repo;
   const repository = context.payload.repository;
   const defaultRef = `refs/heads/${repository?.default_branch || ''}`;
@@ -106,18 +114,25 @@ async function evaluateRoutingWakeup({ github, context, core, workflowRef, workf
   const [{ data: run }, { data: workflow }] = await Promise.all([
     retry.withRetry((client) => client.rest.actions.getWorkflowRun({ owner, repo, run_id: wakeup.id })),
     retry.withRetry((client) =>
-      client.rest.actions.getWorkflow({ owner, repo, workflow_id: 'agents-keepalive-loop.yml' })),
+      client.rest.actions.getWorkflow({
+        owner,
+        repo,
+        workflow_id: wakeupWorkflowPath.replace(/^\.github\/workflows\//, ''),
+      })),
   ]);
   const actor = run.actor;
   const subject = run.pull_requests?.length === 1 ? run.pull_requests[0] : null;
   const head = run.head_sha;
   const base = subject?.base?.sha;
   const number = subject?.number;
-  if (run.id !== wakeup.id || run.workflow_id !== workflow.id || workflow.path !== WAKEUP_WORKFLOW ||
-      run.path !== WAKEUP_WORKFLOW || run.status !== 'completed' || run.event !== 'pull_request' ||
+  if (run.id !== wakeup.id || run.workflow_id !== workflow.id || workflow.path !== wakeupWorkflowPath ||
+      workflow.name !== wakeupWorkflowName || run.path !== wakeupWorkflowPath ||
+      run.status !== 'completed' || run.event !== 'pull_request' ||
       run.run_attempt !== 1 || run.run_attempt !== wakeup.run_attempt || run.head_sha !== wakeup.head_sha ||
       run.repository?.id !== repository.id) {
-    throw new Error('Native wakeup does not match the installed Keepalive workflow and attempt.');
+    throw new Error(
+      `Native wakeup does not match the installed ${wakeupWorkflowName} workflow and attempt.`,
+    );
   }
   const headRepositoryId = run.head_repository?.id;
   if (Number.isSafeInteger(headRepositoryId) && headRepositoryId > 0 &&

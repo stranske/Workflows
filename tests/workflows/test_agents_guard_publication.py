@@ -100,8 +100,6 @@ def test_guard_publisher_is_manifest_managed_and_template_aligned():
     assert source_env.pop("ROUTING_EVIDENCE") == "${{ needs.routing_preflight.outputs.evidence }}"
     receiver_env = dict(publishers[1]["env"])
     assert receiver_env.pop("ROUTING_EVIDENCE") == "${{ needs.routing_preflight.outputs.evidence }}"
-    assert receiver_env.pop("REFRESHED_EVIDENCE") == "${{ steps.routing_refresh.outputs.evidence }}"
-    assert receiver_env.pop("ROUTING_RESULT") == "${{ steps.routing_refresh.outputs.result }}"
     assert source_env == receiver_env
     source_script, receiver_script = [dict(step["with"]) for step in publishers]
     for publisher in (source_script, receiver_script):
@@ -1208,47 +1206,10 @@ const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
         )
 
 
-def test_lms_assessment_reaches_publisher_after_github_script_sets_its_return_output():
-    workflow = yaml.safe_load(
-        (ROOT / "templates/consumer-repo/.github/workflows/agents-guard.yml").read_text()
-    )
-    steps = workflow["jobs"]["guard"]["steps"]
-    refresh = next(step for step in steps if step.get("id") == "routing_refresh")
-    publisher = next(step for step in steps if step["name"] == "Report agents guard commit status")
-    assert publisher["env"]["ROUTING_RESULT"] == "${{ steps.routing_refresh.outputs.result }}"
-    assert refresh["env"]["READ_CURRENT_STATUS"] == "true"
-    script = refresh["with"]["script"]
-    adapter = script[script.index("const result = await evaluateLmsRoutingWakeup();") :]
-    # github-script writes the encoded return value to result after the inline script finishes.
-    runner = """
-const script = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
-const outputs = {};
-const evidence = { pr: 891, head: '140478117fd935c69deb76ee64cd21a8c5583424' };
-const input = { evidence, assessment: { eligible: true, state: 'success', description: 'Guard passed',
-  evaluation: { summary: 'Allowed' } }, previous: { id: 60404692789, state: 'success' } };
-const run = new (Object.getPrototypeOf(async () => {}).constructor)('core', 'evaluateLmsRoutingWakeup', script);
-process.env.READ_CURRENT_STATUS = 'true';
-run({ setOutput: (key, value) => { outputs[key] = value; } }, async () => input).then(value => {
-  outputs.result = JSON.stringify(value) ?? '';
-  process.stdout.write(JSON.stringify(outputs));
-}).catch(error => { console.error(error); process.exitCode = 1; });
-"""
-    out = json.loads(
-        subprocess.check_output(["node", "-e", runner], input=json.dumps(adapter), text=True)
-    )
-    assert out["result"], "the hosted action overwrote its result with an empty return value"
-    assessment = json.loads(out["result"])
-    assert assessment["state"] == "success" and assessment["eligible"] is True
-    assert assessment["previous"]["id"] == 60404692789
-    assert json.loads(out["evidence"])["head"] == out["head_sha"]
-
-
 GUARD_WORKFLOW_COPIES = [
     pytest.param(".github/workflows/agents-guard.yml", id="source"),
-    pytest.param("templates/consumer-repo/.github/workflows/agents-guard.yml", id="template-lms"),
     pytest.param(
-        "templates/consumer-repo/overrides/pr46-legacy/agents-guard.yml",
-        id="template-pr46-legacy",
+        "templates/consumer-repo/.github/workflows/agents-guard.yml", id="template-receiver"
     ),
 ]
 
@@ -2148,3 +2109,81 @@ def test_head_moving_after_file_listing_fails_closed(workflow_path):
         assert run_res["outputs"]["reevaluated"] == "true"
         assert run_res["outputs"]["blocked"] == "true"
         assert run_res["finalStepRuns"] is True
+
+
+FLEET_GUARD_TARGETS = (
+    ".github/workflows/agents-guard.yml",
+    ".github/workflows/pr-46-dependency-repair-contract.yml",
+)
+MAINTAINER_MANIFEST = ROOT / ".github/workflows/maint-68-sync-consumer-repos.yml"
+
+
+def _skip_repo_set(entry: dict) -> set[str]:
+    skipped: set[str] = set()
+    for rule in entry.get("skip_repos") or []:
+        if isinstance(rule, str):
+            skipped.add(rule)
+        elif isinstance(rule, dict):
+            skipped.add(rule["repo"])
+    return skipped
+
+
+def _entry_applies_to_repo(entry: dict, repo: str) -> bool:
+    if repo in _skip_repo_set(entry):
+        return False
+    include = entry.get("include_repos") or []
+    if include:
+        return repo in include
+    return True
+
+
+def _resolved_source_for_target(entry: dict, target: str) -> str | None:
+    if entry.get("is_directory"):
+        directory_target = entry["target"].rstrip("/")
+        if not (target == directory_target or target.startswith(directory_target + "/")):
+            return None
+        relative = target[len(directory_target) + 1 :]
+        source_root = entry["resolved_source"].rstrip("/")
+        return f"{source_root}/{relative}"
+    if entry["target"] != target:
+        return None
+    return entry["resolved_source"]
+
+
+def test_all_receivers_get_one_guard_version():
+    from scripts.list_registered_consumer_repos import extract_repos
+    from scripts.sync_manifest_compiler import compile_manifest
+
+    repos = extract_repos(MAINTAINER_MANIFEST, require_block=True)
+    plan = compile_manifest(ROOT / ".github/sync-manifest.yml", repo_root=ROOT).to_plan()
+    for target in FLEET_GUARD_TARGETS:
+        by_repo: dict[str, str] = {}
+        for repo in repos:
+            resolved: str | None = None
+            for entry in plan["entries"]:
+                source = _resolved_source_for_target(entry, target)
+                if source is None or not _entry_applies_to_repo(entry, repo):
+                    continue
+                if not (ROOT / source).is_file():
+                    continue
+                resolved = source
+            assert resolved is not None, f"{repo} has no manifest source for {target}"
+            by_repo[repo] = resolved
+        assert len(set(by_repo.values())) == 1, (
+            f"{target} resolves to multiple sources for registered receivers: "
+            f"{sorted(set(by_repo.values()))}"
+        )
+
+
+def test_delivered_guard_workflows_have_no_lms_repository_job_conditions():
+    for relative in (
+        "templates/consumer-repo/.github/workflows/agents-guard.yml",
+        "templates/consumer-repo/.github/workflows/pr-46-dependency-repair-contract.yml",
+    ):
+        workflow = yaml.safe_load((ROOT / relative).read_text())
+        blob = (ROOT / relative).read_text()
+        assert "stranske/learning-management-system" not in blob
+        for job in workflow.get("jobs", {}).values():
+            condition = job.get("if")
+            if condition:
+                assert "stranske/learning-management-system" not in str(condition)

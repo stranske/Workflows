@@ -253,7 +253,24 @@ The four historical removals cover [Maint 63](https://github.com/stranske/Workfl
 The successor register tracks these additional files separately from the November 19 counts.
 
 - [.github/workflows/maint-90-sync-finding-assessment.yml](../../.github/workflows/maint-90-sync-finding-assessment.yml) · New hosted finding-assessment producer for sync PRs. Its first manual run saw one sync PR, zero outstanding findings and zero eligible. Await a genuine assessment or documented owner escalation.
-- [templates/consumer-repo/overrides/pr46-legacy/pr-46-dependency-repair-contract.yml](../../templates/consumer-repo/overrides/pr46-legacy/pr-46-dependency-repair-contract.yml) · Retain the prior PR 46 workflow for receivers outside the LMS pilot. The manifest delivers this file to the existing workflow path and the generator reserves only that file for Renovate. The legacy copy is eligible for removal once those receivers adopt the verified canonical version.
+- [templates/consumer-repo/overrides/pr46-legacy/pr-46-dependency-repair-contract.yml](../../templates/consumer-repo/overrides/pr46-legacy/pr-46-dependency-repair-contract.yml) · Removed 2026-12-29 (#6559). Fleet delivery now uses the canonical consumer-template PR 46 workflow for every receiver.
 - [.github/workflows/maint-94-interop-refresh-pins.yml](../../.github/workflows/maint-94-interop-refresh-pins.yml) · Root manifest-owned source for scheduled or manual interop fixture refresh and one compatibility PR per reader. Native Workflows ID 440146946 is active with zero runs observed. The real CLI rejects --ready on PR creation and editing. PR #5697 corrects both calls and currently conflicts with main. A changed receiving refresh remains unverified.
 - [templates/consumer-repo/.github/workflows/maint-94-interop-refresh-pins.yml](../../templates/consumer-repo/.github/workflows/maint-94-interop-refresh-pins.yml) · Exact template limited to Manager-Mosaic and Deliverable-Render. Shares the root workflow blob to avoid separate schedule and publication changes. Both reader defaults contain inputs and lack the workflow at readback.
-- [templates/consumer-repo/overrides/pr46-legacy/agents-guard.yml](../../templates/consumer-repo/overrides/pr46-legacy/agents-guard.yml) · Keep the fifteen peer Guards at their installed bytes through the manifest-owned override. This is the same Git blob as the pre-pilot template. Remove the override after authorized fleet adoption has reached the receiving defaults.
+- [templates/consumer-repo/overrides/pr46-legacy/agents-guard.yml](../../templates/consumer-repo/overrides/pr46-legacy/agents-guard.yml) · Removed 2026-12-29 (#6559). Peers adopt the generalized consumer-template Guard with Event Hub routing-label wakeups.
+
+### LMS pilot end — Health 45 and PR 46 (#6559, 2026-12-29)
+
+Owner authorized fleet adoption. **Choice:** deliver the canonical consumer-template workflows (the LMS trial lineage), generalized so no receiver embeds a repository name or native workflow id. Reject retaining the frozen `pr46-legacy` overlay: it missed dependency pins (#5678, #5733), tripled guard repairs (#6135), and dropped the Event Hub routing-label wakeup.
+
+Last 100 native runs read 2026-12-29 UTC:
+
+| Receiver | Workflow | Runs started | Notable conclusions | Completed-run minutes (sum / avg) |
+|---|---|---:|---|---|
+| learning-management-system | Health 45 Agents Guard | 100 | 47 success, 42 skipped, 1 failure, 10 cancelled | 139.3 / 1.39 |
+| Portable-Alpha-Extension-Model | Health 45 Agents Guard | 100 | 87 success, 13 cancelled | 166.2 / 1.66 |
+| Inv-Man-Intake | Health 45 Agents Guard | 100 | 76 success, 23 cancelled, 1 queued | 168.8 / 1.71 |
+| learning-management-system | PR 46 Dependency Repair Contract | 100 | 99 success, 1 failure | 76.1 / 0.76 |
+| Portable-Alpha-Extension-Model | PR 46 Dependency Repair Contract | 100 | 92 skipped, 3 success, 5 cancelled | 8.8 / 0.09 |
+| Inv-Man-Intake | PR 46 Dependency Repair Contract | 100 | 64 skipped, 16 success, 20 cancelled | 48.5 / 0.48 |
+
+LMS trial runs were healthy; peers on the frozen guard remained stable but lacked the trial wakeup path and current dependency contract. Wrong or missing results were not dominant in either lineage on this sample.
