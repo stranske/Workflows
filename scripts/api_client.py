@@ -323,13 +323,19 @@ def fetch_issues(
     *,
     labels: list[str] | None,
     page: int,
+    state: str = "open",
+    since: str | None = None,
     retry_attempts: int | None = None,
     retry_backoff: float | None = None,
     per_page: int = 100,
 ) -> list[dict[str, Any]]:
-    params: dict[str, Any] = {"state": "open", "page": page, "per_page": per_page}
+    if state not in {"open", "closed", "all"}:
+        raise ValueError("state must be 'open', 'closed', or 'all'")
+    params: dict[str, Any] = {"state": state, "page": page, "per_page": per_page}
     if labels:
         params["labels"] = ",".join(labels)
+    if since:
+        params["since"] = since
     url = _build_url(f"{GITHUB_API}/repos/{repo}/issues", params)
     data = _request_json(
         "GET",

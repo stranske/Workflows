@@ -1108,14 +1108,35 @@ class _SavedFleetApi:
         return answer
 
     def fetch_issues(
-        self, repo: str, _token: str, *, labels=None, page: int = 1, per_page: int = 100
+        self,
+        repo: str,
+        _token: str,
+        *,
+        labels=None,
+        page: int = 1,
+        per_page: int = 100,
+        state: str = "open",
+        since: str | None = None,
     ) -> list[dict[str, object]]:
         if page > 1:
             return []
         answer = self.issues.get(repo, [])
         if isinstance(answer, Exception):
             raise answer
-        return list(answer)
+        since_dt = check_durable_tracker_liveness._parse_iso(since) if since else None
+        filtered: list[dict[str, object]] = []
+        for item in answer:
+            item_state = str(item.get("state") or "open")
+            if state != "all" and item_state != state:
+                continue
+            if since_dt is not None:
+                updated_raw = str(item.get("updated_at") or item.get("created_at") or "")
+                if not updated_raw:
+                    continue
+                if check_durable_tracker_liveness._parse_iso(updated_raw) < since_dt:
+                    continue
+            filtered.append(item)
+        return filtered
 
     def create_issue(
         self,
@@ -1129,12 +1150,15 @@ class _SavedFleetApi:
             raise self.open_errors[repo]
         number = self._next_issue_number
         self._next_issue_number += 1
+        now_iso = _NOW.isoformat().replace("+00:00", "Z")
         issue = {
             "number": number,
+            "state": "open",
             "title": title,
             "body": body or "",
             "labels": list(labels or []),
-            "created_at": _NOW.isoformat().replace("+00:00", "Z"),
+            "created_at": now_iso,
+            "updated_at": now_iso,
             "html_url": f"https://github.com/{repo}/issues/{number}",
         }
         self.created_issues.append({"repo": repo, **issue})
@@ -1151,7 +1175,11 @@ class _SavedFleetApi:
         self.closed_issues.append((repo, issue_number))
         existing = self.issues.get(repo)
         if isinstance(existing, list):
-            self.issues[repo] = [item for item in existing if item.get("number") != issue_number]
+            now_iso = _NOW.isoformat().replace("+00:00", "Z")
+            for item in existing:
+                if item.get("number") == issue_number:
+                    item["state"] = "closed"
+                    item["updated_at"] = now_iso
         return {"number": issue_number, "state": "closed"}
 
     def create_issue_comment(
@@ -1604,7 +1632,7 @@ def test_manage_dead_schedules_opens_at_most_three_per_day_oldest_first(monkeypa
             repo,
             failed_runs=[
                 _sched_run(idx * 10 + 2, wf_file, _iso_ago(days=0.5), repo=repo),
-                _sched_run(idx * 10 + 1, wf_file, _iso_ago(days=7.5), repo=repo),
+                _sched_run(idx * 10 + 1, wf_file, _iso_ago(days=5.5), repo=repo),
             ],
         )
         api.add_workflow(
@@ -1633,6 +1661,95 @@ def test_manage_dead_schedules_opens_at_most_three_per_day_oldest_first(monkeypa
         repos=repos, token="test-token", now=_NOW
     )
     assert second["opened"] == []
+
+
+def test_manage_dead_schedules_counts_closed_same_day_alerts_toward_daily_budget(
+    monkeypatch,
+) -> None:
+    api = _SavedFleetApi()
+    repos = []
+    specs = [
+        ("stranske/Repo-A", "wf-a.yml", 60),
+        ("stranske/Repo-B", "wf-b.yml", 50),
+        ("stranske/Repo-C", "wf-c.yml", 40),
+        ("stranske/Repo-D", "wf-d.yml", 30),
+        ("stranske/Repo-E", "wf-e.yml", 20),
+    ]
+    for idx, (repo, wf_file, last_good_days_ago) in enumerate(specs, start=1):
+        repos.append(repo)
+        api.add_repo(
+            repo,
+            failed_runs=[
+                _sched_run(idx * 10 + 2, wf_file, _iso_ago(days=0.5), repo=repo),
+                _sched_run(idx * 10 + 1, wf_file, _iso_ago(days=5.5), repo=repo),
+            ],
+        )
+        api.add_workflow(
+            repo,
+            wf_file,
+            last_good=[
+                _sched_run(
+                    idx * 10,
+                    wf_file,
+                    _iso_ago(days=last_good_days_ago),
+                    conclusion="success",
+                    repo=repo,
+                )
+            ],
+        )
+
+    # A marked alert created yesterday and closed today must NOT consume today's budget.
+    api.issues["stranske/Repo-D"].append(
+        {
+            "number": 401,
+            "state": "closed",
+            "title": "Old closed dead-schedule alert",
+            "body": check_durable_tracker_liveness.dead_schedule_marker("old-wf.yml"),
+            "created_at": _iso_ago(days=1),
+            "updated_at": _NOW.isoformat().replace("+00:00", "Z"),
+        }
+    )
+    # An unmarked issue created and closed today must NOT consume today's budget.
+    api.issues["stranske/Repo-E"].append(
+        {
+            "number": 402,
+            "state": "closed",
+            "title": "Unrelated issue closed today",
+            "body": "No marker here.",
+            "created_at": _NOW.isoformat().replace("+00:00", "Z"),
+            "updated_at": _NOW.isoformat().replace("+00:00", "Z"),
+        }
+    )
+    api.install(monkeypatch)
+
+    first = check_durable_tracker_liveness.manage_dead_schedules(
+        repos=repos, token="test-token", now=_NOW
+    )
+    assert [item["workflow"] for item in first["opened"]] == ["wf-a.yml", "wf-b.yml", "wf-c.yml"]
+
+    # Close all three issues opened today (simulating manual closure or resolution).
+    for opened in first["opened"]:
+        api.close_issue(str(opened["repo"]), int(opened["number"]), "test-token")
+
+    # Same-day rerun must still see 3 issues created today and open 0 more.
+    rerun = check_durable_tracker_liveness.manage_dead_schedules(
+        repos=repos, token="test-token", now=_NOW
+    )
+    assert rerun["opened"] == []
+    assert len(rerun["deferred"]) == 5
+    assert len(api.created_issues) == 3
+
+    # Next day's run gets a fresh 3-issue budget.
+    from datetime import timedelta
+
+    next_day = check_durable_tracker_liveness.manage_dead_schedules(
+        repos=repos, token="test-token", now=_NOW + timedelta(days=1)
+    )
+    assert [item["workflow"] for item in next_day["opened"]] == [
+        "wf-a.yml",
+        "wf-b.yml",
+        "wf-c.yml",
+    ]
 
 
 def test_manage_dead_schedules_refused_write_counts_serves_others_and_exits_red(

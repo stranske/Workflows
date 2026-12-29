@@ -1040,15 +1040,26 @@ def build_dead_schedule_issue(
     return title, body
 
 
-def _list_open_dead_schedule_issues(
+def _list_dead_schedule_issues(
     repo: str,
     token: str,
+    *,
+    state: str = "open",
+    since: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Return open issues in ``repo`` carrying a dead-schedule hidden marker."""
+    """Return issues in ``repo`` with ``state`` carrying a dead-schedule hidden marker."""
     matched: list[dict[str, Any]] = []
     page = 1
     while True:
-        batch = api_client.fetch_issues(repo, token, labels=None, page=page, per_page=100)
+        batch = api_client.fetch_issues(
+            repo,
+            token,
+            labels=None,
+            page=page,
+            per_page=100,
+            state=state,
+            since=since,
+        )
         for issue in batch:
             if not isinstance(issue, dict) or "pull_request" in issue:
                 continue
@@ -1060,6 +1071,7 @@ def _list_open_dead_schedule_issues(
                     "repo": repo,
                     "workflow": wf_file,
                     "number": int(issue["number"]),
+                    "state": str(issue.get("state") or state),
                     "created_at": str(issue.get("created_at") or ""),
                     "html_url": issue.get("html_url"),
                 }
@@ -1068,6 +1080,14 @@ def _list_open_dead_schedule_issues(
             break
         page += 1
     return matched
+
+
+def _list_open_dead_schedule_issues(
+    repo: str,
+    token: str,
+) -> list[dict[str, Any]]:
+    """Return open issues in ``repo`` carrying a dead-schedule hidden marker."""
+    return _list_dead_schedule_issues(repo, token, state="open")
 
 
 def manage_dead_schedules(
@@ -1082,6 +1102,12 @@ def manage_dead_schedules(
     """Detect dead scheduled workflows, close resolved issues, and open up to 3/day."""
     auth = token if token is not None else _github_token()
     now_dt = now if now is not None else _utc_now()
+    today_utc = now_dt.astimezone(UTC).date()
+    day_start_iso = (
+        datetime(today_utc.year, today_utc.month, today_utc.day, tzinfo=UTC)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
 
     scan, workflow_meta_cache, last_good_cache = _scan_dead_schedules(
         repos, auth, now=now_dt, current_repo=current_repo
@@ -1091,25 +1117,37 @@ def manage_dead_schedules(
     write_errors: list[dict[str, Any]] = []
 
     open_issues_by_repo: dict[str, list[dict[str, Any]]] = {}
+    closed_issues_since_today_by_repo: dict[str, list[dict[str, Any]]] = {}
     issue_list_unreadable: set[str] = set()
     for repo in scan["repos_scanned"]:
         try:
-            open_issues_by_repo[repo] = _list_open_dead_schedule_issues(repo, auth)
+            open_issues_by_repo[repo] = _list_dead_schedule_issues(repo, auth, state="open")
         except Exception as exc:
             not_read.append({"repo": repo, "workflow": None, "error": str(exc)})
             issue_list_unreadable.add(repo)
+            continue
+        try:
+            closed_issues_since_today_by_repo[repo] = _list_dead_schedule_issues(
+                repo, auth, state="closed", since=day_start_iso
+            )
+        except Exception as exc:
+            not_read.append({"repo": repo, "workflow": None, "error": str(exc)})
 
-    already_opened_today = 0
-    for issues in open_issues_by_repo.values():
+    opened_today_keys: set[tuple[str, int]] = set()
+    for issues in (
+        *open_issues_by_repo.values(),
+        *closed_issues_since_today_by_repo.values(),
+    ):
         for issue in issues:
             created_raw = issue.get("created_at")
             if not created_raw:
                 continue
             try:
-                if _parse_iso(created_raw).date() == now_dt.date():
-                    already_opened_today += 1
+                if _parse_iso(created_raw).astimezone(UTC).date() == today_utc:
+                    opened_today_keys.add((str(issue["repo"]), int(issue["number"])))
             except ValueError:
                 continue
+    already_opened_today = len(opened_today_keys)
 
     closed: list[dict[str, Any]] = []
     already_open: list[dict[str, Any]] = []
