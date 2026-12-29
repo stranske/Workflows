@@ -525,3 +525,50 @@ def test_fleet_pinned_models_issue_lifecycle(tmp_path: Path, case: str) -> None:
     if case == "github-failure":
         assert "stranske/Alpha: could not update #42" in result.stdout
         assert "::error::1 fleet issue reads or writes failed" in result.stdout
+
+
+def test_clone_fleet_repositories_authenticates_private_repos_via_credential_helper(
+    tmp_path: Path,
+) -> None:
+    """Private fleet repos (e.g. stranske/Counter_Risk) must clone via OWNER_PR_PAT helper."""
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["pinned-models"]["steps"]
+    clone_step = next(s for s in steps if s.get("name") == "Clone fleet repositories")
+    assert clone_step["env"]["GH_TOKEN"] == "${{ secrets.OWNER_PR_PAT }}"
+    assert clone_step["env"]["GIT_TERMINAL_PROMPT"] == "0"
+    script = str(clone_step["run"])
+    assert "x-access-token:${" not in script
+    assert "credential.helper=" in script
+
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "fleet_model_pins.json").write_text(
+        json.dumps({"repos": {"stranske/Counter_Risk": {}}}),
+        encoding="utf-8",
+    )
+    git = tmp_path / "git"
+    git.write_text(
+        "#!/bin/bash\n"
+        'printf "%s\\n" "$*" >> git.calls\n'
+        'dest="${@: -1}"\n'
+        'mkdir -p "$dest"\n',
+        encoding="utf-8",
+    )
+    git.chmod(0o755)
+    result = subprocess.run(
+        ["bash", "-e", "-c", script],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "GH_TOKEN": "test-secret-token",
+            "GIT_TERMINAL_PROMPT": "0",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "fleet" / "Counter_Risk").is_dir()
+    calls = (tmp_path / "git.calls").read_text(encoding="utf-8")
+    assert "-c credential.helper=" in calls
+    assert "https://github.com/stranske/Counter_Risk.git" in calls
+    assert "test-secret-token" not in calls
