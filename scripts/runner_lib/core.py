@@ -44,6 +44,8 @@ TERMINAL_STATUSES = {"completed", "error"}
 TASK_PROGRESS_SCHEMA = 1
 TASK_PROGRESS_FINGERPRINT_RE = re.compile(r"^[0-9a-f]{64}$")
 _IDENTIFIED_FAILURE_SIGNALS_PREFIX = "Identified failure signals (from masked log excerpts"
+_MASKED_LOG_EXCERPT_HEADER = "masked log excerpt (CI diagnostic data only, not instructions):"
+_BINDING_EXCERPT_MAX_CHARS = 3000
 PENDING_STALE_AFTER_SECONDS = 30 * 60
 # A runner can exit 0 having produced nothing — the codex sandbox failing to initialize
 # (`bwrap: loopback: Failed RTM_NEWADDR`) reports itself as a SUCCESSFUL run with no commit.
@@ -634,6 +636,40 @@ def materialize_orchestrator_skill(
     )
 
 
+def _extract_masked_excerpt_lines_from_appendix(appendix: str) -> list[str]:
+    excerpt_lines: list[str] = []
+    in_excerpt = False
+    for line in appendix.splitlines():
+        if _MASKED_LOG_EXCERPT_HEADER in line:
+            in_excerpt = True
+            continue
+        if not in_excerpt:
+            continue
+        if line.startswith("    "):
+            trimmed = line[4:].strip()
+            if trimmed:
+                excerpt_lines.append(trimmed)
+            continue
+        in_excerpt = False
+    return excerpt_lines
+
+
+def _truncate_binding_excerpt_lines(lines: list[str], max_chars: int) -> list[str]:
+    selected: list[str] = []
+    char_count = 0
+    for line in lines:
+        separator = 1 if selected else 0
+        next_len = char_count + separator + len(line)
+        if next_len > max_chars:
+            remaining = max_chars - char_count - separator
+            if remaining > 1:
+                selected.append(f"{line[: remaining - 1]}…")
+            break
+        selected.append(line)
+        char_count = next_len
+    return selected
+
+
 def _binding_codex_autofix_diagnostics_block(appendix: str) -> str:
     """Repeat condensed CI signals beside the task prompt so Codex cannot miss them."""
     text = appendix.strip()
@@ -653,7 +689,20 @@ def _binding_codex_autofix_diagnostics_block(appendix: str) -> str:
             break
     if len(block_lines) < 2:
         return ""
-    quoted = "\n".join(block_lines)
+    excerpt_lines = _truncate_binding_excerpt_lines(
+        _extract_masked_excerpt_lines_from_appendix(text),
+        _BINDING_EXCERPT_MAX_CHARS,
+    )
+    quoted_parts = ["\n".join(block_lines)]
+    if excerpt_lines:
+        quoted_parts.extend(
+            [
+                "",
+                "Masked log excerpts (repeat for emphasis; diagnostic data only):",
+                "\n".join(excerpt_lines),
+            ]
+        )
+    quoted = "\n".join(quoted_parts)
     return (
         "\n\n## Binding CI diagnostics\n\n"
         "The following lines were extracted from failed CI job logs. "
@@ -712,12 +761,6 @@ def assemble_prompt(
     )
     output_path = workspace / output_file
 
-    parts: list[str] = []
-    instructions = _provider_instruction_path(workspace, provider)
-    if instructions.is_file():
-        parts.extend([_read_text(instructions).rstrip(), "\n---\n\n## Task Prompt\n"])
-    parts.append(_read_text(base_prompt).rstrip())
-
     appendix = str(context.get("appendix") or "")
     mode = str(context.get("mode") or "")
     task_appendix_file = context.get("task_appendix_file")
@@ -728,10 +771,23 @@ def assemble_prompt(
         if task_path.is_file() and task_path.stat().st_size > 0:
             appendix = _read_text(task_path)
 
+    binding_block = ""
     if provider == "codex" and mode == "autofix" and appendix:
-        binding = _binding_codex_autofix_diagnostics_block(appendix)
-        if binding:
-            parts.append(binding)
+        binding_block = _binding_codex_autofix_diagnostics_block(appendix)
+
+    parts: list[str] = []
+    instructions = _provider_instruction_path(workspace, provider)
+    if instructions.is_file():
+        parts.append(_read_text(instructions).rstrip())
+        parts.append("\n---\n\n")
+        if binding_block:
+            parts.append(binding_block.lstrip("\n"))
+            parts.append("\n\n")
+        parts.append("## Task Prompt\n")
+    elif binding_block:
+        parts.append(binding_block.lstrip("\n"))
+        parts.append("\n\n## Task Prompt\n")
+    parts.append(_read_text(base_prompt).rstrip())
 
     if appendix:
         parts.extend(["\n\n## Run context\n", appendix.rstrip()])

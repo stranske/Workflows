@@ -856,6 +856,7 @@ jobs:
       execution_profile: codex-routine
       codex_model: gpt-6.1-terra
       codex_reasoning_effort: medium
+      workflows_ref: ${{ github.sha }}
       pr_number: ${{ needs.prepare.outputs.pr_number }}
       pr_ref: ${{ needs.prepare.outputs.head_ref }}
       appendix: ${{ needs.prepare.outputs.appendix }}
