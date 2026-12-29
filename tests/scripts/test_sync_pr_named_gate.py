@@ -60,6 +60,45 @@ def test_fetch_named_check_gate_maps_check_runs(monkeypatch: pytest.MonkeyPatch)
     assert result.head_sha == "abc"
 
 
+def test_fetch_named_check_gate_uses_caller_supplied_pr_not_hardcoded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression for #6651: the gate must query the caller's PR, never a hardcoded one.
+
+    The deleted ``dl240_named_gate`` hardcoded Doc-Lineage #251 as its evidence
+    source. Its replacement takes repo/PR/check from the caller, so asking for
+    #240 must fetch #240.
+    """
+    seen: dict[str, object] = {}
+
+    def _pull(repo: str, pr: int, _token: str | None) -> dict:
+        seen["repo"] = repo
+        seen["pr"] = pr
+        return {"head": {"sha": "abc"}, "body": "", "state": "closed"}
+
+    def _checks(_owner: str, _repo: str, _sha: str, _token: str | None) -> dict:
+        return {
+            "check_runs": [
+                {
+                    "name": "python ci / lint-ruff",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "id": 1,
+                }
+            ]
+        }
+
+    monkeypatch.setattr(gate.api_client, "fetch_pull_request", _pull)
+    monkeypatch.setattr(gate.api_client, "fetch_commit_check_runs", _checks)
+
+    result = gate.fetch_named_check_gate(
+        "stranske/Doc-Lineage", 240, "python ci / lint-ruff", token="tok"
+    )
+    assert seen == {"repo": "stranske/Doc-Lineage", "pr": 240}
+    assert result.pr_number == 240
+    assert result.named_gate_passed
+
+
 def test_cli_json_exit_code(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
