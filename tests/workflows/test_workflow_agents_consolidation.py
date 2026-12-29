@@ -1,6 +1,10 @@
+import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 from scripts.workflow_job_substance import placeholder_job_names
 
@@ -792,6 +796,106 @@ def test_weekly_metrics_uploads_selector_report_on_failure():
         assert text.index("Post summary to tracking issue") < text.index(
             "Honor coverage hard-blocks"
         ), "Bot-comment auth hard-block failure must wait for tracking issue posting"
+
+
+_WEEKLY_TRACKING_ISSUE_REPLAY = r"""
+const payload = JSON.parse(process.env.TEST_HARNESS_PAYLOAD);
+const calls = [];
+const issues = payload.issues.map((issue) => ({ ...issue, labels: [...(issue.labels || [])] }));
+const github = {
+  paginate: async (method, params = {}) => (await method(params)).data,
+  rest: {
+    issues: {
+      listLabelsForRepo: async () => ({ data: [] }),
+      listForRepo: async () => ({ data: issues.map((issue) => ({ ...issue })) }),
+      create: async (params) => {
+        calls.push(["create", params.body]);
+        const created = { number: 2212, title: params.title, body: params.body, labels: [] };
+        issues.unshift(created);
+        return { data: created };
+      },
+      update: async (params) => {
+        calls.push(["update", params.body]);
+        const target = issues.find((issue) => issue.number === params.issue_number);
+        if (target) target.body = params.body;
+        return { data: target || params };
+      },
+      createComment: async (params) => {
+        calls.push(["comment", params.body]);
+        return { data: params };
+      },
+      addLabels: async () => ({ data: [] }),
+    },
+  },
+};
+const core = { setOutput: () => {} };
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+(async () => {
+  await new AsyncFunction(
+    "require",
+    "github",
+    "context",
+    "core",
+    payload.script
+  )(
+    require,
+    github,
+    { repo: { owner: "stranske", repo: "Workflows" } },
+    core,
+  );
+  const target = issues.find((issue) => issue.title === "Agent metrics weekly summary");
+  process.stdout.write(JSON.stringify({ calls, body: target?.body || "" }));
+})();
+"""
+
+
+def _weekly_metrics_tracking_step_script() -> str:
+    workflow = yaml.safe_load(
+        (WORKFLOWS_DIR / "agents-weekly-metrics.yml").read_text(encoding="utf-8")
+    )
+    for job in workflow.get("jobs", {}).values():
+        for step in job.get("steps", []):
+            if step.get("name") == "Post summary to tracking issue":
+                return step["with"]["script"]
+    raise AssertionError("Post summary to tracking issue step is required")
+
+
+def test_weekly_metrics_post_summary_updates_issue_body_and_adds_comment(tmp_path: Path) -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is required to replay weekly metrics tracking issue script")
+
+    script = _weekly_metrics_tracking_step_script()
+    (tmp_path / "agent-weekly-metrics.md").write_text(
+        "# Agent Metrics Summary\n\nRange: one hour of data.\n",
+        encoding="utf-8",
+    )
+    payload = {
+        "script": script,
+        "issues": [
+            {
+                "number": 2211,
+                "title": "Agent metrics weekly summary",
+                "body": "Stale June body",
+                "labels": [],
+            }
+        ],
+    }
+    completed = subprocess.run(
+        [node, "-e", _WEEKLY_TRACKING_ISSUE_REPLAY],
+        cwd=tmp_path,
+        env={"TEST_HARNESS_PAYLOAD": json.dumps(payload)},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    result = json.loads(completed.stdout)
+    kinds = [entry[0] for entry in result["calls"]]
+
+    assert kinds.count("update") == 1
+    assert kinds.count("comment") == 1
+    assert "Agent Metrics Summary" in result["body"]
+    assert "Stale June body" not in result["body"]
 
 
 def test_weekly_metrics_aggregate_script_is_synced_to_consumers():

@@ -341,6 +341,14 @@ jobs:
               }));
               target = created.data;
             } else {
+              const issueBody =
+                'Tracking issue for weekly agent workflow metrics.\n\n' + datedBody;
+              await withRetry(() => github.rest.issues.update({
+                owner,
+                repo,
+                issue_number: target.number,
+                body: issueBody,
+              }));
               await withRetry(() => github.rest.issues.createComment({
                 owner,
                 repo,
