@@ -62,14 +62,17 @@ async function runLane(lane, scenario) {
   const outputs = {};
   const core = { info: () => {}, warning: () => {}, debug: () => {}, setFailed: (m) => { outputs.__failed = m; }, setOutput: (k, v) => { outputs[k] = v; },
     summary: { addRaw: (s) => { summaryLines.push(s); return { addEOL: () => ({ write: async () => {} }) }; } } };
-  const fakeProcess = { env: { MANUAL_GATE_RUN_ID: '77', FORMATTER_FIRST_MAX_WAIT_MS: '120', FORMATTER_FIRST_POLL_MS: '20' } };
+  const summaryFile = scenario.useSummaryFile ? path.join(require('node:os').tmpdir(), `ff-summary-${lane.name}-${Date.now()}.md`) : '';
+  if (summaryFile) fs.writeFileSync(summaryFile, '');
+  const fakeProcess = { env: { MANUAL_GATE_RUN_ID: '77', FORMATTER_FIRST_MAX_WAIT_MS: '120', FORMATTER_FIRST_POLL_MS: '20', ...(summaryFile ? { GITHUB_STEP_SUMMARY: summaryFile } : {}) } };
   const context = { repo: { owner: 'octo', repo: 'repo' }, payload: { workflow_run: run }, actor: 'someone', eventName: 'workflow_run' };
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
   const execute = new AsyncFunction('require', 'github', 'context', 'core', 'process', stepScript(lane.file, lane.step));
   const cwd = process.cwd(); process.chdir(ROOT);
   const started = Date.now();
   try { await execute(fakeRequire, github, context, core, fakeProcess); } finally { process.chdir(cwd); }
-  return { outputs, calls, summary: summaryLines.join(''), elapsed: Date.now() - started, pullCalls };
+  const fileSummary = summaryFile ? fs.readFileSync(summaryFile, 'utf8') : '';
+  return { outputs, calls, summary: summaryLines.join('') + fileSummary, elapsed: Date.now() - started, pullCalls };
 }
 const LINT = [{ id: 1, name: 'python ci / lint-format', conclusion: 'failure', steps: [] }, { id: 2, name: 'summary', conclusion: 'failure', steps: [] }];
 const LINT_RUFF = [{ id: 1, name: 'python ci / lint-ruff', conclusion: 'failure', steps: [] }];
@@ -82,6 +85,11 @@ for (const lane of LANES) {
     assert.match(r.summary, /formatter_first/);
     assert.match(r.summary, /waited \d+ms/);
     assert.equal(r.calls.filter((c) => c === 'addLabels').length, 0);
+  });
+  test(`${lane.name}: formatter_first + waited written to GITHUB_STEP_SUMMARY file`, async () => {
+    const r = await runLane(lane, { jobs: LINT, moveAtPoll: 1, gateForNewHead: true, useSummaryFile: true });
+    assert.equal(r.outputs.stop_reason, 'formatter_first');
+    assert.match(r.summary, /formatter_first: waited \d+ms/);
   });
   test(`${lane.name}: layout only, head moves, no Gate -> agent starts`, async () => {
     const r = await runLane(lane, { jobs: LINT_RUFF, moveAtPoll: 1, gateForNewHead: false });

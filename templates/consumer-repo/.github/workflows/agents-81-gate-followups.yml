@@ -2619,8 +2619,8 @@ jobs:
                 const line = `formatter_first: waited ${ffWaitedMs}ms; head moved ${headSha} -> ${ffHead}; Gate exists for new head; agent not started.`;
                 core.info(line);
                 try {
-                  if (core.summary && typeof core.summary.addRaw === 'function') { await core.summary.addRaw(line + '\n').addEOL().write(); }
-                  else if (process.env.GITHUB_STEP_SUMMARY) { fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, line + '\n'); }
+                  if (process.env.GITHUB_STEP_SUMMARY) { fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, line + '\n'); }
+                  else if (core.summary && typeof core.summary.addRaw === 'function') { await core.summary.addRaw(line + '\n').addEOL().write(); }
                 } catch (e) { core.warning(`Formatter-first summary write failed: ${e.message}`); }
                 return stop('formatter pushed a fix and a new Gate started', 'formatter_first');
               }
