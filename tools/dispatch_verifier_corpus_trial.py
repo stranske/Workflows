@@ -18,6 +18,33 @@ WORKFLOW_TITLE = "Maint 89 Verifier Shadow Report"
 _CANDIDATE = re.compile(r"^[a-z0-9-]+:[a-z0-9][a-z0-9._-]*$")
 
 
+def validate_corpus_dispatch(candidates: str) -> None:
+    """Refuse a dispatch that would not grade the candidate against the registry incumbent.
+
+    The corpus trial always runs the production pair from ``config/model_registry.json``
+    ``selections`` at the dispatched ref. If the Anthropic selection already names the
+    candidate (as on maint-89 run 52457431226), both production judges are the new models
+    and blind adjudication cannot compare the candidate to the incumbent.
+    """
+    from tools.verifier_shadow_corpus import production_judges
+
+    cand_parts = [p.strip() for p in candidates.split(",") if p.strip()]
+    if not cand_parts:
+        raise ValueError("candidates must be non-empty (provider:model or comma-separated list)")
+
+    prod = {f"{j['provider']}:{j['model']}" for j in production_judges()}
+    if not prod:
+        raise ValueError("no openai/anthropic production judges resolved from the registry")
+
+    overlap = sorted(set(cand_parts) & prod)
+    if overlap:
+        joined = ", ".join(overlap)
+        raise ValueError(
+            f"candidate(s) {joined} already in the production pair at this ref ({sorted(prod)}); "
+            "restore the incumbent in config/model_registry.json selections before dispatching"
+        )
+
+
 def build_gh_argv(
     *,
     ref: str,
@@ -98,6 +125,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Print the gh invocation and exit 0",
     )
+    parser.add_argument(
+        "--skip-preflight",
+        action="store_true",
+        help="Skip registry incumbent checks (not for promotion trials)",
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     if shutil.which("gh") is None and not args.dry_run:
@@ -105,6 +137,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     try:
+        if not args.skip_preflight:
+            validate_corpus_dispatch(args.candidates)
         cmd = build_gh_argv(
             ref=args.ref,
             candidates=args.candidates,

@@ -84,6 +84,35 @@ def test_main_missing_gh(monkeypatch):
     assert rc == 2
 
 
+def test_validate_corpus_dispatch_rejects_production_overlap(monkeypatch):
+    import tools.verifier_shadow_corpus as corpus
+
+    monkeypatch.setattr(
+        corpus,
+        "production_judges",
+        lambda: [
+            {"provider": "openai", "model": "gpt-6.2-sol"},
+            {"provider": "anthropic", "model": "claude-sonnet-5-5"},
+        ],
+    )
+    with pytest.raises(ValueError, match="already in the production pair"):
+        dispatch.validate_corpus_dispatch("anthropic:claude-sonnet-5-5")
+
+
+def test_validate_corpus_dispatch_accepts_incumbent_pair(monkeypatch):
+    import tools.verifier_shadow_corpus as corpus
+
+    monkeypatch.setattr(
+        corpus,
+        "production_judges",
+        lambda: [
+            {"provider": "openai", "model": "gpt-6.2-sol"},
+            {"provider": "anthropic", "model": "claude-sonnet-5-5"},
+        ],
+    )
+    dispatch.validate_corpus_dispatch("anthropic:claude-sonnet-5-6")
+
+
 def test_main_invokes_gh(monkeypatch):
     calls: list[list[str]] = []
 
