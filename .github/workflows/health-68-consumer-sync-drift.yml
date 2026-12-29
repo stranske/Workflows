@@ -322,6 +322,70 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  canary-stuck-delivery:
+    name: Reconcile canary stuck-delivery alert
+    needs: check-drift
+    if: >-
+      ${{ always() && inputs.repos == '' &&
+          needs.check-drift.outputs.compared == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout Workflows repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup API client
+        uses: ./.github/actions/setup-api-client
+        with:
+          github_token: ${{ github.token }}
+
+      - name: Download drift report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: consumer-sync-drift-report
+          path: artifacts
+
+      - name: Open, update, or close canary stuck-delivery issue
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const fs = require('fs');
+            const { reconcileCanaryStuckIssue } = require(
+              './.github/scripts/consumer_sync/consumer_sync_canary_stuck_issue.js'
+            );
+            const retryHelperPath = './.github/scripts/github-api-with-retry.js';
+            const retryHelpers = fs.existsSync(retryHelperPath)
+              ? require(retryHelperPath)
+              : { withRetry: (fn) => fn(github) };
+            const { withRetry } = retryHelpers;
+            const reportPath = 'artifacts/consumer-sync-drift-report.json';
+            const report = fs.existsSync(reportPath)
+              ? JSON.parse(fs.readFileSync(reportPath, 'utf8'))
+              : {};
+            const runUrl = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}` +
+              `/actions/runs/${process.env.GITHUB_RUN_ID}`;
+            await reconcileCanaryStuckIssue({
+              github,
+              context,
+              core,
+              report,
+              withRetry,
+              runUrl,
+            });
+
+      - name: Upload rate limit incidents
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: health-68-canary-stuck-delivery-rate-limit-incidents
+          path: artifacts/rate-limit-incidents.ndjson
+          if-no-files-found: ignore
+          retention-days: 14
+
   resolve-drift:
     name: Resolve recovered drift alert
     needs: check-drift
