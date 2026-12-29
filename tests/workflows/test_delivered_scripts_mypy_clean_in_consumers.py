@@ -8,6 +8,7 @@ marker next to them.
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -15,6 +16,8 @@ import sys
 from pathlib import Path
 
 import pytest
+from scripts.consumer_sync.check_consumer_sync_drift import manifest_skip_reason
+from scripts.sync_manifest_compiler import compile_manifest
 
 ROOT = Path(__file__).resolve().parents[2]
 DELIVERED = (
@@ -236,25 +239,74 @@ def test_identify_mutation_targets_by_log_pattern():
     _assert_consumer_mypy_receipt(observation)
 
 
-def test_manifest_synced_helpers_typecheck_without_repo_overrides(tmp_path: Path) -> None:
-    """Keep consumer-delivered helpers clean under a consumer mypy run."""
-    from mypy import api as mypy_api
+def _check_trip_planner_shipment_mypy(
+    tmp_path: Path, python_version: str, targets: tuple[str, ...]
+) -> None:
+    manifest = compile_manifest(ROOT / ".github/sync-manifest.yml", repo_root=ROOT)
+    entries = {entry.target: entry for entry in manifest.section("scripts")}
+    receiver = "stranske/trip-planner"
+    for target in targets:
+        assert target in entries, f"Missing consumer delivery for {target}"
+        entry = entries[target]
+        skip_reason = manifest_skip_reason(entry, receiver)
+        assert not skip_reason, f"{target} is excluded from {receiver}: {skip_reason}"
+        delivered = tmp_path / target
+        delivered.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / entry.resolved_source, delivered)
 
-    config = tmp_path / "mypy.ini"
-    config.write_text("[mypy]\n", encoding="utf-8")
+    # Workflows ignores errors in scripts.*. Check the synced copies with the consumer settings.
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.mypy]\nexplicit_package_bases = true\nnamespace_packages = true\n",
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    env.pop("MYPYPATH", None)
+    env.pop("PYTHONPATH", None)
 
-    stdout, stderr, status = mypy_api.run(
+    result = subprocess.run(
         [
+            sys.executable,
+            "-m",
+            "mypy",
             "--config-file",
-            str(config),
-            "--cache-dir",
-            str(tmp_path / "mypy-cache"),
-            str(ROOT / "scripts/check_docs_drift.py"),
-            str(ROOT / "scripts/sync_status_file_ignores.py"),
-        ]
+            "pyproject.toml",
+            "--exclude",
+            ".workflows-lib",
+            "--python-version",
+            python_version,
+            "--show-error-codes",
+            ".",
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
     )
 
-    assert status == 0, stdout + stderr
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    source_count = f"{len(targets)} source file"
+    if len(targets) != 1:
+        source_count += "s"
+    assert f"Success: no issues found in {source_count}" in result.stdout
+
+
+@pytest.mark.parametrize("python_version", ["3.13", "3.14"])
+def test_trip_planner_synced_check_test_reversal_typechecks(
+    tmp_path: Path, python_version: str
+) -> None:
+    """Catch the AST narrowing failure in the script shipped by trip-planner #2185."""
+    _check_trip_planner_shipment_mypy(tmp_path, python_version, ("scripts/check_test_reversal.py",))
+
+
+@pytest.mark.parametrize("python_version", ["3.13", "3.14"])
+def test_trip_planner_synced_helpers_typecheck(tmp_path: Path, python_version: str) -> None:
+    _check_trip_planner_shipment_mypy(
+        tmp_path,
+        python_version,
+        ("scripts/check_docs_drift.py", "scripts/sync_status_file_ignores.py"),
+    )
 
 
 @pytest.mark.skipif(not mypy_available, reason="mypy is not installed")

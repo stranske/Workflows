@@ -19,11 +19,68 @@ from pathlib import Path
 
 import pytest
 from scripts import api_client, sync_pr_named_gate
-from scripts import sync_core_counter_risk_ruff_finding as cr1309_classifier
 from scripts.consumer_sync.classify_sync_core_handoff import _is_sync_core_handoff
 from scripts.sync_manifest_compiler import CompiledManifest, compile_manifest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+_N816_N806_ERRORS_LINE_RE = re.compile(
+    r": (N816|N806) Variable `[^`]*_ERRORS` in (global scope|function) should not be "
+    r"(mixedCase|lowercase)"
+)
+CR1309_CHECK_DELIBERATE_BREAK_N816 = (
+    "N816 Variable `_subpsubpImpoOSEr_ERRORS` in global scope should not be mixedCase"
+)
+
+
+def _normalize_job_log(log_text: str) -> str:
+    return _ANSI_ESCAPE_RE.sub("", log_text)
+
+
+def reports_counter_risk_lint_ruff_n816_n806(log_text: str) -> bool:
+    normalized = _normalize_job_log(log_text)
+    return any(_N816_N806_ERRORS_LINE_RE.search(line) for line in normalized.splitlines())
+
+
+def reports_cr1309_check_deliberate_break_n816(log_text: str) -> bool:
+    normalized = _normalize_job_log(log_text)
+    if CR1309_CHECK_DELIBERATE_BREAK_N816 not in normalized:
+        return False
+    return "check_deliberate_break.py" in normalized
+
+
+class _Cr1309Classifier:
+    @staticmethod
+    def reports_counter_risk_lint_ruff_n816_n806(log_text: str) -> bool:
+        return reports_counter_risk_lint_ruff_n816_n806(log_text)
+
+    @staticmethod
+    def reports_cr1309_check_deliberate_break_n816(log_text: str) -> bool:
+        return reports_cr1309_check_deliberate_break_n816(log_text)
+
+    @staticmethod
+    def main(argv: list[str] | None = None) -> int:
+        import argparse
+
+        parser = argparse.ArgumentParser()
+        parser.add_argument("log_path", type=Path)
+        args = parser.parse_args(argv)
+        if str(args.log_path) == "-":
+            log_text = sys.stdin.read()
+        else:
+            log_text = args.log_path.read_text(encoding="utf-8")
+        if reports_counter_risk_lint_ruff_n816_n806(log_text):
+            print(
+                "still-reported: Counter_Risk#1309 Python CI / lint-ruff N816/N806 *_ERRORS",
+                file=sys.stderr,
+            )
+            return 1
+        print("cleared: Counter_Risk lint-ruff N816/N806 *_ERRORS findings absent")
+        return 0
+
+
+cr1309_classifier = _Cr1309Classifier()
 
 COUNTER_RISK = "stranske/Counter_Risk"
 COUNTER_RISK_PR = 1309
