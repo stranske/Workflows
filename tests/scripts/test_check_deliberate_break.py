@@ -663,6 +663,7 @@ def test_consumer_template_fallback_test_name_matches_main_parser() -> None:
 
     for sample in (
         "Named test: `test_primary` with `test_secondary`.",
+        "Named test: `custom.py::test_edge[case]`.",
         "Named test: `tests/test_app.py::test_widget`.",
         "Named test: `tests/test_app.py` with test_widget.",
         "Named test: run `tests/test_app.py` with test_widget-extra.",
@@ -739,6 +740,36 @@ def test_named_test_id_pairs_bare_function_token_with_later_file_backtick() -> N
     assert spec.test_file == "tests/foo/test_bar.py"
     assert spec.test_id == "tests/foo/test_bar.py::test_only"
     assert spec.break_file == "src/widget.py"
+
+
+def test_issue_6521_named_test_id_parsing_contract() -> None:
+    """#6521 sync contract: named_test_id parsing and named_node fallback pairing."""
+
+    assert (
+        _extract_fallback_test_name("Named test: `custom.py::test_edge[case]`.")
+        == "test_edge[case]"
+    )
+    assert (
+        _extract_fallback_test_name("Named test: `test_primary` with `test_secondary`.")
+        == "test_primary"
+    )
+
+    split = parse_deliberate_break_spec(
+        "## Acceptance Criteria\n"
+        "- [ ] Named test: `test_only` with `tests/foo/test_bar.py`.\n"
+        "- [ ] Deliberate-break: revert `src/widget.py`.\n"
+    )
+    assert split is not None
+    assert split.test_id == "tests/foo/test_bar.py::test_only"
+    assert split.test_id != "tests/foo/test_bar.py::tests/foo/test_bar.py"
+
+    bracket_node = parse_deliberate_break_spec(
+        "## Acceptance Criteria\n"
+        "- [ ] Named test: `tests/pa_core/test_config.py::test_model_config[extra-key]`.\n"
+        "- [ ] Deliberate-break: revert `pa_core/config.py`.\n"
+    )
+    assert bracket_node is not None
+    assert bracket_node.test_id == "tests/pa_core/test_config.py::test_model_config[extra-key]"
 
 
 def test_auto_status_task_slice_does_not_trigger_fallback_deliberate_break() -> None:
