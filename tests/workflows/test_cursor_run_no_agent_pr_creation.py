@@ -465,7 +465,7 @@ const workflowGithub = {
     pulls: { get: async args => {
       result.tokenReads.push('workflow');
       result.reads.push(args);
-      if (scenario === 'workflow-rate-limit') {
+      if (scenario === 'workflow-rate-limit' || scenario === 'both-rate-limited') {
         throw Object.assign(new Error('API rate limit exceeded'), {
           status: 403,
           response: { data: { message: 'API rate limit exceeded' }, headers: { 'x-ratelimit-reset': '4102444800' } },
@@ -568,3 +568,15 @@ def test_other_403_still_withholds_the_push(tmp_path):
     assert result["tokenReads"] == ["push"]
     assert result["reads"]
     assert any("blocking=target_pr_unknown" in w for w in result["warnings"])
+
+
+def test_both_tokens_rate_limited_warning_names_each_refill(tmp_path):
+    result = _run_target_pr_script(tmp_path, scenario="both-rate-limited")
+    assert result["outputs"]["push_allowed"] == "false"
+    assert result["tokenReads"] == ["push", "workflow"]
+    assert result["error"]
+    warning = next(w for w in result["warnings"] if "blocking=target_pr_unknown" in w)
+    assert "push token refills at" in warning
+    assert "workflow token refills at" in warning
+    assert "2099-12-31T00:00:00.000Z" in warning  # x-ratelimit-reset 4102358400
+    assert "2100-01-01T00:00:00.000Z" in warning  # x-ratelimit-reset 4102444800
