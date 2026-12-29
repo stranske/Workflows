@@ -191,119 +191,9 @@ def test_format_require_up_to_date_handles_arbitrary_value() -> None:
     assert summarize._format_require_up_to_date(snapshot) == "maybe → later"
 
 
-def test_select_previous_section_prefers_after() -> None:
-    snapshot = {
-        "after": {"value": 1},
-        "desired": {"value": 2},
-        "current": {"value": 3},
-    }
-    assert summarize._select_previous_section(snapshot) == {"value": 1}
-
-
-def test_select_previous_section_falls_back_to_current() -> None:
-    snapshot = {"current": {"value": 2}}
-    assert summarize._select_previous_section(snapshot) == {"value": 2}
-
-
-def test_select_previous_section_handles_missing() -> None:
-    assert summarize._select_previous_section({}) is None
-
-
-def test_format_delta_handles_missing_previous() -> None:
-    assert summarize._format_delta({}, None) == "No previous snapshot"
-
-
-@pytest.mark.parametrize(
-    ("lookup", "expected"),
-    [
-        ("timed_out", "Previous snapshot lookup timed out"),
-        ("unavailable", "Previous snapshot lookup unavailable"),
-        ("complete", "No previous snapshot"),
-    ],
-)
-def test_branch_summary_identifies_missing_history(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lookup: str, expected: str
-) -> None:
-    monkeypatch.setenv("SNAPSHOT_HISTORY_LOOKUP", lookup)
-    current = {"current": {"contexts": ["summary"], "strict": False}}
-    (tmp_path / "verification.json").write_text(json.dumps(current))
-    output = tmp_path / "report.json"
-    markdown = tmp_path / "summary.md"
-    assert (
-        summarize.main(
-            [
-                "--snapshot-dir",
-                str(tmp_path),
-                "--write-json",
-                str(output),
-                "--write-summary",
-                str(markdown),
-            ]
-        )
-        == 0
-    )
-    (row,) = json.loads(output.read_text())
-    assert row["conclusion"] == "success"
-    assert "Δ: " + expected in row["details"]
-    assert row["details"] in markdown.read_text()
-
-
-def test_interrupted_lookup_identifies_existing_comparison(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("SNAPSHOT_HISTORY_LOOKUP", "unavailable")
-    previous = {"current": {"contexts": ["summary"]}}
-    current = {"current": {"contexts": ["summary", "review"]}}
-    delta = summarize._format_delta(current, previous)
-    assert "+review" in delta and "lookup unavailable" in delta
-
-
-def test_format_delta_handles_non_mapping_current() -> None:
-    assert summarize._format_delta("invalid", {}) == "–"
-
-
-def test_format_delta_handles_missing_previous_section() -> None:
-    current = {"current": {"contexts": []}}
-    previous = {"current": "invalid"}
-    assert summarize._format_delta(current, previous) == "–"
-
-
-def test_format_delta_handles_non_mapping_current_section() -> None:
-    current = {"current": "invalid"}
-    previous = {"current": {"contexts": []}}
-    assert summarize._format_delta(current, previous) == "–"
-
-
-def test_format_delta_reports_changes() -> None:
-    current = {
-        "current": {"contexts": ["lint", "docs"], "strict": True},
-    }
-    previous = {
-        "after": {"contexts": ["lint"], "strict": False},
-    }
-    delta = summarize._format_delta(current, previous)
-    assert "+docs" in delta
-    assert "Require up to date" in delta
-
-
-def test_format_delta_reports_unknown_transition() -> None:
-    current = {"current": {"contexts": [], "strict": None}}
-    previous = {"current": {"contexts": [], "strict": True}}
-    delta = summarize._format_delta(current, previous)
-    assert "⚠️ Unknown" in delta
-    assert "✅ True" in delta
-
-
-def test_format_delta_reports_custom_values() -> None:
-    current = {"current": {"contexts": [], "strict": "maybe"}}
-    previous = {"current": {"contexts": [], "strict": "later"}}
-    delta = summarize._format_delta(current, previous)
-    assert "maybe" in delta
-    assert "later" in delta
-
-
 def test_snapshot_detail_missing_with_token() -> None:
     detail, severity = summarize._snapshot_detail(
         "Verification",
-        None,
         None,
         has_token=True,
     )
@@ -315,7 +205,6 @@ def test_snapshot_detail_missing_without_token() -> None:
     detail, severity = summarize._snapshot_detail(
         "Enforcement",
         None,
-        None,
         has_token=False,
     )
     assert "observer mode" in detail.lower()
@@ -326,7 +215,6 @@ def test_snapshot_detail_with_error() -> None:
     detail, severity = summarize._snapshot_detail(
         "Enforcement",
         {"error": "failure"},
-        None,
         has_token=True,
     )
     assert "❌" in detail
@@ -343,14 +231,13 @@ def test_snapshot_detail_marks_cleanup_disabled() -> None:
     detail, severity = summarize._snapshot_detail(
         "Verification",
         snapshot,
-        None,
         has_token=True,
     )
     assert "Cleanup disabled" in detail
     assert severity == "success"
 
 
-def test_snapshot_detail_reports_status(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_snapshot_detail_reports_status() -> None:
     current = {
         "changes_required": True,
         "changes_applied": True,
@@ -359,18 +246,14 @@ def test_snapshot_detail_reports_status(monkeypatch: pytest.MonkeyPatch) -> None
         "current": {"contexts": ["lint"], "strict": False},
         "after": {"contexts": ["lint", "tests"], "strict": True},
     }
-    previous = {
-        "desired": {"contexts": ["lint"], "strict": False},
-    }
     detail, severity = summarize._snapshot_detail(
         "Enforcement",
         current,
-        previous,
         has_token=True,
     )
     assert "⚠️" in detail
     assert "Changes applied" in detail
-    assert "Δ" in detail
+    assert "Current: lint; Target: lint, tests" in detail
     assert severity == "warning"
 
 
@@ -399,19 +282,9 @@ def test_branch_row_with_token(tmp_path: Path) -> None:
             "desired": {"contexts": ["lint", "tests"], "strict": False},
         },
     )
-    previous = snap_dir / "previous"
-    previous.mkdir()
-    _write_snapshot(
-        previous,
-        "verification.json",
-        {
-            "current": {"contexts": ["lint", "tests"], "strict": False},
-        },
-    )
-
     row = summarize._branch_row(snap_dir, has_token=True)
     assert row["check"] == "Health 44 Gate Branch Protection"
-    assert row["conclusion"] in {"warning", "failure", "success"}
+    assert row["conclusion"] == "warning"
     assert "Branch protection" in row["status"]
 
 

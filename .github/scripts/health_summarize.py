@@ -132,77 +132,9 @@ def _format_require_up_to_date(snapshot: Mapping[str, Any]) -> str:
     return f"{_bool_label(current)} → {_bool_label(target)}"
 
 
-def _select_previous_section(snapshot: Mapping[str, Any]) -> Mapping[str, Any] | None:
-    for key in ("after", "desired", "current"):
-        candidate = snapshot.get(key)
-        if isinstance(candidate, Mapping):
-            return candidate
-    return None
-
-
-def _format_delta(
-    current_snapshot: Mapping[str, Any] | None,
-    previous_snapshot: Mapping[str, Any] | None,
-) -> str:
-    lookup_problem = {
-        "timed_out": "Previous snapshot lookup timed out",
-        "unavailable": "Previous snapshot lookup unavailable",
-    }.get(os.environ.get("SNAPSHOT_HISTORY_LOOKUP", ""))
-    if not isinstance(previous_snapshot, Mapping):
-        return lookup_problem or "No previous snapshot"
-    if not isinstance(current_snapshot, Mapping):
-        return "–"
-
-    current_section = current_snapshot.get("current")
-    if not isinstance(current_section, Mapping):
-        return "–"
-
-    previous_section = _select_previous_section(previous_snapshot)
-    if previous_section is None:
-        return "–"
-
-    current_contexts = _extract_contexts(current_section)
-    previous_contexts = _extract_contexts(previous_section)
-
-    added = [context for context in current_contexts if context not in previous_contexts]
-    removed = [context for context in previous_contexts if context not in current_contexts]
-
-    parts: list[str] = []
-    if added:
-        parts.append("+" + ", ".join(added))
-    if removed:
-        parts.append("−" + ", ".join(removed))
-
-    current_strict = current_section.get("strict") if isinstance(current_section, Mapping) else None
-    previous_strict = (
-        previous_section.get("strict") if isinstance(previous_section, Mapping) else None
-    )
-
-    if current_strict != previous_strict:
-
-        def _bool_status(value: object) -> str:
-            if value is True:
-                return "✅ True"
-            if value is False:
-                return "❌ False"
-            if value is None:
-                return "⚠️ Unknown"
-            return str(value)
-
-        parts.append(
-            f"Require up to date: {_bool_status(previous_strict)} → {_bool_status(current_strict)}"
-        )
-
-    delta = "; ".join(parts) if parts else "No change"
-    if lookup_problem:
-        return f"{delta} ({lookup_problem.lower()}, using available snapshot)"
-    return delta
-
-
 def _snapshot_detail(
     label: str,
     snapshot: Mapping[str, Any] | None,
-    previous_snapshot: Mapping[str, Any] | None,
     *,
     has_token: bool,
 ) -> tuple[str, str]:
@@ -234,7 +166,6 @@ def _snapshot_detail(
         )
         or "–"
     )
-    delta = _format_delta(snapshot, previous_snapshot)
 
     status_bits: list[str] = []
     severity = "success"
@@ -262,7 +193,7 @@ def _snapshot_detail(
     detail = (
         f"{label}: {'; '.join(status_bits)}; "
         f"Require up to date: {require_up_to_date}; "
-        f"Current: {current_contexts}; Target: {target_contexts}; Δ: {delta}"
+        f"Current: {current_contexts}; Target: {target_contexts}"
     )
     return _escape_table(detail), severity
 
@@ -271,28 +202,24 @@ def _branch_row(
     snapshot_dir: Path,
     *,
     has_token: bool,
-    pairs: Iterable[tuple[str, Mapping[str, Any] | None, Mapping[str, Any] | None]] | None = None,
+    pairs: Iterable[tuple[str, Mapping[str, Any] | None]] | None = None,
 ) -> Mapping[str, str]:
     enforcement = _load_json(snapshot_dir / "enforcement.json")
     verification = _load_json(snapshot_dir / "verification.json")
-
-    previous_dir = snapshot_dir / "previous"
-    previous_enforcement = _load_json(previous_dir / "enforcement.json")
-    previous_verification = _load_json(previous_dir / "verification.json")
 
     details: list[str] = []
     severities: list[str] = []
 
     if pairs is None:
         scenario_pairs = [
-            ("Enforcement", enforcement, previous_enforcement),
-            ("Verification", verification, previous_verification),
+            ("Enforcement", enforcement),
+            ("Verification", verification),
         ]
     else:
         scenario_pairs = list(pairs)
 
-    for label, snapshot, previous in scenario_pairs:
-        detail, severity = _snapshot_detail(label, snapshot, previous, has_token=has_token)
+    for label, snapshot in scenario_pairs:
+        detail, severity = _snapshot_detail(label, snapshot, has_token=has_token)
         details.append(detail)
         severities.append(severity)
 
