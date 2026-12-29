@@ -215,3 +215,14 @@ def test_issue_6614_open_acceptance_does_not_block_workflow_refusal_skip() -> No
     """evaluateKeepaliveLoop still skips when only task items need refused workflow files."""
     result = _run_keepalive_loop_pattern(_INTEGRATION_REGRESSION)
     _assert_both_loop_copies_pass(result, "workflow-file-refused integration regression")
+
+
+def test_issue_6614_integration_regression_exercises_same_head_skip_with_open_acceptance() -> None:
+    """Acceptance criteria: JS integration test must assert skip on the refused head, not fix-lint."""
+    source = _KEEPALIVE_LOOP_TEST.read_text(encoding="utf-8")
+    start = source.index(_INTEGRATION_REGRESSION)
+    block = source[start : start + 3000]
+    assert "tests/scripts/test_keepalive_loop.py" in block
+    assert "sha-delivered" in block
+    assert "assert.equal(blocked.action, 'skip'" in block
+    assert "workflow-file-refused" in block
