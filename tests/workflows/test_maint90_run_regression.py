@@ -116,7 +116,7 @@ def test_fix_that_adds_its_test_is_established(tmp_path: Path) -> None:
     assert result["with_fix"]["tests"] == {"passed": 1, "failed": 0, "errors": 0, "skipped": 0}
     assert result["without_fix"]["exit_code"] == 1
     assert result["without_fix"]["tests"]["failed"] == 1
-    assert result["negative_failed_tests"] == ["test_reg::test_inc"]
+    assert result["negative_failed_tests"] == ["::[pytest]::test_reg::test_inc"]
 
 
 # Stands in for the `node` of the runner image: it writes the JUnit report of Node 24.24, whose
@@ -158,7 +158,7 @@ def test_node_report_with_absolute_paths_is_a_negative_control(tmp_path: Path) -
     )
     assert result["with_fix"]["tests"] == {"passed": 2, "failed": 0, "errors": 0, "skipped": 0}
     assert result["without_fix"]["tests"] == {"passed": 1, "failed": 1, "errors": 0, "skipped": 0}
-    assert result["negative_failed_tests"] == ["reg.test.js::test::adds one"]
+    assert result["negative_failed_tests"] == ["reg.test.js::::test::adds one"]
     assert result["reason"] == ""
 
 
@@ -179,8 +179,163 @@ def test_equal_test_names_in_two_files_stay_two_tests(tmp_path: Path) -> None:
     )
     results = runner.read_results(report, tree)
     assert results is not None
-    assert results["passed"] == ["a.test.js::test::t", "/elsewhere/c.test.js::test::t"]
-    assert results["failed"] == ["b.test.js::test::t"]
+    assert results["passed"] == ["a.test.js::::test::t", "/elsewhere/c.test.js::::test::t"]
+    assert results["failed"] == ["b.test.js::::test::t"]
+
+
+FAKE_NODE_CROSS_SUITE = """
+import os, sys
+from pathlib import Path
+from xml.sax.saxutils import quoteattr
+
+dest = next(a.split("=", 1)[1] for a in sys.argv if a.startswith("--test-reporter-destination="))
+file = quoteattr(os.path.abspath(sys.argv[-1]))
+fixed = "x + 1" in Path("lib.py").read_text()
+if fixed:
+    xml = (
+        "<testsuites>"
+        f'<testsuite name="suite A"><testcase name="leaf" classname="test" file={file}/></testsuite>'
+        f'<testsuite name="suite B"><testcase name="leaf" classname="test" file={file}><skipped/></testcase></testsuite>'
+        "</testsuites>"
+    )
+    code = 0
+else:
+    xml = (
+        "<testsuites>"
+        f'<testsuite name="suite A"><testcase name="leaf" classname="test" file={file}/></testsuite>'
+        f'<testsuite name="suite B"><testcase name="leaf" classname="test" file={file}>'
+        '<failure message="wrong"/></testcase></testsuite>'
+        "</testsuites>"
+    )
+    code = 1
+Path(dest).write_text(xml)
+sys.exit(code)
+"""
+
+
+def test_cross_suite_pass_and_failure_with_same_classname_and_name_do_not_match(
+    tmp_path: Path,
+) -> None:
+    repo, fix_sha = _repo_with_fix(
+        tmp_path,
+        "def inc(x):\n    return x + 2\n",
+        "def inc(x):\n    return x + 1\n",
+        test_file="reg.test.js",
+    )
+    script = tmp_path / "fake_node_cross_suite.py"
+    script.write_text(FAKE_NODE_CROSS_SUITE)
+    result = _run(
+        tmp_path,
+        repo,
+        fix_sha,
+        "node --test reg.test.js",
+        shims={"node": f'exec "{sys.executable}" "{script}" "$@"'},
+    )
+    assert result["with_fix"]["exit_code"] == 0
+    assert result["with_fix"]["tests"] == {"passed": 1, "failed": 0, "errors": 0, "skipped": 1}
+    assert result["without_fix"]["exit_code"] == 1
+    assert result["without_fix"]["tests"] == {"passed": 1, "failed": 1, "errors": 0, "skipped": 0}
+    assert result["negative_failed_tests"] == []
+    assert result["reason"] == "negative_control_no_matching_test_failed"
+
+
+FAKE_NODE_NESTED_SUITE_MATCH = """
+import os, sys
+from pathlib import Path
+from xml.sax.saxutils import quoteattr
+
+dest = next(a.split("=", 1)[1] for a in sys.argv if a.startswith("--test-reporter-destination="))
+file = quoteattr(os.path.abspath(sys.argv[-1]))
+failed = "x + 1" not in Path("lib.py").read_text()
+xml = (
+    "<testsuites>"
+    '<testsuite name="suite A"><testsuite name="inner">'
+    f'<testcase name="leaf" classname="suite A.inner" file={file}>'
+    + ('<failure message="wrong"/>' if failed else "")
+    + "</testcase></testsuite></testsuite>"
+    '<testsuite name="suite B"><testsuite name="inner">'
+    f'<testcase name="leaf" classname="suite B.inner" file={file}/>'
+    "</testsuite></testsuite>"
+    "</testsuites>"
+)
+Path(dest).write_text(xml)
+sys.exit(1 if failed else 0)
+"""
+
+
+def test_same_nested_suite_test_matches_across_trees(tmp_path: Path) -> None:
+    repo, fix_sha = _repo_with_fix(
+        tmp_path,
+        "def inc(x):\n    return x + 2\n",
+        "def inc(x):\n    return x + 1\n",
+        test_file="reg.test.js",
+    )
+    script = tmp_path / "fake_node_nested_match.py"
+    script.write_text(FAKE_NODE_NESTED_SUITE_MATCH)
+    result = _run(
+        tmp_path,
+        repo,
+        fix_sha,
+        "node --test reg.test.js",
+        shims={"node": f'exec "{sys.executable}" "{script}" "$@"'},
+    )
+    assert result["reason"] == ""
+    assert result["negative_failed_tests"] == ["reg.test.js::[suite A][inner]::suite A.inner::leaf"]
+
+
+def test_suite_hierarchy_disambiguates_node_and_nested_junit_identities(tmp_path: Path) -> None:
+    spec = importlib.util.spec_from_file_location("maint90_run_regression_suites", RUNNER)
+    assert spec and spec.loader
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    report = tmp_path / "results.xml"
+    report.write_text(
+        "<testsuites>"
+        # Top-level test vs suite named "test" (Node 24 emits classname="test" for both)
+        f'<testcase name="leaf" classname="test" file="{tree}/a.test.js"/>'
+        f'<testsuite name="test"><testcase name="leaf" classname="test" file="{tree}/a.test.js">'
+        "<failure/></testcase></testsuite>"
+        # Dotted suite name vs nested suites (Node 24 emits classname="A.B" for both)
+        f'<testsuite name="A.B"><testcase name="leaf" classname="A.B" file="{tree}/a.test.js"/>'
+        "</testsuite>"
+        '<testsuite name="A"><testsuite name="B">'
+        f'<testcase name="leaf" classname="A.B" file="{tree}/a.test.js"><failure/></testcase>'
+        "</testsuite></testsuite>"
+        # Delimiter / escaping collisions and unnamed suite
+        f'<testsuite name="A::B"><testcase name="leaf" classname="c" file="{tree}/a.test.js"/>'
+        "</testsuite>"
+        f'<testsuite name="A][B"><testcase name="leaf" classname="c" file="{tree}/a.test.js"/>'
+        "</testsuite>"
+        '<testsuite name="A"><testsuite name="B">'
+        f'<testcase name="leaf" classname="c" file="{tree}/a.test.js"><failure/></testcase>'
+        "</testsuite></testsuite>"
+        f'<testsuite><testcase name="leaf" classname="test" file="{tree}/a.test.js"/>'
+        "</testsuite>"
+        "</testsuites>"
+    )
+    results = runner.read_results(report, tree)
+    assert results is not None
+    passed = set(results["passed"])
+    failed = set(results["failed"])
+    assert len(results["passed"]) == 5
+    assert len(results["failed"]) == 3
+    assert len(passed) == 5
+    assert len(failed) == 3
+    assert passed.isdisjoint(failed)
+
+    # Single root <testsuite> without <testsuites> wrapper
+    single_suite = tmp_path / "single.xml"
+    single_suite.write_text(
+        '<testsuite name="root">'
+        f'<testcase name="leaf" classname="test" file="{tree}/a.test.js"/>'
+        "</testsuite>"
+    )
+    single_results = runner.read_results(single_suite, tree)
+    assert single_results is not None
+    assert len(single_results["passed"]) == 1
+    assert set(single_results["passed"]).isdisjoint(passed)
 
 
 def test_collection_error_is_not_a_negative_control(tmp_path: Path) -> None:
@@ -221,7 +376,7 @@ def test_fix_that_later_commits_edited_falls_back_to_its_parent_content(tmp_path
     # The bracket's other side: the same file at the fix commit passes.
     assert result["fix_point"]["exit_code"] == 0
     assert result["fix_point"]["tests"]["passed"] == 1
-    assert result["negative_failed_tests"] == ["test_reg::test_inc"]
+    assert result["negative_failed_tests"] == ["::[pytest]::test_reg::test_inc"]
     # The supervisor's copy is restored, never the checkout under review.
     assert "(x + 1)" in (repo / "lib.py").read_text()
 
