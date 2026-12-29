@@ -211,3 +211,14 @@ def test_rewrite_python_command_matches_versioned_python_executables() -> None:
         assert rewritten[0] == exe
         assert "network_guard" in rewritten[2]
     assert network_guard._rewrite_python_command(["pytest", "-q"]) == ["pytest", "-q"]
+
+
+def test_guarded_popen_preserves_original_command_on_completion_and_timeout() -> None:
+    cmd = [sys.executable, "-c", "print('ok')"]
+    completed = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    assert completed.args == cmd
+
+    timeout_cmd = [sys.executable, "-c", "import time; time.sleep(5)"]
+    with pytest.raises(subprocess.TimeoutExpired) as exc_info:
+        subprocess.run(timeout_cmd, timeout=0.1, capture_output=True, text=True)
+    assert exc_info.value.cmd == timeout_cmd

@@ -1,0 +1,12 @@
+{
+  "runs": [
+    {
+      "databaseId": 52060180450,
+      "conclusion": "failure",
+      "event": "schedule",
+      "headSha": "b478f0dfea406ca877f3d898f8b5d692306586a1",
+      "createdAt": "2026-12-27T05:02:12Z"
+    }
+  ],
+  "captured_at": "2026-12-28T15:35:00Z"
+}

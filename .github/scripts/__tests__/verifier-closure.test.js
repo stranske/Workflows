@@ -1,7 +1,20 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { sourceHash, closingRule, closureDecision, closeVerifiedSources } = require('../verifier_closure.js');
+const {
+  sourceHash, closingRule, closureDecision, closeVerifiedSources, hasOpenSiblingPullRequest,
+} = require('../verifier_closure.js');
+function githubWithNoSiblingPr(rest) {
+  return {
+    paginate: {
+      iterator: () => (async function* () {
+        yield { data: [] };
+      })(),
+    },
+    rest,
+  };
+}
+
 const mergeSha = 'a'.repeat(40);
 const body = '## Acceptance Criteria\n- [ ] `pytest tests/test_gate.py` passes';
 const command = { criterion: 0, command: 'pytest tests/test_gate.py' };
@@ -75,16 +88,252 @@ for (const [name, changes] of Object.entries({
   test(`incomplete input stays open with ${name}`, () => assert.equal(closingRule({ ...input, ...changes }), null));
 }
 
+test('an open sibling pull request keeps the issue open', async () => {
+  const siblingBody = 'Partial work.\n\n<!-- meta:issue:123 -->\n\nCloses #123';
+  const openPulls = [{ number: 99, state: 'open', body: siblingBody, title: 'feat: part one' }];
+  const messages = [];
+  const writes = [];
+  const github = {
+    paginate: {
+      iterator: () => (async function* () {
+        yield { data: openPulls };
+      })(),
+    },
+    rest: {
+      pulls: {
+        get: async () => ({ data: { merged: true, merge_commit_sha: mergeSha } }),
+        list: async () => ({ data: openPulls }),
+      },
+      issues: {
+        get: async () => ({ data: { body, state: 'open' } }),
+        createComment: async args => writes.push(args),
+        update: async args => writes.push(args),
+      },
+    },
+  };
+  const options = {
+    github,
+    core: { info: message => messages.push(message), warning: () => {} },
+    context: { repo: { owner: 'owner', repo: 'repo' } },
+    verdict: 'PASS',
+    mergeSha,
+    prNumber: 5,
+    plans: [plan],
+    results: [result],
+    ci,
+  };
+  assert.deepEqual(await closeVerifiedSources(options), []);
+  assert.deepEqual(writes, []);
+  assert.equal(messages[0], 'owner/repo#123: kept open — open-sibling-pull-request');
+});
+
+test('failed open sibling pull request search keeps the issue open', async () => {
+  const messages = [];
+  const github = {
+    paginate: {
+      iterator: () => {
+        throw new Error('search unavailable');
+      },
+    },
+    rest: {
+      pulls: {
+        get: async () => ({ data: { merged: true, merge_commit_sha: mergeSha } }),
+        list: async () => { throw new Error('search unavailable'); },
+      },
+      issues: {
+        get: async () => ({ data: { body, state: 'open' } }),
+        createComment: async () => {},
+        update: async () => {},
+      },
+    },
+  };
+  const options = {
+    github,
+    core: { info: message => messages.push(message), warning: () => {} },
+    context: { repo: { owner: 'owner', repo: 'repo' } },
+    verdict: 'PASS',
+    mergeSha,
+    prNumber: 5,
+    plans: [plan],
+    results: [result],
+    ci,
+  };
+  assert.deepEqual(await closeVerifiedSources(options), []);
+  assert.equal(messages[0], 'owner/repo#123: kept open — open-sibling-pull-request-search-failed');
+});
+
+test('an open sibling with a repository-qualified closing reference keeps the issue open', async () => {
+  const siblingBody = 'Partial work.\n\nCloses owner/repo#123';
+  const openPulls = [{ number: 99, state: 'open', body: siblingBody, title: 'feat: part one' }];
+  const messages = [];
+  const writes = [];
+  const github = {
+    paginate: {
+      iterator: () => (async function* () {
+        yield { data: openPulls };
+      })(),
+    },
+    rest: {
+      pulls: {
+        get: async () => ({ data: { merged: true, merge_commit_sha: mergeSha } }),
+      },
+      issues: {
+        get: async () => ({ data: { body, state: 'open' } }),
+        createComment: async args => writes.push(args),
+        update: async args => writes.push(args),
+      },
+    },
+  };
+  assert.deepEqual(await closeVerifiedSources({
+    github,
+    core: { info: message => messages.push(message), warning: () => {} },
+    context: { repo: { owner: 'owner', repo: 'repo' } },
+    verdict: 'PASS',
+    mergeSha,
+    prNumber: 5,
+    plans: [plan],
+    results: [result],
+    ci,
+  }), []);
+  assert.deepEqual(writes, []);
+  assert.equal(messages[0], 'owner/repo#123: kept open — open-sibling-pull-request');
+});
+
+test('an open sibling closing another repository does not block closure', async () => {
+  const siblingBody = 'Tracks cross-repo work.\n\nCloses other/repo#123';
+  const openPulls = [{ number: 99, state: 'open', body: siblingBody, title: 'feat: external' }];
+  const writes = [];
+  const github = {
+    paginate: {
+      iterator: () => (async function* () {
+        yield { data: openPulls };
+      })(),
+    },
+    rest: {
+      pulls: {
+        get: async () => ({ data: { merged: true, merge_commit_sha: mergeSha } }),
+      },
+      issues: {
+        get: async () => ({ data: { body, state: 'open' } }),
+        createComment: async args => writes.push(args),
+        update: async args => writes.push(args),
+      },
+    },
+  };
+  assert.deepEqual(await closeVerifiedSources({
+    github,
+    context: { repo: { owner: 'owner', repo: 'repo' } },
+    verdict: 'PASS',
+    mergeSha,
+    prNumber: 5,
+    plans: [plan],
+    results: [result],
+    ci,
+  }), [123]);
+  assert.equal(writes[1].state, 'closed');
+});
+
+test('an open sibling with multiple explicit closing targets keeps the issue open', async () => {
+  const siblingBody = 'Closes #124\n\nCloses #123';
+  const openPulls = [{ number: 88, state: 'open', body: siblingBody, title: 'feat: bundle' }];
+  const messages = [];
+  const writes = [];
+  const github = {
+    paginate: {
+      iterator: () => (async function* () {
+        yield { data: openPulls };
+      })(),
+    },
+    rest: {
+      pulls: {
+        get: async () => ({ data: { merged: true, merge_commit_sha: mergeSha } }),
+      },
+      issues: {
+        get: async () => ({ data: { body, state: 'open' } }),
+        createComment: async args => writes.push(args),
+        update: async args => writes.push(args),
+      },
+    },
+  };
+  assert.deepEqual(await closeVerifiedSources({
+    github,
+    core: { info: message => messages.push(message), warning: () => {} },
+    context: { repo: { owner: 'owner', repo: 'repo' } },
+    verdict: 'PASS',
+    mergeSha,
+    prNumber: 5,
+    plans: [plan],
+    results: [result],
+    ci,
+  }), []);
+  assert.deepEqual(writes, []);
+  assert.equal(messages[0], 'owner/repo#123: kept open — open-sibling-pull-request');
+});
+
+test('open sibling scan exhausts pagination past the prior three-page cap', async () => {
+  const sibling = { number: 200, state: 'open', body: 'Closes #123', title: 'late sibling' };
+  async function* pages() {
+    for (let page = 0; page < 4; page += 1) {
+      yield { data: page === 3 ? [sibling] : [] };
+    }
+  }
+  const github = {
+    paginate: { iterator: () => pages() },
+    rest: { pulls: { list: async () => ({ data: [] }) } },
+  };
+  assert.equal(await hasOpenSiblingPullRequest({
+    github,
+    owner: 'owner',
+    repo: 'repo',
+    issueNumber: 123,
+    excludingPrNumber: 5,
+  }), true);
+});
+
+test('an issue without an open sibling pull request is still closed', async () => {
+  const writes = [];
+  const github = {
+    paginate: {
+      iterator: () => (async function* () {
+        yield { data: [{ number: 5, state: 'open', body: '<!-- meta:issue:123 -->', title: 'merged pr' }] };
+      })(),
+    },
+    rest: {
+      pulls: {
+        get: async () => ({ data: { merged: true, merge_commit_sha: mergeSha } }),
+        list: async () => ({ data: [] }),
+      },
+      issues: {
+        get: async () => ({ data: { body, state: 'open' } }),
+        createComment: async args => writes.push(args),
+        update: async args => writes.push(args),
+      },
+    },
+  };
+  const options = {
+    github,
+    context: { repo: { owner: 'owner', repo: 'repo' } },
+    verdict: 'PASS',
+    mergeSha,
+    prNumber: 5,
+    plans: [plan],
+    results: [result],
+    ci,
+  };
+  assert.deepEqual(await closeVerifiedSources(options), [123]);
+  assert.equal(writes[1].state, 'closed');
+});
+
 test('closure posts the named rule before changing issue state, preserves provider verdict', async () => {
   const writes = [];
-  const github = { rest: {
+  const github = githubWithNoSiblingPr({
     pulls: { get: async () => ({ data: { merged: true, merge_commit_sha: mergeSha } }) },
     issues: {
       get: async () => ({ data: { body, state: 'open' } }),
       createComment: async args => writes.push(args),
       update: async args => writes.push(args),
     },
-  } };
+  });
   const options = { github, context: { repo: { owner: 'owner', repo: 'repo' } },
     verdict: 'UNVERIFIABLE_INPUT', mergeSha, prNumber: 5, plans: [plan], results: [result], ci };
   assert.deepEqual(await closeVerifiedSources(options), [123]);
@@ -119,7 +368,7 @@ test('PASS refuses even explicitly optional skipped CI: every supplied row must 
 
 test('every linked issue logs its outcome, including when nothing closes', async () => {
   const messages = [], writes = [];
-  const github = { rest: {
+  const github = githubWithNoSiblingPr({
     pulls: { get: async () => ({ data: { merged: true, merge_commit_sha: mergeSha } }) },
     issues: {
       get: async ({issue_number}) => {
@@ -129,7 +378,7 @@ test('every linked issue logs its outcome, including when nothing closes', async
       createComment: async args => writes.push(args),
       update: async args => writes.push(args),
     },
-  } };
+  });
   const options = { github, core: { info: message => messages.push(message) },
     context: { repo: { owner: 'owner', repo: 'repo' } }, verdict: 'PASS', mergeSha, prNumber: 5,
     plans: [plan, { ...plan, issue_number: 124 },

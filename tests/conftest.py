@@ -33,8 +33,12 @@ def _guard_python_subprocesses() -> None:
 
     class GuardedPopen(original_popen):
         def __init__(self, *args, **kwargs):
+            has_original_cmd = bool(args) or "args" in kwargs
+            original_cmd = args[0] if args else kwargs.get("args")
             new_args, new_kwargs = network_guard.prepare_guarded_subprocess_call(args, kwargs)
             super().__init__(*new_args, **new_kwargs)
+            if has_original_cmd:
+                self.args = original_cmd
 
     subprocess.Popen = GuardedPopen  # type: ignore[misc,assignment]
     yield

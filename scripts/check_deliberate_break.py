@@ -1522,7 +1522,7 @@ def verify_spec(
         return _json_result(
             VERDICT_BROKEN,
             reason="command-timeout",
-            command=list(spec.command),
+            command=list(exc.cmd) if isinstance(exc.cmd, (tuple, list)) else str(exc.cmd),
             timeout=exc.timeout,
         )
     except RuntimeDependencyError as wrapped:
@@ -1606,7 +1606,7 @@ def verify_spec(
         return _json_result(
             VERDICT_BROKEN,
             reason="command-timeout",
-            command=list(spec.command),
+            command=list(exc.cmd) if isinstance(exc.cmd, (tuple, list)) else str(exc.cmd),
             timeout=exc.timeout,
         )
     except ValueError as exc:

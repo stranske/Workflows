@@ -28,6 +28,10 @@ class SummaryContext:
     delivery_seal_required: bool = False
     delivery_seal_valid: bool = True
     delivery_seal_reason: str = ""
+    needs_verdict_state: str = ""
+    needs_verdict_description: str = ""
+    needs_failed_jobs: tuple[str, ...] = ()
+    needs_cancelled_jobs: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -365,6 +369,49 @@ def _active_lines(
     return lines
 
 
+def _apply_needs_verdict(
+    lines: list[str],
+    state: str,
+    description: str,
+    context: SummaryContext,
+) -> tuple[list[str], str, str]:
+    needs_state = _normalize(context.needs_verdict_state, "")
+    failed_jobs = tuple(job for job in context.needs_failed_jobs if job)
+    cancelled_jobs = tuple(job for job in context.needs_cancelled_jobs if job)
+
+    if failed_jobs or needs_state == "failure":
+        updated_lines = list(lines)
+        if failed_jobs:
+            updated_lines.append(f"- Failed Gate job(s): {', '.join(failed_jobs)}.")
+        needs_desc = context.needs_verdict_description.strip()
+        if not needs_desc:
+            if failed_jobs:
+                label = "Gate job failed" if len(failed_jobs) == 1 else "Gate jobs failed"
+                needs_desc = f"{label}: {', '.join(failed_jobs)}."
+            else:
+                needs_desc = "Gate job failed."
+        if state != "failure":
+            return updated_lines, "failure", needs_desc
+        if failed_jobs and not all(job in description for job in failed_jobs):
+            return updated_lines, "failure", needs_desc
+        return updated_lines, state, description
+
+    if state == "success" and (cancelled_jobs or needs_state == "pending"):
+        updated_lines = list(lines)
+        if cancelled_jobs:
+            updated_lines.append(f"- Cancelled Gate job(s): {', '.join(cancelled_jobs)}.")
+        needs_desc = context.needs_verdict_description.strip()
+        if not needs_desc:
+            if cancelled_jobs:
+                label = "Gate job cancelled" if len(cancelled_jobs) == 1 else "Gate jobs cancelled"
+                needs_desc = f"{label}: {', '.join(cancelled_jobs)}; waiting for rerun."
+            else:
+                needs_desc = "Gate job cancelled; waiting for rerun."
+        return updated_lines, "pending", needs_desc
+
+    return lines, state, description
+
+
 def summarize(context: SummaryContext) -> SummaryResult:
     docs_guard_result = _normalize(context.docs_guard_result or "success")
 
@@ -387,19 +434,35 @@ def summarize(context: SummaryContext) -> SummaryResult:
             if context.reason == "docs_only"
             else f"Docs-only change; heavy checks skipped ({context.reason or 'docs_only'})."
         )
-        if docs_guard_result == "cancelled":
-            return SummaryResult(
-                lines=lines,
-                state="pending",
-                description="Docs guard cancelled; waiting for rerun.",
-            )
-        if docs_guard_result not in ("success", "skipped"):
-            return SummaryResult(
-                lines=lines,
-                state="failure",
-                description=f"Docs guard result: {docs_guard_result}.",
-            )
-        return SummaryResult(lines=lines, state="success", description=description)
+        python_result = _normalize(context.python_result or "skipped")
+        docker_result_norm = _normalize(context.docker_result or "skipped")
+        test_quality_result = _normalize(context.test_quality_result or "skipped")
+
+        shortcut_jobs = (
+            ("Docs guard", "docs-guard", docs_guard_result),
+            ("Python CI", "python-ci", python_result),
+            ("Docker smoke", "docker-smoke", docker_result_norm),
+            ("Test-quality", "test-quality", test_quality_result),
+        )
+        for _, job_key, outcome in shortcut_jobs[1:]:
+            if outcome not in ("success", "skipped"):
+                lines.append(f"| {job_key} | {_friendly(outcome)} |")
+
+        state = "success"
+        for label, _, outcome in shortcut_jobs:
+            if outcome not in ("success", "skipped", "cancelled", "abandoned"):
+                state = "failure"
+                description = f"{label} result: {outcome}."
+                break
+        if state == "success":
+            for label, _, outcome in shortcut_jobs:
+                if outcome in ("cancelled", "abandoned"):
+                    state = "pending"
+                    description = f"{label} {outcome}; waiting for rerun."
+                    break
+
+        lines, state, description = _apply_needs_verdict(lines, state, description, context)
+        return SummaryResult(lines=lines, state=state, description=description)
 
     records = _load_summary_records(context.artifacts_root)
     has_records = bool(records)
@@ -494,6 +557,10 @@ def summarize(context: SummaryContext) -> SummaryResult:
         else:
             adjusted_lines.append(line)
 
+    adjusted_lines, state, description = _apply_needs_verdict(
+        adjusted_lines, state, description, context
+    )
+
     return SummaryResult(
         lines=adjusted_lines,
         state=state,
@@ -534,6 +601,16 @@ def build_context() -> SummaryContext:
             delivery_seal_reason = "generated delivery seal job failed"
         delivery_seal_required = True
         delivery_seal_valid = False
+    needs_verdict_state = os.environ.get("NEEDS_VERDICT_STATE") or ""
+    needs_verdict_description = os.environ.get("NEEDS_VERDICT_DESCRIPTION") or ""
+    needs_failed_jobs = tuple(
+        job.strip() for job in (os.environ.get("NEEDS_FAILED_JOBS") or "").split(",") if job.strip()
+    )
+    needs_cancelled_jobs = tuple(
+        job.strip()
+        for job in (os.environ.get("NEEDS_CANCELLED_JOBS") or "").split(",")
+        if job.strip()
+    )
 
     return SummaryContext(
         doc_only=doc_only,
@@ -551,6 +628,10 @@ def build_context() -> SummaryContext:
         delivery_seal_required=delivery_seal_required,
         delivery_seal_valid=delivery_seal_valid,
         delivery_seal_reason=delivery_seal_reason,
+        needs_verdict_state=needs_verdict_state,
+        needs_verdict_description=needs_verdict_description,
+        needs_failed_jobs=needs_failed_jobs,
+        needs_cancelled_jobs=needs_cancelled_jobs,
     )
 
 

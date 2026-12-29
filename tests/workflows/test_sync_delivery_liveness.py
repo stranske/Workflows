@@ -1,11 +1,27 @@
 import ast
 import json
+import os
 import shutil
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
 import yaml
+
+
+def _maint68_step_script(step_name: str, marker: str) -> str:
+    root = Path(__file__).resolve().parents[2]
+    workflow = yaml.safe_load(
+        (root / ".github/workflows/maint-68-sync-consumer-repos.yml").read_text(encoding="utf-8")
+    )
+    code = next(
+        step["run"]
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+        if step.get("name") == step_name
+    )
+    return code.split(f"<< '{marker}'\n", 1)[1].split(f"\n{marker}", 1)[0]
 
 
 def _top_level_concurrency(source: str) -> tuple[str, str]:
@@ -488,3 +504,121 @@ def test_one_failed_consumer_does_not_stop_the_handover():
     assert payload["partial_handover"] is True
     assert payload["none_handover"] is False
     assert payload["partial_failed"] == ["stranske/Orchestrator"]
+
+
+def test_failed_clone_skipped_sync_not_recorded_as_no_change_for_promote_handover(tmp_path):
+    """Partial promote run: clone failure must not masquerade as no-change delivery evidence."""
+    repo_root = Path(__file__).resolve().parents[2]
+    result_script = _maint68_step_script("Write sync result artifact", "RESULT_SCRIPT")
+    artifacts = tmp_path / "artifacts/consumer-sync-results"
+    artifacts.mkdir(parents=True)
+    plan_id = "sha256:" + "a" * 64
+    source_commit = "b" * 40
+    scope_base_sha = "c" * 40
+    delivered_head = "d" * 40
+    common_env = {
+        "TEMPLATE_HASH": "e" * 12,
+        "PLAN_ID": plan_id,
+        "PLAN_SCOPE": "full",
+        "SCOPE_BASE_SHA": scope_base_sha,
+        "SOURCE_COMMIT": source_commit,
+        "SYNC_PHASE": "promote",
+        "DRY_RUN": "false",
+        "FORCE": "false",
+        "LABELS_OUTCOME": "skipped",
+        "CREATE_PR_OUTCOME": "skipped",
+        "LEGACY_IN_FLIGHT": "false",
+    }
+
+    def write_result(
+        repo: str,
+        *,
+        sync_outcome: str,
+        status_hint: str,
+        consumer_head_sha: str,
+        has_changes: str,
+    ) -> dict:
+        env = {
+            **os.environ,
+            **common_env,
+            "REPO": repo,
+            "SYNC_OUTCOME": sync_outcome,
+            "CREATE_PR_STATUS": status_hint,
+            "CONSUMER_HEAD_SHA": consumer_head_sha,
+            "HAS_CHANGES": has_changes,
+            "CHANGES_COUNT": "1" if has_changes == "true" else "0",
+            "PR_NUMBER": "99" if status_hint == "created_pr" else "",
+            "PR_URL": f"https://github.com/{repo}/pull/99" if status_hint == "created_pr" else "",
+        }
+        completed = subprocess.run(
+            [sys.executable, "-B", "-c", result_script],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert completed.returncode == 0, completed.stderr + completed.stdout
+        safe_repo = repo.replace("/", "-")
+        return json.loads((artifacts / f"{safe_repo}.json").read_text(encoding="utf-8"))
+
+    orchestrator = write_result(
+        "stranske/Orchestrator",
+        sync_outcome="skipped",
+        status_hint="",
+        consumer_head_sha="",
+        has_changes="false",
+    )
+    ready = write_result(
+        "stranske/Ready",
+        sync_outcome="success",
+        status_hint="created_pr",
+        consumer_head_sha=delivered_head,
+        has_changes="true",
+    )
+    assert orchestrator["status"] == "sync_failed"
+    assert ready["status"] == "created_pr"
+
+    node_snippet = """
+    const fs = require('fs');
+    const path = require('path');
+    const {
+      buildSyncRunReport,
+      buildNoChangeEvidence,
+    } = require('./.github/scripts/consumer_sync/sync_run_contract.js');
+    const resultsDir = process.argv[1];
+    const planId = process.argv[2];
+    const sourceCommit = process.argv[3];
+    const scopeBaseSha = process.argv[4];
+    const results = fs.readdirSync(resultsDir)
+      .filter((name) => name.endsWith('.json'))
+      .sort()
+      .map((name) => JSON.parse(fs.readFileSync(path.join(resultsDir, name), 'utf8')));
+    const targetRepos = ['stranske/Ready', 'stranske/Orchestrator'];
+    const report = buildSyncRunReport({ targetRepos, results });
+    const noChange = buildNoChangeEvidence({
+      results,
+      expectedRepositories: targetRepos,
+      planId,
+      planScope: 'full',
+      scopeBaseSha,
+      sourceCommit,
+    });
+    console.log(JSON.stringify({
+      failed: report.failed_repositories,
+      delivered: report.has_delivered_repositories,
+      no_change_ok: noChange.ok,
+      no_change_errors: noChange.errors,
+    }));
+    """
+    proc = subprocess.run(
+        ["node", "-e", node_snippet, str(artifacts), plan_id, source_commit, scope_base_sha],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payload = json.loads(proc.stdout)
+    assert payload["failed"] == ["stranske/Orchestrator"]
+    assert payload["delivered"] is True
+    assert payload["no_change_ok"] is True
+    assert payload["no_change_errors"] == []

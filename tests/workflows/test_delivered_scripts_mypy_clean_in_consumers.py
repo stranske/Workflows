@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -240,8 +241,17 @@ def test_identify_mutation_targets_by_log_pattern():
 
 
 def _check_trip_planner_shipment_mypy(
-    tmp_path: Path, python_version: str, targets: tuple[str, ...]
-) -> None:
+    tmp_path: Path,
+    python_version: str,
+    targets: tuple[str, ...],
+    mutate: Callable[[Path, str], str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Type-check delivered copies; with ``mutate``, return the result for caller assertions.
+
+    Without ``mutate`` this asserts mypy success, preserving the shipment gate.
+    With ``mutate`` (deliberate-break tests) the caller asserts on the returned
+    result, so a mutated copy is expected to fail here rather than pass.
+    """
     manifest = compile_manifest(ROOT / ".github/sync-manifest.yml", repo_root=ROOT)
     entries = {entry.target: entry for entry in manifest.section("scripts")}
     receiver = "stranske/trip-planner"
@@ -253,6 +263,11 @@ def _check_trip_planner_shipment_mypy(
         delivered = tmp_path / target
         delivered.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / entry.resolved_source, delivered)
+        if mutate is not None:
+            delivered.write_text(
+                mutate(delivered, delivered.read_text(encoding="utf-8")),
+                encoding="utf-8",
+            )
 
     # Workflows ignores errors in scripts.*. Check the synced copies with the consumer settings.
     (tmp_path / "pyproject.toml").write_text(
@@ -285,19 +300,41 @@ def _check_trip_planner_shipment_mypy(
     )
 
     output = result.stdout + result.stderr
-    assert result.returncode == 0, output
-    source_count = f"{len(targets)} source file"
-    if len(targets) != 1:
-        source_count += "s"
-    assert f"Success: no issues found in {source_count}" in result.stdout
+    if mutate is None:
+        assert result.returncode == 0, output
+        source_count = f"{len(targets)} source file"
+        if len(targets) != 1:
+            source_count += "s"
+        assert f"Success: no issues found in {source_count}" in result.stdout
+    return result
 
 
 @pytest.mark.parametrize("python_version", ["3.13", "3.14"])
+@pytest.mark.parametrize("restore_bug", [False, True], ids=["fixed", "pre-fix"])
 def test_trip_planner_synced_check_test_reversal_typechecks(
-    tmp_path: Path, python_version: str
+    tmp_path: Path, python_version: str, restore_bug: bool
 ) -> None:
     """Catch the AST narrowing failure in the script shipped by trip-planner #2185."""
-    _check_trip_planner_shipment_mypy(tmp_path, python_version, ("scripts/check_test_reversal.py",))
+
+    def _restore_bug(delivered_path: Path, text: str) -> str:
+        assert delivered_path.name == "check_test_reversal.py"
+        assert text.count("from typing import TypeGuard\n") == 1
+        assert text.count("-> TypeGuard[_TestFunc]:") == 1
+        return text.replace("from typing import TypeGuard\n", "").replace(
+            "-> TypeGuard[_TestFunc]:", "-> bool:"
+        )
+
+    result = _check_trip_planner_shipment_mypy(
+        tmp_path,
+        python_version,
+        ("scripts/check_test_reversal.py",),
+        mutate=_restore_bug if restore_bug else None,
+    )
+    if restore_bug:
+        output = result.stdout + result.stderr
+        assert result.returncode != 0, output
+        assert 'Incompatible types in "yield"' in output
+        assert '"stmt" has no attribute "name"' in output
 
 
 @pytest.mark.parametrize("python_version", ["3.13", "3.14"])

@@ -1934,6 +1934,46 @@ function adoptFinalCheckEvidence(deliveryContext, gate) {
     state: evidence.declaredContexts?.state || 'none',
     ...(evidence.classification?.declared_contexts || {}),
   };
+  const failureScope = String(evidence.classification?.failure_scope || '').trim();
+  if (failureScope) {
+    deliveryContext.failure_scope = failureScope;
+  }
+}
+
+function exactHeadCheckGateDispositionFields(reason, classification = {}) {
+  if (reason === 'checks_pending') {
+    return {
+      delivery_disposition: 'awaiting-checks',
+      blocker_owner: 'consumer',
+      next_command: 'rerun-after-gate-completes',
+    };
+  }
+  if (reason !== 'checks_failed') {
+    return {};
+  }
+  const failureScope = String(classification.failure_scope || '').trim().toLowerCase();
+  if (failureScope === 'shared-source') {
+    return {
+      delivery_disposition: 'shared-source-failure',
+      blocker_owner: 'source',
+      next_command: 'repair-shared-source-and-redeliver',
+      failure_scope: 'shared-source',
+    };
+  }
+  if (failureScope === 'repo-local') {
+    return {
+      delivery_disposition: 'repo-local-failure',
+      blocker_owner: 'repo',
+      next_command: 'repair-required-checks',
+      failure_scope: 'repo-local',
+    };
+  }
+  return {
+    delivery_disposition: 'check-failed',
+    blocker_owner: 'consumer',
+    next_command: 'repair-failing-gate',
+    ...(failureScope ? { failure_scope: failureScope } : {}),
+  };
 }
 
 function hasCompleteReviewThreadEvidence(connection) {
@@ -7717,13 +7757,7 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
           const finalClassification = finalGate.finalCheckEvidence?.classification || {};
           results.push({
             ...deliveryContext,
-            delivery_disposition: finalGate.reason === 'checks_failed'
-              ? 'check-failed'
-              : 'awaiting-checks',
-            blocker_owner: 'consumer',
-            next_command: finalGate.reason === 'checks_failed'
-              ? 'repair-failing-gate'
-              : 'rerun-after-gate-completes',
+            ...exactHeadCheckGateDispositionFields(finalGate.reason, finalClassification),
             status: finalGate.reason,
             failed_checks: (finalClassification.failed || []).map((check) => check.name),
             pending_checks: (finalClassification.pending || []).map((check) => check.name),
