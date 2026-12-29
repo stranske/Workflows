@@ -93,22 +93,6 @@ def _git_show_main_keepalive_loop() -> str:
     return result.stdout
 
 
-def test_issue_6614_pre_fix_main_passed_combined_checklist_to_helper() -> None:
-    """#6214 reproduced on main: combinedChecklist made the helper see open acceptance paths."""
-    # Parent of fix(keepalive): workflow refusal skip uses tasks checklist only (#6614).
-    result = subprocess.run(
-        ["git", "show", "ba020ad31^:.github/scripts/keepalive_loop.js"],
-        capture_output=True,
-        text=True,
-        cwd=_REPO_ROOT,
-        check=False,
-    )
-    if result.returncode != 0:
-        pytest.skip("pre-#6614 parent commit unavailable in shallow Gate checkout (fetch-depth 1)")
-    assert _WORKFLOW_REFUSAL_COMBINED in result.stdout
-    assert _WORKFLOW_REFUSAL_TASKS_ONLY not in result.stdout
-
-
 def _materialize_origin_main_keepalive_loops(scratch_root: Path) -> None:
     for rel in (
         Path(".github/scripts/keepalive_loop.js"),
