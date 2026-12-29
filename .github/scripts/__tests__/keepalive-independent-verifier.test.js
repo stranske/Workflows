@@ -311,38 +311,38 @@ for (const modulePath of [
       const context = buildContext(pr.number);
       const warnings = [];
       const core = { ...buildCore(), warning: (message) => warnings.push(message) };
-      const evaluateHeldVerification = async () => {
-        const actionCount = github.actions.length;
+      const completeHeldRound = async () => {
+        const firstAction = github.actions.length;
         const result = await evaluateKeepaliveLoop({ github, context, core });
         assert.deepEqual(
           { action: result.action, reason: result.reason, agent: result.agentType, profile: result.executionProfile },
           { action: 'defer', reason: 'verification-capacity-held', agent: '', profile: null },
         );
-        assert.deepEqual(github.actions.slice(actionCount), []);
-        return result;
+        assert.deepEqual([...heldAgentsFromRouteWeights(doc)], [implementingAgent, verifier]);
+        assert.deepEqual(result.state.verification, verification);
+        await updateKeepaliveLoopSummary({ github, context, core, inputs: {
+          pr_number: pr.number,
+          action: result.action,
+          reason: result.reason,
+          iteration: result.iteration,
+          gate_conclusion: result.gateConclusion,
+          run_result: 'skipped',
+          agent_execution_started: false,
+        } });
+        const roundActions = github.actions.slice(firstAction);
+        assert.equal(roundActions.some(({ type }) => type === 'workflow-dispatch'), false);
+        const summary = roundActions.find(({ type }) => type === 'update' || type === 'create');
+        assert.ok(summary, 'each held round must save the pending verification state');
+        const state = parseStateComment(summary.body).data;
+        assert.deepEqual(state.verification, verification);
+        assert.equal(state.iteration, 2);
+        assert.match(summary.body, /capacity holds/);
+        comments[0].body = summary.body;
       };
-      const deferred = await evaluateHeldVerification();
-      assert.deepEqual([...heldAgentsFromRouteWeights(doc)], [implementingAgent, verifier]);
-      await updateKeepaliveLoopSummary({ github, context, core, inputs: {
-        pr_number: pr.number,
-        action: deferred.action,
-        reason: deferred.reason,
-        iteration: deferred.iteration,
-        gate_conclusion: deferred.gateConclusion,
-        run_result: 'skipped',
-        agent_execution_started: false,
-      } });
-      const comment = github.actions.find(({ type }) => type === 'update' || type === 'create').body;
-      const state = parseStateComment(comment).data;
-      assert.deepEqual(state.verification, verification);
-      assert.equal(state.iteration, 2);
-      assert.match(comment, /capacity holds/);
-      assert.equal(github.actions.some(({ type }) => type === 'workflow-dispatch'), false);
 
-      comments[0].body = comment;
+      await completeHeldRound();
       doc.generated_at = new Date(now).toISOString();
-      const stillDeferred = await evaluateHeldVerification();
-      assert.deepEqual(stillDeferred.state.verification, verification);
+      await completeHeldRound();
 
       doc.capacity[verifier].state = 'ok';
       assert.deepEqual([...heldAgentsFromRouteWeights(doc)], [implementingAgent]);
