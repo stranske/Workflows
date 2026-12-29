@@ -78,6 +78,8 @@ def test_bare_named_test_token_pairs_separate_file_backtick(helper) -> None:
     assert spec.test_id == "tests/foo/test_bar.py::test_only"
     assert spec.test_file == "tests/foo/test_bar.py"
     assert spec.break_file == "src/widget.py"
+    # Pre-#6521 pairing used the file backtick as both file and function name.
+    assert spec.test_id != "tests/foo/test_bar.py::tests/foo/test_bar.py"
 
 
 def test_ignore_extras_deliberate_break_selects_pa_core_config(helper) -> None:
