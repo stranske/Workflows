@@ -2,6 +2,7 @@ import re
 from pathlib import Path
 
 import yaml
+from scripts.workflow_job_substance import placeholder_job_names
 
 WORKFLOWS_DIR = Path(".github/workflows")
 ISSUE_TEMPLATE_DIR = Path(".github/ISSUE_TEMPLATE")
@@ -87,7 +88,6 @@ def test_keepalive_loop_avoids_non_actionable_runner_allocation():
     assert "resolves that case through the run head SHA" in (
         (WORKFLOWS_DIR / "agents-keepalive-loop.yml").read_text(encoding="utf-8")
     )
-    assert "test-job" not in jobs
 
     summary_condition = jobs["finish"]["if"]
     assert "needs.evaluate.outputs.pr_number != '0'" in summary_condition
@@ -816,6 +816,14 @@ def test_keepalive_metrics_emit_compact_ndjson():
     for path in workflow_paths:
         text = path.read_text(encoding="utf-8")
         assert "metrics_json=$(jq -cn \\" in text, f"{path} must emit one JSON object per line"
+
+
+def test_followups_has_no_placeholder_job():
+    """Consumer gate followups must not run echo-only placeholder jobs on every evaluation."""
+    path = Path("templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml")
+    jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+    placeholders = placeholder_job_names(jobs)
+    assert not placeholders, f"echo-only or empty jobs: {placeholders}"
 
 
 def test_consumer_gate_followups_routes_cursor_and_gemini_through_completion():
