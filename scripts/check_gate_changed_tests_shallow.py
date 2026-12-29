@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run added/changed test files in a depth-1 checkout (issue #6418)."""
+"""Run added/changed test files in a depth-1 checkout (issue #6465)."""
 
 from __future__ import annotations
 
