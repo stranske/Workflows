@@ -898,6 +898,9 @@ jobs:
     needs: [prepare, validate]
     if: ${{ !inputs.no_impact_preview && inputs.native_scope_run_id == '' && needs.prepare.outputs.phase != 'preview' && needs.prepare.outputs.has_plan_items == 'true' && needs.prepare.outputs.refresh_allowed != 'false' && needs.prepare.outputs.cadence_allowed != 'false' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.prepare.outputs.repos) }}
@@ -1224,11 +1227,22 @@ jobs:
               source_rel = src.relative_to(Path('workflows')).as_posix()
               target_rel = dst.relative_to(Path('consumer')).as_posix()
               if target_rel in co_keep_deps and dst.exists():
-                  record_product_edit_checked(src)
                   held = product_edit_tool.classify_co_kept_dependency(
                       Path('workflows'), source_rel, dst
                   )
-                  if held:
+                  if held is None:
+                      return False
+                  if held.detection == product_edit_tool.UNKNOWN:
+                      print(
+                          f"  ? cannot tell whether co-kept dependency {target_rel} holds "
+                          f"a product edit ({held.reason}); kept"
+                      )
+                      product_edit_unknown.append(
+                          {'source': source_rel, 'target': target_rel, 'reason': held.reason}
+                      )
+                      return False
+                  record_product_edit_checked(src)
+                  if held.detection == product_edit_tool.EDITED:
                       print(
                           f"  ! product edit in {target_rel}: {held.action} ({held.reason})"
                       )
@@ -1444,6 +1458,8 @@ jobs:
               """Workflows/consumer path pairs for script manifest entries."""
               pairs = []
               for entry in manifest.get('scripts', []):
+                  if manifest_skip_reason(entry, current_repo):
+                      continue
                   template_src = Path('workflows') / entry['resolved_source']
                   consumer_dst = Path('consumer') / entry['target']
                   if entry.get('is_directory', False):
@@ -2730,7 +2746,7 @@ jobs:
               echo ""
               echo "### Product-edit upstream issues"
               echo ""
-              echo "Upstream issue reconciliation failed (refused API calls: $exit_code)."
+              echo "Upstream issue reconciliation failed (exit code: $exit_code; API call refused)."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$exit_code"

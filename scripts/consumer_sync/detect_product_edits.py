@@ -115,20 +115,20 @@ def _only_todo_changes(base: str, target: str) -> bool:
     return bool(changed) and all(_TODO_LINE.match(line) for line in changed)
 
 
-def _python_comment_tokens(text: str) -> tuple[str, ...]:
+def _python_comment_tokens(text: str) -> tuple[str, ...] | None:
     tokens: list[str] = []
     try:
         for tok in tokenize.generate_tokens(io.StringIO(text).readline):
             if tok.type == tokenize.COMMENT:
                 tokens.append(tok.string)
-    except tokenize.TokenError:
-        return ()
+    except (tokenize.TokenError, IndentationError):
+        return None
     return tuple(tokens)
 
 
 def _python_ast_dump(text: str) -> str | None:
     try:
-        return ast.dump(ast.parse(text), annotate_fields=False)
+        return ast.dump(ast.parse(text))
     except SyntaxError:
         return None
 
@@ -137,11 +137,16 @@ def _python_semantic_signature(text: str) -> tuple[str, tuple[str, ...]] | None:
     dumped = _python_ast_dump(text)
     if dumped is None:
         return None
-    return dumped, _python_comment_tokens(text)
+    comments = _python_comment_tokens(text)
+    if comments is None:
+        return None
+    return dumped, comments
 
 
 def _under_program_root(relative_path: str) -> bool:
     normalized = relative_path.replace("\\", "/")
+    if normalized.startswith("templates/consumer-repo/"):
+        normalized = normalized[len("templates/consumer-repo/") :]
     return any(normalized.startswith(root) for root in _PROGRAM_ROOTS)
 
 
@@ -278,8 +283,20 @@ def classify_co_kept_dependency(
     if not dst.exists() or not is_program_sync_path(source_rel):
         return None
     detection = detect(workflows_root, source_rel, dst)
+    if detection.status == UNKNOWN:
+        return Reconciliation(
+            ACTION_KEPT,
+            UNKNOWN,
+            detection.reason or "co-kept dependency of a held program file",
+            detection.base_blob,
+        )
     if detection.status != EDITED:
-        return None
+        return Reconciliation(
+            ACTION_KEPT,
+            NOT_EDITED,
+            "co-kept dependency of a held program file",
+            detection.base_blob,
+        )
     product_text = dst.read_text(encoding="utf-8")
     diff = ""
     if detection.base_text is not None:
@@ -508,10 +525,10 @@ def _recorded_issue_for_conflict(
         return None, "no open upstream issue for source"
     meta = issue.get("meta") or {}
     products = {str(product) for product in meta.get("products") or []}
-    if consumer_repo not in products:
+    if not consumer_repo or consumer_repo not in products:
         return None, "open upstream issue does not name this consumer"
     recorded = _recorded_diff(issue.get("body") or "", consumer_repo)
-    if recorded.strip() != upstream_diff_text.strip():
+    if not recorded.strip() or recorded.strip() != upstream_diff_text.strip():
         return None, "open upstream issue does not record this difference"
     return issue, ""
 
@@ -598,8 +615,14 @@ def discover_co_keep_dependencies(
 ) -> set[str]:
     """Dry-run reconciliation to find local deps of program files that would be kept."""
     co_keep: set[str] = set()
+    queue: list[str] = []
     for src, dst in pairs:
-        if not dst.exists():
+        if not src.exists() or not dst.exists():
+            continue
+        try:
+            if src.read_bytes() == dst.read_bytes():
+                continue
+        except OSError:
             continue
         source_rel = src.relative_to(workflows_root).as_posix()
         target_rel = dst.relative_to(consumer_root).as_posix()
@@ -621,7 +644,22 @@ def discover_co_keep_dependencies(
         except OSError:
             kept_text = ""
         for dep in program_local_dependencies(target_rel, kept_text, consumer_root):
-            co_keep.add(dep)
+            if dep not in co_keep:
+                co_keep.add(dep)
+                queue.append(dep)
+    while queue:
+        dep_rel = queue.pop(0)
+        dep_path = consumer_root / dep_rel
+        if not dep_path.is_file():
+            continue
+        try:
+            dep_text = dep_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for nested in program_local_dependencies(dep_rel, dep_text, consumer_root):
+            if nested not in co_keep:
+                co_keep.add(nested)
+                queue.append(nested)
     return co_keep
 
 
@@ -690,8 +728,20 @@ def plan_upstream_issues(
     for source in sorted(set(edits_by_source) | set(existing)):
         current = edits_by_source.get(source, [])
         issue = existing.get(source)
+        if issue and current:
+            issue_body = issue.get("body") or ""
+            current = [
+                (
+                    {**edit, "upstream_diff": _recorded_diff(issue_body, edit["repo"])}
+                    if edit.get("action") == ACTION_REPLACED and not edit.get("upstream_diff")
+                    else edit
+                )
+                for edit in current
+            ]
         # A product this run did not evaluate keeps its recorded entry: only an
         # explicit clearing evaluation (the source was checked there) removes it.
+        # Replaced entries stay recorded across later checked syncs until the
+        # upstream issue itself is closed after adoption or with a reason.
         carried = _carried_entries(issue, checked.get(source, set()), current)
         if current:
             upsert.append(_upsert(source, issue, current + carried))
@@ -701,18 +751,11 @@ def plan_upstream_issues(
         products = set(issue["meta"].get("products") or [])
         if not products:
             continue
-        replaced_recorded = any(
-            entry.get("action") == ACTION_REPLACED
-            for entry in issue["meta"].get("entries") or []
-            if isinstance(entry, dict)
-        )
-        if any(edit.get("action") == ACTION_REPLACED for edit in current) or replaced_recorded:
-            upsert.append(_upsert(source, issue, current + carried))
-            continue
         if not carried:
             close.append({"source": source, "number": issue["number"]})
         elif len(carried) < len(products):
-            # Some products cleared, others were not evaluated: drop only the cleared ones.
+            # Some products cleared, others were not evaluated (or remain recorded as
+            # replaced): drop only the cleared non-replaced ones.
             upsert.append(_upsert(source, issue, carried))
     return {"upsert": upsert, "close": close}
 
@@ -729,7 +772,7 @@ def _upsert(source: str, issue: dict | None, edits: list[dict]) -> dict:
 def _carried_entries(
     issue: dict | None, checked_repos: set[str], current: list[dict]
 ) -> list[dict]:
-    """Entries of an open issue for products this run did not evaluate."""
+    """Entries of an open issue for products this run did not evaluate or previously replaced."""
     if not issue:
         return []
     meta = issue["meta"]
@@ -741,9 +784,11 @@ def _carried_entries(
     }
     carried = []
     for repo in sorted(str(product) for product in meta.get("products") or []):
-        if repo in checked_repos or repo in current_repos:
-            continue
         entry = recorded.get(repo, {})
+        if repo in current_repos:
+            continue
+        if repo in checked_repos and entry.get("action") != ACTION_REPLACED:
+            continue
         carried.append(
             {
                 "repo": repo,
@@ -965,16 +1010,31 @@ def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_pat
             print(f"::warning::Could not close upstream issue #{item['number']}: {exc.stderr}")
 
     counts = held_summary(results, open_sources)
+    replaced_items = [
+        (str(result.get("repo", "")), edit)
+        for result in results
+        for edit in result.get("product_edits") or []
+        if edit.get("action") == ACTION_REPLACED
+    ]
     lines = [
         "## Product edits",
         "",
         f"- Files held back by product edits: {counts['held']}",
         f"- Held files with an open upstream issue: {counts['held_with_open_issue']}",
+        f"- Files replaced with Workflows version (recorded upstream issue): {len(replaced_items)}",
         f"- Files merged with a product edit kept: {counts['merged']}",
         f"- Files copied because history could not tell (cannot tell): {counts['unknown']}",
         f"- Upstream issues opened or updated: {upserted}; closed: {closed}; failures: {failures}",
         "",
     ]
+    if replaced_items:
+        lines.append("### Replaced files")
+        lines.append("")
+        for repo_name, edit in replaced_items:
+            issue_ref = edit.get("upstream_issue") or "unknown"
+            target_path = edit.get("target") or edit.get("source") or ""
+            lines.append(f"- `{repo_name}` `{target_path}`: replaced (issue #{issue_ref})")
+        lines.append("")
     text = "\n".join(lines)
     print(text)
     if summary_path:
