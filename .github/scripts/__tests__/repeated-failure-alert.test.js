@@ -124,6 +124,8 @@ function seedRuns(state, workflowFile, runs) {
       conclusion: r.conclusion,
       head_branch: r.head_branch,
       created_at: r.created_at,
+      run_started_at: r.run_started_at,
+      updated_at: r.updated_at,
       html_url: r.html_url,
     })),
   );
@@ -374,6 +376,36 @@ test('a watched workflow with a run-name is found by its file path', async () =>
     }),
     /Unknown watched workflow:/,
   );
+});
+
+test('successful rerun of older run clears newer failures when its latest attempt is newest', async () => {
+  const state = makeStore();
+  const workflowName = 'Merge Sync PRs';
+  const workflowFile = WATCHED_WORKFLOWS[workflowName].workflowFile;
+  const octokit = makeOctokit(state);
+  const failures = [
+    run({ id: 4, conclusion: 'failure', created_at: '2026-12-27T12:00:00Z', run_started_at: '2026-12-27T12:00:00Z', updated_at: '2026-12-27T12:05:00Z' }),
+    run({ id: 3, conclusion: 'failure', created_at: '2026-12-27T11:00:00Z', run_started_at: '2026-12-27T11:00:00Z', updated_at: '2026-12-27T11:05:00Z' }),
+    run({ id: 2, conclusion: 'failure', created_at: '2026-12-27T10:00:00Z', run_started_at: '2026-12-27T10:00:00Z', updated_at: '2026-12-27T10:05:00Z' }),
+  ];
+  seedRuns(state, workflowFile, failures);
+  const opened = await processRepeatedFailureAlert({ octokit, owner: 'stranske', repo: 'Workflows', workflowName });
+  assert.equal(opened.action, 'opened');
+  assert.equal(state.issues.length, 1);
+
+  // Rerun of an older run (id 1, created before all failures) succeeds last.
+  const rerunSuccess = run({
+    id: 1,
+    conclusion: 'success',
+    created_at: '2026-12-27T09:00:00Z',
+    run_started_at: '2026-12-27T13:00:00Z',
+    updated_at: '2026-12-27T13:05:00Z',
+  });
+  seedRuns(state, workflowFile, [...failures, rerunSuccess]);
+  const closed = await processRepeatedFailureAlert({ octokit, owner: 'stranske', repo: 'Workflows', workflowName });
+  assert.equal(closed.action, 'closed');
+  assert.equal(closed.streak, 0);
+  assert.equal(state.issues[0].state, 'closed');
 });
 
 test('composed bodies include agent-format sections', () => {
