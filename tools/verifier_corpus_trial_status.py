@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Report Maint 89 corpus-trial progress for a PR branch (dispatch vs adjudication vs MEETS).
+"""Report Maint 89 corpus-trial progress for a PR branch (dispatch vs adjudication vs
+MEETS).
 
 The labelled corpus trial is a two-step operator process after Maint 77 holds a registry
-selection pin: workflow dispatch judges every case; blind session adjudication grades them.
-This helper uses the public Actions API for run/artifact presence and, when GH_TOKEN is set,
-downloads corpus-report.json to read candidate status.
+selection pin: workflow dispatch judges every case; blind session adjudication grades
+them. This helper uses the public Actions API for run/artifact presence and, when
+GH_TOKEN is set, downloads corpus-report.json to read candidate status.
 """
 
 from __future__ import annotations
@@ -121,7 +122,8 @@ def report_candidate_status(
     token: str,
     dest: Path | None = None,
 ) -> tuple[str | None, int | None]:
-    """Return (status string, adjudicated_runs) or (None, None) if report unavailable."""
+    """Return (status string, adjudicated_runs) or (None, None) if report
+    unavailable."""
     if not token.strip():
         return None, None
     target = dest or Path(tempfile.mkdtemp(prefix="maint-89-status-"))
