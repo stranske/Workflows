@@ -2596,19 +2596,20 @@ jobs:
           github-token: ${{ github.token }}
           script: |
             const fs = require('fs');
-            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            const { createTokenAwareRetry, isRateLimitError, isSecondaryRateLimitError, withRetry: rawWithRetry } = require('./.github/scripts/github-api-with-retry.js');
             const { reportSealedPromotionHealth, publishPromotionHealthCheck } = require(
               './.github/scripts/consumer_sync/maint71_merge_sync_prs.js'
             );
+            const { withRetry: readWithRetry } = await createTokenAwareRetry({
+              github, core, env: process.env,
+              task: 'maint-68-promotion-health', capabilities: ['pulls:read', 'actions:read'],
+            });
+            const writeWithRetry = (fn) => rawWithRetry(fn, { github, core, tokenRegistry: null });
             let health;
             try {
-              const { withRetry } = await createTokenAwareRetry({
-                github, core, env: process.env,
-                task: 'maint-68-promotion-health', capabilities: ['pulls:read', 'actions:read'],
-              });
               const config = JSON.parse(fs.readFileSync('config/consumer_sync_canaries.json', 'utf8'));
               health = await reportSealedPromotionHealth({
-                withRetry, context, core,
+                withRetry: readWithRetry, context, core,
                 expectedCanaries: config.canaries.map((entry) => entry.repo),
               });
             } catch (error) {
@@ -2617,7 +2618,20 @@ jobs:
               await core.summary.addRaw(`${health.line}\n`).write();
               core.warning(`Promotion health unavailable: ${error.message}`);
             }
-            await publishPromotionHealthCheck({ github, context, health });
+            try {
+              await publishPromotionHealthCheck({ github, context, health, withRetry: writeWithRetry });
+            } catch (error) {
+              if (isRateLimitError(error) && !isSecondaryRateLimitError(error)) {
+                core.warning(`health-71 check not written due to API rate limit: ${error.message}`);
+                await core.summary.addRaw(
+                  `\n> :warning: health-71 check was not written due to API rate limit; ` +
+                  `the delivery run completed successfully but the health note could not be published.\n` +
+                  `Health status: ${health.line}\n`
+                ).write();
+              } else {
+                throw error;
+              }
+            }
 
       - name: Upload sync run report
         if: always()
@@ -2937,6 +2951,7 @@ jobs:
     needs: [prepare, validate, sync]
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
       issues: write
     # A refused dispatch input (needs.prepare.outputs.input_refusal) is
@@ -2948,6 +2963,9 @@ jobs:
         with:
           sparse-checkout: |
             .github
+            scripts/__init__.py
+            scripts/api_client.py
+            scripts/consumer_sync
           sparse-checkout-cone-mode: false
 
       - name: Determine failure details
@@ -3003,69 +3021,78 @@ jobs:
       - name: Create or update failure issue
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EXISTING_ISSUE: ${{ steps.check.outputs.existing_issue }}
           FAILED_JOBS: ${{ steps.failure.outputs.failed_jobs }}
           RUN_URL: >-
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TRIGGER_EVENT: ${{ github.event_name }}
           TRIGGER_SHA: ${{ github.sha }}
           TRIGGER_REF: ${{ github.ref_name }}
         run: |
-          # Format consumer repos as markdown list
-          affected_repos=$(echo "$REGISTERED_CONSUMER_REPOS" \
-            | sed '/^$/d' \
-            | sed 's/^/          - /')
+          issue_body_file="${RUNNER_TEMP:-/tmp}/maint68-failure-issue.md"
+          comment_body_file="${RUNNER_TEMP:-/tmp}/maint68-failure-comment.md"
+          timestamp="$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
 
-          issue_body="## 🚨 Consumer Repo Sync Failed
+          if ! python3 scripts/consumer_sync/describe_sync_failure.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "${GITHUB_RUN_ATTEMPT:-1}" \
+            --failed-jobs "$FAILED_JOBS" \
+            --trigger-event "$TRIGGER_EVENT" \
+            --trigger-ref "$TRIGGER_REF" \
+            --trigger-sha "$TRIGGER_SHA" \
+            --run-url "$RUN_URL" \
+            --timestamp "$timestamp" \
+            --issue-body-file "$issue_body_file" \
+            --comment-body-file "$comment_body_file"; then
+            cat >"$issue_body_file" <<EOF
+          ## 🚨 Consumer Repo Sync Failed
 
-          The sync workflow failed to push updates to consumer repositories.
+          The consumer repo sync workflow failed.
 
           ### Failure Details
           - **Failed Jobs:** ${FAILED_JOBS}
-          - **Trigger:** Push to \`${TRIGGER_REF}\` (${TRIGGER_SHA:0:7})
+          - **Trigger:** \`${TRIGGER_EVENT}\` on \`${TRIGGER_REF}\` (${TRIGGER_SHA:0:7})
           - **Run:** [View workflow run](${RUN_URL})
-          - **Time:** $(date -u '+%Y-%m-%d %H:%M:%S UTC')
+          - **Time:** ${timestamp}
+
+          ### Failed Job Errors
+          - The cause could not be read
 
           ### Impact
-          Consumer repos are NOT receiving the latest workflow templates, scripts, and prompts.
-          This means new features and bug fixes are not being deployed to:
-          ${affected_repos}
-
-          ### Common Causes
-          1. **Lint errors** in Python scripts listed in \`sync-manifest.yml\`
-          2. **YAML syntax errors** in workflow templates
-          3. **Missing files** referenced in the manifest
-          4. **API/auth failures** when pushing to consumer repos
-
-          ### Resolution Steps
-          1. Check the [failed workflow run](${RUN_URL}) for specific error messages
-          2. Fix the underlying issue (lint errors, syntax errors, etc.)
-          3. For routine template copies, wait for the next scheduled Maint 68 run
-             (Monday or Thursday at 05:00 UTC)
-          4. For an urgent new-source canary that cannot wait, trigger manually with a
-             reason: \`gh workflow run 'Maint 68 Sync Consumer Repos' -f urgent_reason='<why this cannot wait>'\`
-             (open-campaign repairs, refreshes, promotions, and previews do not need \`urgent_reason\`)
-
-          ### Prevention
-          Run \`ruff check scripts/\` locally before pushing changes to synced scripts.
+          The cause could not be read
 
           ---
-          *This issue was automatically created by the sync workflow failure handler.*"
+          *This issue was automatically created by the sync workflow failure handler.*
+          EOF
+            cat >"$comment_body_file" <<EOF
+          ### 🔄 Sync failed again
+
+          - **Failed Jobs:** ${FAILED_JOBS}
+          - **Trigger:** \`${TRIGGER_EVENT}\` on \`${TRIGGER_REF}\` (${TRIGGER_SHA:0:7})
+          - **Run:** [View workflow run](${RUN_URL})
+          - **Time:** ${timestamp}
+
+          ### Failed Job Errors
+          - The cause could not be read
+
+          ### Impact
+          The cause could not be read
+
+          The sync workflow continues to fail. Please investigate.
+          EOF
+          fi
 
           if [ -n "$EXISTING_ISSUE" ]; then
             # Add comment to existing issue
-            gh issue comment "$EXISTING_ISSUE" --body "### 🔄 Sync failed again
-
-          - **Run:** [View workflow run](${RUN_URL})
-          - **Failed Jobs:** ${FAILED_JOBS}
-          - **Time:** $(date -u '+%Y-%m-%d %H:%M:%S UTC')
-
-          The sync workflow continues to fail. Please investigate."
+            gh issue comment "$EXISTING_ISSUE" --body-file "$comment_body_file"
             echo "::warning::Added comment to existing issue #$EXISTING_ISSUE"
           else
             # Create new issue
             gh issue create \
               --title "🚨 Consumer Repo Sync Failed - Action Required" \
-              --body "$issue_body" \
+              --body-file "$issue_body_file" \
               --label "sync-failure,automated,bug"
             echo "::warning::Created new sync failure issue"
           fi

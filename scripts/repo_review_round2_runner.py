@@ -47,6 +47,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -596,7 +597,10 @@ def invoke_codex(
     timeout: int,
     progress_files: tuple[Path, ...] = (),
     purpose: str = "review",
+    cancel_event: threading.Event | None = None,
 ) -> tuple[bool, str]:
+    if cancel_event is not None and cancel_event.is_set():
+        return False, f"codex cancelled before start (log: {log_file})"
     # Review and issue-body writing share this invoker but need different models.
     if purpose == "review":
         model_setting = "REPO_REVIEW_CODEX_MODEL"
@@ -653,6 +657,9 @@ def invoke_codex(
         "-c",
         f"model_reasoning_effort={json.dumps(reasoning_effort)}",
     ]
+    heartbeat_kwargs: dict[str, Any] = {}
+    if cancel_event is not None:
+        heartbeat_kwargs["cancel_event"] = cancel_event
     result = run_with_heartbeat(
         cmd,
         prompt=prompt,
@@ -664,9 +671,12 @@ def invoke_codex(
         stall_threshold=_STALL_THRESHOLD,
         label="codex",
         progress_files=progress_files,
+        **heartbeat_kwargs,
     )
     if result.succeeded:
         return True, str(log_file)
+    if getattr(result, "cancelled", False):
+        return False, f"codex cancelled ({result.note}; log: {log_file})"
     if result.stuck:
         return (
             False,
@@ -998,6 +1008,16 @@ def defer_for_claude_capacity(
     return True, f"deferred until {reset_at.isoformat()}"
 
 
+def claude_log_indicates_capacity(log_file: Path) -> bool:
+    """Return True if the Claude invocation log mentions a recognized capacity limit."""
+    try:
+        text = log_file.read_text(encoding="utf-8", errors="replace")[-16_000:]
+    except OSError:
+        return False
+    lowered = text.lower()
+    return any(marker in lowered for marker in _CLAUDE_CAPACITY_MARKERS)
+
+
 def invoke_claude(
     prompt: str,
     *,
@@ -1006,7 +1026,11 @@ def invoke_claude(
     log_file: Path,
     timeout: int,
     progress_files: tuple[Path, ...] = (),
+    wait_for_capacity: bool = True,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[bool, str]:
+    if cancel_event is not None and cancel_event.is_set():
+        return False, f"claude cancelled before start (log: {log_file})"
     binary = _resolve_claude_binary()
     if binary is None:
         return (
@@ -1024,6 +1048,9 @@ def invoke_claude(
         cmd.extend(["--add-dir", str(extra)])
     env = _build_claude_env()
     capacity_deferred = False
+    heartbeat_kwargs: dict[str, Any] = {}
+    if cancel_event is not None:
+        heartbeat_kwargs["cancel_event"] = cancel_event
     while True:
         result = run_with_heartbeat(
             cmd,
@@ -1036,10 +1063,20 @@ def invoke_claude(
             stall_threshold=_STALL_THRESHOLD,
             label="claude",
             progress_files=progress_files,
+            **heartbeat_kwargs,
         )
-        if result.succeeded or capacity_deferred:
+        if result.succeeded or getattr(result, "cancelled", False) or capacity_deferred:
             break
         reset_at = claude_capacity_reset_at(log_file)
+        if not wait_for_capacity:
+            if reset_at is not None:
+                return (
+                    False,
+                    f"claude capacity limit reached (resets at {reset_at.isoformat()}; log: {log_file})",
+                )
+            if claude_log_indicates_capacity(log_file):
+                return False, f"claude capacity limit reached (log: {log_file})"
+            break
         if reset_at is None:
             break
         deferred, note = defer_for_claude_capacity(log_file, reset_at)
@@ -1048,6 +1085,8 @@ def invoke_claude(
         capacity_deferred = True
     if result.succeeded:
         return True, str(log_file)
+    if getattr(result, "cancelled", False):
+        return False, f"claude cancelled ({result.note}; log: {log_file})"
     if result.stuck:
         return (
             False,
@@ -1068,6 +1107,8 @@ def invoke_agent(
     timeout: int,
     progress_files: tuple[Path, ...] = (),
     codex_purpose: str = "review",
+    wait_for_capacity: bool = True,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[bool, str]:
     """Dispatch to the right invoker by agent_label.
 
@@ -1085,6 +1126,7 @@ def invoke_agent(
             timeout=timeout,
             progress_files=progress_files,
             purpose=codex_purpose,
+            cancel_event=cancel_event,
         )
     if base == "claude":
         return invoke_claude(
@@ -1094,6 +1136,8 @@ def invoke_agent(
             log_file=log_file,
             timeout=timeout,
             progress_files=progress_files,
+            wait_for_capacity=wait_for_capacity,
+            cancel_event=cancel_event,
         )
     return False, f"unknown agent label {agent_label!r} (base {base!r})"
 
@@ -1635,9 +1679,11 @@ def candidate_for_resolution(
         "merged_from": None,
     }
     if resolution.status == "converged-merge" and resolution.merge_proposal:
-        # Apply the merge proposal on top of the base — preserves design refs
-        # etc. while letting the merged framing override title/gap/etc.
-        cand.update({k: v for k, v in resolution.merge_proposal.items() if v is not None})
+        # Keep the round-1 scope when applying the merged framing. Audit scope
+        # is assigned through the separately validated meta-candidate path.
+        cand.update(
+            {k: v for k, v in resolution.merge_proposal.items() if v is not None and k != "scope"}
+        )
         cand["origin"]["merged_from"] = [resolution.merge_proposal.get("source", "")]
     return cand
 
@@ -1646,11 +1692,29 @@ def _resolution_without_extend_merge(
     resolution: CandidateResolution,
     round1_index: dict[CandidateKey, dict[str, Any]],
 ) -> CandidateResolution:
-    """Drop extend-shaped merges; keep the regular round-1 candidate as agree-keep."""
+    """Drop extend-shaped merges; keep the regular round-1 candidate as agree-keep.
+
+    Marks can merge a monthly ``extend`` proposal into a fix candidate without carrying
+    ``scope: extend`` or source refs; match those copies by title/required_change so they
+    still route through ``extend_candidates`` and ``--extend-pick`` upload (see #6358).
+    """
     if resolution.status != "converged-merge" or not resolution.merge_proposal:
         return resolution
     proposal = resolution.merge_proposal
-    if proposal.get("scope") == "extend":
+    # Merge marks can copy a monthly proposal without its scope or source reference.
+    title = proposal.get("title")
+    required_change = proposal.get("required_change")
+    copies_extend = (
+        title
+        and required_change
+        and any(
+            candidate.get("scope") == "extend"
+            and candidate.get("title") == title
+            and candidate.get("required_change") == required_change
+            for candidate in round1_index.values()
+        )
+    )
+    if proposal.get("scope") == "extend" or copies_extend:
         return CandidateResolution(
             key=resolution.key,
             status="converged-keep",

@@ -12,6 +12,8 @@ categories:
       - src/trend_analysis/preset_data/**
       - pyproject.toml
       - requirements*.txt
+      - requirements*.lock
+      - uv.lock
   workflow-change:
     require-all: false
     paths:

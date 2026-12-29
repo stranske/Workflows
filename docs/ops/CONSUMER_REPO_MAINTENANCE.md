@@ -1283,30 +1283,43 @@ the workflow is the source of truth.
 
 ### Drift coverage states
 
-Health 68 measures on the drain's cadence: its 06:15 schedule, the scheduled (05:30)
-Maint 71 janitor pass, and manual dispatch. It has no push trigger, and dispatched Maint 71
-continuations end its run `skipped` (round-2 A2). It classifies each
-consumer as `converged`, `covered`, `pending_delivery`, `blocked`, `untracked_drift`,
-`stuck`, or `unknown`. `pending_delivery` means main moved after the last successful Maint 68 promote,
-which ran within the lease, so the next delivery covers it. Uncovered drift is aged from
-when Maint 68 first delivered the current plan (read from Maint 68's own run history) and is
-blocking only past the lease; an unreadable history makes it blocking at once. An open
-sync PR covers drift only when it matches the current compiled plan and its `created_at`
-age is within the coverage lease (PRs without a readable `created_at` are reported as
-`unknown`, and PRs open past the lease are `stuck`). Configured canaries use the stable `sync/workflows-candidate`
-branch; promoted non-canaries use the stable `sync/workflows-delivery` branch. Fully covered drift
-exits zero and does not append a durable-tracker comment; stuck, unknown, blocked (including
-global/lookup failures), and untracked states past the lease remain actionable failures. The run summary prints `Gate: blocking N repo(s) ...;
-drainable M (...)` so a stuck gate shows its drain.
+Health 68 compares the fleet daily at 06:15 UTC, after a successful scheduled
+Maint 71 pass on `main` (scheduled at 05:30 UTC), and on manual dispatch. A
+dispatched Maint 71 continuation leaves the comparison job skipped.
+
+The drift coverage lease is 108 hours (`SYNC_COVERAGE_MAX_AGE` in the
+[drift checker](../../scripts/consumer_sync/check_consumer_sync_drift.py)). That
+allows delivery across the longest [scheduled Maint 68 gap](SYNC_DEPENDENCY_CAMPAIGN.md#consumer-sync-entry-points)
+plus a delivery margin. A covering PR must belong to the consumer and match the
+current compiled plan. Configured canaries use `sync/workflows-candidate` and
+promoted non-canaries use `sync/workflows-delivery`.
+
+| State | Meaning | Actionable |
+|-------|---------|------------|
+| `converged` | The consumer matches the compiled plan. | No |
+| `covered` | A matching PR is open and its `created_at` age is within the lease. | No |
+| `pending_delivery` | Maint 68 last promoted within the lease and has yet to deliver the current plan. | If the uncovered clock exceeds the lease |
+| `stuck` | A matching PR is open past the lease, measured from `created_at`. | Yes |
+| `unknown` | A matching PR has no readable `created_at`. | Yes |
+| `blocked` | A comparison, lookup, or content error prevented classification. | Yes |
+| `untracked_drift` | No PR covers the drift. The checker ages it from the first Maint 68 delivery of the current plan. | Past the lease, or immediately if delivery history is unreadable or contains no recent delivery and the plan has never been delivered |
+
+Covered drift exits zero and stays out of alert comments. Fleet comparisons
+cache when each repository was first observed uncovered. That
+clock resets when the repo is `converged` or `covered`. The checker uses the
+earlier of this clock and the delivery anchor where both exist, so a later or
+scoped promotion cannot renew an expired lease. The run summary lists blocking
+and drainable repos. Blocking drift fails the comparison, and a blocking fleet
+comparison opens or refreshes one transient alert. A clean fleet comparison
+closes the alert. The report's `counts.unmeasured_create_only` is informational.
 
 ### Adding a New Consumer Repo
 
 1. Add the repo to `REGISTERED_CONSUMER_REPOS` in
-   `.github/workflows/maint-68-sync-consumer-repos.yml` (§10.1 in
-   `templates/consumer-repo/docs/SETUP_CHECKLIST.md`). Maint 52 and most fleet
+   `.github/workflows/maint-68-sync-consumer-repos.yml` (Phase 10 in the
+   [consumer setup checklist](../../templates/consumer-repo/docs/SETUP_CHECKLIST.md#phase-10-register-for-automatic-sync-recommended)). Maint 52 and most fleet
    tooling derive from this list via `scripts/list_registered_consumer_repos.py`.
-2. Update the coupled inventories and complete the applicable manual reviews
-   below (see Phase 11 in the consumer setup checklist).
+2. Update the inventories and complete the applicable manual reviews in the table below.
 3. Run the bootstrap plan, including the load-bearing priority labels:
 
    ```bash
@@ -1320,7 +1333,9 @@ drainable M (...)` so a stuck gate shows its drain.
    Consumer Repos"` with `-f phase=preview` for a dry-run on a non-canary repo;
    see the setup checklist §10.4).
 
-**Registration updates and checks**. The table identifies what the automated
+#### Registration updates and checks
+
+The table identifies what the automated
 tests verify, what to review manually, and which changes depend on the consumer.
 
 | Surface | Path | Check |
@@ -1329,15 +1344,24 @@ tests verify, what to review manually, and which changes depend on the consumer.
 | LangSmith classification | `config/langsmith_fleet_registry.json` **or** `config/langsmith_fleet_allowlist.json` | Automated. `tests/scripts/test_langsmith_fleet.py` requires every managed consumer to appear in exactly one of these files. |
 | Model-pin fleet coverage | `config/fleet_model_pins.json` | Automated. `tests/tools/test_check_model_pins.py` requires every registered consumer to appear in either `repos` or `not_covered_here`. |
 | Source-of-truth doc index | `config/source_of_truth_docs.yml` | Automated. `tests/workflows/test_target_work_environment_template.py` requires a `docs/TARGET_WORK_ENVIRONMENT.md` entry with the expected focus for each registered consumer. |
-| Renovate ownership preset | `renovate-presets/consumer-managed-paths.json` (generated) | Automated. `tests/scripts/test_generate_consumer_renovate_ownership.py` checks the committed preset against generator output. `tests/workflows/test_dependency_bot_conditions.py` checks Renovate ownership for specific workflow paths. |
-| Routing labels (Maint 69) | `.github/labels-core.yml` | Manual. Confirm the shared routing labels are defined here for Maint 69 to sync (setup checklist §11.5). |
-| Agent-runner contract (manifest source) | `docs/contracts/agent-runner-output.md` | Manual, if the contract needs a change. Edit the manifest-selected root document (setup checklist §11.5). |
-| Optional context skip | `.github/sync-manifest.yml` (`skip_repos` on `CLAUDE.md` / `AGENTS.md`) | Conditional, based on manual review. Add a skip with a reason if the consumer must keep its own context file (setup checklist §11.7). |
-| Explicit LangSmith dashboard allowlist | `tests/workflows/test_langsmith_metrics_dashboard.py` | Conditional and automated. Update the expected membership only when adding a deliberate observability exemption (setup checklist §11.4). |
+| Weekly repo-review registry | `config/repo_review_registry.json` | `tests/scripts/repo_review/test_repo_review_registry_active_code_repos.py::test_every_registered_consumer_is_reviewed` checks membership for the whole registered fleet. |
+| Repo-review profiles and active-code expectations | `config/repo_review_profiles.json` and `ACTIVE_CODE_REPOS` in `tests/scripts/repo_review/test_repo_review_registry_active_code_repos.py` | For an active code repo, provide its review profile and review the `ACTIVE_CODE_REPOS` expectations. `test_recent_product_code_repos_are_in_weekly_review` checks profiles, active status, weekly cadence, and decision anchors for the repos named there. |
+| First-party consumer list | `README.md` | Update the list. `tests/workflows/test_registered_consumer_repos_helper.py::test_manager_diagnostics_is_registered_everywhere` checks the Manager-Diagnostics entry. |
+| Product user sessions | `config/product_user_sessions.json` | For an active product, update the session inventory. `tests/scripts/test_product_user_session.py::test_shipped_config_lists_the_fifteen_products_and_due_order` checks its membership against the active review roster, excluding Workflows and Orchestrator. Update its expected count and due order when those expectations change. |
+| Renovate ownership preset | `renovate-presets/consumer-managed-paths.json` (generated) | Run `python3 scripts/generate_consumer_renovate_ownership.py` and commit the preset. `tests/scripts/test_generate_consumer_renovate_ownership.py` checks the committed preset against generator output. `tests/workflows/test_dependency_bot_conditions.py` checks Renovate ownership for specific workflow paths. |
+| Routing labels (Maint 69) | `.github/labels-core.yml` | Manual. Confirm the shared routing labels are defined here for Maint 69 to sync. |
+| Agent-runner contract (manifest source) | `docs/contracts/agent-runner-output.md` | Manual, if the contract needs a change. Edit the manifest-selected root document. |
+| Optional context skip | `.github/sync-manifest.yml` (`skip_repos` on `CLAUDE.md` / `AGENTS.md`) | Conditional, based on manual review. Add a skip with a reason if the consumer must keep its own context file. |
+| Explicit LangSmith dashboard allowlist | `tests/workflows/test_langsmith_metrics_dashboard.py` | Conditional and automated. Update the expected membership only when adding a deliberate observability exemption. |
 
 `scripts/cleanup_labels.py` and `scripts/langsmith_fleet.py` already read
 maint-68 via `extract_repos` (`MANAGED_CONSUMER_REPOS` is derived); do not add a
 second literal list in either script (`tests/scripts/test_fleet_list_single_source.py`).
+
+For a consumer that hosts fleet tooling, review which detectors derive their
+subject list from the sync registry. For example, `consumer_sync_artifact_ingest`
+derives its drift cohort from Maint 68. Exclude the host from its detector's
+subject list when self-measurement would feed its own promotion gate.
 
 #### Priority labels are an opener reachability contract
 
@@ -2569,6 +2593,9 @@ the `harness` version (`ASSESSMENT_HARNESS` in `maint71_finding_assessment.js`);
 only an attempt by the current harness ends retries, so a harness repair
 assesses each handed-off finding once more (a verification posted before that
 older hand-off is not re-dispatched; the new assessment publishes its own).
+Harness 4 compares tests by their file's path inside the tree. Node 24.12 and later
+write the absolute path in the JUnit report, and the trees are different directories,
+so no `node --test` command could give a negative control before.
 Harness 3 asks the assessment for a test that the fix commit alone makes pass
 (the bracket the runner applies when the revert conflicts; named test files stay
 at head). The assessment's sandbox is read-only, so it checks this by reading
@@ -2587,9 +2614,11 @@ the hand-off quotes Maint 71's rejection reasons. After four dispatch receipts
 without enough proof receipts, the finding is handed off as
 `maint71_runs_unconfirmed`. The Codex connector rotates
 the cheer after its stock summary, so the known cheers are listed in
-`inline_targeted_stock_completion.summary_variants`. A receipt-shaped reply with
-an unlisted cheer still counts as an answer, and Maint 90 reports it as
-`unknown_stock_summary` so the list can be extended. Maint 90 prints
+`inline_targeted_stock_completion.summary_variants`. It also has more than one
+ending below the reviewed commit; `details` holds the first and
+`details_variants` each further one, line by line. A receipt-shaped reply with
+an unlisted cheer or ending still counts as an answer, and Maint 90 reports it
+as `unknown_stock_summary` so the lists can be extended. Maint 90 prints
 `findings held N, drainable now M` on every run.
 
 Pass the normal resolution proof with
@@ -3765,13 +3794,8 @@ promoted PRs with Maint 71 using `active_sync_hash=delivery`.
 ### Drift Detection
 
 Workflows runs **Health 68 Consumer Sync Drift Check** to detect divergence between
-templates/manifest entries and the registered consumer repos. It runs daily after the
-Maint 68 delivery and the scheduled Maint 71 pass (see Drift coverage states).
-
-Actionable `stuck`, `unknown`, `blocked`, or `untracked_drift` (past the lease) states create or
-refresh one transient alert. `converged`, `covered` and `pending_delivery` states, and
-uncovered drift within the lease, exit cleanly; the clean run
-closes any open alert so a recovered incident cannot remain as a stale red issue.
+templates and manifest entries and the registered consumer repos. See
+[Drift coverage states](#drift-coverage-states) for its triggers and alert rules.
 
 - Files marked with `sync_mode: create_only` are excluded, except for repos
   listed in the entry's `overwrite_repos` override.

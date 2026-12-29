@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -140,69 +139,21 @@ def test_codex_analysis_outputs_reach_reusable_workflow_callers(public_output, s
     )
 
 
-def test_progress_review_uses_subscription_without_langchain_install():
-    file = ROOT / ".github/workflows/agents-keepalive-loop.yml"
-    doc = yaml.safe_load(file.read_text())
-    job = doc["jobs"]["progress-review"]
-    _assert_no_api_dependencies_in_env(file, doc, job)
-    text = json.dumps(job)
-    # The existing entrypoint's directory name is not a LangChain dependency.
-    dependency_text = text.replace("scripts/langchain/progress_reviewer.py", "")
-    for forbidden in (*PROVIDER_KEYS, "langchain"):
-        assert forbidden not in dependency_text, str(file)
-    step = next(s for s in job["steps"] if s.get("id") == "review")
-    assert step["env"]["WORKFLOWS_ANALYSIS_CLI"] == "codex"
-    assert "CODEX_AUTH_JSON" in text
-    checkout = next(s for s in job["steps"] if s.get("name") == "Checkout")
-    assert checkout["with"]["persist-credentials"] is False
-    prepare = next(s for s in job["steps"] if s.get("name") == "Prepare subscription analysis CLI")
-    assert "npm ci --prefix .github/actions/maint78-codex-cli --ignore-scripts" in prepare["run"]
-    assert "npm install" not in prepare["run"]
-    assert "GITHUB_PATH" not in prepare["run"]
-    assert (
-        'export PATH="$PWD/.github/actions/maint78-codex-cli/node_modules/.bin:$PATH"'
-        in step["run"]
-    )
-    cli_dir = ROOT / ".github/actions/maint78-codex-cli"
-    # Validate against the configured pin so synced non-major bumps don't break this test.
-    pin = json.loads((cli_dir / "package.json").read_text())["dependencies"]["@openai/codex"]
-    assert re.fullmatch(r"\d+\.\d+\.\d+", pin), f"@openai/codex must be an exact pin: {pin}"
-    lock = json.loads((cli_dir / "package-lock.json").read_text())
-    assert lock["packages"][""]["dependencies"]["@openai/codex"] == pin
-    assert lock["packages"]["node_modules/@openai/codex"]["version"] == pin
-    assert lock["packages"]["node_modules/@openai/codex"]["integrity"]
-    # The platform binaries are what actually runs; a half-synced lock must not pass.
-    platforms = lock["packages"]["node_modules/@openai/codex"]["optionalDependencies"]
-    assert "@openai/codex-linux-x64" in platforms
-    for name, spec in platforms.items():
-        suffix = name.removeprefix("@openai/codex-")
-        assert spec == f"npm:@openai/codex@{pin}-{suffix}", name
-        entry = lock["packages"][f"node_modules/{name}"]
-        assert entry["version"] == f"{pin}-{suffix}", name
-        assert entry["integrity"], name
-
-
-@pytest.mark.parametrize("agent", (*RUNNERS, "progress-review"))
+@pytest.mark.parametrize("agent", RUNNERS)
 @pytest.mark.parametrize("surface", ("workflow-env", "job-env", "env", "run", "action-script"))
 @pytest.mark.parametrize("forbidden", (*PROVIDER_KEYS, "langchain"))
 def test_workflow_gate_rejects_reintroduced_api_dependencies(
     monkeypatch, agent, surface, forbidden
 ):
     """Exercise the real gate against mutations without editing protected workflows."""
-    filename = (
-        "agents-keepalive-loop.yml" if agent == "progress-review" else f"reusable-{agent}-run.yml"
-    )
+    filename = f"reusable-{agent}-run.yml"
     doc = yaml.safe_load((ROOT / ".github/workflows" / filename).read_text())
-    if agent == "progress-review":
-        job = doc["jobs"]["progress-review"]
-        step_id = "review"
-    else:
-        job = next(
-            job
-            for job in doc["jobs"].values()
-            if any(step.get("id") == "llm_analysis" for step in job.get("steps", []))
-        )
-        step_id = "llm_analysis"
+    job = next(
+        job
+        for job in doc["jobs"].values()
+        if any(step.get("id") == "llm_analysis" for step in job.get("steps", []))
+    )
+    step_id = "llm_analysis"
     steps = job["steps"]
     step = next(step for step in steps if step.get("id") == step_id)
     if surface == "workflow-env":
@@ -219,10 +170,7 @@ def test_workflow_gate_rejects_reintroduced_api_dependencies(
     monkeypatch.setattr(yaml, "safe_load", lambda _: doc)
 
     with pytest.raises(AssertionError) as failure:
-        if agent == "progress-review":
-            test_progress_review_uses_subscription_without_langchain_install()
-        else:
-            test_runner_analysis_has_no_api_key_or_second_invocation(agent)
+        test_runner_analysis_has_no_api_key_or_second_invocation(agent)
     assert filename in str(failure.value)
 
 

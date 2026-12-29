@@ -263,7 +263,6 @@ SYNCED_SCRIPTS_WITH_ERROR_TUPLES = [
     "scripts/check_docs_drift.py",
     "scripts/docs_drift_fix_agent.py",
     "scripts/langchain/issue_pr_context.py",
-    "scripts/langchain/progress_reviewer.py",
     "scripts/ledger_validate.py",
     "scripts/runner_lib/core.py",
     "scripts/sync_status_file_ignores.py",

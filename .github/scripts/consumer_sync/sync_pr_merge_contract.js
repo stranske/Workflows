@@ -1920,6 +1920,53 @@ function candidatePromotionDecision({ report = {}, evidence = {}, expectedCanari
   };
 }
 
+function hasBlockingCampaignCheckEvidence(result) {
+  const disposition = String(result.delivery_disposition || '').trim().toLowerCase();
+  const failureScope = String(result.failure_scope || '').trim().toLowerCase();
+  const blockerOwner = String(result.blocker_owner || '').trim().toLowerCase();
+  return disposition === 'shared-source-failure'
+    || failureScope === 'shared-source'
+    || blockerOwner === 'source'
+    || (result.status === 'checks_failed' && disposition === 'check-failed');
+}
+
+function isCampaignAuthorizationDeferredDeliveryChecksFailure(matches, planId, sourceCommit) {
+  const meaningful = matches.filter(
+    (result) => String(result.status || '') !== 'consumer_actions_disabled',
+  );
+  if (meaningful.length === 0) {
+    return false;
+  }
+  return meaningful.every((result) => {
+    const status = String(result.status || '');
+    if (status !== 'checks_failed' && status !== 'head_commit_unverified') {
+      return false;
+    }
+    if (
+      !(Number(result.pr) > 0)
+      || String(result.plan_id || '') !== String(planId || '')
+      || String(result.source_commit || '') !== String(sourceCommit || '')
+      || hasBlockingCampaignCheckEvidence(result)
+    ) {
+      return false;
+    }
+    const branch = branchNameFromRef(result.branch);
+    if (branch === SYNC_CANDIDATE_BRANCH) {
+      return false;
+    }
+    const disposition = String(result.delivery_disposition || '').toLowerCase();
+    const failureScope = String(result.failure_scope || '').toLowerCase();
+    const blockerOwner = String(result.blocker_owner || '');
+    const repoLocalEvidence = failureScope === 'repo-local'
+      || disposition === 'repo-local-failure'
+      || blockerOwner === 'repo';
+    if (!repoLocalEvidence) {
+      return false;
+    }
+    return branch === SYNC_DELIVERY_BRANCH || branch.startsWith(DEV_TOOL_SYNC_BRANCH_PREFIX);
+  });
+}
+
 function buildCampaignCommitAuthorization({
   report = {},
   expectedRepositories = [],
@@ -1951,8 +1998,7 @@ function buildCampaignCommitAuthorization({
     const matches = resultRows.filter(
       (result) => `${result.owner || ''}/${result.repo || ''}`.replace(/^\//, '') === repository,
     );
-    // Only a confirmed Actions-disabled non-canary is named as not delivered.
-    // A plain error still blocks (#6311).
+    // An unreadable Actions permission is reported as an error and still blocks (#6311).
     if (!canaries.has(repository) && matches.length > 0 && matches.every(
       (result) => String(result.status || '') === 'consumer_actions_disabled',
     )) {
@@ -2013,8 +2059,15 @@ function buildCampaignCommitAuthorization({
       rows.push({ repository, no_change: true });
       continue;
     }
+    if (
+      !canaries.has(repository)
+      && isCampaignAuthorizationDeferredDeliveryChecksFailure(matches, planId, sourceCommit)
+    ) {
+      notDelivered.push({ repository, reason: 'delivery_checks_failed' });
+      continue;
+    }
     // An unfinished delivery covers its repository without authorizing its head.
-    if (canaries.size > 0 && !canaries.has(repository)) {
+    if (canaries.size > 0 && !canaries.has(repository) && !matches.some(hasBlockingCampaignCheckEvidence)) {
       const unfinished = actionable.find((result) =>
         branchNameFromRef(result.branch) === SYNC_DELIVERY_BRANCH
         && String(result.plan_id || '') === String(planId || '')
@@ -2093,7 +2146,15 @@ function formatCampaignCommitSummary({ report, authorization, expectedRepositori
     + `not ready ${notReady.length}.`,
   ];
   for (const row of notDelivered) {
-    lines.push(`- ${row.repository}: not delivered (${row.reason}); owner=repository-owner; next=enable-consumer-actions`);
+    if (row.reason === 'delivery_checks_failed') {
+      lines.push(
+        `- ${row.repository}: not delivered (${row.reason}); owner=repo; next=repair-required-checks`,
+      );
+    } else {
+      lines.push(
+        `- ${row.repository}: not delivered (${row.reason}); owner=repository-owner; next=enable-consumer-actions`,
+      );
+    }
   }
   for (const row of notReady) {
     lines.push(`- ${row.repository}: ${row.status}`);
