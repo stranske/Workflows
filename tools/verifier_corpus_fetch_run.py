@@ -79,7 +79,10 @@ def print_session_followup(record_paths: Sequence[Path], run_id: str) -> None:
         f"  python -m tools.verifier_shadow_corpus report {joined} \\\n"
         f"    --markdown maint-89-run-{run_id}-report.md "
         f"--json maint-89-run-{run_id}-report.json\n"
-        "Promote the Anthropic verifier selection only when the report shows **MEETS**."
+        "When the report shows **MEETS**, advance config/model_registry.json:\n"
+        "  python tools/apply_verifier_corpus_registry_promotion.py \\\n"
+        f"    --report-json maint-89-run-{run_id}-report.json --run-id {run_id} \\\n"
+        "    --provider anthropic --model-id claude-sonnet-5-6 --write\n"
     )
 
 

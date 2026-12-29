@@ -1,0 +1,133 @@
+"""Registry promotion after a corpus trial MEETS report."""
+
+from __future__ import annotations
+
+import json
+from datetime import date
+from pathlib import Path
+
+import pytest
+from tools import apply_verifier_corpus_registry_promotion as promo
+
+
+def _meets_row(**overrides):
+    base = {
+        "candidate": "anthropic:claude-sonnet-5-6",
+        "status": "MEETS",
+        "adjudicated_runs": 18,
+        "inaccurate_share": 0.083,
+        "incumbent_inaccurate_share": 0.083,
+        "criteria_coverage": 0.62,
+        "incumbent_criteria_coverage": 0.62,
+        "usefulness": 3.6,
+        "incumbent_usefulness": 3.6,
+        "warnings": [],
+        "failed_criteria": [],
+        "inaccurate_runs": [],
+    }
+    base.update(overrides)
+    return base
+
+
+def _registry() -> dict:
+    return {
+        "selections": [
+            {
+                "profile": "verifier-balanced",
+                "provider": "openai",
+                "model_id": "gpt-6.2-sol",
+                "evidence_ids": [],
+            },
+            {
+                "profile": "verifier-balanced",
+                "provider": "anthropic",
+                "model_id": "claude-sonnet-5-5",
+                "status": "provisional",
+                "decided_at": "2026-10-31",
+                "review_by": "2026-11-30",
+                "evidence_ids": ["verifier-corpus-pairs-2026-10-31"],
+                "rationale": "incumbent",
+            },
+        ],
+        "selection_history": [],
+        "evidence": [],
+    }
+
+
+def test_apply_advances_anthropic_selection_on_meets():
+    report = {"candidates": [_meets_row()]}
+    out = promo.apply_corpus_promotion(
+        _registry(),
+        report,
+        profile="verifier-balanced",
+        provider="anthropic",
+        model_id="claude-sonnet-5-6",
+        run_id="52540827258",
+        today=date(2026, 12, 29),
+        corpus_candidates="anthropic:claude-sonnet-5-6",
+    )
+    sel = promo._selection(out, profile="verifier-balanced", provider="anthropic")
+    assert sel is not None
+    assert sel["model_id"] == "claude-sonnet-5-6"
+    assert sel["decided_at"] == "2026-12-29"
+    assert sel["review_by"] == "2027-01-28"
+    assert "verifier-corpus-trial-2026-12-29" in sel["evidence_ids"]
+    assert out["selection_history"][0]["model_id"] == "claude-sonnet-5-5"
+    assert out["selection_history"][0]["superseded_by"] == "claude-sonnet-5-6"
+    evidence = [
+        e for e in out["evidence"] if e["evidence_id"] == "verifier-corpus-trial-2026-12-29"
+    ]
+    assert len(evidence) == 1
+    assert "52540827258" in evidence[0]["notes"]
+    assert evidence[0]["kind"] == "verifier-corpus-trial"
+
+
+def test_refuses_when_status_is_not_meets():
+    report = {"candidates": [_meets_row(status="DOES NOT MEET", failed_criteria=["inaccuracy"])]}
+    with pytest.raises(ValueError, match="not MEETS"):
+        promo.apply_corpus_promotion(
+            _registry(),
+            report,
+            profile="verifier-balanced",
+            provider="anthropic",
+            model_id="claude-sonnet-5-6",
+            run_id="1",
+            today=date(2026, 12, 29),
+            corpus_candidates="anthropic:claude-sonnet-5-6",
+        )
+
+
+def test_main_write_updates_registry_paths(tmp_path: Path):
+    reg = tmp_path / "model_registry.json"
+    tpl = tmp_path / "template_registry.json"
+    report_path = tmp_path / "report.json"
+    reg.write_text(json.dumps(_registry()), encoding="utf-8")
+    tpl.write_text(json.dumps(_registry()), encoding="utf-8")
+    report_path.write_text(json.dumps({"candidates": [_meets_row()]}), encoding="utf-8")
+
+    rc = promo.main(
+        [
+            "--report-json",
+            str(report_path),
+            "--run-id",
+            "99",
+            "--provider",
+            "anthropic",
+            "--model-id",
+            "claude-sonnet-5-6",
+            "--registry",
+            str(reg),
+            "--template-registry",
+            str(tpl),
+            "--date",
+            "2026-12-29",
+            "--write",
+        ]
+    )
+    assert rc == 0
+    loaded = json.loads(reg.read_text(encoding="utf-8"))
+    assert loaded["selections"][1]["model_id"] == "claude-sonnet-5-6"
+    assert (
+        json.loads(tpl.read_text(encoding="utf-8"))["selections"][1]["model_id"]
+        == "claude-sonnet-5-6"
+    )
