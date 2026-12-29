@@ -243,6 +243,12 @@ def test_dictionary_snapshot_value_terms() -> None:
         assert term["kind"] == "snapshot_value", term_key
         assert term["stepped"] is False, term_key
         assert "frequencies" not in term, term_key
+        assert term["aliases"] == {
+            "Pension-Data": "pension_data.sources.ppd.variables.ALLOCATION_CLASS_SLUGS"
+        }, term_key
+        assert term["added_for_join"] == (
+            "Pension-Data to Deliverable-Render (peer context path)"
+        ), term_key
 
 
 def test_dictionary_return_terms_admit_annual_frequency() -> None:
