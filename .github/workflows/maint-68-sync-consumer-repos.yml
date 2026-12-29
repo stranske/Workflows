@@ -1220,10 +1220,31 @@ jobs:
 
           def reconcile_copy(src, dst):
               """Copy src over dst unless dst holds a product edit; return whether dst changes."""
+              global co_keep_deps
               source_rel = src.relative_to(Path('workflows')).as_posix()
               target_rel = dst.relative_to(Path('consumer')).as_posix()
               if target_rel in co_keep_deps and dst.exists():
                   record_product_edit_checked(src)
+                  held = product_edit_tool.classify_co_kept_dependency(
+                      Path('workflows'), source_rel, dst
+                  )
+                  if held:
+                      print(
+                          f"  ! product edit in {target_rel}: {held.action} ({held.reason})"
+                      )
+                      product_edits.append(
+                          {
+                              'source': source_rel,
+                              'target': target_rel,
+                              'action': held.action,
+                              'reason': held.reason,
+                              'base_blob': held.base_blob,
+                              'last_product_commit': product_edit_tool.last_commit(
+                                  Path('consumer'), target_rel
+                              ),
+                              'upstream_diff': held.upstream_diff,
+                          }
+                      )
                   return False
               outcome = product_edit_tool.reconcile(
                   Path('workflows'),
@@ -1267,7 +1288,7 @@ jobs:
                           except OSError:
                               kept_text = ''
                           for dep in product_edit_tool.program_local_dependencies(
-                              target_rel, kept_text
+                              target_rel, kept_text, Path('consumer')
                           ):
                               co_keep_deps.add(dep)
               return outcome.action in (
@@ -1315,6 +1336,7 @@ jobs:
 
           def sync_directory(source_path, target_path, description, item):
               """Sync the directory leaves verified against the plan."""
+              global co_keep_deps
               src = Path(source_path)
               dst = Path(target_path)
               relative_target = (
@@ -1339,10 +1361,21 @@ jobs:
                       dst_file.unlink(missing_ok=True)
                   changes.append(f"removed {dst_file}: {description}")
 
+              dir_pairs = [
+                  (src / rel_path, dst / rel_path)
+                  for rel_path in directory_files[item['target']]
+              ]
+              co_keep_deps |= product_edit_tool.discover_co_keep_dependencies(
+                  Path('workflows'),
+                  Path('consumer'),
+                  dir_pairs,
+                  consumer_repo=current_repo,
+                  upstream_issue_lookup=upstream_issue_lookup,
+              )
+
               dir_changes = []
-              for rel_path in directory_files[item['target']]:
-                  src_file = src / rel_path
-                  dst_file = dst / rel_path
+              for src_file, dst_file in dir_pairs:
+                  rel_path = str(dst_file.relative_to(dst))
                   if files_differ(src_file, dst_file):
                       if reconcile_copy(src_file, dst_file):
                           dir_changes.append(str(rel_path))
@@ -1406,6 +1439,29 @@ jobs:
               template_src = Path('workflows') / item['resolved_source']
               consumer_dst = Path('consumer') / item['target']
               sync_file(template_src, consumer_dst, description, item=item)
+
+          def script_reconcile_pairs():
+              """Workflows/consumer path pairs for script manifest entries."""
+              pairs = []
+              for entry in manifest.get('scripts', []):
+                  template_src = Path('workflows') / entry['resolved_source']
+                  consumer_dst = Path('consumer') / entry['target']
+                  if entry.get('is_directory', False):
+                      for rel_path in directory_files.get(entry['target'], []):
+                          pairs.append((template_src / rel_path, consumer_dst / rel_path))
+                  elif template_src.exists():
+                      pairs.append((template_src, consumer_dst))
+              return pairs
+
+          script_pairs = script_reconcile_pairs()
+          if script_pairs:
+              co_keep_deps |= product_edit_tool.discover_co_keep_dependencies(
+                  Path('workflows'),
+                  Path('consumer'),
+                  script_pairs,
+                  consumer_repo=current_repo,
+                  upstream_issue_lookup=upstream_issue_lookup,
+              )
 
           # Process scripts
           print("Processing scripts...")

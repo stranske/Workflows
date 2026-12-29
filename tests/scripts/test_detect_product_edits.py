@@ -522,6 +522,11 @@ def test_python_except_bracket_style_difference_is_copied(tmp_path: Path) -> Non
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(styled + "\n# shipped\n", encoding="utf-8")
 
+    product_only_comment = styled + "\n# consumer-only\n"
+    target.write_text(product_only_comment, encoding="utf-8")
+    assert dpe.detect(repo, source, target).status == dpe.EDITED
+
+    target.write_text(styled + "\n# shipped\n", encoding="utf-8")
     assert dpe.detect(repo, source, target).status == dpe.NOT_EDITED
     outcome = dpe.reconcile(repo, source, repo / source, target)
     assert outcome.action == dpe.ACTION_COPIED
@@ -574,6 +579,50 @@ def test_program_conflict_with_recorded_issue_is_replaced(tmp_path: Path) -> Non
     assert outcome.action == dpe.ACTION_REPLACED
     assert target.read_text(encoding="utf-8") == (repo / source).read_text(encoding="utf-8")
     assert outcome.extra["upstream_issue"] == "42"
+
+
+def test_program_conflict_with_other_consumer_issue_is_kept(tmp_path: Path) -> None:
+    source = ".github/scripts/x.js"
+    repo, product_text, _workflows_text = _program_conflict_repo(tmp_path, source)
+    target = tmp_path / "consumer" / source
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(product_text, encoding="utf-8")
+
+    detection = dpe.detect(repo, source, target)
+    diff = dpe.upstream_diff(detection.base_text or "", product_text, source)
+    issue = _issue_for_conflict(source, "stranske/Other", diff)
+    lookup = dpe.UpstreamIssueLookup(entries=[issue])
+    outcome = dpe.reconcile(
+        repo,
+        source,
+        repo / source,
+        target,
+        consumer_repo="stranske/Example",
+        upstream_issue_lookup=lookup,
+    )
+    assert outcome.action == dpe.ACTION_KEPT
+    assert target.read_text(encoding="utf-8") == product_text
+
+
+def test_program_conflict_with_diff_mismatch_issue_is_kept(tmp_path: Path) -> None:
+    source = ".github/scripts/x.js"
+    repo, product_text, _workflows_text = _program_conflict_repo(tmp_path, source)
+    target = tmp_path / "consumer" / source
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(product_text, encoding="utf-8")
+
+    issue = _issue_for_conflict(source, "stranske/Example", "--- unrelated diff\n")
+    lookup = dpe.UpstreamIssueLookup(entries=[issue])
+    outcome = dpe.reconcile(
+        repo,
+        source,
+        repo / source,
+        target,
+        consumer_repo="stranske/Example",
+        upstream_issue_lookup=lookup,
+    )
+    assert outcome.action == dpe.ACTION_KEPT
+    assert target.read_text(encoding="utf-8") == product_text
 
 
 def test_program_conflict_with_refused_issue_lookup_is_kept(tmp_path: Path) -> None:
@@ -638,6 +687,68 @@ def test_upstream_issue_with_replaced_file_is_not_closed() -> None:
     assert plan["upsert"] and plan["upsert"][0]["number"] == 5
 
 
+def test_upstream_issue_stays_open_after_replacement_sync_clears_consumer_edit() -> None:
+    body = dpe.render_issue_body(
+        SOURCE,
+        [
+            {
+                "repo": "stranske/A",
+                "target": SOURCE,
+                "action": dpe.ACTION_REPLACED,
+                "last_product_commit": "abc",
+                "upstream_diff": "+ line\n",
+            }
+        ],
+    )
+    issue = {"number": 9, "title": dpe.ISSUE_TITLE_PREFIX + SOURCE, "body": body}
+    cleared = [
+        {
+            "repo": "stranske/A",
+            "product_edits": [],
+            "product_edit_checked": [SOURCE],
+        }
+    ]
+    plan = dpe.plan_upstream_issues(cleared, [issue])
+    assert plan["close"] == []
+    assert plan["upsert"] and plan["upsert"][0]["number"] == 9
+
+
+def test_program_local_dependencies_resolve_extensionless_and_static_imports(
+    tmp_path: Path,
+) -> None:
+    consumer = tmp_path / "consumer"
+    root = consumer / ".github/scripts"
+    root.mkdir(parents=True)
+    (root / "issue_scope_parser.js").write_text("exports.x = 1;\n", encoding="utf-8")
+    loop = root / "keepalive_loop.js"
+    loop.write_text(
+        "const p = require('./issue_scope_parser');\n"
+        "import { run } from '../scripts/jobs/run.js';\n",
+        encoding="utf-8",
+    )
+    (consumer / ".github/scripts/jobs").mkdir(parents=True)
+    (consumer / ".github/scripts/jobs/run.js").write_text("// run\n", encoding="utf-8")
+
+    deps = dpe.program_local_dependencies(
+        ".github/scripts/keepalive_loop.js", loop.read_text(encoding="utf-8"), consumer
+    )
+    assert ".github/scripts/issue_scope_parser.js" in deps
+    assert ".github/scripts/jobs/run.js" in deps
+
+
+def test_ensure_priority_label_skips_existing_priority(tmp_path: Path, monkeypatch) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def fake_gh(*args: str, input_text: str | None = None) -> str:
+        calls.append(args)
+        return ""
+
+    monkeypatch.setattr(dpe, "_gh", fake_gh)
+    issue = {"labels": [{"name": "priority:high"}]}
+    dpe._ensure_priority_label("stranske/Workflows", 1, issue)
+    assert calls == []
+
+
 def test_upstream_issue_create_uses_priority_normal_and_refusal_exits_nonzero(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -673,45 +784,76 @@ def test_upstream_issue_create_uses_priority_normal_and_refusal_exits_nonzero(
 def test_maint_68_kept_program_file_keeps_local_parser(tmp_path: Path) -> None:
     loop_src = ".github/scripts/keepalive_loop.js"
     parser_src = ".github/scripts/issue_scope_parser.js"
-    repo = _workflows_repo(tmp_path, loop_src)
-    (repo / parser_src).parent.mkdir(parents=True, exist_ok=True)
-    workflows_loop = (
-        "const { stripCollapsibleDetails } = require('./issue_scope_parser.js');\n"
-        "module.exports = { run() { return stripCollapsibleDetails('x'); } };\n"
+    repo = tmp_path / "workflows"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.invalid")
+    _git(repo, "config", "user.name", "test")
+
+    base_loop = (
+        "const { stripCollapsibleDetails } = require('./issue_scope_parser');\n"
+        "module.exports = { run() { return stripCollapsibleDetails('wf'); } };\n"
     )
-    workflows_parser = "exports.stripCollapsibleDetails = (text) => text;\n"
-    (repo / loop_src).write_text(workflows_loop, encoding="utf-8")
-    _git(repo, "add", loop_src)
-    _git(repo, "commit", "-q", "-m", "loop")
-    (repo / parser_src).write_text(workflows_parser, encoding="utf-8")
-    _git(repo, "add", parser_src)
-    _git(repo, "commit", "-q", "-am", "parser")
+    base_parser = (
+        "exports.stripCollapsibleDetails = (text) => text;\n"
+        "exports.unchanged = () => 1;\n"
+        "exports.trailer = 'v1';\n"
+    )
+    (repo / loop_src).parent.mkdir(parents=True, exist_ok=True)
+    (repo / loop_src).write_text(base_loop, encoding="utf-8")
+    (repo / parser_src).write_text(base_parser, encoding="utf-8")
+    _git(repo, "add", loop_src, parser_src)
+    _git(repo, "commit", "-q", "-m", "base")
+    (repo / loop_src).write_text(
+        base_loop.replace("return stripCollapsibleDetails('wf')", "return 'wf-upstream';")
+        + "// "
+        + ("wf-" * 200)
+        + "\n",
+        encoding="utf-8",
+    )
+    (repo / parser_src).write_text(
+        base_parser.replace("exports.trailer = 'v1';", "exports.trailer = 'v2';"),
+        encoding="utf-8",
+    )
+    _git(repo, "commit", "-q", "-am", "upstream changes")
 
     consumer = tmp_path / "consumer"
     consumer.mkdir()
     _git(consumer, "init", "-q", "-b", "main")
     _git(consumer, "config", "user.email", "test@example.invalid")
     _git(consumer, "config", "user.name", "test")
-    product_loop = (
-        "const { stripCollapsibleDetails } = require('./issue_scope_parser.js');\n"
-        "module.exports = { run() { return stripCollapsibleDetails('local'); } };\n"
+    product_loop = base_loop.replace(
+        "return stripCollapsibleDetails('wf')", "return stripCollapsibleDetails('local');"
     )
-    product_parser = "exports.stripCollapsibleDetails = (text) => text.toUpperCase();\n"
+    product_parser = base_parser.replace(
+        "exports.stripCollapsibleDetails = (text) => text;",
+        "exports.stripCollapsibleDetails = (text) => text.toUpperCase();",
+    )
     (consumer / loop_src).parent.mkdir(parents=True, exist_ok=True)
-    (consumer / loop_src).write_text(
-        product_loop.replace("return stripCollapsibleDetails('local')", "return 'conflict';"),
-        encoding="utf-8",
-    )
+    (consumer / loop_src).write_text(product_loop, encoding="utf-8")
     (consumer / parser_src).write_text(product_parser, encoding="utf-8")
     _git(consumer, "add", loop_src, parser_src)
     _git(consumer, "commit", "-q", "-m", "consumer")
+
+    parser_path = consumer / parser_src
+    standalone = dpe.reconcile(
+        repo,
+        parser_src,
+        repo / parser_src,
+        parser_path,
+        consumer_repo="stranske/Example",
+    )
+    assert standalone.action == dpe.ACTION_MERGED
+    merged_text = parser_path.read_text(encoding="utf-8")
+    assert "toUpperCase" in merged_text and "v2" in merged_text
+    parser_path.write_text(product_parser, encoding="utf-8")
 
     _seed_maint68_workflows(repo)
     manifest = {
         "version": 1,
         "scripts": [
-            {"source": loop_src, "description": "loop"},
             {"source": parser_src, "description": "parser"},
+            {"source": loop_src, "description": "loop"},
         ],
     }
     manifest_path = repo / ".github/sync-manifest.yml"
@@ -720,8 +862,10 @@ def test_maint_68_kept_program_file_keeps_local_parser(tmp_path: Path) -> None:
     _git(repo, "add", ".github/sync-manifest.yml")
     _git(repo, "commit", "-q", "-m", "manifest")
     plan = compile_manifest(manifest_path).to_plan()
-    parser_path = tmp_path / "consumer" / parser_src
     before = parser_path.read_text(encoding="utf-8")
     _run_maint68_copy(tmp_path, plan)
     assert parser_path.read_text(encoding="utf-8") == before
     assert "toUpperCase" in before
+    record = json.loads((tmp_path / "product_edits.json").read_text(encoding="utf-8"))
+    kept = [e for e in record["product_edits"] if e["target"] == parser_src]
+    assert kept and kept[0]["action"] == dpe.ACTION_KEPT

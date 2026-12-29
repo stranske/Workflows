@@ -56,8 +56,14 @@ ACTION_UNCHANGED = "unchanged"
 ACTION_REPLACED = "replaced"
 
 _PROGRAM_ROOTS = (".github/", "scripts/", "tools/")
-_JS_REQUIRE_RE = re.compile(r"""(?:require|import)\s*\(\s*['"](\.[^'"]+)['"]\s*\)""")
+_JS_DYNAMIC_IMPORT_RE = re.compile(r"""(?:require|import)\s*\(\s*['"](\.[^'"]+)['"]\s*\)""")
+_JS_STATIC_IMPORT_RE = re.compile(
+    r"""^\s*import\s+(?:[\w*{}\s,]+\s+from\s+)?['"](\.[^'"]+)['"]\s*;?\s*$""",
+    re.MULTILINE,
+)
 _PY_REL_IMPORT_RE = re.compile(r"^\s*from\s+(\.+)([\w.]*)\s+import\b", re.MULTILINE)
+_PY_FROM_IMPORT_NAMES_RE = re.compile(r"^\s*from\s+((?:\.)+)\s+import\s+([^#\n]+)", re.MULTILINE)
+_JS_MODULE_SUFFIXES = (".js", ".mjs", ".cjs")
 
 _TODO_LINE = re.compile(r"^\W*(TODO|FIXME|TBD)\b", re.IGNORECASE)
 
@@ -151,44 +157,140 @@ def is_program_sync_path(relative_path: str) -> bool:
     return normalized.endswith((".yml", ".yaml"))
 
 
-def _resolve_relative_module(base_file: Path, dots: str, tail: str) -> str | None:
+def _normalize_consumer_relative(path: Path) -> str:
+    parts: list[str] = []
+    for part in path.as_posix().split("/"):
+        if part == "..":
+            if parts:
+                parts.pop()
+        elif part and part != ".":
+            parts.append(part)
+    return "/".join(parts)
+
+
+def _resolve_relative_module(
+    base_file: Path, dots: str, tail: str, consumer_root: Path | None
+) -> str | None:
     parts = list(base_file.parent.parts)
     climb = len(dots) - 1
     if climb > len(parts):
         return None
     base = Path(*parts[: len(parts) - climb]) if climb else base_file.parent
-    module_path = base / tail.replace(".", "/")
-    if module_path.is_file():
-        return module_path.as_posix()
-    py_path = module_path.with_suffix(".py")
-    if py_path.is_file():
-        return py_path.as_posix()
-    init_path = module_path / "__init__.py"
-    if init_path.is_file():
-        return init_path.as_posix()
+    root = consumer_root or Path(".")
+    tails = [tail.replace(".", "/")] if tail else []
+    if not tails:
+        return None
+    for module_tail in tails:
+        module_path = base / module_tail
+        candidates = [module_path]
+        if module_path.suffix != ".py":
+            candidates.append(module_path.with_suffix(".py"))
+        candidates.append(module_path / "__init__.py")
+        for candidate in candidates:
+            rel = _normalize_consumer_relative(candidate)
+            if (root / rel).is_file():
+                return rel
     return None
 
 
-def program_local_dependencies(relative_path: str, text: str) -> list[str]:
+def _resolve_py_import_names(
+    base_file: Path, dots: str, import_clause: str, consumer_root: Path | None
+) -> list[str]:
+    names: list[str] = []
+    for piece in import_clause.split(","):
+        name = piece.strip().split(" as ", 1)[0].strip()
+        if not name or name == "*":
+            continue
+        names.append(name)
+    resolved: list[str] = []
+    root = consumer_root or Path(".")
+    parts = list(base_file.parent.parts)
+    climb = len(dots) - 1
+    if climb > len(parts):
+        return resolved
+    base = Path(*parts[: len(parts) - climb]) if climb else base_file.parent
+    for name in names:
+        for candidate in (base / f"{name}.py", base / name / "__init__.py"):
+            rel = _normalize_consumer_relative(candidate)
+            if (root / rel).is_file():
+                resolved.append(rel)
+                break
+    return resolved
+
+
+def _resolve_js_module(base_file: Path, spec: str, consumer_root: Path) -> str | None:
+    raw = base_file.parent / spec
+    candidates: list[Path] = []
+    if raw.suffix in _JS_MODULE_SUFFIXES:
+        candidates.append(raw)
+    else:
+        candidates.extend(raw.with_suffix(suffix) for suffix in _JS_MODULE_SUFFIXES)
+    for candidate in candidates:
+        rel = _normalize_consumer_relative(candidate)
+        if (consumer_root / rel).is_file():
+            return rel
+    return None
+
+
+def program_local_dependencies(
+    relative_path: str, text: str, consumer_root: Path | None = None
+) -> list[str]:
     """Relative consumer paths loaded by a kept program file."""
     normalized = relative_path.replace("\\", "/")
     base = Path(normalized)
+    root = consumer_root or Path("consumer")
     deps: list[str] = []
     seen: set[str] = set()
 
     if normalized.endswith(".js"):
-        for match in _JS_REQUIRE_RE.finditer(text):
-            target = (base.parent / match.group(1)).as_posix()
-            if target not in seen and Path(target).suffix in {".js", ".mjs", ".cjs"}:
+        js_specs: list[str] = []
+        js_specs.extend(m.group(1) for m in _JS_DYNAMIC_IMPORT_RE.finditer(text))
+        js_specs.extend(m.group(1) for m in _JS_STATIC_IMPORT_RE.finditer(text))
+        for spec in js_specs:
+            target = _resolve_js_module(base, spec, root)
+            if target and target not in seen:
                 seen.add(target)
                 deps.append(target)
     elif normalized.endswith(".py"):
         for match in _PY_REL_IMPORT_RE.finditer(text):
-            target = _resolve_relative_module(base, match.group(1), match.group(2))
-            if target and target not in seen:
-                seen.add(target)
-                deps.append(target)
+            tail = match.group(2)
+            if tail:
+                target = _resolve_relative_module(base, match.group(1), tail, consumer_root)
+                if target and target not in seen:
+                    seen.add(target)
+                    deps.append(target)
+        for match in _PY_FROM_IMPORT_NAMES_RE.finditer(text):
+            for target in _resolve_py_import_names(
+                base, match.group(1), match.group(2), consumer_root
+            ):
+                if target not in seen:
+                    seen.add(target)
+                    deps.append(target)
     return deps
+
+
+def classify_co_kept_dependency(
+    workflows_root: Path,
+    source_rel: str,
+    dst: Path,
+) -> Reconciliation | None:
+    """Classify a skipped co-kept dependency without overwriting consumer bytes."""
+    if not dst.exists() or not is_program_sync_path(source_rel):
+        return None
+    detection = detect(workflows_root, source_rel, dst)
+    if detection.status != EDITED:
+        return None
+    product_text = dst.read_text(encoding="utf-8")
+    diff = ""
+    if detection.base_text is not None:
+        diff = upstream_diff(detection.base_text, product_text, source_rel)
+    return Reconciliation(
+        ACTION_KEPT,
+        EDITED,
+        "co-kept dependency of a held program file",
+        detection.base_blob,
+        diff,
+    )
 
 
 def _git(root: Path, *args: str, binary: bool = False) -> subprocess.CompletedProcess:
@@ -486,6 +588,43 @@ def reconcile(
     )
 
 
+def discover_co_keep_dependencies(
+    workflows_root: Path,
+    consumer_root: Path,
+    pairs: Iterable[tuple[Path, Path]],
+    *,
+    consumer_repo: str = "",
+    upstream_issue_lookup: UpstreamIssueLookup | None = None,
+) -> set[str]:
+    """Dry-run reconciliation to find local deps of program files that would be kept."""
+    co_keep: set[str] = set()
+    for src, dst in pairs:
+        if not dst.exists():
+            continue
+        source_rel = src.relative_to(workflows_root).as_posix()
+        target_rel = dst.relative_to(consumer_root).as_posix()
+        if not is_program_sync_path(source_rel):
+            continue
+        outcome = reconcile(
+            workflows_root,
+            source_rel,
+            src,
+            dst,
+            dry_run=True,
+            consumer_repo=consumer_repo,
+            upstream_issue_lookup=upstream_issue_lookup,
+        )
+        if outcome.action != ACTION_KEPT:
+            continue
+        try:
+            kept_text = dst.read_text(encoding="utf-8")
+        except OSError:
+            kept_text = ""
+        for dep in program_local_dependencies(target_rel, kept_text, consumer_root):
+            co_keep.add(dep)
+    return co_keep
+
+
 def last_commit(repo_root: Path, path: str) -> str:
     result = _git(repo_root, "log", "-1", "--format=%H", "--", path)
     return result.stdout.strip() if result.returncode == 0 else ""
@@ -562,7 +701,12 @@ def plan_upstream_issues(
         products = set(issue["meta"].get("products") or [])
         if not products:
             continue
-        if any(edit.get("action") == ACTION_REPLACED for edit in current):
+        replaced_recorded = any(
+            entry.get("action") == ACTION_REPLACED
+            for entry in issue["meta"].get("entries") or []
+            if isinstance(entry, dict)
+        )
+        if any(edit.get("action") == ACTION_REPLACED for edit in current) or replaced_recorded:
             upsert.append(_upsert(source, issue, current + carried))
             continue
         if not carried:
@@ -721,7 +865,8 @@ def _issue_labels(issue: dict) -> set[str]:
 
 
 def _ensure_priority_label(repo: str, number: int, issue: dict | None) -> None:
-    if issue and "priority:normal" in _issue_labels(issue):
+    labels = _issue_labels(issue or {})
+    if any(label.startswith("priority:") for label in labels):
         return
     _gh("issue", "edit", str(number), "--repo", repo, "--add-label", "priority:normal")
 
