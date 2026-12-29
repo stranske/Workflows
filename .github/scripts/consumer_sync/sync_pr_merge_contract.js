@@ -1937,14 +1937,19 @@ function isCampaignAuthorizationDeferredDeliveryChecksFailure(matches = []) {
       return false;
     }
     const disposition = String(result.delivery_disposition || '').toLowerCase();
-    if (disposition === 'shared-source-failure') {
-      return false;
-    }
-    if (String(result.blocker_owner || '') === 'source') {
-      return false;
-    }
     const failureScope = String(result.failure_scope || '').toLowerCase();
-    if (failureScope === 'shared-source') {
+    const blockerOwner = String(result.blocker_owner || '');
+    if (
+      disposition === 'shared-source-failure'
+      || failureScope === 'shared-source'
+      || blockerOwner === 'source'
+    ) {
+      return false;
+    }
+    const repoLocalEvidence = failureScope === 'repo-local'
+      || disposition === 'repo-local-failure'
+      || blockerOwner === 'repo';
+    if (!repoLocalEvidence) {
       return false;
     }
     return branch === SYNC_DELIVERY_BRANCH || branch.startsWith(DEV_TOOL_SYNC_BRANCH_PREFIX);

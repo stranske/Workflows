@@ -632,6 +632,42 @@ test('campaign authorization still blocks shared-source delivery checks_failed',
   assert.match(authorization.errors.join(','), /Orchestrator: campaign is not prepared \(checks_failed\)/);
 });
 
+test('campaign authorization does not defer final exact-head check-failed without repo-local evidence', () => {
+  const planId = 'plan-abc';
+  const sourceCommit = 'source-abc';
+  const expectedRepositories = ['stranske/Travel', 'stranske/Orchestrator'];
+  const build = (deliveryRow) => {
+    const report = {
+      inputs: { sync_hash: 'campaign' },
+      results: [
+        {
+          owner: 'stranske', repo: 'Travel', pr: 11, branch: 'sync/workflows-candidate',
+          head_sha: 'head-11', delivery_generation: 'generation-11', plan_id: planId,
+          source_commit: sourceCommit, status: 'campaign_prepared',
+        },
+        deliveryRow,
+      ],
+    };
+    return buildCampaignCommitAuthorization({
+      report, expectedRepositories, planId, sourceCommit,
+    });
+  };
+  const maint71FinalGateRow = {
+    owner: 'stranske', repo: 'Orchestrator', pr: 99, branch: 'sync/workflows-delivery',
+    head_sha: 'head-99', delivery_generation: 'generation-99', plan_id: planId,
+    source_commit: sourceCommit, status: 'checks_failed',
+    delivery_disposition: 'check-failed', blocker_owner: 'consumer',
+    next_command: 'repair-failing-gate',
+  };
+  assert.equal(build(maint71FinalGateRow).authorized, false);
+
+  const scopedSharedSource = {
+    ...maint71FinalGateRow,
+    failure_scope: 'shared-source',
+  };
+  assert.equal(build(scopedSharedSource).authorized, false);
+});
+
 test('hasCampaignCommitAuthorization rejects empty or partial authorization payloads', () => {
   assert.equal(hasCampaignCommitAuthorization({}), false);
   assert.equal(hasCampaignCommitAuthorization({ authorized: true }), false);
