@@ -11,6 +11,7 @@ const {
   buildSelectionErrorReport,
   collectPriorityWorkflowArtifacts,
   collectRepoArtifacts,
+  computeWindowLastPage,
   defaultPriorityWorkflowArtifactSources,
   dedupeArtifacts,
   familiesSatisfied,
@@ -1052,6 +1053,66 @@ test('repo-wide fallback does not swallow errors from priority workflow discover
     github: client, owner: 'owner', repo: 'repo',
     withRetry: (fn) => fn(client), options: { now_ms: NOW },
   }), (caught) => caught === error);
+});
+
+test('bounds exact-name pagination to the reporting window', async () => {
+  const keepaliveCalls = [];
+  const pageOneArtifacts = Array.from({ length: 100 }, (_, index) =>
+    artifact(
+      index + 1,
+      'keepalive-metrics',
+      new Date(NOW - index * 60 * 60 * 1000).toISOString()
+    )
+  );
+  const windowLastPage = computeWindowLastPage({
+    firstPageArtifacts: pageOneArtifacts,
+    totalCount: 1000,
+    perPage: 100,
+    selectionWindowMs: NOW - 7 * 24 * 60 * 60 * 1000,
+  });
+  assert.ok(windowLastPage < 10, `expected window cap below full retention, got ${windowLastPage}`);
+
+  const client = {
+    rest: {
+      actions: {
+        listArtifactsForRepo: async (params) => {
+          if (params.name !== 'keepalive-metrics') return emptyExactNameListingResponse();
+          keepaliveCalls.push(params.page);
+          if (params.page === 1) {
+            return { data: { total_count: 1000, artifacts: pageOneArtifacts } };
+          }
+          const start = (params.page - 1) * params.per_page;
+          const artifacts = Array.from({ length: params.per_page }, (_, index) =>
+            artifact(
+              start + index + 1,
+              'keepalive-metrics',
+              new Date(NOW - (start + index) * 60 * 60 * 1000).toISOString()
+            )
+          );
+          return { data: { artifacts } };
+        },
+        listWorkflowRuns: async () => ({ data: { workflow_runs: [] } }),
+        listWorkflowRunArtifacts: async () => ({ data: { artifacts: [] } }),
+      },
+    },
+  };
+
+  await collectRepoArtifacts({
+    github: client,
+    owner: 'owner',
+    repo: 'repo',
+    options: { now_ms: NOW, exact_name_pages_per_name: 2, per_page: 100 },
+    withRetry: (fn) => fn(client),
+  });
+
+  assert.ok(
+    !keepaliveCalls.includes(10),
+    `expected no fetch of retention tail page 10, pages=${keepaliveCalls.join(',')}`
+  );
+  assert.deepEqual(
+    keepaliveCalls.filter((page, index, pages) => pages.indexOf(page) === index).sort((a, b) => a - b),
+    [1, windowLastPage]
+  );
 });
 
 test('finds metrics behind 500 newer artifacts of other names', async () => {

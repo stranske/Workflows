@@ -208,6 +208,36 @@ function normalizeSelectionOptions(options = {}) {
   };
 }
 
+function computeWindowLastPage({
+  firstPageArtifacts = [],
+  totalCount,
+  perPage,
+  selectionWindowMs,
+}) {
+  const totalPages = Math.max(1, Math.ceil(totalCount / perPage));
+  if (totalCount <= 0 || firstPageArtifacts.length === 0) {
+    return 1;
+  }
+  const timestamps = firstPageArtifacts
+    .map((item) => artifactTimestampMs(item))
+    .filter((ms) => ms > 0);
+  if (timestamps.length === 0) {
+    return totalPages;
+  }
+  const newestMs = Math.max(...timestamps);
+  const oldestMs = Math.min(...timestamps);
+  if (oldestMs < selectionWindowMs) {
+    return 1;
+  }
+  if (firstPageArtifacts.length < perPage || totalPages === 1) {
+    return 1;
+  }
+  const pageSpanMs = Math.max(newestMs - oldestMs, 1);
+  const windowDepthMs = Math.max(newestMs - selectionWindowMs, pageSpanMs);
+  const estimatedPages = Math.ceil(windowDepthMs / pageSpanMs);
+  return Math.min(totalPages, Math.max(1, estimatedPages));
+}
+
 function computeEvenPageNumbers(totalCount, perPage, pagesPerName) {
   const pages = [];
   if (totalCount <= 0) {
@@ -779,11 +809,19 @@ async function collectExactNameArtifacts({
     noteListingApiCall(collectionReport);
     const totalCount = Number(firstResponse?.data?.total_count) || 0;
     exactNameTotals[name] = totalCount;
-    const pageNumbers = computeEvenPageNumbers(
+    const firstPageArtifacts = firstResponse?.data?.artifacts || [];
+    const windowLastPage = computeWindowLastPage({
+      firstPageArtifacts,
       totalCount,
+      perPage: config.per_page,
+      selectionWindowMs: config.selection_window_ms,
+    });
+    const windowBoundedCount = Math.min(totalCount, windowLastPage * config.per_page);
+    const pageNumbers = computeEvenPageNumbers(
+      windowBoundedCount,
       config.per_page,
       config.exact_name_pages_per_name
-    );
+    ).filter((page) => page <= windowLastPage);
     for (const page of pageNumbers) {
       let response;
       if (page === 1) {
@@ -1039,6 +1077,7 @@ module.exports = {
   collectPriorityWorkflowArtifacts,
   collectRepoArtifacts,
   computeEvenPageNumbers,
+  computeWindowLastPage,
   defaultPriorityWorkflowArtifactSources,
   dedupeArtifacts,
   familiesSatisfied,
