@@ -1920,7 +1920,17 @@ function candidatePromotionDecision({ report = {}, evidence = {}, expectedCanari
   };
 }
 
-function isCampaignAuthorizationDeferredDeliveryChecksFailure(matches = []) {
+function hasBlockingCampaignCheckEvidence(result) {
+  const disposition = String(result.delivery_disposition || '').trim().toLowerCase();
+  const failureScope = String(result.failure_scope || '').trim().toLowerCase();
+  const blockerOwner = String(result.blocker_owner || '').trim().toLowerCase();
+  return disposition === 'shared-source-failure'
+    || failureScope === 'shared-source'
+    || blockerOwner === 'source'
+    || (result.status === 'checks_failed' && disposition === 'check-failed');
+}
+
+function isCampaignAuthorizationDeferredDeliveryChecksFailure(matches, planId, sourceCommit) {
   const meaningful = matches.filter(
     (result) => String(result.status || '') !== 'consumer_actions_disabled',
   );
@@ -1932,6 +1942,14 @@ function isCampaignAuthorizationDeferredDeliveryChecksFailure(matches = []) {
     if (status !== 'checks_failed' && status !== 'head_commit_unverified') {
       return false;
     }
+    if (
+      !(Number(result.pr) > 0)
+      || String(result.plan_id || '') !== String(planId || '')
+      || String(result.source_commit || '') !== String(sourceCommit || '')
+      || hasBlockingCampaignCheckEvidence(result)
+    ) {
+      return false;
+    }
     const branch = branchNameFromRef(result.branch);
     if (branch === SYNC_CANDIDATE_BRANCH) {
       return false;
@@ -1939,13 +1957,6 @@ function isCampaignAuthorizationDeferredDeliveryChecksFailure(matches = []) {
     const disposition = String(result.delivery_disposition || '').toLowerCase();
     const failureScope = String(result.failure_scope || '').toLowerCase();
     const blockerOwner = String(result.blocker_owner || '');
-    if (
-      disposition === 'shared-source-failure'
-      || failureScope === 'shared-source'
-      || blockerOwner === 'source'
-    ) {
-      return false;
-    }
     const repoLocalEvidence = failureScope === 'repo-local'
       || disposition === 'repo-local-failure'
       || blockerOwner === 'repo';
@@ -1959,6 +1970,7 @@ function isCampaignAuthorizationDeferredDeliveryChecksFailure(matches = []) {
 function buildCampaignCommitAuthorization({
   report = {},
   expectedRepositories = [],
+  expectedCanaries = [],
   planId = '',
   sourceCommit = '',
   generatedAt = new Date().toISOString(),
@@ -1971,16 +1983,23 @@ function buildCampaignCommitAuthorization({
   if (!String(planId || '').trim()) errors.push('campaign plan id is missing');
   if (!String(sourceCommit || '').trim()) errors.push('campaign source commit is missing');
   const expected = [...new Set((expectedRepositories || []).map(String).filter(Boolean))].sort();
+  const canaries = new Set(
+    (Array.isArray(expectedCanaries) ? expectedCanaries : [])
+      .map((value) => String(value || '').trim()).filter(Boolean),
+  );
+  for (const repository of canaries) {
+    if (!expected.includes(repository)) errors.push(`${repository}: canary is missing from the campaign roster`);
+  }
   const resultRows = Array.isArray(report?.results) ? report.results : [];
   const rows = [];
   const notDelivered = [];
+  const notReady = [];
   for (const repository of expected) {
     const matches = resultRows.filter(
       (result) => `${result.owner || ''}/${result.repo || ''}`.replace(/^\//, '') === repository,
     );
-    // Only a confirmed Actions-disabled consumer leaves the required set; it is
-    // named as not delivered. A plain error still blocks (#6311).
-    if (matches.length > 0 && matches.every(
+    // An unreadable Actions permission is reported as an error and still blocks (#6311).
+    if (!canaries.has(repository) && matches.length > 0 && matches.every(
       (result) => String(result.status || '') === 'consumer_actions_disabled',
     )) {
       notDelivered.push({ repository, reason: 'consumer_actions_disabled' });
@@ -2040,21 +2059,47 @@ function buildCampaignCommitAuthorization({
       rows.push({ repository, no_change: true });
       continue;
     }
-    if (isCampaignAuthorizationDeferredDeliveryChecksFailure(matches)) {
+    if (
+      !canaries.has(repository)
+      && isCampaignAuthorizationDeferredDeliveryChecksFailure(matches, planId, sourceCommit)
+    ) {
       notDelivered.push({ repository, reason: 'delivery_checks_failed' });
       continue;
+    }
+    // An unfinished delivery covers its repository without authorizing its head.
+    if (canaries.size > 0 && !canaries.has(repository) && !matches.some(hasBlockingCampaignCheckEvidence)) {
+      const unfinished = actionable.find((result) =>
+        branchNameFromRef(result.branch) === SYNC_DELIVERY_BRANCH
+        && String(result.plan_id || '') === String(planId || '')
+        && String(result.source_commit || '') === String(sourceCommit || '')
+        && result.status && !isBlockingSyncSystemFailure(result.status)
+        && ![
+          'stale_closed', 'branch_deleted', 'branch_delete_failed',
+          'campaign_no_change_verified', 'consumer_actions_disabled',
+          'delivery_contract_blocked', 'delivery_plan_handoff',
+          'merge_blocked_repository_policy', 'merge_blocked_runtime_ac',
+          'sealed_head_mismatch', 'head_changed', 'unknown', 'no_prs',
+          'candidate_evidence_required', 'campaign_authorization_required',
+          'closed unmerged', 'cancelled',
+        ].includes(String(result.status)),
+      );
+      if (unfinished) {
+        notReady.push({ repository, status: unfinished.status });
+        continue;
+      }
     }
     const statuses = [...new Set(matches.map((result) => String(result.status || '')))];
     errors.push(`${repository}: campaign is not prepared (${statuses.join(', ') || 'missing'})`);
   }
   return {
     schema: 'workflows.sync-campaign-commit-authorization/v1',
-    authorized: errors.length === 0 && rows.length === expected.length - notDelivered.length,
+    authorized: errors.length === 0 && rows.length + notDelivered.length + notReady.length === expected.length,
     generated_at: generatedAt,
     plan_id: String(planId || ''),
     source_commit: String(sourceCommit || ''),
     rows,
     not_delivered: notDelivered,
+    not_ready: notReady,
     errors,
   };
 }
@@ -2078,11 +2123,15 @@ function formatCampaignCommitSummary({ report, authorization, expectedRepositori
 
   const results = report.results || [];
   const byRepository = new Map(results.map(result => [`${result.owner}/${result.repo}`, result]));
-  const authorizedRepositories = new Set(authorization.rows.map(row => row.repository));
   const notDelivered = (Array.isArray(authorization.not_delivered) ? authorization.not_delivered : [])
     .filter(row => roster.has(row.repository));
-  const excludedRepositories = new Set(notDelivered.map(row => row.repository));
-  const coveredCount = authorizedRepositories.size + excludedRepositories.size;
+  const notReady = (Array.isArray(authorization.not_ready) ? authorization.not_ready : [])
+    .filter(row => roster.has(row.repository));
+  const coveredRepositories = new Set([
+    ...authorization.rows.map(row => row.repository),
+    ...notDelivered.map(row => row.repository),
+    ...notReady.map(row => row.repository),
+  ]);
   const prepared = authorization.rows.filter(row => !row.no_change && results.some(result =>
     result.status === 'campaign_prepared' && `${result.owner}/${result.repo}` === row.repository
     && Number(result.pr) === row.pr && result.head_sha === row.head_sha
@@ -2090,10 +2139,11 @@ function formatCampaignCommitSummary({ report, authorization, expectedRepositori
     && result.delivery_generation === row.delivery_generation)).length;
   const noChange = authorization.rows.filter(row => row.no_change).length;
   const merged = authorization.rows.length - prepared - noChange;
-  const drainable = authorization.authorized && coveredCount === roster.size ? prepared : 0;
+  const drainable = authorization.authorized && coveredRepositories.size === roster.size ? prepared : 0;
   const lines = [
     `Fleet commit preflight: awaiting merge ${prepared}/${roster.size}, drainable now ${drainable}/${roster.size}, `
-    + `already merged ${merged}, verified no change ${noChange}, not delivered ${notDelivered.length}.`,
+    + `already merged ${merged}, verified no change ${noChange}, not delivered ${notDelivered.length}, `
+    + `not ready ${notReady.length}.`,
   ];
   for (const row of notDelivered) {
     if (row.reason === 'delivery_checks_failed') {
@@ -2106,10 +2156,13 @@ function formatCampaignCommitSummary({ report, authorization, expectedRepositori
       );
     }
   }
+  for (const row of notReady) {
+    lines.push(`- ${row.repository}: ${row.status}`);
+  }
   if (drainable) lines.push('Drainable heads still require their final exact-head merge check.');
   if (!authorization.authorized) {
     for (const repository of roster) {
-      if (authorizedRepositories.has(repository) || excludedRepositories.has(repository)) continue;
+      if (coveredRepositories.has(repository)) continue;
       const result = byRepository.get(repository);
       // Earlier reports used a seal-stage placeholder for active review debt.
       const awaitingReviewer = result?.status === 'review_blocked'
@@ -2120,7 +2173,7 @@ function formatCampaignCommitSummary({ report, authorization, expectedRepositori
       const subject = result?.pr ? `${repository}#${result.pr}` : repository;
       lines.push(`- ${subject}: ${result?.status || 'missing exact-plan evidence'}; owner=${owner}; next=${next}`);
     }
-    if (coveredCount === roster.size) {
+    if (coveredRepositories.size === roster.size) {
       lines.push('- Fleet authorization denied; owner=maint-71; next=reconcile-exact-plan-authorization');
     }
   }
