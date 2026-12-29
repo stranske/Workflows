@@ -55,6 +55,23 @@ def test_guarded_script_launch_preserves_sibling_imports() -> None:
     assert "--pytest-markers" in completed.stdout
 
 
+def test_guarded_child_skips_install_when_network_opted_out() -> None:
+    network_guard.uninstall()
+    completed = network_guard.guarded_subprocess_run(
+        subprocess.run,
+        [
+            sys.executable,
+            "-c",
+            "import socket; print('_GuardedSocket' in repr(socket.socket))",
+        ],
+        env=dict(network_guard.apply_to_env()),
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.strip() == "False"
+
+
 def test_guarded_c_child_refuses_outside_connection() -> None:
     child_code = (
         "import socket\n"

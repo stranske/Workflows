@@ -19,6 +19,12 @@ def test_outside_connection_is_refused() -> None:
     with pytest.raises(OSError, match=_OUTSIDE_HOST):
         socket.create_connection((_OUTSIDE_HOST, _OUTSIDE_PORT), timeout=1)
 
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        assert probe.connect_ex((_OUTSIDE_HOST, _OUTSIDE_PORT)) != 0
+    finally:
+        probe.close()
+
     child_code = (
         "import socket\n"
         f"socket.create_connection(({_OUTSIDE_HOST!r}, {_OUTSIDE_PORT}), timeout=1)\n"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import ipaddress
 import os
 import socket
@@ -60,6 +61,13 @@ class _GuardedSocket(_ORIGINAL_SOCKET):
                 )
         return super().connect(address)
 
+    def connect_ex(self, address: Any) -> int:
+        if _guard_enabled():
+            host = address[0] if isinstance(address, tuple) else address
+            if not _host_allowed(host):
+                return errno.ECONNREFUSED
+        return super().connect_ex(address)
+
 
 def install(*, active: bool = True) -> None:
     global _INSTALLED, _ACTIVE
@@ -102,7 +110,6 @@ def _guard_bootstrap_prefix() -> str:
         "_mod = importlib.util.module_from_spec(_spec); "
         "assert _spec.loader is not None; "
         "_spec.loader.exec_module(_mod); "
-        "_mod.install(); "
     )
 
 
