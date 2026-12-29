@@ -142,10 +142,13 @@ review finding, with the merge bound to the exact head, source, and plan.
 Generated-branch Gate completions wake Maint 71 immediately; the durable campaign
 queue supplies the timed fallback for pending checks. Complete exact-plan candidate
 evidence starts promotion automatically while the stable candidate PRs remain open.
-Promotion prepares the non-canary stable PRs; Maint 71 merges candidate and delivery
-heads only after one fleet-wide exact-head authorization. Active review findings
-remain held until resolved, dispositioned by the owner, or covered by an
-authenticated exact-head Workflows source-fix proof.
+Promotion prepares the non-canary stable PRs. Once every configured canary is
+exact-head ready, already merged for the plan, or proven unchanged, Maint 71 can
+authorize the prepared heads while open, unfinished deliveries continue
+independently. Every registered repository still needs delivery evidence, with a
+reported exception for non-canaries whose Actions are disabled. Active review
+findings remain held until resolved, dispositioned by the owner, or covered by
+an authenticated exact-head Workflows source-fix proof.
 
 The legacy reviewer-settlement path applies only when `generated_delivery_review`
 is absent. In that mode Maint 71 additionally waits for bounded reviewer settlement:
