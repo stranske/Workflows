@@ -2536,14 +2536,15 @@ jobs:
               const isSummaryJob = String(job.name || '').toLowerCase() === 'summary';
               if (!isSummaryJob && nonSummaryLogJobsFetched < 3) {
                 nonSummaryLogJobsFetched += 1;
-                if (!job.id || !github.rest.actions?.downloadJobLogsForWorkflowRun) {
+                if (!job.id) {
                   detailLines = decorateFailingJobDetail(detailLines, {
                     logError: 'log download unavailable',
                   });
                 } else {
+                  // # best-effort: job log download only augments the repair appendix; gate followups proceed with job/step names.
                   try {
-                    const { data } = await withRetry(() =>
-                      github.rest.actions.downloadJobLogsForWorkflowRun({
+                    const { data } = await withRetry((client) =>
+                      client.rest.actions.downloadJobLogsForWorkflowRun({
                         owner,
                         repo,
                         job_id: job.id,
