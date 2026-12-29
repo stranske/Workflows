@@ -1920,6 +1920,37 @@ function candidatePromotionDecision({ report = {}, evidence = {}, expectedCanari
   };
 }
 
+function isCampaignAuthorizationDeferredDeliveryChecksFailure(matches = []) {
+  const meaningful = matches.filter(
+    (result) => String(result.status || '') !== 'consumer_actions_disabled',
+  );
+  if (meaningful.length === 0) {
+    return false;
+  }
+  return meaningful.every((result) => {
+    const status = String(result.status || '');
+    if (status !== 'checks_failed' && status !== 'head_commit_unverified') {
+      return false;
+    }
+    const branch = branchNameFromRef(result.branch);
+    if (branch === SYNC_CANDIDATE_BRANCH) {
+      return false;
+    }
+    const disposition = String(result.delivery_disposition || '').toLowerCase();
+    if (disposition === 'shared-source-failure') {
+      return false;
+    }
+    if (String(result.blocker_owner || '') === 'source') {
+      return false;
+    }
+    const failureScope = String(result.failure_scope || '').toLowerCase();
+    if (failureScope === 'shared-source') {
+      return false;
+    }
+    return branch === SYNC_DELIVERY_BRANCH || branch.startsWith(DEV_TOOL_SYNC_BRANCH_PREFIX);
+  });
+}
+
 function buildCampaignCommitAuthorization({
   report = {},
   expectedRepositories = [],
@@ -2004,6 +2035,10 @@ function buildCampaignCommitAuthorization({
       rows.push({ repository, no_change: true });
       continue;
     }
+    if (isCampaignAuthorizationDeferredDeliveryChecksFailure(matches)) {
+      notDelivered.push({ repository, reason: 'delivery_checks_failed' });
+      continue;
+    }
     const statuses = [...new Set(matches.map((result) => String(result.status || '')))];
     errors.push(`${repository}: campaign is not prepared (${statuses.join(', ') || 'missing'})`);
   }
@@ -2056,7 +2091,15 @@ function formatCampaignCommitSummary({ report, authorization, expectedRepositori
     + `already merged ${merged}, verified no change ${noChange}, not delivered ${notDelivered.length}.`,
   ];
   for (const row of notDelivered) {
-    lines.push(`- ${row.repository}: not delivered (${row.reason}); owner=repository-owner; next=enable-consumer-actions`);
+    if (row.reason === 'delivery_checks_failed') {
+      lines.push(
+        `- ${row.repository}: not delivered (${row.reason}); owner=repo; next=repair-required-checks`,
+      );
+    } else {
+      lines.push(
+        `- ${row.repository}: not delivered (${row.reason}); owner=repository-owner; next=enable-consumer-actions`,
+      );
+    }
   }
   if (drainable) lines.push('Drainable heads still require their final exact-head merge check.');
   if (!authorization.authorized) {
