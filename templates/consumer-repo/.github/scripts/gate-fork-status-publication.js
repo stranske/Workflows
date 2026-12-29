@@ -68,8 +68,11 @@ function collectChangedPaths(pr, files) {
   return paths;
 }
 
-function publicationState({ run, jobs, changedFiles }) {
-  if (changedFiles.some(path => BLOCKED_FILES.has(path) || BLOCKED_PREFIXES.some(prefix => path.startsWith(prefix)))) {
+function publicationState({ run, jobs, changedFiles = [], sameRepository = false }) {
+  if (
+    !sameRepository &&
+    changedFiles.some(path => BLOCKED_FILES.has(path) || BLOCKED_PREFIXES.some(prefix => path.startsWith(prefix)))
+  ) {
     return { state: 'error', description: 'Gate controls changed; trusted review required' };
   }
   if (run.status !== 'completed') {
@@ -122,7 +125,7 @@ async function resolvePullRequest({ github, retry, owner, repo, run }) {
   )).data;
 }
 
-function validateBinding({ run, workflow, pr, repository }) {
+function validateBinding({ run, workflow, pr, repository, allowSameRepository = false }) {
   if (run.event !== 'pull_request') throw new Error(`Unexpected Gate event ${run.event}`);
   if (run.repository?.id !== repository.id) throw new Error('Gate run repository does not match publisher repository');
   if (workflow.path !== GATE_PATH || Number(workflow.id) !== Number(run.workflow_id) || run.name !== 'Gate') {
@@ -134,9 +137,62 @@ function validateBinding({ run, workflow, pr, repository }) {
     throw new Error('PR base is not the trusted default branch');
   }
   if (pr.head?.sha !== run.head_sha) throw new Error('PR head no longer matches Gate head');
-  if (!pr.head?.repo?.id || pr.head.repo.id === repository.id) throw new Error('Publisher only handles fork pull requests');
+  if (!pr.head?.repo?.id) throw new Error('PR head repository is missing');
+  if (!allowSameRepository && pr.head.repo.id === repository.id) {
+    throw new Error('Publisher only handles fork pull requests');
+  }
   if (Number(run.head_repository?.id) !== Number(pr.head.repo.id)) {
     throw new Error('Gate head repository does not match pull request head repository');
+  }
+}
+
+function statusBoundToRun(status, run) {
+  return status?.context === GATE_CONTEXT && status?.target_url === run.html_url;
+}
+
+async function publishBoundCommitStatus({
+  retry,
+  core,
+  params,
+  validationFn = null,
+  allowWait = true,
+}) {
+  const {
+    calculateWaitUntilReset,
+    extractRateLimitReset,
+    isRateLimitError,
+    sleep,
+  } = require('./github-api-with-retry.js');
+  const writeOnce = () => retry.withRetry(
+    client => client.rest.repos.createCommitStatus(params),
+    { maxRetries: 0 },
+  );
+  try {
+    return await writeOnce();
+  } catch (error) {
+    if (!isRateLimitError(error) || !allowWait) throw error;
+    const reset = extractRateLimitReset(error);
+    const waitMs = calculateWaitUntilReset(reset);
+    core.warning(`Gate status write rate limited; waiting ${waitMs}ms for quota reset (one retry).`);
+    await sleep(waitMs);
+    try {
+      if (validationFn) {
+        const validation = await validationFn();
+        if (validation?.skip) {
+          return { skipped: true };
+        }
+      }
+      return await writeOnce();
+    } catch (retryError) {
+      const reason = String(retryError?.message || retryError);
+      if (isRateLimitError(retryError)) {
+        retryError.__gateStatusQuotaWaitExhausted = true;
+        core.setFailed(`Gate status write still rate limited after quota reset wait: ${reason}`);
+      } else {
+        core.setFailed(`Gate status write aborted after quota reset wait: ${reason}`);
+      }
+      throw retryError;
+    }
   }
 }
 
@@ -175,7 +231,13 @@ async function publishGateForkStatus({ github, context, core }) {
   // This privileged publisher deliberately uses only the workflow token. The
   // shared wrapper supplies bounded retry/backoff, while env:{} prevents PAT or
   // App credential rotation from widening this job's authority.
-  const { createTokenAwareRetry } = require('./github-api-with-retry.js');
+  const {
+    calculateWaitUntilReset,
+    createTokenAwareRetry,
+    extractRateLimitReset,
+    isRateLimitError,
+    sleep,
+  } = require('./github-api-with-retry.js');
   const retry = await createTokenAwareRetry({
     github,
     core,
@@ -183,94 +245,141 @@ async function publishGateForkStatus({ github, context, core }) {
     task: 'gate-fork-status-publication',
   });
 
-  let run = await getFreshRun({ retry, owner, repo, runId: payloadRun.id });
-  const workflow = (await retry.withRetry(client =>
-    client.rest.actions.getWorkflow({ owner, repo, workflow_id: run.workflow_id })
-  )).data;
-  if (run.head_repository?.id === repository.id) {
-    core.info('Gate run is not from a fork; the Gate summary remains its status writer.');
-    return { state: 'skipped', description: 'Same-repository PR' };
-  }
-  let pr = await resolvePullRequest({ github, retry, owner, repo, run });
-  if (!pr) {
-    core.info(`No open PR found matching Gate head ${run.head_sha}; skipping status publication.`);
-    return { state: 'skipped', description: 'No open PR at Gate head' };
-  }
-  if (pr.head?.repo?.id === repository.id) {
-    core.info(`PR #${pr.number} is not from a fork; the Gate summary remains its status writer.`);
-    return { state: 'skipped', description: 'Same-repository PR' };
-  }
-  validateBinding({ run, workflow, pr, repository });
-  const evaluatedRun = runSnapshot(run);
-  const evaluatedPr = {
-    headSha: pr.head.sha,
-    baseRepoId: pr.base.repo.id,
-    baseRef: pr.base.ref,
-    changedFiles: Number(pr.changed_files),
-  };
-  await assertLatestAttempt({ github, retry, owner, repo, run });
+  async function evaluateAndPublishOnce(allowWait) {
+    let run = await getFreshRun({ retry, owner, repo, runId: payloadRun.id });
+    const workflow = (await retry.withRetry(client =>
+      client.rest.actions.getWorkflow({ owner, repo, workflow_id: run.workflow_id })
+    )).data;
+    let pr = await resolvePullRequest({ github, retry, owner, repo, run });
+    if (!pr) {
+      core.info(`No open PR found matching Gate head ${run.head_sha}; skipping status publication.`);
+      return { state: 'skipped', description: 'No open PR at Gate head' };
+    }
+    const sameRepository = Number(pr.head?.repo?.id) === Number(repository.id);
+    if (sameRepository && run.status !== 'completed') {
+      core.info('Same-repository Gate run is not finished; deferred publication waits for completion.');
+      return { state: 'skipped', description: 'Same-repository PR in progress' };
+    }
+    validateBinding({ run, workflow, pr, repository, allowSameRepository: sameRepository });
+    const evaluatedRun = runSnapshot(run);
+    const evaluatedPr = {
+      headSha: pr.head.sha,
+      baseRepoId: pr.base.repo.id,
+      baseRef: pr.base.ref,
+      changedFiles: Number(pr.changed_files),
+    };
+    await assertLatestAttempt({ github, retry, owner, repo, run });
 
-  const files = await paginate(retry, github.rest.pulls.listFiles, {
-    owner, repo, pull_number: pr.number,
-  });
-  const changedPaths = collectChangedPaths(pr, files);
-  const jobs = run.status === 'completed'
-    ? await jobsForAttempt({ github, retry, owner, repo, run })
-    : [];
-  const result = publicationState({ run, jobs, changedFiles: changedPaths });
+    const changedPaths = sameRepository
+      ? []
+      : collectChangedPaths(
+          pr,
+          await paginate(retry, github.rest.pulls.listFiles, {
+            owner, repo, pull_number: pr.number,
+          }),
+        );
+    const jobs = run.status === 'completed'
+      ? await jobsForAttempt({ github, retry, owner, repo, run })
+      : [];
+    const result = publicationState({
+      run,
+      jobs,
+      changedFiles: changedPaths,
+      sameRepository,
+    });
 
-  // Pagination can outlive a rerun, so read statuses before the final binding
-  // checks for both replay suppression and a new write.
-  const statuses = await paginate(retry, github.rest.repos.listCommitStatusesForRef, {
-    owner, repo, ref: pr.head.sha,
-  });
+    async function readAndRevalidateBinding() {
+      // Pagination can outlive a rerun, so read statuses before the final binding
+      // checks for both replay suppression and a new write.
+      const statuses = await paginate(retry, github.rest.repos.listCommitStatusesForRef, {
+        owner, repo, ref: pr.head.sha,
+      });
 
-  // Re-read both resources after pagination. A force-push or rerun between the
-  // earlier inspection and this point must never bless a stale SHA.
-  run = await getFreshRun({ retry, owner, repo, runId: payloadRun.id });
-  pr = (await retry.withRetry(client =>
-    client.rest.pulls.get({ owner, repo, pull_number: pr.number })
-  )).data;
-  validateBinding({ run, workflow, pr, repository });
-  assertRunUnchanged(evaluatedRun, run);
-  if (
-    pr.head.sha !== evaluatedPr.headSha ||
-    Number(pr.base?.repo?.id) !== Number(evaluatedPr.baseRepoId) ||
-    pr.base?.ref !== evaluatedPr.baseRef ||
-    Number(pr.changed_files) !== evaluatedPr.changedFiles
-  ) {
-    throw new Error('Pull request binding changed before publication');
-  }
-  await assertLatestAttempt({ github, retry, owner, repo, run });
+      // Re-read both resources after pagination. A force-push or rerun between the
+      // earlier inspection and this point must never bless a stale SHA.
+      run = await getFreshRun({ retry, owner, repo, runId: payloadRun.id });
+      pr = (await retry.withRetry(client =>
+        client.rest.pulls.get({ owner, repo, pull_number: pr.number })
+      )).data;
+      validateBinding({ run, workflow, pr, repository, allowSameRepository: sameRepository });
+      assertRunUnchanged(evaluatedRun, run);
+      if (
+        pr.head.sha !== evaluatedPr.headSha ||
+        Number(pr.base?.repo?.id) !== Number(evaluatedPr.baseRepoId) ||
+        pr.base?.ref !== evaluatedPr.baseRef ||
+        Number(pr.changed_files) !== evaluatedPr.changedFiles
+      ) {
+        throw new Error('Pull request binding changed before publication');
+      }
+      await assertLatestAttempt({ github, retry, owner, repo, run });
 
-  const current = statuses.find(status => status.context === GATE_CONTEXT);
-  if (current?.state === result.state && current?.target_url === run.html_url) {
-    core.info(`Gate status already ${result.state} for ${pr.head.sha}; no write needed.`);
+      const current = statuses.find(status => status.context === GATE_CONTEXT);
+      return {
+        skip: Boolean(statusBoundToRun(current, run) && current.state === result.state),
+      };
+    }
+
+    const preWriteCheck = await readAndRevalidateBinding();
+    if (preWriteCheck.skip) {
+      core.info(`Gate status already bound to run ${run.id} for ${pr.head.sha}; no write needed.`);
+      return result;
+    }
+
+    const published = await publishBoundCommitStatus({
+      retry,
+      core,
+      params: {
+        owner,
+        repo,
+        sha: pr.head.sha,
+        state: result.state,
+        context: GATE_CONTEXT,
+        description: result.description,
+        target_url: run.html_url,
+      },
+      allowWait,
+      validationFn: readAndRevalidateBinding,
+    });
+    if (published?.skipped) {
+      core.info(`Gate status already bound to run ${run.id} for ${pr.head.sha}; no write needed.`);
+      return result;
+    }
+    core.info('GATE_FORK_STATUS_RECEIPT=' + JSON.stringify({
+      schema: 'gate-fork-status/v1',
+      repository: `${owner}/${repo}`,
+      head: pr.head.sha,
+      pr: pr.number,
+      gate_run_id: run.id,
+      gate_run_attempt: run.run_attempt,
+      publisher_run_id: context.runId,
+      publisher_run_attempt: publisherAttempt,
+      status_id: published.data.id,
+    }));
+    const prKind = sameRepository ? 'same-repository' : 'fork';
+    core.notice(`Published ${GATE_CONTEXT}=${result.state} for ${prKind} PR #${pr.number} at ${pr.head.sha}.`);
     return result;
   }
 
-  const published = await retry.withRetry(client => client.rest.repos.createCommitStatus({
-      owner,
-      repo,
-      sha: pr.head.sha,
-      state: result.state,
-      context: GATE_CONTEXT,
-      description: result.description,
-      target_url: run.html_url,
-    }), { maxRetries: 0 });
-  core.info('GATE_FORK_STATUS_RECEIPT=' + JSON.stringify({
-    schema: 'gate-fork-status/v1',
-    repository: `${owner}/${repo}`,
-    head: pr.head.sha,
-    pr: pr.number,
-    gate_run_id: run.id,
-    gate_run_attempt: run.run_attempt,
-    publisher_run_id: context.runId,
-    publisher_run_attempt: publisherAttempt,
-    status_id: published.data.id,
-  }));
-  core.notice(`Published ${GATE_CONTEXT}=${result.state} for fork PR #${pr.number} at ${pr.head.sha}.`);
-  return result;
+  try {
+    return await evaluateAndPublishOnce(true);
+  } catch (error) {
+    if (!isRateLimitError(error) || error.__gateStatusQuotaWaitExhausted) {
+      throw error;
+    }
+    const reset = extractRateLimitReset(error);
+    const waitMs = calculateWaitUntilReset(reset);
+    core.warning(`Gate status publisher rate limited; waiting ${waitMs}ms for quota reset (one retry).`);
+    await sleep(waitMs);
+    try {
+      return await evaluateAndPublishOnce(false);
+    } catch (retryError) {
+      const reason = String(retryError?.message || retryError);
+      if (isRateLimitError(retryError)) {
+        core.setFailed(`Gate status publisher still rate limited after quota reset wait: ${reason}`);
+      }
+      throw retryError;
+    }
+  }
 }
 
 module.exports = {
@@ -279,7 +388,9 @@ module.exports = {
   assertRunUnchanged,
   collectChangedPaths,
   publicationState,
+  publishBoundCommitStatus,
   publishGateForkStatus,
   runSnapshot,
+  statusBoundToRun,
   validateBinding,
 };
