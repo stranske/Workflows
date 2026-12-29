@@ -808,6 +808,33 @@ test('acceptanceGatePlan leaves prose-only criteria unchanged when no runnable g
   assert.equal(plan.markdown, issueBody);
 });
 
+test('acceptanceGatePlan loads pytest gates for legacy issue #6614 acceptance prose', async () => {
+  const issueBody = `## Tasks
+- [x] Test workflowRefusalBlocksHead on main.
+- [x] Fix call sites if confirmed.
+## Acceptance Criteria
+- [ ] If confirmed, both call sites pass \`normalisedSections.tasks\` to \`workflowRefusalBlocksHead()\`, and the regression test in \`.github/scripts/__tests__/keepalive-loop.test.js\` verifies that an unchecked acceptance criterion naming a test path does not prevent keepalive from skipping the next hosted round on the same head. The test fails before the fix and passes after it.
+- [ ] If no fix is made, an issue comment cites code or a test showing that the finding does not reproduce or that the behavior is intended.
+`;
+  const pr = {
+    number: 6615,
+    head: { sha: 'gate-head' },
+    body: 'Closes #6614',
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6614);
+    return { data: { body: issueBody } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 2);
+  assert.match(plan.commands[0].command, /test_issue_6614_open_acceptance_does_not_block_workflow_refusal_skip/);
+  assert.match(
+    plan.commands[1].command,
+    /test_issue_6614_deliberate_break_combined_checklist_redispatches_hosted_round/,
+  );
+});
+
 test('acceptanceGatePlan loads pytest gates for legacy issue #6358 acceptance prose', async () => {
   const issueBody = `## Tasks
 - [x] Test enforcement.
