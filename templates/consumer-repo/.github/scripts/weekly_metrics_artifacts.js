@@ -785,16 +785,26 @@ async function collectExactNameArtifacts({
       config.exact_name_pages_per_name
     );
     for (const page of pageNumbers) {
-      const response = page === 1
-        ? firstResponse
-        : await withRetry((client) => client.rest.actions.listArtifactsForRepo({
-          owner,
-          repo,
-          name,
-          per_page: config.per_page,
-          page,
-        }));
-      if (page !== 1) noteListingApiCall(collectionReport);
+      let response;
+      if (page === 1) {
+        response = firstResponse;
+      } else {
+        try {
+          response = await withRetry((client) => client.rest.actions.listArtifactsForRepo({
+            owner,
+            repo,
+            name,
+            per_page: config.per_page,
+            page,
+          }));
+        } catch (error) {
+          const status = Number(error?.status ?? error?.response?.status);
+          if (!(status >= 500 && status < 600)) throw error;
+          collectionReport.repo_listing_unavailable = { status, page, name };
+          return false;
+        }
+        noteListingApiCall(collectionReport);
+      }
       artifacts.push(...(response?.data?.artifacts || []));
     }
   }
