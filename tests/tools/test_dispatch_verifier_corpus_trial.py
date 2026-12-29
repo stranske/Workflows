@@ -5,7 +5,6 @@ from __future__ import annotations
 import subprocess
 
 import pytest
-
 from tools import dispatch_verifier_corpus_trial as dispatch
 
 

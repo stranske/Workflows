@@ -11,7 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
-from typing import Sequence
+from collections.abc import Sequence
 
 WORKFLOW_FILE = "maint-89-verifier-shadow-report.yml"
 WORKFLOW_TITLE = "Maint 89 Verifier Shadow Report"
