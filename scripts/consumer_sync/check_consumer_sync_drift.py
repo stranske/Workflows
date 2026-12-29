@@ -664,9 +664,11 @@ def build_remediation_states(
 ) -> dict[str, dict[str, object]]:
     """Classify drift using the current compiler-plan branch, not PR presence alone.
 
-    Every non-converged state carries ``blocking``. The measuring window is the draining
-    window: Maint 68 is the drain, and uncovered drift asks for action only once the
-    drain has had ``SYNC_COVERAGE_MAX_AGE`` to cover it (see ``delivery_anchor``).
+    Every non-converged state carries ``blocking``. Open current-plan sync PRs are aged
+    from ``created_at`` (never ``updated_at``), so recent touches cannot keep a stuck PR
+    in ``covered``. Uncovered drift uses the draining window: Maint 68 is the drain, and
+    uncovered drift asks for action only once the drain has had ``SYNC_COVERAGE_MAX_AGE``
+    to cover it (see ``delivery_anchor``).
     """
     current_time = now or datetime.now(UTC)
     anchor = delivery_anchor(deliveries, current_plan_id)
@@ -724,11 +726,19 @@ def build_remediation_states(
             and bool(current_plan_id)
             and pr.get("plan_id") == current_plan_id
         ]
-        fresh = []
+        fresh: list[dict[str, object]] = []
+        stuck: list[tuple[timedelta, dict[str, object]]] = []
+        unknown_age: list[dict[str, object]] = []
         for pr in current:
-            updated = parse_github_timestamp(pr.get("updated_at"))
-            if updated is not None and current_time - updated <= SYNC_COVERAGE_MAX_AGE:
+            created = parse_github_timestamp(pr.get("created_at"))
+            if created is None:
+                unknown_age.append(pr)
+                continue
+            age = current_time - created
+            if age <= SYNC_COVERAGE_MAX_AGE:
                 fresh.append(pr)
+            else:
+                stuck.append((age, pr))
         if fresh:
             states[repo] = {
                 "state": "covered",
@@ -738,13 +748,28 @@ def build_remediation_states(
                 "pr": fresh[0],
                 "categories": categories,
             }
-        elif current:
+        elif stuck:
+            age, oldest_stuck = max(stuck, key=lambda item: item[0])
+            age_hours = int(age.total_seconds() // 3600)
+            lease_hours = int(SYNC_COVERAGE_MAX_AGE.total_seconds() // 3600)
             states[repo] = {
-                "state": "stale",
+                "state": "stuck",
                 "blocking": True,
-                "reason": "current compiler-plan sync PR exceeded coverage lease",
+                "reason": (
+                    f"current compiler-plan sync PR has been open for {age_hours}h "
+                    f"(exceeds {lease_hours}h coverage lease)"
+                ),
                 "expected_branch": repo_expected_branch,
-                "pr": current[0],
+                "pr": oldest_stuck,
+                "categories": categories,
+            }
+        elif unknown_age:
+            states[repo] = {
+                "state": "unknown",
+                "blocking": True,
+                "reason": "current compiler-plan sync PR has no readable creation time",
+                "expected_branch": repo_expected_branch,
+                "pr": unknown_age[0],
                 "categories": categories,
             }
         else:
@@ -1108,7 +1133,7 @@ def gate_line(report: dict[str, object]) -> str:
     lease = remediation.get("coverage_lease_hours", 0)
     return (
         f"Gate: blocking {remediation.get('blocking_repo_count', 0)} repo(s) "
-        f"(stale, blocked, or uncovered past the {lease}h lease); "
+        f"(stuck, unknown, blocked, or uncovered past the {lease}h lease); "
         f"drainable {remediation.get('drainable_repo_count', 0)} ({detail}); "
         f"status {report.get('status', 'unknown')}"
     )

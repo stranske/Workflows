@@ -131,6 +131,21 @@
       "Local-only SourceReference bodies (e.g., Math Academy paraphrase content, personal Kindle highlights) must never appear in default exports or LangSmith traces."
     ]
   },
+  "stranske/Fine-Art-Archive": {
+    "progress_summary": "Fine-Art-Archive implements the library, JSON Schema, CLI wrappers, e-ink rendering pipeline, weekly review builder, and FastAPI companion app covering core product contract journeys C1-C9 (manifest staging, e-ink previews and playlists, companion/feed serving, two-axis ratings, acquisition review, artist/work/variant judgement gates, and pairwise preference comparisons). Artwork masters and sidecars live outside the repository under FAA_WORKSPACE, so repo code and tests operate across that explicit data boundary.",
+    "readiness_summary": "Ready for focused implementation and regression work validated against synthetic archive fixtures, schemas/meta.schema.json, and the Node.js-backed browser UI test suite. Treat A-Series Stage C physical-panel optimizations (illuminant-aware rendering and optimization-based halftoning) as gated until measured spectral-reflectance evidence clears the documented palette error bar.",
+    "review_focus": [
+      "Verify sidecar-to-manifest integrity, build_manifest.py --check staleness detection, and /healthz manifest_drift/missing/extra reporting across staging and companion surfaces.",
+      "Verify FastAPI companion endpoints, checked-in browser UI flows (two-axis ratings, queues, focus mode, depth ladder), and judgement-gate/variant-candidate path confinement against synthetic archive fixtures.",
+      "Verify e-ink preview quantization, playlist filtering, and read-only weekly review generation (build_weekly_review.py and render_weekly_review.py) preserve documented C1-C9 product contract invariants.",
+      "Check schema and lineage updates against schemas/meta.schema.json so sidecar fields remain both declared and actively consumed rather than drifting silently from the external FAA_WORKSPACE corpus."
+    ],
+    "concerns": [
+      "The operational archive corpus lives outside the repository under FAA_WORKSPACE; external promotions that skip scripts/build_manifest.py leave works unreachable in the UI, and CI cannot rely on live Dropbox files.",
+      "Undeclared or unread sidecar lineage fields and premature Stage C e-ink optimization inside the unmeasured 16.6% palette error bar are documented failure modes.",
+      "Reverse-image-search and external enrichment paths must respect the repository's privacy and rights gate and never upload restricted or institution-provided masters to unapproved services."
+    ]
+  },
   "stranske/Doc-Lineage": {
     "progress_summary": "Doc-Lineage now has working PDF extraction, ingest, and DOCX tracked-changes export paths. Review the documented comparison-ID, OCR, and provenance contracts against the actual local commands and fixtures rather than treating the original scaffold status as current.",
     "readiness_summary": "Require an end-to-end document comparison and export probe with page and source identity preserved; separate implemented file-pair blacklines from the planned persisted comparison-ID interface.",

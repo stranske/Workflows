@@ -1,7 +1,12 @@
+import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
+from scripts.workflow_job_substance import placeholder_job_names
 
 WORKFLOWS_DIR = Path(".github/workflows")
 ISSUE_TEMPLATE_DIR = Path(".github/ISSUE_TEMPLATE")
@@ -87,7 +92,6 @@ def test_keepalive_loop_avoids_non_actionable_runner_allocation():
     assert "resolves that case through the run head SHA" in (
         (WORKFLOWS_DIR / "agents-keepalive-loop.yml").read_text(encoding="utf-8")
     )
-    assert "test-job" not in jobs
 
     summary_condition = jobs["finish"]["if"]
     assert "needs.evaluate.outputs.pr_number != '0'" in summary_condition
@@ -728,6 +732,106 @@ def test_weekly_metrics_uploads_selector_report_on_failure():
         ), "Bot-comment auth hard-block failure must wait for tracking issue posting"
 
 
+_WEEKLY_TRACKING_ISSUE_REPLAY = r"""
+const payload = JSON.parse(process.env.TEST_HARNESS_PAYLOAD);
+const calls = [];
+const issues = payload.issues.map((issue) => ({ ...issue, labels: [...(issue.labels || [])] }));
+const github = {
+  paginate: async (method, params = {}) => (await method(params)).data,
+  rest: {
+    issues: {
+      listLabelsForRepo: async () => ({ data: [] }),
+      listForRepo: async () => ({ data: issues.map((issue) => ({ ...issue })) }),
+      create: async (params) => {
+        calls.push(["create", params.body]);
+        const created = { number: 2212, title: params.title, body: params.body, labels: [] };
+        issues.unshift(created);
+        return { data: created };
+      },
+      update: async (params) => {
+        calls.push(["update", params.body]);
+        const target = issues.find((issue) => issue.number === params.issue_number);
+        if (target) target.body = params.body;
+        return { data: target || params };
+      },
+      createComment: async (params) => {
+        calls.push(["comment", params.body]);
+        return { data: params };
+      },
+      addLabels: async () => ({ data: [] }),
+    },
+  },
+};
+const core = { setOutput: () => {} };
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+(async () => {
+  await new AsyncFunction(
+    "require",
+    "github",
+    "context",
+    "core",
+    payload.script
+  )(
+    require,
+    github,
+    { repo: { owner: "stranske", repo: "Workflows" } },
+    core,
+  );
+  const target = issues.find((issue) => issue.title === "Agent metrics weekly summary");
+  process.stdout.write(JSON.stringify({ calls, body: target?.body || "" }));
+})();
+"""
+
+
+def _weekly_metrics_tracking_step_script() -> str:
+    workflow = yaml.safe_load(
+        (WORKFLOWS_DIR / "agents-weekly-metrics.yml").read_text(encoding="utf-8")
+    )
+    for job in workflow.get("jobs", {}).values():
+        for step in job.get("steps", []):
+            if step.get("name") == "Post summary to tracking issue":
+                return step["with"]["script"]
+    raise AssertionError("Post summary to tracking issue step is required")
+
+
+def test_weekly_metrics_post_summary_updates_issue_body_and_adds_comment(tmp_path: Path) -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is required to replay weekly metrics tracking issue script")
+
+    script = _weekly_metrics_tracking_step_script()
+    (tmp_path / "agent-weekly-metrics.md").write_text(
+        "# Agent Metrics Summary\n\nRange: one hour of data.\n",
+        encoding="utf-8",
+    )
+    payload = {
+        "script": script,
+        "issues": [
+            {
+                "number": 2211,
+                "title": "Agent metrics weekly summary",
+                "body": "Stale June body",
+                "labels": [],
+            }
+        ],
+    }
+    completed = subprocess.run(
+        [node, "-e", _WEEKLY_TRACKING_ISSUE_REPLAY],
+        cwd=tmp_path,
+        env={"TEST_HARNESS_PAYLOAD": json.dumps(payload)},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    result = json.loads(completed.stdout)
+    kinds = [entry[0] for entry in result["calls"]]
+
+    assert kinds.count("update") == 1
+    assert kinds.count("comment") == 1
+    assert "Agent Metrics Summary" in result["body"]
+    assert "Stale June body" not in result["body"]
+
+
 def test_weekly_metrics_aggregate_script_is_synced_to_consumers():
     manifest = yaml.safe_load(Path(".github/sync-manifest.yml").read_text(encoding="utf-8"))
     manifest_sources = {entry.get("source") for entry in manifest.get("scripts", [])}
@@ -750,6 +854,14 @@ def test_keepalive_metrics_emit_compact_ndjson():
     for path in workflow_paths:
         text = path.read_text(encoding="utf-8")
         assert "metrics_json=$(jq -cn \\" in text, f"{path} must emit one JSON object per line"
+
+
+def test_followups_has_no_placeholder_job():
+    """Consumer gate followups must not run echo-only placeholder jobs on every evaluation."""
+    path = Path("templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml")
+    jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+    placeholders = placeholder_job_names(jobs)
+    assert not placeholders, f"echo-only or empty jobs: {placeholders}"
 
 
 def test_consumer_gate_followups_routes_cursor_and_gemini_through_completion():

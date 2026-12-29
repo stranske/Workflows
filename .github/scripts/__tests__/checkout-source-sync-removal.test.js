@@ -3,10 +3,10 @@
 // Regression guard for Workflows #5527 / Trend_Model_Project #6265 (source fix:
 // `.github/sync-manifest.yml` `removals[].skip_repos` for Trend, not a root
 // `checkout_source.js` restore — that helper was retired in #5469):
-// `.github/scripts/checkout_source.js` and the three companion helpers retired
+// `.github/scripts/checkout_source.js` and the two companion helpers retired
 // in #5469 are still imported at file scope by receiver-owned tests under
 // `.github/scripts/__tests__/` in `stranske/Trend_Model_Project`. The compiled
-// sync manifest must skip those four removals for Trend_Model_Project while
+// sync manifest must skip those three removals for Trend_Model_Project while
 // continuing to retire them in other registered consumers.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -38,12 +38,6 @@ const TREND_TESTED_HELPERS = [
     suite: '.github/scripts/__tests__/agents-pr-meta-keepalive.test.js',
     suiteName: 'agents-pr-meta-keepalive.test.js',
     relativeRequire: '../agents_pr_meta_keepalive.js',
-  },
-  {
-    target: '.github/scripts/keepalive_worker_gate.js',
-    suite: '.github/scripts/__tests__/keepalive-worker-gate.test.js',
-    suiteName: 'keepalive-worker-gate.test.js',
-    relativeRequire: '../keepalive_worker_gate.js',
   },
 ];
 

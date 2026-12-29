@@ -3753,6 +3753,27 @@ test('promotion hold names each missing canary and whether its Gate drain is in 
     'a fully evidenced set has nothing missing');
 });
 
+test('a plan with a missing canary is not sealed for promotion', () => {
+  const { buildCanaryPromotionEvidence } = require('../consumer_sync/maint71_merge_sync_prs');
+  const planId = `sha256:${'a'.repeat(64)}`;
+  const sourceCommit = 'b'.repeat(40);
+  const expectedCanaries = ['stranske/Ready', 'stranske/Travel-Plan-Permission'];
+  const built = buildCanaryPromotionEvidence([{
+    repo: 'stranske/Ready',
+    plan_id: planId,
+    plan_scope: 'full',
+    scope_base_sha: '',
+    source_commit: sourceCommit,
+    head_sha: 'c'.repeat(40),
+    pr: 1,
+    evidence_source: 'open-candidate',
+    required_check_state: 'success',
+    active_review_thread_count: 0,
+  }], expectedCanaries);
+  assert.equal(built.ok, false);
+  assert.match(built.errors.join(','), /missing_canary_evidence:stranske\/Travel-Plan-Permission/);
+});
+
 for (const state of ['producer_success_red', 'producer_success_staging']) {
   test(`executor preserves lifecycle after ${state} without weakening consumer Gate`,
     async (t) => assertExecutorCanaryRefresh(t, state));

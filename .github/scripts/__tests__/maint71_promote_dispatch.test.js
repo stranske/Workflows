@@ -342,7 +342,11 @@ test('health-71 fails independently so an overdue recovery promotion can succeed
   const summaryJob = workflow.split('  summary:\n')[1].split('  continue-delivery:\n')[0];
   assert.match(summaryJob, /checks: write/);
   assert.match(summaryJob, /github-token: \$\{\{ github.token \}\}/);
-  assert.match(summaryJob, /await publishPromotionHealthCheck\(\{ github, context, health \}\)/);
+  assert.match(summaryJob, /await publishPromotionHealthCheck\(\{ github, context, health, withRetry: writeWithRetry \}\)/);
+  assert.match(summaryJob, /if \(isRateLimitError\(error\) && !isSecondaryRateLimitError\(error\)\)/);
+  assert.match(summaryJob, /core\.warning\(`health-71 check not written due to API rate limit/);
+  assert.match(summaryJob, /health-71 check was not written due to API rate limit/);
+  assert.match(summaryJob, /Health status: \${health\.line}/);
 });
 
 test('live-verified no-change canary evidence remains eligible without a PR', async () => {
@@ -963,4 +967,105 @@ test('Actions permission is read afresh and an unreadable answer is never "disab
   assert.equal((await read({})).state, 'unreadable');
   const failed = await read(new Error('Must have admin rights to Repository.'));
   assert.deepEqual(failed, { state: 'unreadable', error: 'Must have admin rights to Repository.' });
+});
+
+const { isRateLimitError, isSecondaryRateLimitError } = require('../github-api-with-retry');
+
+test('a rate limit on the health check does not fail the delivery run', async () => {
+  const rateLimitError = new Error('API rate limit exceeded for installation. If you reach out to GitHub Support for help, please include the request ID 9402:3514:2335396:6B31C7CA and timestamp 2026-12-28 02:22:02 UTC.');
+  rateLimitError.status = 403;
+  rateLimitError.message = 'API rate limit exceeded for installation. If you reach out to GitHub Support for help, please include the request ID 9402:3514:2335396:6B31C7CA and timestamp 2026-12-28 02:22:02 UTC.';
+  const withRetry = async (fn) => {
+    throw rateLimitError;
+  };
+  const health = { overdue: false, line: 'plans sealed awaiting promotion: 0, oldest: n/a' };
+  const warnings = [];
+  const summaryWrites = [];
+  const core = {
+    warning: (msg) => warnings.push(msg),
+    summary: {
+      addRaw: (msg) => {
+        summaryWrites.push(msg);
+        return core.summary;
+      },
+      write: async () => {}
+    }
+  };
+  const github = { rest: { checks: { create: async () => { throw new Error('should not be called'); } } } };
+  const runContext = { ...context, sha: sourceCommit, runId: 123, runAttempt: 1 };
+
+  assert(isRateLimitError(rateLimitError), 'error should be detected as rate limit');
+  assert(!isSecondaryRateLimitError(rateLimitError), 'error should not be secondary rate limit');
+
+  // Simulate the workflow script's catch block behavior
+  try {
+    await publishPromotionHealthCheck({ github, context: runContext, health, withRetry });
+  } catch (error) {
+    if (isRateLimitError(error) && !isSecondaryRateLimitError(error)) {
+      core.warning(`health-71 check not written due to API rate limit: ${error.message}`);
+      await core.summary.addRaw(
+        `\n> :warning: health-71 check was not written due to API rate limit; ` +
+        `the delivery run completed successfully but the health note could not be published.\n` +
+        `Health status: ${health.line}\n`
+      ).write();
+    } else {
+      throw error;
+    }
+  }
+
+  // Assert successful completion - no error thrown from the workflow script
+  assert.deepEqual(warnings, ['health-71 check not written due to API rate limit: API rate limit exceeded for installation. If you reach out to GitHub Support for help, please include the request ID 9402:3514:2335396:6B31C7CA and timestamp 2026-12-28 02:22:02 UTC.']);
+  assert.strictEqual(summaryWrites.length, 1, 'expected one summary write');
+  const summary = summaryWrites[0];
+  assert(summary.includes('health-71 check was not written due to API rate limit'), 'missing rate limit notice');
+  assert(summary.includes('delivery run completed successfully'), 'missing successful completion notice');
+  assert(summary.includes(health.line), 'missing health status in summary');
+});
+
+test('a 403 for missing permission still fails the health check', async () => {
+  const permissionError = new Error('Resource not accessible by integration');
+  permissionError.status = 403;
+  permissionError.message = 'Resource not accessible by integration';
+  const withRetry = async (fn) => {
+    throw permissionError;
+  };
+  const health = { overdue: false, line: 'plans sealed awaiting promotion: 0, oldest: n/a' };
+  const warnings = [];
+  const core = {
+    warning: (msg) => warnings.push(msg),
+    summary: {
+      addRaw: (msg) => { return this; },
+      write: async () => {}
+    }
+  };
+  const github = { rest: { checks: { create: async () => { throw new Error('should not be called'); } } } };
+  const runContext = { ...context, sha: sourceCommit, runId: 123, runAttempt: 1 };
+
+  assert(!isRateLimitError(permissionError), 'permission error should not be detected as rate limit');
+  assert(!isSecondaryRateLimitError(permissionError), 'permission error should not be secondary rate limit');
+
+  // Simulate the workflow script's catch block behavior - should re-throw permission errors
+  let workflowError = null;
+  try {
+    try {
+      await publishPromotionHealthCheck({ github, context: runContext, health, withRetry });
+    } catch (error) {
+      if (isRateLimitError(error) && !isSecondaryRateLimitError(error)) {
+        core.warning(`health-71 check not written due to API rate limit: ${error.message}`);
+        await core.summary.addRaw(
+          `\n> :warning: health-71 check was not written due to API rate limit; ` +
+          `the delivery run completed successfully but the health note could not be published.\n` +
+          `Health status: ${health.line}\n`
+        ).write();
+      } else {
+        throw error;
+      }
+    }
+  } catch (error) {
+    workflowError = error;
+  }
+
+  assert(workflowError !== null, 'permission error should have been re-thrown by workflow');
+  assert.strictEqual(workflowError, permissionError);
+  assert.deepEqual(warnings, [], 'no warnings should be logged for permission errors');
 });

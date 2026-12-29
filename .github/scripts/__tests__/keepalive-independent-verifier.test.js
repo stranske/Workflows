@@ -176,46 +176,63 @@ for (const modulePath of [
   });
 
   test('verification reads the router legacy states and canonical precedence (' + modulePath + ')', () => {
-    for (const doc of [
-      { capacity: { codex: 'shed' } },
-      { capacity: { ' Codex ': { state: 'SHED' } } },
-      { pools: { codex: 'shed' } },
-      { pool_capacity: { codex: { state: ' SHED ' } } },
-      ...[
-        { pool_state: 'shed' },
-        { poolState: 'shed' },
-        { capacity: { state: 'shed' } },
-        { capacity_state: 'shed' },
-        { state: 'shed' },
-      ].map((hint) => ({ task_types: { review: { ranking: [{ agent: 'codex', ...hint }] } } })),
+    // Pace forecasts (warn/shed) never hold Codex or Claude; warn never holds other agents.
+    assert.deepEqual(
+      [...heldAgentsFromRouteWeights({
+        capacity: { codex: 'shed', claude: 'warn', cursor: 'warn', gemini: 'shed' },
+      })],
+      ['gemini'],
+    );
+
+    for (const [agent, blockedState] of [
+      ['codex', 'exhausted'],
+      ['claude', 'rate_limited'],
+      ['codex', 'missing_credentials'],
+      ['cursor', 'shed'],
     ]) {
-      assert.deepEqual([...heldAgentsFromRouteWeights(doc, ['review'])], ['codex'], JSON.stringify(doc));
+      for (const doc of [
+        { capacity: { [agent]: blockedState } },
+        { capacity: { [` ${agent[0].toUpperCase()}${agent.slice(1)} `]: { state: blockedState.toUpperCase() } } },
+        { pools: { [agent]: blockedState } },
+        { pool_capacity: { [agent]: { state: ` ${blockedState.toUpperCase()} ` } } },
+        ...[
+          { pool_state: blockedState },
+          { poolState: blockedState },
+          { capacity: { state: blockedState } },
+          { capacity_state: blockedState },
+          { state: blockedState },
+        ].map((hint) => ({ task_types: { review: { ranking: [{ agent, ...hint }] } } })),
+      ]) {
+        assert.deepEqual([...heldAgentsFromRouteWeights(doc, ['review'])], [agent], JSON.stringify(doc));
+      }
     }
 
     const doc = {
       capacity: { codex: { state: 'ok' } },
-      pools: { codex: 'shed' },
+      pools: { codex: 'exhausted' },
       task_types: {
-        implement: { ranking: [{ agent: 'claude', pool_state: 'shed' }] },
-        review: { ranking: [{ agent: 'codex', pool_state: 'shed' }] },
+        implement: { ranking: [{ agent: 'claude', pool_state: 'exhausted' }] },
+        review: { ranking: [{ agent: 'codex', pool_state: 'exhausted' }] },
       },
     };
     assert.deepEqual([...heldAgentsFromRouteWeights(doc, ['review'])], []);
     assert.deepEqual([...heldAgentsFromRouteWeights(doc, ['implement'])], ['claude']);
   });
 
-  test('fresh aggregate shed survives an elapsed nested pacing reset (' + modulePath + ')', () => {
+  test('fresh aggregate unavailability survives an elapsed nested pacing reset (' + modulePath + ')', () => {
     const elapsedReset = Math.floor(Date.now() / 1000) - 60;
-    for (const pacingState of ['ok', 'shed']) {
-      const doc = {
-        capacity: {
-          codex: { state: 'shed', pacing: { state: pacingState, period_end: elapsedReset } },
-          claude: { state: 'ok', pacing: { state: 'ok', period_end: elapsedReset } },
-        },
-      };
-      assert.deepEqual([...heldAgentsFromRouteWeights(doc)], ['codex']);
-      doc.capacity.codex.state = 'ok';
-      assert.equal(heldAgentsFromRouteWeights(doc).size, 0);
+    for (const [agent, state] of [['codex', 'exhausted'], ['cursor', 'shed']]) {
+      for (const pacingState of ['ok', 'shed']) {
+        const doc = {
+          capacity: {
+            [agent]: { state, pacing: { state: pacingState, period_end: elapsedReset } },
+            claude: { state: 'ok', pacing: { state: 'ok', period_end: elapsedReset } },
+          },
+        };
+        assert.deepEqual([...heldAgentsFromRouteWeights(doc)], [agent]);
+        doc.capacity[agent].state = 'ok';
+        assert.equal(heldAgentsFromRouteWeights(doc).size, 0);
+      }
     }
   });
 
@@ -223,10 +240,11 @@ for (const modulePath of [
     const timestamp = Date.parse('2026-12-02T19:30:00Z');
     const doc = {
       capacity: {
-        codex: { state: 'shed', pacing: { state: 'ok', period_end: timestamp / 1000 - 60 } },
+        codex: { state: 'exhausted', pacing: { state: 'ok', period_end: timestamp / 1000 - 60 } },
+        cursor: { state: 'shed', pacing: { state: 'ok', period_end: timestamp / 1000 - 60 } },
       },
     };
-    assert.deepEqual([...heldAgentsFromRouteWeights(doc, timestamp)], ['codex']);
+    assert.deepEqual([...heldAgentsFromRouteWeights(doc, timestamp)].sort(), ['codex', 'cursor']);
   });
 
   for (const pendingReason of ['verify-acceptance', 'fix-verification-gaps']) {
@@ -264,7 +282,7 @@ for (const modulePath of [
       const doc = {
         schema: 'orchestrator.route-weights/v1',
         generated_at: new Date().toISOString(),
-        capacity: { codex: 'shed', claude: { state: 'shed', pacing: null } },
+        capacity: { codex: 'exhausted', claude: { state: 'exhausted', pacing: null } },
       };
       t.mock.method(globalThis, 'fetch', async () => ({ status: 200, json: async () => doc }));
       const verification = pendingReason === 'verify-acceptance'
@@ -302,13 +320,20 @@ for (const modulePath of [
       assert.equal(github.actions.some(({ type }) => type === 'workflow-dispatch'), false);
 
       comments[0].body = comment;
-      doc.capacity.claude.state = 'ok';
+      // A pace forecast (shed/warn) on Codex and Claude must NOT hold verification.
+      doc.capacity = { codex: 'shed', claude: { state: 'shed', pacing: null } };
+      const forecastResumed = await evaluateKeepaliveLoop({ github, context, core });
+      assert.equal(forecastResumed.action, 'run');
+      assert.equal(forecastResumed.reason, pendingReason);
+      assert.equal(forecastResumed.agentType, 'claude');
+
+      doc.capacity = { codex: 'exhausted', claude: { state: 'ok', pacing: null } };
       const resumed = await evaluateKeepaliveLoop({ github, context, core });
       assert.equal(resumed.action, 'run');
       assert.equal(resumed.reason, pendingReason);
       assert.equal(resumed.agentType, 'claude');
 
-      doc.capacity.claude.state = 'shed';
+      doc.capacity.claude.state = 'exhausted';
       doc.generated_at = new Date(Date.now() - 15 * 86_400_000).toISOString();
       const stale = await evaluateKeepaliveLoop({ github, context, core });
       assert.equal(stale.action, 'run');
@@ -316,12 +341,12 @@ for (const modulePath of [
       assert.ok(warnings.some((message) => /capacity holds unreadable, none applied.*stale/.test(message)));
 
       // Legacy weights can rank agents for review but omit them for implementation.
-      const shed = [{ agent: 'codex', state: 'shed' }, { agent: 'claude', state: 'shed' }];
-      const healthy = shed.map((row) => ({ ...row, state: 'ok' }));
+      const unavailable = [{ agent: 'codex', state: 'exhausted' }, { agent: 'claude', state: 'exhausted' }];
+      const healthy = unavailable.map((row) => ({ ...row, state: 'ok' }));
       const taskTypes = {
-        review: { ranking: shed },
+        review: { ranking: unavailable },
         implement: { ranking: [{ agent: 'gemini', pool_state: 'ok' }] },
-        testgen: { ranking: shed },
+        testgen: { ranking: unavailable },
       };
       delete doc.capacity;
       doc.generated_at = new Date().toISOString();
@@ -339,18 +364,18 @@ for (const modulePath of [
       await assertRouting('defer', 'a healthy implementation row cannot cancel a review hold');
 
       taskTypes.review.ranking = healthy;
-      taskTypes.implement.ranking = shed;
+      taskTypes.implement.ranking = unavailable;
       await assertRouting(pendingReason === 'verify-acceptance' ? 'run' : 'defer',
         'implementation-only holds affect gap repair but not verification');
 
-      taskTypes.review.ranking = shed;
+      taskTypes.review.ranking = unavailable;
       doc.capacity = { codex: { state: 'ok' }, claude: 'ok' };
       await assertRouting('run', 'authoritative capacity wins over both legacy holds');
 
       delete doc.capacity;
       taskTypes.review.ranking = healthy;
       taskTypes.implement.ranking = [{ agent: 'codex' }, { agent: 'claude' }];
-      doc.pools = { codex: 'shed', claude: 'shed' };
+      doc.pools = { codex: 'exhausted', claude: 'exhausted' };
       await assertRouting('run', 'affirmative row state wins over lower-precedence legacy maps');
       delete doc.pools;
       await assertRouting('run', 'a hold in an unrelated task family has no effect');
@@ -377,17 +402,19 @@ test('a flow-list string, as the loader would hand it, is split', () => {
   assert.equal(resolveIndependentVerifier({ ...base, random: () => 0.99 }).agent, 'codex');
 });
 
-test('the router holds a shed pool with no reset time recorded', () => {
+test('the router holds unavailable pools with no reset time recorded', () => {
   const { heldAgentsFromRouteWeights } = require('../keepalive_loop');
   // A stale or unreadable export (fetchRouteWeights returns null) holds nothing.
   assert.equal(heldAgentsFromRouteWeights(null).size, 0);
   assert.equal(heldAgentsFromRouteWeights({}).size, 0);
-  // A shed entry with no end time still holds while the export itself is fresh.
-  assert.deepEqual([...heldAgentsFromRouteWeights({ capacity: { codex: 'shed' } })], ['codex']);
-  // A null reset time is "no recorded end", not epoch 0 (review on Workflows#5632).
-  assert.deepEqual([...heldAgentsFromRouteWeights({ capacity: { codex: { state: 'shed', pacing: null } } })], ['codex']);
+  // Codex and Claude pace forecasts (warn/shed) do not hold them.
+  assert.equal(heldAgentsFromRouteWeights({ capacity: { codex: 'shed', claude: 'warn' } }).size, 0);
+  // A non-exempt shed pool or truly unavailable pool with no end time still holds while fresh.
+  assert.deepEqual([...heldAgentsFromRouteWeights({ capacity: { cursor: 'shed' } })], ['cursor']);
+  assert.deepEqual([...heldAgentsFromRouteWeights({ capacity: { cursor: { state: 'shed', pacing: null } } })], ['cursor']);
   assert.deepEqual(
-    [...heldAgentsFromRouteWeights({ capacity: { codex: { state: 'shed', pacing: { period_end: null } } } })],
-    ['codex'],
+    [...heldAgentsFromRouteWeights({ capacity: { cursor: { state: 'shed', pacing: { period_end: null } } } })],
+    ['cursor'],
   );
+  assert.deepEqual([...heldAgentsFromRouteWeights({ capacity: { codex: { state: 'exhausted', pacing: null } } })], ['codex']);
 });

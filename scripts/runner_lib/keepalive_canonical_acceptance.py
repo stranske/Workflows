@@ -10,6 +10,11 @@ from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 
+_ISSUE_ACCEPTANCE_MODULE_NAMES: dict[int, str] = {
+    6054: "scripts.issue_6054_acceptance",
+    6358: "scripts.issue_6358_acceptance",
+}
+
 
 def _load_extract_commands():
     """Load ``extract_commands`` without importing ``runner_lib`` package ``__init__``."""
@@ -25,21 +30,18 @@ def _load_extract_commands():
 
 extract_commands = _load_extract_commands()
 
-# Issue numbers that may use Workflows-local canonical acceptance modules (lazy-loaded).
-_CANONICAL_ACCEPTANCE_ISSUES: frozenset[int] = frozenset({6054})
-
 
 def _import_acceptance_module(issue_number: int) -> ModuleType | None:
-    if issue_number not in _CANONICAL_ACCEPTANCE_ISSUES:
+    module_name = _ISSUE_ACCEPTANCE_MODULE_NAMES.get(issue_number)
+    if module_name is None:
         return None
     try:
-        # Workflows-only module. A static import fails type checking in consumers, which receive
-        # runner_lib without it.
-        mod = importlib.import_module("scripts.issue_6054_acceptance")
+        mod = importlib.import_module(module_name)
     except ImportError:
         return None
     current_repo = os.environ.get("GITHUB_REPOSITORY", "stranske/Workflows")
-    if current_repo != mod.REPO:
+    repo = getattr(mod, "REPO", None)
+    if repo and current_repo != repo:
         return None
     return mod
 

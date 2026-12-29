@@ -546,8 +546,9 @@ function preparedDeliveryContinuation(record = {}) {
 // prepared candidates were terminal with nothing left to wake the commit: 3 of the 4 candidate batches from
 // 2026-11-08 to 2026-11-10 needed a manual campaign dispatch, and on 2026-11-11 PAEM#2493, TPP#1739 and
 // trip-planner#2024 sat prepared after all 13 deliveries had merged. This plans ONE campaign continuation per plan
-// once every candidate record of the plan is prepared and no delivery record of the plan is still in flight. Its key
-// binds the candidates' exact heads, so an acknowledged run is not repeated until a head changes.
+// once every candidate record of the plan is sealed and prepared (campaign_prepared / merge-current-delivery),
+// without waiting for non-candidate deliveries of the plan to finish. Its key binds the candidates' exact heads, so
+// an acknowledged run is not repeated until a head changes.
 function campaignPlanKey(record) {
   return [record.plan_id, record.plan_scope, record.scope_base_sha, record.source_commit].join('\u0000');
 }
@@ -567,25 +568,31 @@ function campaignNoChangeEvidenceForPlan(handoffs = [], planKey = '') {
   return '';
 }
 
-// A repository whose delivery of this plan already merged needs no no-change evidence: the Maint 71 campaign
-// run recovers it from the merged PR (campaign-prepare-recovery, status=merged) and the commit authorization
-// accepts that row. Maint 71 emits campaign_no_change_evidence_json only on the campaign lane, so a plan whose
-// non-candidate deliveries all merged on the delivery lane would otherwise wait on evidence nothing produces
-// (Workflows#6097).
-function isMergedPlanDelivery(record, planKey) {
-  return campaignPlanKey(record) === planKey
-    && record.branch === 'sync/workflows-delivery'
-    && record.continuation?.lane !== 'candidate'
-    && record.continuation?.class === 'terminal'
-    && record.continuation?.reason === 'merged';
+// A repository whose delivery of this plan already merged or still has an open delivery PR needs no
+// no-change evidence: a merged delivery is recovered from the merged PR (status=merged), and an open
+// delivery has its own PR rather than a no-change diff. Maint 71 emits campaign_no_change_evidence_json
+// only on the campaign lane, so a plan whose non-candidate deliveries ran on the delivery lane would
+// otherwise wait on evidence nothing produces (Workflows#6097, Workflows#6415).
+function isPlanDeliveryWithPr(record, planKey) {
+  if (campaignPlanKey(record) !== planKey
+    || record.branch !== 'sync/workflows-delivery'
+    || record.continuation?.lane === 'candidate') {
+    return false;
+  }
+  const cls = record.continuation?.class;
+  const reason = record.continuation?.reason;
+  if (cls === 'terminal') {
+    return reason === 'merged' || reason === 'campaign_prepared';
+  }
+  return cls === 'transient' || cls === 'actionable';
 }
 
 function planRequiresCampaignNoChangeEvidence(handoffs = [], planKey = '', candidates = [], registeredRepos = []) {
   const candidateRepos = new Set(candidates
     .map((record) => repositoryIdentity(record.repository))
     .filter(Boolean));
-  const mergedRepos = new Set(handoffs
-    .filter((record) => isMergedPlanDelivery(record, planKey))
+  const deliveredRepos = new Set(handoffs
+    .filter((record) => isPlanDeliveryWithPr(record, planKey))
     .map((record) => repositoryIdentity(record.repository))
     .filter(Boolean));
   const registered = cleanArray(registeredRepos)
@@ -594,7 +601,7 @@ function planRequiresCampaignNoChangeEvidence(handoffs = [], planKey = '', candi
   if (registered.length > 0) {
     return registered.some((repo) => {
       const id = repositoryIdentity(repo);
-      return !candidateRepos.has(id) && !mergedRepos.has(id);
+      return !candidateRepos.has(id) && !deliveredRepos.has(id);
     });
   }
   return handoffs.some((record) => {
@@ -606,7 +613,7 @@ function planRequiresCampaignNoChangeEvidence(handoffs = [], planKey = '', candi
     return Boolean(id)
       && !isOwnerExcludedRepository(record.repository)
       && !candidateRepos.has(id)
-      && !mergedRepos.has(id);
+      && !deliveredRepos.has(id);
   });
 }
 
@@ -626,11 +633,6 @@ function candidateCommitContinuations(handoffs = [], { registeredRepos = [] } = 
       && record.continuation?.reason === 'campaign_prepared'
       && record.next_command === 'merge-current-delivery');
     if (!prepared) continue;
-    const deliveryInFlight = handoffs.some((record) => !isCandidate(record)
-      && campaignPlanKey(record) === key
-      && record.continuation?.lane === 'delivery'
-      && record.continuation?.class !== 'terminal');
-    if (deliveryInFlight) continue;
     const ordered = [...candidates].sort((a, b) => `${a.repository}#${a.pr}`.localeCompare(`${b.repository}#${b.pr}`));
     const latest = ordered.map((record) => record.observed_at).filter(Boolean).sort().at(-1) || '';
     const commitKey = `cand-${crypto.createHash('sha256').update(JSON.stringify([
@@ -2276,7 +2278,7 @@ async function fetchReviewThreads(github, owner, repo, number, core, withRetry =
   return threads;
 }
 
-const CAMPAIGN_HEAD_PATTERN = /^(sync\/workflows-|dependabot\/)/;
+const CAMPAIGN_HEAD_PATTERN = /^(sync\/workflows-|dependabot\/|renovate\/)/;
 
 // Same predicate isConsumerOpenPr applies: a consumer-owned head branch (not a
 // fork) whose name marks a sync or dependency PR.

@@ -80,3 +80,56 @@ def test_comparison_reports_coverage_blocked_without_model_review():
     assert report.splitlines()[2] == (
         "- provider: files reviewed 0 of 10; no model review: Required evidence unavailable"
     )
+
+
+def test_failed_call_is_shown_as_failed() -> None:
+    from scripts.langchain import verdict_policy
+
+    failed_call = pr_verifier._fallback_evaluation(
+        "LLM invocation failed: HTTP 503 timeout",
+        provider="openai",
+        model="gpt-5.4",
+    )
+    passed = pr_verifier.EvaluationResult(
+        verdict="PASS",
+        confidence=0.9,
+        summary="Looks good.",
+        provider_used="anthropic",
+        model="claude-sonnet-5-5",
+        used_llm=True,
+    )
+
+    report = pr_verifier.format_comparison_report([failed_call, passed])
+
+    summary_heading_idx = report.index("### Provider Summary")
+    table_header_idx = report.index("| Provider | Model | Verdict | Confidence | Summary |")
+    above_table = report[summary_heading_idx:table_header_idx]
+    assert "Judges asked: 2; answered: 1." in above_table
+    assert (
+        "| openai | gpt-5.4 | CALL FAILED | N/A | LLM invocation failed: HTTP 503 timeout |"
+        in report
+    )
+    assert "| anthropic | claude-sonnet-5-5 | PASS | 90% | Looks good. |" in report
+    assert "| Verdict | CALL FAILED | PASS |" in report
+    assert "- **Verdict:** CALL FAILED" in report
+    assert "CONCERNS" not in report
+
+    parsed = verdict_policy.extract_provider_verdicts(report)
+    assert [(item.provider, item.verdict) for item in parsed] == [
+        ("openai", "CALL FAILED"),
+        ("anthropic", "PASS"),
+    ]
+    assert verdict_policy.evaluate_summary(report).verdict_kind == "pass"
+
+    both_failed = pr_verifier.format_comparison_report(
+        [
+            failed_call,
+            pr_verifier._fallback_evaluation(
+                "LLM client unavailable",
+                provider="anthropic",
+                model="claude-sonnet-5-5",
+            ),
+        ]
+    )
+    assert "Judges asked: 2; answered: 0." in both_failed
+    assert "all providers" not in both_failed

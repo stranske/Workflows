@@ -59,7 +59,8 @@ See [the supported context and evidence contract](docs/ops/EXPECTED_CHECK_RECEIP
 
 ### First-party Consumers
 
-16 repos are currently registered as first-party consumers (synced via [`.github/workflows/maint-68-sync-consumer-repos.yml`](.github/workflows/maint-68-sync-consumer-repos.yml)):
+First-party consumers receive managed files through Maint 68. The current roster
+is `REGISTERED_CONSUMER_REPOS` in the [consumer sync workflow](.github/workflows/maint-68-sync-consumer-repos.yml).
 
 - [Travel-Plan-Permission](https://github.com/stranske/Travel-Plan-Permission)
 - [Template](https://github.com/stranske/Template)
@@ -79,7 +80,10 @@ See [the supported context and evidence contract](docs/ops/EXPECTED_CHECK_RECEIP
 - [Manager-Mosaic](https://github.com/stranske/Manager-Mosaic)
 - [Manager-Diagnostics](https://github.com/stranske/Manager-Diagnostics)
 
-[`.github/workflows/maint-68-sync-consumer-repos.yml`](.github/workflows/maint-68-sync-consumer-repos.yml) is the authoritative list — `REGISTERED_CONSUMER_REPOS` env var. Direct owner exclusions are applied before discovery, delivery, and campaign accounting; excluded repositories resume only after explicit owner reinstatement. The [Workflows-Integration-Tests](https://github.com/stranske/Workflows-Integration-Tests) harness validates the consumer surface separately.
+Direct owner exclusions apply before discovery, delivery, and campaign accounting.
+Excluded repositories resume after explicit owner reinstatement. The
+[Workflows-Integration-Tests](https://github.com/stranske/Workflows-Integration-Tests)
+harness validates the consumer surface separately.
 
 Consumer delivery is coalesced into one stable PR per repository and lane:
 configured canaries use `sync/workflows-candidate`, while promoted consumers use

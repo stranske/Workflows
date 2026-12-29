@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -19,6 +20,7 @@ from scripts.belt_ledger_completion import (
     commit_files,
     commit_has_path,
     completion_errors,
+    completion_issues,
     duplicate_artifact_errors,
     format_status_counts,
     resolve_completion_commit,
@@ -381,3 +383,255 @@ def test_preexisting_unchanged_artifact_cannot_complete(tmp_path: Path, title: s
     (repo / "source.py").write_text("VALUE = 2\n")
     changed = _commit(repo, "update artifact")
     assert completion_errors(task, changed, repo_root=repo) == []
+
+
+def test_task_artifacts_skips_non_path_tokens() -> None:
+    title = (
+        "Touch `http://evil/a.py`, `stranske/Foo.py`, `--flag.py`, `pkg::sym.py`, `schema/v1`, "
+        "`no-extension`, `../escape.py`, and ` spaced path.py`."
+    )
+    assert task_artifacts({"title": title}) == []
+
+
+def test_completion_issues_invalid_commit_is_a_finding_not_unverifiable():
+    issues = completion_issues({"id": "task-99"}, "not-a-sha", repo_root=".")
+    assert len(issues) == 1
+    assert issues[0].kind == "finding"
+    assert "invalid commit" in issues[0].message
+
+
+def test_resolve_completion_commit_rejects_invalid_head(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    commit, blockers = resolve_completion_commit(_task(), None, "bad-head", repo_root=repo)
+    assert commit is None
+    assert blockers and "invalid head" in blockers[0]
+
+
+def test_commits_after_invalid_shas_returns_empty(tmp_path: Path) -> None:
+    from scripts.belt_ledger_completion import _commits_after
+
+    repo = _repo(tmp_path)
+    assert _commits_after("short", "also-bad", repo_root=repo) == []
+
+
+def test_duplicate_artifact_errors_skips_non_dict_tasks() -> None:
+    tasks = [
+        "not-a-task",
+        {"title": "Edit `artifact.py`.", "status": "todo", "id": "open"},
+        {"title": "Edit `artifact.py`.", "status": "blocked", "id": "blocked"},
+    ]
+    assert duplicate_artifact_errors(tasks) == []
+
+
+def test_task_artifacts_deduplicates_explicitly_rooted_paths() -> None:
+    title = "Create `./artifact.py` and touch `./artifact.py` again."
+    assert task_artifacts({"title": title}) == ["./artifact.py"]
+
+
+def test_commit_has_path_finds_nested_basename_via_ls_tree(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    nested = repo / "pkg" / "artifact.py"
+    nested.parent.mkdir(parents=True)
+    nested.write_text("VALUE = 1\n", encoding="utf-8")
+    commit = _commit(repo, "feat: nested artifact")
+    assert commit_has_path(commit, "artifact.py", repo_root=repo) is True
+
+
+def test_commits_after_returns_empty_when_rev_list_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import belt_ledger_completion as completion
+
+    repo = _repo(tmp_path)
+    (repo / "seed.txt").write_text("seed\n", encoding="utf-8")
+    start = _commit(repo, "start")
+    (repo / "seed.txt").write_text("seed v2\n", encoding="utf-8")
+    end = _commit(repo, "end")
+
+    def fail_rev_list(*args: object, **kwargs: object) -> bytes:
+        raise subprocess.CalledProcessError(128, args[0])
+
+    monkeypatch.setattr(completion.subprocess, "check_output", fail_rev_list)
+    assert completion._commits_after(start, end, repo_root=repo) == []
+
+
+def test_resolve_completion_commit_prefers_older_substantive_blockers_over_ledger_only_latest(
+    tmp_path: Path,
+) -> None:
+    repo = _repo(tmp_path)
+    ledger = repo / ".agents" / "issue-1-ledger.yml"
+    ledger.write_text("version: 1\n", encoding="utf-8")
+    start = _commit(repo, "chore(ledger): start")
+    (repo / "source.py").write_text("VALUE = 1\n", encoding="utf-8")
+    good = _commit(repo, "feat: add named artifact")
+    ledger.write_text("version: 2\n", encoding="utf-8")
+    ledger_only = _commit(repo, "chore(ledger): bookkeeping only")
+    task = _task()
+    task["title"] = "Update `source.py`."
+
+    commit, blockers = resolve_completion_commit(task, start, ledger_only, repo_root=repo)
+    assert commit == good
+    assert blockers == []
+
+
+def test_resolve_completion_commit_returns_latest_real_blockers(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    ledger = repo / ".agents" / "issue-1-ledger.yml"
+    ledger.write_text("version: 1\n", encoding="utf-8")
+    start = _commit(repo, "ledger only start")
+    (repo / "other.py").write_text("OTHER = 1\n", encoding="utf-8")
+    end = _commit(repo, "unrelated substantive change")
+    task = _task()
+    task["title"] = "Update `source.py`."
+
+    commit, blockers = resolve_completion_commit(task, start, end, repo_root=repo)
+    assert commit == end
+    assert blockers and "missing named artifact" in blockers[0]
+
+
+def test_resolve_completion_commit_keeps_newest_real_blocker_when_older_also_fails(
+    tmp_path: Path,
+) -> None:
+    repo = _repo(tmp_path)
+    ledger = repo / ".agents" / "issue-1-ledger.yml"
+    ledger.write_text("version: 1\n", encoding="utf-8")
+    start = _commit(repo, "ledger start")
+    (repo / "noise-a.py").write_text("A = 1\n", encoding="utf-8")
+    _commit(repo, "missing artifact on older substantive commit")
+    (repo / "noise-b.py").write_text("B = 1\n", encoding="utf-8")
+    newer = _commit(repo, "missing artifact on newest substantive commit")
+    task = _task()
+    task["title"] = "Update `source.py`."
+
+    commit, blockers = resolve_completion_commit(task, start, newer, repo_root=repo)
+    assert commit == newer
+    assert blockers and "missing named artifact" in blockers[0]
+
+
+def test_resolve_completion_commit_defers_when_only_ledger_path_blockers_remain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    start = "a" * 40
+    middle = "b" * 40
+    end = "c" * 40
+    task = _task()
+    ledger_only = [f"task {task['id']} commit {middle} changes only ledger paths"]
+
+    def fake_errors(
+        probe_task: dict[str, Any], commit: str, *, repo_root: Path | str = "."
+    ) -> list[str]:
+        if commit in {middle, end}:
+            return list(ledger_only)
+        return ["unexpected commit in fixture"]
+
+    import scripts.belt_ledger_completion as completion
+
+    monkeypatch.setattr(completion, "_commits_after", lambda *_a, **_k: [middle, end])
+    monkeypatch.setattr(
+        completion,
+        "commit_files",
+        lambda *_a, **_k: ["source.py"],
+    )
+    monkeypatch.setattr(completion, "completion_errors", fake_errors)
+
+    assert resolve_completion_commit(task, start, end, repo_root=".") == (None, [])
+
+
+def test_resolve_completion_commit_without_start_defers_pure_ledger_head(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    ledger = repo / ".agents" / "issue-1-ledger.yml"
+    ledger.write_text("version: 1\n", encoding="utf-8")
+    end = _commit(repo, "chore(ledger): ledger-only head with no start sha")
+    task = _task()
+    task["status"] = "doing"
+    task["title"] = "Continue ledger bookkeeping without naming an artifact."
+
+    assert resolve_completion_commit(task, None, end, repo_root=repo) == (None, [])
+
+
+def test_resolve_completion_commit_without_start_returns_head_and_blockers(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    ledger = repo / ".agents" / "issue-1-ledger.yml"
+    ledger.write_text("version: 1\n", encoding="utf-8")
+    end = _commit(repo, "chore(ledger): start")
+    task = _task()
+    task["status"] = "doing"
+
+    commit, blockers = resolve_completion_commit(task, None, end, repo_root=repo)
+    assert commit == end
+    assert blockers and any("missing named artifact" in item for item in blockers)
+
+
+def test_duplicate_artifact_errors_flags_done_task_with_missing_path_at_commit(
+    tmp_path: Path,
+) -> None:
+    repo = _repo(tmp_path)
+    done = _task("")
+    done["status"] = "done"
+    done["title"] = "Edit `shared.py`."
+    peer = _task()
+    peer["id"] = "task-02"
+    peer["title"] = "Edit `shared.py`."
+
+    errors = duplicate_artifact_errors([done, peer], repo_root=repo)
+
+    assert len(errors) == 1
+    assert "done task task-01 lacks it" in errors[0]
+    assert "commit <empty>" in errors[0]
+
+
+def test_duplicate_artifact_errors_flags_done_task_when_path_absent_at_commit(
+    tmp_path: Path,
+) -> None:
+    repo = _repo(tmp_path)
+    (repo / "noise.py").write_text("noise\n", encoding="utf-8")
+    commit = _commit(repo, "unrelated change without shared.py")
+    done = _task(commit)
+    done["title"] = "Edit `shared.py`."
+    peer = _task()
+    peer["id"] = "task-02"
+    peer["title"] = "Edit `shared.py`."
+
+    errors = duplicate_artifact_errors([done, peer], repo_root=repo)
+
+    assert len(errors) == 1
+    assert commit in errors[0]
+    assert "lacks it at commit" in errors[0]
+
+
+def test_duplicate_artifact_errors_skip_when_done_task_has_artifact_at_commit(
+    tmp_path: Path,
+) -> None:
+    repo = _repo(tmp_path)
+    shared = repo / "shared.py"
+    shared.write_text("VALUE = 1\n", encoding="utf-8")
+    commit = _commit(repo, "feat: add shared artifact")
+    done = _task(commit)
+    done["status"] = "done"
+    done["title"] = "Edit `shared.py`."
+    peer = _task()
+    peer["id"] = "task-02"
+    peer["title"] = "Edit `shared.py`."
+
+    assert duplicate_artifact_errors([done, peer], repo_root=repo) == []
+
+
+def test_duplicate_artifact_errors_ignore_single_claims_and_scoped_targets(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    only = _task("a" * 40)
+    only["title"] = "Edit `solo.py`."
+    assert duplicate_artifact_errors([only], repo_root=repo) == []
+
+    done = _task("b" * 40)
+    done["title"] = "Edit `shared.py`."
+    open_task = _task()
+    open_task["id"] = "task-open"
+    open_task["title"] = "Edit `shared.py`."
+    assert (
+        duplicate_artifact_errors(
+            [done, open_task],
+            repo_root=repo,
+            target_task_id="task-missing",
+        )
+        == []
+    )
