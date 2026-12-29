@@ -120,69 +120,37 @@ def _materialize_origin_main_keepalive_loops(scratch_root: Path) -> None:
         target.write_text(shown.stdout, encoding="utf-8")
 
 
+def _scratch_node_env() -> dict[str, str]:
+    return {
+        **os.environ,
+        "NODE_OPTIONS": "--experimental-test-isolation=none",
+        "HAS_CODEX_AUTH": "true",
+        "HAS_CLAUDE_OAUTH": "true",
+        "ROUTE_WEIGHTS_URL": "http://127.0.0.1:9/route-weights-unreachable.json",
+    }
+
+
+def _run_scratch_keepalive_pattern(
+    scratch_root: Path, pattern: str
+) -> subprocess.CompletedProcess[str]:
+    command = [
+        "node",
+        "--test",
+        "--test-reporter=tap",
+        f"--test-name-pattern={pattern}",
+        str(scratch_root / ".github/scripts/__tests__/keepalive-loop.test.js"),
+    ]
+    return subprocess.run(
+        command, capture_output=True, text=True, cwd=scratch_root, env=_scratch_node_env()
+    )
+
+
 def _run_helper_regression_on_scratch(scratch_root: Path) -> subprocess.CompletedProcess[str]:
-    env = {
-        **os.environ,
-        "NODE_OPTIONS": "--experimental-test-isolation=none",
-        "HAS_CODEX_AUTH": "true",
-        "HAS_CLAUDE_OAUTH": "true",
-        "ROUTE_WEIGHTS_URL": "http://127.0.0.1:9/route-weights-unreachable.json",
-    }
-    command = [
-        "node",
-        "--test",
-        "--test-reporter=tap",
-        f"--test-name-pattern={_HELPER_REGRESSION}",
-        str(scratch_root / ".github/scripts/__tests__/keepalive-loop.test.js"),
-    ]
-    return subprocess.run(command, capture_output=True, text=True, cwd=scratch_root, env=env)
+    return _run_scratch_keepalive_pattern(scratch_root, _HELPER_REGRESSION)
 
 
-def test_issue_6614_workflow_refusal_blocks_head_on_current_main(tmp_path: Path) -> None:
-    """Unchecked acceptance beside a refused workflow task breaks skip on origin/main (#6214)."""
-    main_loop = _git_show_main_keepalive_loop()
-    if _WORKFLOW_REFUSAL_TASKS_ONLY in main_loop:
-        pytest.skip("origin/main already includes the #6614 call-site fix")
-    assert _WORKFLOW_REFUSAL_COMBINED in main_loop
-    scratch_root = _build_scratch_checkout(tmp_path / "checkout")
-    _materialize_origin_main_keepalive_loops(scratch_root)
-    result = _run_helper_regression_on_scratch(scratch_root)
-    _assert_both_loop_copies_pass(result, "workflowRefusalBlocksHead on origin/main modules")
-
-
-def test_issue_6614_helper_rejects_combined_tasks_and_acceptance_checklist() -> None:
-    """Unchecked acceptance paths make the helper return false when folded into tasksText."""
-    result = _run_keepalive_loop_pattern(_HELPER_REGRESSION)
-    _assert_both_loop_copies_pass(result, "workflowRefusalBlocksHead helper regression")
-
-
-def test_issue_6614_origin_main_evaluate_keepalive_redispatches_with_open_acceptance(
-    tmp_path: Path,
-) -> None:
-    """origin/main evaluateKeepaliveLoop fails #6138 skip when acceptance stays open."""
-    _require_node()
-    main_loop = _git_show_main_keepalive_loop()
-    if _WORKFLOW_REFUSAL_TASKS_ONLY in main_loop:
-        pytest.skip("origin/main already includes the #6614 call-site fix")
-
-    scratch_root = _build_scratch_checkout(tmp_path / "checkout")
-    _materialize_origin_main_keepalive_loops(scratch_root)
-
-    env = {
-        **os.environ,
-        "NODE_OPTIONS": "--experimental-test-isolation=none",
-        "HAS_CODEX_AUTH": "true",
-        "HAS_CLAUDE_OAUTH": "true",
-        "ROUTE_WEIGHTS_URL": "http://127.0.0.1:9/route-weights-unreachable.json",
-    }
-    command = [
-        "node",
-        "--test",
-        "--test-reporter=tap",
-        f"--test-name-pattern={_INTEGRATION_REGRESSION}",
-        str(scratch_root / ".github/scripts/__tests__/keepalive-loop.test.js"),
-    ]
-    failed = subprocess.run(command, capture_output=True, text=True, cwd=scratch_root, env=env)
+def _assert_integration_regression_fails_on_scratch(scratch_root: Path) -> None:
+    failed = _run_scratch_keepalive_pattern(scratch_root, _INTEGRATION_REGRESSION)
     assert failed.returncode != 0, failed.stdout + failed.stderr
     not_ok = [
         line
@@ -190,6 +158,26 @@ def test_issue_6614_origin_main_evaluate_keepalive_redispatches_with_open_accept
         if line.startswith("not ok ") and _INTEGRATION_REGRESSION in line
     ]
     assert len(not_ok) == 2, failed.stdout + failed.stderr
+
+
+def test_issue_6614_workflow_refusal_blocks_head_on_current_main(tmp_path: Path) -> None:
+    """PR task 1: workflowRefusalBlocksHead on origin/main with open acceptance + refused workflow task."""
+    _require_node()
+    main_loop = _git_show_main_keepalive_loop()
+    if _WORKFLOW_REFUSAL_TASKS_ONLY in main_loop:
+        pytest.skip("origin/main already includes the #6614 call-site fix")
+    assert _WORKFLOW_REFUSAL_COMBINED in main_loop
+    scratch_root = _build_scratch_checkout(tmp_path / "checkout")
+    _materialize_origin_main_keepalive_loops(scratch_root)
+    helper = _run_helper_regression_on_scratch(scratch_root)
+    _assert_both_loop_copies_pass(helper, "workflowRefusalBlocksHead on origin/main modules")
+    _assert_integration_regression_fails_on_scratch(scratch_root)
+
+
+def test_issue_6614_helper_rejects_combined_tasks_and_acceptance_checklist() -> None:
+    """Unchecked acceptance paths make the helper return false when folded into tasksText."""
+    result = _run_keepalive_loop_pattern(_HELPER_REGRESSION)
+    _assert_both_loop_copies_pass(result, "workflowRefusalBlocksHead helper regression")
 
 
 def test_issue_6614_deliberate_break_combined_checklist_redispatches_hosted_round(
@@ -212,21 +200,7 @@ def test_issue_6614_deliberate_break_combined_checklist_redispatches_hosted_roun
             encoding="utf-8",
         )
 
-    env = {
-        **os.environ,
-        "NODE_OPTIONS": "--experimental-test-isolation=none",
-        "HAS_CODEX_AUTH": "true",
-        "HAS_CLAUDE_OAUTH": "true",
-        "ROUTE_WEIGHTS_URL": "http://127.0.0.1:9/route-weights-unreachable.json",
-    }
-    command = [
-        "node",
-        "--test",
-        "--test-reporter=tap",
-        f"--test-name-pattern={_INTEGRATION_REGRESSION}",
-        str(scratch_root / ".github/scripts/__tests__/keepalive-loop.test.js"),
-    ]
-    failed = subprocess.run(command, capture_output=True, text=True, cwd=scratch_root, env=env)
+    failed = _run_scratch_keepalive_pattern(scratch_root, _INTEGRATION_REGRESSION)
     assert [path.stat().st_mtime_ns for path in _KEEPALIVE_LOOP_JS] == original_mtimes
     assert failed.returncode != 0, failed.stdout + failed.stderr
     not_ok = [
