@@ -215,6 +215,8 @@ def operator_runbook_lines(
         "3. After the run finishes, download corpus shards and blind prompts:",
         "   python3 tools/verifier_corpus_fetch_run.py --run-id <RUN_ID> "
         "--prepare-prompts prompts/",
+        "   python3 tools/verifier_corpus_fetch_run.py --run-id <RUN_ID> --via-api "
+        f"--candidate {candidates.split(',')[0].strip()}   # Actions / CI without gh login",
         "",
         "4. Session adjudication (see docs/ops/VERIFIER_SHADOW.md): answer prompts, then:",
         "   python -m tools.verifier_shadow_corpus apply <corpus-shard-json> ...",

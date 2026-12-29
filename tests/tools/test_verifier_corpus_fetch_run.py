@@ -86,6 +86,96 @@ def test_print_session_followup_uses_candidate_flags(capsys):
     assert "--provider anthropic" in out
 
 
+def test_corpus_artifact_names_includes_shards_and_report():
+    artifacts = [
+        {"name": "verifier-shadow-corpus-0", "id": 1},
+        {"name": "verifier-shadow-corpus-report", "id": 2},
+        {"name": "unrelated", "id": 3},
+    ]
+    assert fetch.corpus_artifact_names(artifacts) == [
+        "verifier-shadow-corpus-0",
+        "verifier-shadow-corpus-report",
+    ]
+
+
+def test_print_report_status_meets(tmp_path: Path, capsys):
+    report_path = tmp_path / "corpus-report.json"
+    report_path.write_text(
+        json.dumps(
+            {
+                "candidates": [
+                    {
+                        "candidate": "anthropic:claude-sonnet-5-6",
+                        "status": "MEETS",
+                        "adjudicated_runs": 18,
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert fetch.print_report_status(report_path, candidate="anthropic:claude-sonnet-5-6") == 0
+    assert "MEETS" in capsys.readouterr().out
+
+
+def test_download_run_corpus_artifacts_via_api_dry_run(capsys):
+    rc = fetch.download_run_corpus_artifacts_via_api(
+        repo="stranske/Workflows",
+        run_id="52540827258",
+        token="tok",
+        dest=Path("/tmp/maint-89-corpus-52540827258"),
+        dry_run=True,
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "52540827258" in out and "verifier-shadow-corpus-report" in out
+
+
+def test_main_via_api_download(tmp_path: Path, monkeypatch):
+    dest = tmp_path / "dl"
+    shard_parent = dest / "verifier-shadow-corpus-0"
+    shard_parent.mkdir(parents=True)
+    shard = shard_parent / "corpus-0.json"
+    shard.write_text(json.dumps([{"corpus": {"case_id": "x"}}]), encoding="utf-8")
+    report_parent = dest / "verifier-shadow-corpus-report"
+    report_parent.mkdir()
+    (report_parent / "corpus-report.json").write_text(
+        json.dumps(
+            {
+                "candidates": [
+                    {
+                        "candidate": "anthropic:claude-sonnet-5-6",
+                        "status": "DOES NOT MEET",
+                        "adjudicated_runs": 0,
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(fetch.shutil, "which", lambda _n: None)
+    monkeypatch.setenv("GITHUB_TOKEN", "tok")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "stranske/Workflows")
+
+    def fake_api(**kwargs):
+        kwargs["dest"].mkdir(parents=True, exist_ok=True)
+        return 0
+
+    monkeypatch.setattr(fetch, "download_run_corpus_artifacts_via_api", fake_api)
+    rc = fetch.main(
+        [
+            "--run-id",
+            "52540827258",
+            "--dest",
+            str(dest),
+            "--candidate",
+            "anthropic:claude-sonnet-5-6",
+        ]
+    )
+    assert rc == 1
+
+
 def test_main_invokes_gh(monkeypatch, tmp_path: Path):
     dest = tmp_path / "out"
     shard = dest / "corpus-0.json"
