@@ -1846,16 +1846,18 @@ writing canary PRs; Maint 71 dispatches `phase=promote` only after the persisted
 evidence is complete and every candidate exact head is prepared or safely
 recovered. Candidate PRs stay open. A successful promotion dispatches the
 `campaign` selector, which prepares the stable candidate and delivery PRs for
-the same plan across the entire registered non-admin fleet. Maint 71 emits a
-commit authorization only when every repository in the readiness set is
-exact-head ready or proven unchanged, then rechecks the authorized heads and
-merges the batch. The readiness set excludes a consumer whose GitHub Actions is
-disabled: it can never produce a
-Gate result, so Maint 71 records it as `consumer_actions_disabled` and the
-authorization leaves it out of the required set, lists it under `not_delivered`,
-and names it in the step summary (`owner=repository-owner;
-next=enable-consumer-actions`). An authorized batch with a non-empty
-`not_delivered` list is therefore a partial delivery, not fleet-wide readiness.
+the same plan across the entire registered non-admin fleet. Every configured
+canary must be exact-head ready, already merged for that plan, or proven
+unchanged. An open, unfinished non-canary delivery for that plan covers its
+repository in the preflight. Maint 71 lists it under `not_ready` with its
+current status and leaves it open to finish independently. A missing PR without
+verified no-change or merge evidence still blocks authorization. Maint 71
+rechecks each authorized head before merging it.
+
+A non-canary whose GitHub Actions is disabled cannot produce a Gate result.
+Maint 71 records it as `consumer_actions_disabled`, excludes it from the
+required set, lists it under `not_delivered`, and names it in the step summary
+(`owner=repository-owner; next=enable-consumer-actions`).
 The permission is read afresh on every pass and never cached, so a repository
 whose Actions is enabled again rejoins the next pass with no manual step. A
 permission that cannot be read does not exclude anything: the repository keeps
@@ -1873,6 +1875,10 @@ merged candidate and promote stale content. If no open candidate, current
 no-change evidence, or same-plan merged candidate exists, the evidence pass
 fails closed. The remediation is to rerun Maint 68 for the intended immutable
 full plan or source range, never to reuse an older evidence artifact. These
+Maint 68 reads its existing native plan artifact through
+[the scoped receipt helper](../../.github/scripts/consumer_sync/maint68_scoped_receipt.js),
+which verifies the plan ID, scope, and source commit before any receipt is
+trusted. These
 rules are enforced by [the sync run contract](../../.github/scripts/consumer_sync/sync_run_contract.js),
 [the Maint 71 merge helper](../../.github/scripts/consumer_sync/maint71_merge_sync_prs.js)
 and [the sync PR merge contract](../../.github/scripts/consumer_sync/sync_pr_merge_contract.js).
@@ -2591,6 +2597,9 @@ the `harness` version (`ASSESSMENT_HARNESS` in `maint71_finding_assessment.js`);
 only an attempt by the current harness ends retries, so a harness repair
 assesses each handed-off finding once more (a verification posted before that
 older hand-off is not re-dispatched; the new assessment publishes its own).
+Harness 4 compares tests by their file's path inside the tree. Node 24.12 and later
+write the absolute path in the JUnit report, and the trees are different directories,
+so no `node --test` command could give a negative control before.
 Harness 3 asks the assessment for a test that the fix commit alone makes pass
 (the bracket the runner applies when the revert conflicts; named test files stay
 at head). The assessment's sandbox is read-only, so it checks this by reading

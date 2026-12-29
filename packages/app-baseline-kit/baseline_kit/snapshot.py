@@ -1,7 +1,8 @@
 """JSON/API response snapshot glue over pytest-regressions ("api-snapshot").
 
 The ``golden`` module golden-masters a *flat* dict of scalar metrics via the
-``num_regression`` fixture (which pulls in numpy/pandas). API responses are
+``num_regression`` fixture (install ``app-baseline-kit[golden]`` for numpy/pandas).
+API responses are
 instead *nested* JSON -- dicts, lists, strings, mixed scalars -- so this module
 uses pytest-regressions' ``data_regression`` fixture, which snapshots arbitrary
 YAML-able data and needs **no** numpy/pandas. That keeps it ideal for

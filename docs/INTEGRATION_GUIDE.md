@@ -142,10 +142,13 @@ review finding, with the merge bound to the exact head, source, and plan.
 Generated-branch Gate completions wake Maint 71 immediately; the durable campaign
 queue supplies the timed fallback for pending checks. Complete exact-plan candidate
 evidence starts promotion automatically while the stable candidate PRs remain open.
-Promotion prepares the non-canary stable PRs; Maint 71 merges candidate and delivery
-heads only after one fleet-wide exact-head authorization. Active review findings
-remain held until resolved, dispositioned by the owner, or covered by an
-authenticated exact-head Workflows source-fix proof.
+Promotion prepares the non-canary stable PRs. Once every configured canary is
+exact-head ready, already merged for the plan, or proven unchanged, Maint 71 can
+authorize the prepared heads while open, unfinished deliveries continue
+independently. Every registered repository still needs delivery evidence, with a
+reported exception for non-canaries whose Actions are disabled. Active review
+findings remain held until resolved, dispositioned by the owner, or covered by
+an authenticated exact-head Workflows source-fix proof.
 
 The legacy reviewer-settlement path applies only when `generated_delivery_review`
 is absent. In that mode Maint 71 additionally waits for bounded reviewer settlement:
@@ -751,10 +754,12 @@ For a public repository with a zero-job `pull_request_target` startup failure
 and no matching check run, the diagnostic prints the run link in `next_check`
 and exits with code 2. The cause still needs confirmation from the run page.
 If the annotation names GitHub’s default event policy, the event was blocked
-before the workflow could request a token. Consult the repository’s Actions
-policy owner about the affected workflow. If the annotation names a reusable
-workflow permission, compare the permission requested by the called workflow
-with the permission supplied by its caller.
+before the workflow could request a token. New public consumers must add the
+named workflow policy from
+[`SETUP_CHECKLIST.md` section 3.3.2](https://github.com/stranske/Workflows/blob/main/templates/consumer-repo/docs/SETUP_CHECKLIST.md#332-allow-pull_request_target-for-named-agent-workflows-public-repos)
+via `scripts/bootstrap_consumer_settings.py` (or apply the equivalent Actions policy
+by hand). If the annotation names a reusable workflow permission, compare the
+permission requested by the called workflow with the permission supplied by its caller.
 
 [GitHub’s default event policy](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)
 · [Workflow execution policies](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution)
