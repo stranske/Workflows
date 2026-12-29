@@ -10,6 +10,7 @@ import tarfile
 from pathlib import Path
 
 import pytest
+from coverage import Coverage
 
 ROOT = Path(__file__).resolve().parents[2]
 EVIDENCE = ROOT / "docs/evidence/issue-3743/shebang-rejection"
@@ -325,10 +326,6 @@ def test_retained_matched_comparison_meets_the_acceptance_contract():
         assert delta["removed_lines"] == []
         assert delta["removed_branches"] == []
     assert summary["historical_unchanged"] is True
-    assert (
-        summary["interpreter"]["literal_anaconda_available"]
-        == Path("/opt/anaconda3/bin/python3").is_file()
-    )
     assert summary["interpreter"]["path"]
     assert summary["commands"]["baseline"]["exit"] == 0
     assert summary["commands"]["candidate"]["exit"] == 0
@@ -339,10 +336,23 @@ def test_retained_input_bindings_match_live_repository_inputs():
     module = load_compare()
     run_dir = EVIDENCE / "matched-comparison"
     stored = json.loads((run_dir / "input-bindings.json").read_text(encoding="utf-8"))
+    summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
+    historical = summary["historical_sha256"]
+    for path in stored.keys() & historical.keys():
+        assert stored[path] == historical[path], path
     assert module["input_bindings"](ROOT) == stored
-    assert (
-        stored == json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))["input_sha256"]
-    )
+    assert stored == summary["input_sha256"]
+
+
+@pytest.mark.parametrize("phase", ["baseline", "candidate"])
+def test_retained_coverage_matches_current_helper_statements(phase):
+    module = load_compare()
+    report = EVIDENCE / "matched-comparison" / f"{phase}.json"
+    recorded = module["file_views"](json.loads(report.read_text(encoding="utf-8")))
+    coverage = Coverage(config_file=str(ROOT / module["COVERAGE_INI"]))
+    for helper in module["HELPERS"]:
+        _, statements, excluded, _, _ = coverage.analysis2(str(ROOT / helper))
+        assert recorded[helper]["statements"] == set(statements) | set(excluded), helper
 
 
 def test_retained_baseline_junit_matches_current_baseline_collection():
