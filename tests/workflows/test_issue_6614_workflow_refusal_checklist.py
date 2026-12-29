@@ -78,6 +78,20 @@ def test_issue_6614_call_sites_pass_tasks_checklist_only() -> None:
         assert _WORKFLOW_REFUSAL_COMBINED not in source, path
 
 
+def test_issue_6614_pre_fix_main_passed_combined_checklist_to_helper() -> None:
+    """#6214 reproduced on main: combinedChecklist made the helper see open acceptance paths."""
+    # Parent of fix(keepalive): workflow refusal skip uses tasks checklist only (#6614).
+    result = subprocess.run(
+        ["git", "show", "ba020ad31^:.github/scripts/keepalive_loop.js"],
+        capture_output=True,
+        text=True,
+        cwd=_REPO_ROOT,
+        check=True,
+    )
+    assert _WORKFLOW_REFUSAL_COMBINED in result.stdout
+    assert _WORKFLOW_REFUSAL_TASKS_ONLY not in result.stdout
+
+
 def test_issue_6614_helper_rejects_combined_tasks_and_acceptance_checklist() -> None:
     """Unchecked acceptance paths make the helper return false when folded into tasksText."""
     result = _run_keepalive_loop_pattern(_HELPER_REGRESSION)
