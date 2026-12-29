@@ -304,6 +304,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      issues: write
       pull-requests: write
       actions: write
       models: read
@@ -977,6 +978,18 @@ jobs:
           operation=${5:-push}
           if [ "$mode" != keepalive ] || [ -z "$pr_number" ]; then
             if [ "$operation" = verify ]; then exit 0; fi
+            if [[ "$pr_number" =~ ^[1-9][0-9]*$ ]]; then
+              PYTHONPATH=".workflows-lib:${PYTHONPATH:-}" PRN="$pr_number" python3 -IS -c "
+          import os
+          import sys
+          from scripts.push_agent_changes import assert_open_target_pr_for_push
+          sys.exit(assert_open_target_pr_for_push(
+            os.environ['GITHUB_REPOSITORY'],
+            os.environ['PRN'],
+            os.environ.get('PUSH_TOKEN', ''),
+          ))
+          " || exit $?
+            fi
             git push "$remote_url" "HEAD:$branch" >&2 || exit $?
             git rev-parse HEAD
             exit $?
@@ -1073,6 +1086,11 @@ jobs:
         run: |
           cause="${INSTALL_ERROR:-${PREFLIGHT_DETAIL:-a setup step failed; see the job log}}"
           echo "summary=Setup failed before the agent started: ${cause}" >> "$GITHUB_OUTPUT"
+
+      - name: Record Codex starting commit
+        id: codex_base
+        if: always()
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Run Codex
         id: run_codex
@@ -1977,9 +1995,51 @@ jobs:
           PY
           fi
 
+      - name: Check target PR before pushing
+        id: target_pr
+        if: always()
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          START_SHA: ${{ steps.codex_base.outputs.sha }}
+          PUSH_TOKEN: ${{ steps.run_base.outputs.push_token || '' }}
+          RECOVERY_ARTIFACT: codex-blocked-delivery-${{ github.run_id }}-${{ github.run_attempt }}
+          LOOKUP_ATTEMPTS: '3'
+          LOOKUP_DELAY_MS: '2000'
+        run: |
+          set -euo pipefail
+          python3 .workflows-lib/scripts/push_agent_changes.py check-target-pr \
+            --repo "$GITHUB_REPOSITORY" \
+            --pr-number "$PR_NUMBER" \
+            --start-sha "$START_SHA" \
+            --recovery-artifact "$RECOVERY_ARTIFACT" \
+            --marker-prefix codex-target-closed \
+            --attempts "$LOOKUP_ATTEMPTS" \
+            --delay-ms "$LOOKUP_DELAY_MS"
+
+      - name: Preserve blocked delivery
+        id: preserve_blocked
+        if: >-
+          always() &&
+          steps.codex_base.outputs.sha != '' &&
+          steps.target_pr.outputs.push_allowed != 'true'
+        env:
+          START_SHA: ${{ steps.codex_base.outputs.sha }}
+          RECOVERY_ARTIFACT: codex-blocked-delivery-${{ github.run_id }}-${{ github.run_attempt }}
+          BLOCKED_DELIVERY_DIR: codex-blocked-delivery
+        run: bash .workflows-lib/scripts/runner_lib/preserve_blocked_delivery.sh
+
+      - name: Upload blocked delivery
+        if: always() && steps.preserve_blocked.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.preserve_blocked.outputs.artifact }}
+          path: ${{ runner.temp }}/codex-blocked-delivery/
+          retention-days: 14
+          if-no-files-found: error
+
       - name: Commit and push changes
         id: commit
-        if: always()
+        if: always() && steps.target_pr.outputs.push_allowed == 'true'
         env:
           REFUSED_PATCH: ${{ runner.temp }}/refused-workflow-files.patch
           # A refusal the pre-timeout watchdog recorded; the final report must not lose it.

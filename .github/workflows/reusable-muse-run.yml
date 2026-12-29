@@ -229,6 +229,7 @@ on:
 
 permissions:
   contents: write
+  issues: write
   pull-requests: write
   actions: write
   models: read
@@ -794,6 +795,11 @@ jobs:
           cause="${INSTALL_ERROR:-${PREFLIGHT_DETAIL:-a setup step failed; see the job log}}"
           echo "summary=Setup failed before the agent started: ${cause}" >> "$GITHUB_OUTPUT"
 
+      - name: Record Muse starting commit
+        id: muse_base
+        if: always() && steps.capability_evidence.outcome != 'failure'
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Run Muse
         id: run_muse
         if: always() && steps.capability_evidence.outcome != 'failure'
@@ -1011,9 +1017,53 @@ jobs:
             exit "$status"
           fi
 
+      - name: Check target PR before pushing
+        id: target_pr
+        if: always() && steps.capability_evidence.outcome != 'failure'
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          START_SHA: ${{ steps.muse_base.outputs.sha }}
+          PUSH_TOKEN: ${{ steps.run_base.outputs.push_token || '' }}
+          RECOVERY_ARTIFACT: muse-blocked-delivery-${{ github.run_id }}-${{ github.run_attempt }}
+          LOOKUP_ATTEMPTS: '3'
+          LOOKUP_DELAY_MS: '2000'
+        run: |
+          set -euo pipefail
+          python3 .workflows-lib/scripts/push_agent_changes.py check-target-pr \
+            --repo "$GITHUB_REPOSITORY" \
+            --pr-number "$PR_NUMBER" \
+            --start-sha "$START_SHA" \
+            --recovery-artifact "$RECOVERY_ARTIFACT" \
+            --marker-prefix muse-target-closed \
+            --attempts "$LOOKUP_ATTEMPTS" \
+            --delay-ms "$LOOKUP_DELAY_MS"
+
+      - name: Preserve blocked delivery
+        id: preserve_blocked
+        if: >-
+          always() && steps.capability_evidence.outcome != 'failure' &&
+          steps.muse_base.outputs.sha != '' &&
+          steps.target_pr.outputs.push_allowed != 'true'
+        env:
+          START_SHA: ${{ steps.muse_base.outputs.sha }}
+          RECOVERY_ARTIFACT: muse-blocked-delivery-${{ github.run_id }}-${{ github.run_attempt }}
+          BLOCKED_DELIVERY_DIR: muse-blocked-delivery
+        run: bash .workflows-lib/scripts/runner_lib/preserve_blocked_delivery.sh
+
+      - name: Upload blocked delivery
+        if: always() && steps.preserve_blocked.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.preserve_blocked.outputs.artifact }}
+          path: ${{ runner.temp }}/muse-blocked-delivery/
+          retention-days: 14
+          if-no-files-found: error
+
       - name: Commit and push changes
         id: commit
-        if: always() && steps.capability_evidence.outcome != 'failure'
+        if: >-
+          always() && steps.capability_evidence.outcome != 'failure' &&
+          steps.target_pr.outputs.push_allowed == 'true'
         env:
           REFUSED_PATCH: ${{ runner.temp }}/refused-workflow-files.patch
           GIT_AUTHOR_NAME: muse

@@ -1,0 +1,227 @@
+"""Hosted agent runners must refuse to push after the target PR closes (#6555)."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import urllib.error
+from pathlib import Path
+
+import pytest
+import yaml
+from scripts import push_agent_changes as pac
+
+ROOT = Path(__file__).resolve().parents[2]
+RUNNER_WORKFLOWS = sorted(ROOT.glob(".github/workflows/reusable-*-run.yml"))
+OPEN_CHECK_MARKERS = (
+    "check-target-pr",
+    "github.rest.pulls.get",
+    "assert_open_target_pr_for_push",
+)
+PUSH_GUARD = "steps.target_pr.outputs.push_allowed == 'true'"
+
+
+def _workflow_steps(path: Path) -> list[dict]:
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return next(iter(workflow["jobs"].values()))["steps"]
+
+
+def _pushes(step: dict) -> bool:
+    run = step.get("run", "")
+    return any(
+        token in run
+        for token in (
+            "git push ",
+            "push_agent_changes.py push",
+            "push_agent_changes.py publish",
+        )
+    )
+
+
+def _step_blob(step: dict) -> str:
+    return json.dumps(step)
+
+
+def test_every_hosted_runner_checks_open_state_before_push() -> None:
+    assert len(RUNNER_WORKFLOWS) >= 5
+    for path in RUNNER_WORKFLOWS:
+        steps = _workflow_steps(path)
+        target_index = next(
+            (index for index, step in enumerate(steps) if step.get("id") == "target_pr"),
+            None,
+        )
+        assert target_index is not None, f"missing target_pr step in {path.name}"
+        target = steps[target_index]
+        blob = _step_blob(target)
+        assert any(marker in blob for marker in OPEN_CHECK_MARKERS), path.name
+        assert "preserve_blocked" in {step.get("id") for step in steps}, path.name
+        commit = next((step for step in steps if step.get("id") == "commit"), None)
+        assert commit is not None, path.name
+        assert _pushes(commit), path.name
+        assert PUSH_GUARD in commit.get("if", ""), path.name
+        commit_index = steps.index(commit)
+        assert target_index < commit_index, path.name
+        if path.name == "reusable-codex-run.yml":
+            assert "assert_open_target_pr_for_push" in path.read_text(encoding="utf-8")
+
+
+def _init_repo(path: Path) -> str:
+    subprocess.check_call(["git", "init", "-q"], cwd=path)
+    subprocess.check_call(["git", "config", "user.name", "fixture"], cwd=path)
+    subprocess.check_call(["git", "config", "user.email", "fixture@example.invalid"], cwd=path)
+    subprocess.check_call(["git", "config", "commit.gpgsign", "false"], cwd=path)
+    subprocess.check_call(
+        ["git", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "base", "--allow-empty"],
+        cwd=path,
+    )
+    start = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=path, text=True).strip()
+    subprocess.check_call(
+        ["git", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "agent", "--allow-empty"],
+        cwd=path,
+    )
+    return start
+
+
+def test_replay_merged_pr_skips_push_and_preserves_artifact(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    start = _init_repo(repo)
+    output = tmp_path / "github_output"
+    output.write_text("", encoding="utf-8")
+    runner_temp = tmp_path / "runner"
+    runner_temp.mkdir()
+    closed = {"state": "closed", "merged": True, "body": "Closes #6555"}
+
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("PUSH_TOKEN", "test-token")
+    monkeypatch.setenv("RUNNER_TEMP", str(runner_temp))
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(pac, "notify_blocked_delivery", lambda *args, **kwargs: None)
+    monkeypatch.setattr(pac, "lookup_target_pull", lambda *args, **kwargs: closed)
+
+    status = pac.main(
+        [
+            "check-target-pr",
+            "--repo",
+            "stranske/Workflows",
+            "--pr-number",
+            "42",
+            "--start-sha",
+            start,
+            "--recovery-artifact",
+            "gemini-blocked-delivery-9-1",
+            "--marker-prefix",
+            "gemini-target-closed",
+        ]
+    )
+    assert status == 0
+    assert "push-allowed=false" in output.read_text(encoding="utf-8")
+    preserve = ROOT / "scripts/runner_lib/preserve_blocked_delivery.sh"
+    subprocess.run(
+        ["bash", str(preserve)],
+        cwd=repo,
+        env={
+            **os.environ,
+            "START_SHA": start,
+            "RECOVERY_ARTIFACT": "gemini-blocked-delivery-9-1",
+            "BLOCKED_DELIVERY_DIR": "gemini-blocked-delivery",
+            "GITHUB_OUTPUT": str(tmp_path / "preserve_out"),
+            "RUNNER_TEMP": str(runner_temp),
+        },
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    bundle = runner_temp / "gemini-blocked-delivery" / "commits.bundle"
+    assert bundle.is_file()
+
+
+def test_replay_open_pr_pushes_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    remote = tmp_path / "remote.git"
+    work = tmp_path / "work"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+    subprocess.check_call(["git", "config", "user.email", "a@b.c"], cwd=work)
+    subprocess.check_call(["git", "config", "user.name", "a"], cwd=work)
+    subprocess.check_call(["git", "commit", "-qm", "base", "--allow-empty"], cwd=work)
+    subprocess.check_call(["git", "push", "-q", str(remote), "HEAD:refs/heads/main"], cwd=work)
+    subprocess.check_call(["git", "commit", "-qm", "agent", "--allow-empty"], cwd=work)
+    output = tmp_path / "github_output"
+    output.write_text("", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("PUSH_TOKEN", "token")
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(
+        pac,
+        "lookup_target_pull",
+        lambda *args, **kwargs: {"state": "open", "body": "Closes #1"},
+    )
+    assert (
+        pac.main(
+            [
+                "check-target-pr",
+                "--repo",
+                "stranske/Workflows",
+                "--pr-number",
+                "7",
+            ]
+        )
+        == 0
+    )
+    assert "push-allowed=true" in output.read_text(encoding="utf-8")
+    patch = tmp_path / "patch"
+    pushes = 0
+    real_push = pac.push_once
+
+    def counted_push(remote: str, branch: str) -> tuple[bool, str]:
+        nonlocal pushes
+        pushes += 1
+        return real_push(remote, branch)
+
+    monkeypatch.setattr(pac, "push_once", counted_push)
+    assert pac.push_agent_changes(str(remote), "main", patch, attempts=1, sleep_seconds=0.0) == 0
+    assert pushes == 1
+
+
+def test_replay_rate_limited_lookup_withholds_push(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output = tmp_path / "github_output"
+    output.write_text("", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("PUSH_TOKEN", "token")
+    monkeypatch.chdir(tmp_path)
+
+    def fail_lookup(*_args, **_kwargs):
+        raise pac.PushError("rate limited")
+
+    monkeypatch.setattr(pac, "lookup_target_pull", fail_lookup)
+    assert (
+        pac.main(
+            [
+                "check-target-pr",
+                "--repo",
+                "stranske/Workflows",
+                "--pr-number",
+                "42",
+            ]
+        )
+        == 1
+    )
+    assert "push-allowed=false" in output.read_text(encoding="utf-8")
+
+
+def test_lookup_target_pull_retries_transient_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = {"count": 0}
+
+    def fake_request(_method, _path, _token):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise urllib.error.HTTPError("url", 502, "bad", hdrs=None, fp=None)
+        return {"state": "open", "body": ""}
+
+    monkeypatch.setattr(pac, "request_json_once", fake_request)
+    pull = pac.lookup_target_pull("o/r", 1, "tok", attempts=2, delay_ms=0)
+    assert pull["state"] == "open"
+    assert calls["count"] == 2

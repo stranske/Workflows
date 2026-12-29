@@ -1059,6 +1059,7 @@ jobs:
        needs.evaluate.outputs.action == 'conflict')
     permissions:
       contents: write
+      issues: write
       pull-requests: write
       actions: write
       models: read
@@ -1103,6 +1104,7 @@ jobs:
        needs.evaluate.outputs.action == 'conflict')
     permissions:
       contents: write
+      issues: write
       pull-requests: write
       actions: write
       models: read
@@ -1178,6 +1180,7 @@ jobs:
        needs.evaluate.outputs.action == 'conflict')
     permissions:
       contents: write
+      issues: write
       pull-requests: write
       actions: write
       models: read
@@ -1218,6 +1221,7 @@ jobs:
        needs.evaluate.outputs.action == 'conflict')
     permissions:
       contents: write
+      issues: write
       pull-requests: write
       actions: write
       models: read
