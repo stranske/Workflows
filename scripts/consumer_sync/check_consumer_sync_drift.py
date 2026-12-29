@@ -56,6 +56,7 @@ SYNC_DELIVERY_BRANCH = "sync/workflows-delivery"
 # Longest scheduled gap between Monday 05:00 UTC and Thursday 05:00 UTC Maint 68
 # runs is 96 hours (Thursday to Monday), plus 12 hours delivery margin = 108 hours.
 SYNC_COVERAGE_MAX_AGE = timedelta(hours=108)
+CANARY_DELIVERY_MAX_AGE = timedelta(hours=24)
 # "draining": pending delivery or uncovered within the lease; Maint 68 is still the drain.
 PASSING_STATUSES = frozenset({"converged", "covered", "draining"})
 TOKEN_ENV_ORDER = (
@@ -638,6 +639,96 @@ def fetch_open_sync_prs(
     return prs, None
 
 
+def sync_pr_coverage_max_age(repo: str, candidate_repos: set[str]) -> timedelta:
+    """Open current-plan sync PR lease: 24h for configured canaries, 108h for everyone else."""
+    if repo in candidate_repos:
+        return CANARY_DELIVERY_MAX_AGE
+    return SYNC_COVERAGE_MAX_AGE
+
+
+_PR_HOLD_STATE_QUERY = """
+query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      mergeStateStatus
+      reviewThreads(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes { isResolved isOutdated }
+      }
+    }
+  }
+}
+"""
+
+
+def fetch_pull_request_hold_state(
+    session: requests.Session, repo: str, number: int
+) -> dict[str, object]:
+    """Read mergeStateStatus and unresolved review-thread count for a consumer sync PR."""
+    owner, name = repo.split("/", 1)
+    cursor: str | None = None
+    merge_state: object = None
+    open_threads = 0
+    while True:
+        payload = {
+            "query": _PR_HOLD_STATE_QUERY,
+            "variables": {"owner": owner, "name": name, "number": number, "cursor": cursor},
+        }
+        try:
+            response = session.post("https://api.github.com/graphql", json=payload, timeout=30)
+            response.raise_for_status()
+            data = response.json()
+        except (requests.RequestException, ValueError):
+            return {}
+        if not isinstance(data, dict) or data.get("errors"):
+            return {}
+        pull = (
+            data.get("data", {}).get("repository", {}).get("pullRequest")
+            if isinstance(data.get("data"), dict)
+            else None
+        )
+        if not isinstance(pull, dict):
+            return {}
+        merge_state = pull.get("mergeStateStatus")
+        threads = pull.get("reviewThreads")
+        nodes = threads.get("nodes") if isinstance(threads, dict) else None
+        if isinstance(nodes, list):
+            for thread in nodes:
+                if (
+                    isinstance(thread, dict)
+                    and not thread.get("isResolved")
+                    and not thread.get("isOutdated")
+                ):
+                    open_threads += 1
+        page = threads.get("pageInfo") if isinstance(threads, dict) else None
+        if isinstance(page, dict) and page.get("hasNextPage") and page.get("endCursor"):
+            cursor = str(page["endCursor"])
+            continue
+        break
+    return {
+        "mergeStateStatus": merge_state,
+        "open_review_thread_count": open_threads,
+    }
+
+
+def enrich_canary_sync_pr_hold_state(
+    session: requests.Session,
+    prs: list[dict[str, object]],
+    candidate_repos: set[str],
+) -> None:
+    """Attach merge/review hold facts to open sync PRs in configured canary repositories."""
+    for pr in prs:
+        repo = str(pr.get("repo", ""))
+        if repo not in candidate_repos:
+            continue
+        number = pr.get("number")
+        if not isinstance(number, int):
+            continue
+        if pr.get("mergeStateStatus") is not None and "open_review_thread_count" in pr:
+            continue
+        pr.update(fetch_pull_request_hold_state(session, repo, number))
+
+
 def parse_github_timestamp(value: object) -> datetime | None:
     """Parse GitHub's UTC timestamp shape without making malformed data current."""
     if not isinstance(value, str) or not value:
@@ -739,13 +830,14 @@ def build_remediation_states(
         fresh: list[dict[str, object]] = []
         stuck: list[tuple[timedelta, dict[str, object]]] = []
         unknown_age: list[dict[str, object]] = []
+        coverage_max_age = sync_pr_coverage_max_age(repo, candidate_repos)
         for pr in current:
             created = parse_github_timestamp(pr.get("created_at"))
             if created is None:
                 unknown_age.append(pr)
                 continue
             age = current_time - created
-            if age <= SYNC_COVERAGE_MAX_AGE:
+            if age <= coverage_max_age:
                 fresh.append(pr)
             else:
                 stuck.append((age, pr))
@@ -761,7 +853,7 @@ def build_remediation_states(
         elif stuck:
             age, oldest_stuck = max(stuck, key=lambda item: item[0])
             age_hours = int(age.total_seconds() // 3600)
-            lease_hours = int(SYNC_COVERAGE_MAX_AGE.total_seconds() // 3600)
+            lease_hours = int(coverage_max_age.total_seconds() // 3600)
             states[repo] = {
                 "state": "stuck",
                 "blocking": True,
@@ -2270,6 +2362,106 @@ def record_content_error(
     errors.add(f"{repo}: {target} (HTTP {status_code})")
 
 
+def current_plan_sync_pr_for_repo(
+    repo: str,
+    open_sync_prs: list[dict[str, object]],
+    *,
+    candidate_repos: set[str],
+    expected_branch: str,
+    current_plan_id: str,
+    now: datetime,
+) -> dict[str, object] | None:
+    """Return the oldest-age current-plan sync PR for a repo, if any."""
+    repo_expected_branch = SYNC_CANDIDATE_BRANCH if repo in candidate_repos else expected_branch
+    current = [
+        pr
+        for pr in open_sync_prs
+        if str(pr.get("repo", "")) == repo
+        and pr.get("branch") == repo_expected_branch
+        and pr.get("head_repo") == repo
+        and bool(current_plan_id)
+        and pr.get("plan_id") == current_plan_id
+    ]
+    if not current:
+        return None
+    oldest: tuple[timedelta, dict[str, object]] | None = None
+    for pr in current:
+        created = parse_github_timestamp(pr.get("created_at"))
+        age = timedelta(0) if created is None else now - created
+        if oldest is None or age > oldest[0]:
+            oldest = (age, pr)
+    return oldest[1] if oldest is not None else None
+
+
+def build_canary_delivery_watch(
+    *,
+    candidate_repos: set[str],
+    remediation_states: dict[str, dict[str, object]],
+    open_sync_prs: list[dict[str, object]],
+    sync_pr_lookup_errors: list[str],
+    expected_branch: str,
+    current_plan_id: str,
+    now: datetime,
+) -> dict[str, object]:
+    """Summarize open current-plan canary delivery PRs and who is past the 24h lease."""
+    lookup_failed = {item.split(":", 1)[0] for item in sync_pr_lookup_errors}
+    entries: list[dict[str, object]] = []
+    for repo in sorted(candidate_repos):
+        if repo in lookup_failed:
+            continue
+        pr = current_plan_sync_pr_for_repo(
+            repo,
+            open_sync_prs,
+            candidate_repos=candidate_repos,
+            expected_branch=expected_branch,
+            current_plan_id=current_plan_id,
+            now=now,
+        )
+        if not isinstance(pr, dict):
+            state = remediation_states.get(repo, {})
+            if isinstance(state, dict) and isinstance(state.get("pr"), dict):
+                pr = state["pr"]
+            else:
+                continue
+        if not isinstance(pr, dict):
+            continue
+        created = parse_github_timestamp(pr.get("created_at"))
+        age = now - created if created is not None else None
+        age_hours = int(age.total_seconds() // 3600) if age is not None else None
+        past_limit = age is not None and age > CANARY_DELIVERY_MAX_AGE
+        open_threads = int(pr.get("open_review_thread_count") or 0)
+        entries.append(
+            {
+                "repo": repo,
+                "number": pr.get("number"),
+                "age_hours": age_hours,
+                "past_limit": past_limit,
+                "mergeStateStatus": pr.get("mergeStateStatus"),
+                "open_review_thread_count": open_threads,
+            }
+        )
+    past_limit_entries = [item for item in entries if item.get("past_limit") is True]
+    with_open_thread = [
+        item for item in past_limit_entries if int(item.get("open_review_thread_count") or 0) > 0
+    ]
+    return {
+        "max_age_hours": int(CANARY_DELIVERY_MAX_AGE.total_seconds() // 3600),
+        "pull_requests": entries,
+        "past_limit_count": len(past_limit_entries),
+        "past_limit_with_open_thread_count": len(with_open_thread),
+    }
+
+
+def canary_delivery_watch_line(watch: dict[str, object]) -> str:
+    if not isinstance(watch, dict) or not watch.get("pull_requests"):
+        return ""
+    return (
+        f"Canary delivery watch: {watch.get('past_limit_count', 0)} past the "
+        f"{watch.get('max_age_hours', 0)}h limit "
+        f"({watch.get('past_limit_with_open_thread_count', 0)} with open review thread)"
+    )
+
+
 def build_report(
     *,
     repos: list[str],
@@ -2329,8 +2521,16 @@ def build_report(
         oldest_undelivered_change_file=oldest_undelivered_change_file,
         oldest_undelivered_changes=oldest_undelivered_changes,
     )
-    first_seen = apply_uncovered_clock(
-        remediation_states, uncovered_first_seen, now or datetime.now(UTC)
+    current_time = now or datetime.now(UTC)
+    first_seen = apply_uncovered_clock(remediation_states, uncovered_first_seen, current_time)
+    canary_delivery_watch = build_canary_delivery_watch(
+        candidate_repos=candidate_repos or set(),
+        remediation_states=remediation_states,
+        open_sync_prs=open_sync_prs,
+        sync_pr_lookup_errors=sync_pr_lookup_errors,
+        expected_branch=expected_branch,
+        current_plan_id=current_plan_id,
+        now=current_time,
     )
     state_values = {str(item["state"]) for item in remediation_states.values()}
     blocking_repos = sorted(
@@ -2423,6 +2623,7 @@ def build_report(
             "stale_open_pr_count": max(0, len(open_sync_prs) - open_sync_repo_count),
             "open_prs": open_sync_prs,
             "lookup_errors": sync_pr_lookup_errors,
+            "canary_delivery_watch": canary_delivery_watch,
         },
         "skip_count": len(skipped),
         "skipped": sorted_items(skipped),
@@ -2874,6 +3075,8 @@ def main() -> int:
         if sync_pr_error:
             sync_pr_lookup_errors.append(sync_pr_error)
 
+    enrich_canary_sync_pr_hold_state(session, open_sync_prs, candidate_repos)
+
     def _check_file(
         local_file: Path,
         remote_target: str,
@@ -3031,6 +3234,11 @@ def main() -> int:
     write_uncovered_clock(getattr(args, "uncovered_clock", ""), report)
     write_summary_markdown(args.summary, report)
     print(gate_line(report))
+    remediation = report.get("sync_remediation", {})
+    watch = remediation.get("canary_delivery_watch", {}) if isinstance(remediation, dict) else {}
+    watch_line = canary_delivery_watch_line(watch if isinstance(watch, dict) else {})
+    if watch_line:
+        print(watch_line)
 
     if report["status"] not in PASSING_STATUSES:
         print("::warning::Consumer repo drift detected")

@@ -1879,6 +1879,10 @@ merged candidate and promote stale content. If no open candidate, current
 no-change evidence, or same-plan merged candidate exists, the evidence pass
 fails closed. The remediation is to rerun Maint 68 for the intended immutable
 full plan or source range, never to reuse an older evidence artifact. These
+Maint 68 reads its existing native plan artifact through
+[the scoped receipt helper](../../.github/scripts/consumer_sync/maint68_scoped_receipt.js),
+which verifies the plan ID, scope, and source commit before any receipt is
+trusted. These
 rules are enforced by [the sync run contract](../../.github/scripts/consumer_sync/sync_run_contract.js),
 [the Maint 71 merge helper](../../.github/scripts/consumer_sync/maint71_merge_sync_prs.js)
 and [the sync PR merge contract](../../.github/scripts/consumer_sync/sync_pr_merge_contract.js).
@@ -2597,6 +2601,9 @@ the `harness` version (`ASSESSMENT_HARNESS` in `maint71_finding_assessment.js`);
 only an attempt by the current harness ends retries, so a harness repair
 assesses each handed-off finding once more (a verification posted before that
 older hand-off is not re-dispatched; the new assessment publishes its own).
+Harness 4 compares tests by their file's path inside the tree. Node 24.12 and later
+write the absolute path in the JUnit report, and the trees are different directories,
+so no `node --test` command could give a negative control before.
 Harness 3 asks the assessment for a test that the fix commit alone makes pass
 (the bracket the runner applies when the revert conflicts; named test files stay
 at head). The assessment's sandbox is read-only, so it checks this by reading
@@ -2615,9 +2622,11 @@ the hand-off quotes Maint 71's rejection reasons. After four dispatch receipts
 without enough proof receipts, the finding is handed off as
 `maint71_runs_unconfirmed`. The Codex connector rotates
 the cheer after its stock summary, so the known cheers are listed in
-`inline_targeted_stock_completion.summary_variants`. A receipt-shaped reply with
-an unlisted cheer still counts as an answer, and Maint 90 reports it as
-`unknown_stock_summary` so the list can be extended. Maint 90 prints
+`inline_targeted_stock_completion.summary_variants`. It also has more than one
+ending below the reviewed commit; `details` holds the first and
+`details_variants` each further one, line by line. A receipt-shaped reply with
+an unlisted cheer or ending still counts as an answer, and Maint 90 reports it
+as `unknown_stock_summary` so the lists can be extended. Maint 90 prints
 `findings held N, drainable now M` on every run.
 
 Pass the normal resolution proof with

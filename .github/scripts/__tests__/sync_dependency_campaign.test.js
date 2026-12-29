@@ -2525,6 +2525,42 @@ test('sealed canaries merge while another delivery is open', () => {
       { lane: 'delivery', reason: 'delivery_sealed_checks_pending' },
     ],
   );
+
+  const { buildCampaignCommitAuthorization, buildMergeReport } = require('../consumer_sync/sync_pr_merge_contract');
+  const toResult = (record) => ({
+    owner: 'stranske',
+    repo: record.repository.split('/')[1],
+    pr: record.pr,
+    branch: record.branch,
+    head_sha: record.head_sha,
+    delivery_generation: record.delivery_generation,
+    plan_id: record.plan_id,
+    source_commit: record.source_commit,
+    status: record.continuation?.reason === 'merged' ? 'merged' : (
+      record.continuation?.reason === 'campaign_prepared' ? 'campaign_prepared' : 'checks_failed'
+    ),
+    check_state: record.check_state,
+    delivery_disposition: record.disposition,
+    blocker_owner: record.blocker_owner,
+    next_command: record.next_command,
+  });
+  const report = buildMergeReport({
+    results: handoffs.map(toResult),
+    registeredRepos,
+    targetRepos: registeredRepos,
+    syncHash: 'campaign',
+    generatedAt: now,
+  });
+  const authorization = buildCampaignCommitAuthorization({
+    report,
+    expectedRepositories: registeredRepos,
+    planId: base.plan_id,
+    sourceCommit: base.source_commit,
+  });
+  assert.equal(authorization.authorized, true, authorization.errors.join(', '));
+  assert.deepEqual(authorization.not_delivered, [
+    { repository: 'stranske/Pension-Data', reason: 'delivery_checks_failed' },
+  ]);
 });
 
 test('unsealed canary is not merged while its plan is not sealed', () => {

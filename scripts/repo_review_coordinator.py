@@ -35,7 +35,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import tomllib
@@ -84,6 +86,46 @@ DEFAULT_DOCS_DRIFT_PER_DOC_TIMEOUT = 600
 DEFAULT_DOCS_DRIFT_MIN_TIMEOUT = 1800
 DEFAULT_DOCS_DRIFT_BUFFER_SECONDS = 900
 DEFAULT_USER_REVIEW_REPORT_TIMEOUT = 600
+
+
+def _user_review_report_supports_fleet(script_path: Path, *, cwd: Path | None = None) -> bool:
+    """Return True when ``script_path`` advertises a ``--fleet`` CLI option."""
+    if not script_path.is_file():
+        return False
+    probe_cwd = cwd if cwd is not None else script_path.parent.parent
+    try:
+        completed = subprocess.run(
+            [sys.executable, str(script_path), "--help"],
+            cwd=probe_cwd,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if completed.returncode != 0:
+        return False
+    return bool(
+        re.search(
+            r"^\s{1,4}(?:-\w,\s*)?--fleet(?:\s|,|=|$)",
+            completed.stdout or "",
+            re.MULTILINE,
+        )
+    )
+
+
+def build_user_review_report_cmd(
+    workflows_steward_root: Path,
+    output_path: Path,
+) -> list[str]:
+    """Build the ``user_review_report.py`` command matching the CLI's supported flags."""
+    script_path = workflows_steward_root / "scripts" / "user_review_report.py"
+    cmd = [sys.executable, str(script_path)]
+    if _user_review_report_supports_fleet(script_path, cwd=workflows_steward_root):
+        cmd.append("--fleet")
+    cmd.extend(["--json", "--output", str(output_path)])
+    return cmd
 
 
 def provider_capacity_wait_max_seconds() -> int:
@@ -1442,14 +1484,10 @@ def run(args: argparse.Namespace) -> int:
     if not args.repos:
         user_review_report_path.unlink(missing_ok=True)
         print("[coordinator] running user-review report")
-        user_review_cmd = [
-            sys.executable,
-            str(workflows_steward_root / "scripts" / "user_review_report.py"),
-            "--fleet",
-            "--json",
-            "--output",
-            str(user_review_report_path),
-        ]
+        user_review_cmd = build_user_review_report_cmd(
+            workflows_steward_root,
+            user_review_report_path,
+        )
         user_review_result = run_subprocess(
             user_review_cmd,
             cwd=workflows_steward_root,
@@ -1941,6 +1979,38 @@ def run(args: argparse.Namespace) -> int:
 
 
 PRODUCT_USER_SESSIONS_TIMEOUT_SECONDS = 90 * 60
+PRODUCT_USER_SESSIONS_TERM_GRACE_SECONDS = 30
+
+
+def _terminate_subprocess_group(
+    proc: subprocess.Popen[bytes],
+    *,
+    term_grace_seconds: int,
+) -> bool:
+    """Send SIGTERM to the child's process group, then SIGKILL if needed.
+
+    Returns ``True`` when SIGKILL was required after the grace period.
+    """
+    if proc.poll() is not None:
+        return False
+    try:
+        pgid = os.getpgid(proc.pid)
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        with suppress(ProcessLookupError, OSError):
+            proc.send_signal(signal.SIGTERM)
+    try:
+        proc.wait(timeout=term_grace_seconds)
+        return False
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except ProcessLookupError:
+            with suppress(ProcessLookupError, OSError):
+                proc.kill()
+        with suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=5)
+        return True
 
 
 def run_product_user_sessions(args: argparse.Namespace) -> StepResult | None:
@@ -1973,13 +2043,54 @@ def run_product_user_sessions(args: argparse.Namespace) -> StepResult | None:
     if len(agents) == 2:
         cmd.extend(["--agents", ",".join(agents)])
     log_path = output_dir / "logs" / "coordinator" / "product-user-sessions.log"
-    result = run_subprocess(
-        cmd,
-        cwd=workflows_steward_root if workflows_steward_root.is_dir() else Path.cwd(),
-        log_path=log_path,
-        name="product-user-sessions",
-        timeout=PRODUCT_USER_SESSIONS_TIMEOUT_SECONDS,
-    )
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    cwd = workflows_steward_root if workflows_steward_root.is_dir() else Path.cwd()
+    started = datetime.now(UTC)
+    timed_out = False
+    killed = False
+    with log_path.open("w", encoding="utf-8") as fh:
+        popen_kwargs: dict[str, Any] = {
+            "cwd": cwd,
+            "stdout": fh,
+            "stderr": subprocess.STDOUT,
+        }
+        if os.name == "posix":
+            popen_kwargs["start_new_session"] = True
+        proc = subprocess.Popen(cmd, **popen_kwargs)
+        try:
+            proc.wait(timeout=PRODUCT_USER_SESSIONS_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            killed = _terminate_subprocess_group(
+                proc,
+                term_grace_seconds=PRODUCT_USER_SESSIONS_TERM_GRACE_SECONDS,
+            )
+    duration = (datetime.now(UTC) - started).total_seconds()
+    if timed_out:
+        suffix = " (SIGKILL after grace period)" if killed else " (terminated via SIGTERM)"
+        result = StepResult(
+            name="product-user-sessions",
+            succeeded=False,
+            duration_seconds=duration,
+            notes=(
+                f"timed out after {PRODUCT_USER_SESSIONS_TIMEOUT_SECONDS}s{suffix}; "
+                f"log: {log_path}"
+            ),
+        )
+    elif proc.returncode != 0:
+        result = StepResult(
+            name="product-user-sessions",
+            succeeded=False,
+            duration_seconds=duration,
+            notes=f"exit {proc.returncode}; log: {log_path}",
+        )
+    else:
+        result = StepResult(
+            name="product-user-sessions",
+            succeeded=True,
+            duration_seconds=duration,
+            notes=f"log: {log_path}",
+        )
     if not result.succeeded:
         print(
             f"[coordinator] product-user-sessions FAILED (non-fatal): {result.notes}",

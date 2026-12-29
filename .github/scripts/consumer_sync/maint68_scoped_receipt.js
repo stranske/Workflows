@@ -54,6 +54,12 @@ const PREVIEW_WORKFLOWS = new Set([
   // Pin health-check writes to native workflow token (issue #6429).
   // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
   'aa8348c30db62030a46506beaff4a2e6a919aaf90d37695ffd38c8fec9b3f16f',
+  // Report failed job step, error excerpt, and failed repositories in notify-failure (issue #6515).
+  // Failure-notification job only; preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '05588b0f2cefd9512515f3b54f9a87c0df6b9b9c6c802249ede4b0bd286ef623',
+  // Write sync result artifact records pre-sync failures as sync_failed, not no_changes (issue #6553).
+  // Per-repo Sync result writer only; preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '330f0a24f584112fcf2391d7e7653c5cad17e4352ce167c106ec31c4538171c9',
 ]);
 const PREPARE = 'Prepare sync from manifest';
 const UPLOAD = 'Upload plan and prospective-diff evidence';
@@ -246,6 +252,12 @@ const SOURCE_WORKFLOWS = new Set([
   // Pin health-check writes to native workflow token (issue #6429).
   // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
   'aa8348c30db62030a46506beaff4a2e6a919aaf90d37695ffd38c8fec9b3f16f',
+  // Report failed job step, error excerpt, and failed repositories in notify-failure (issue #6515).
+  // Failure-notification job only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '05588b0f2cefd9512515f3b54f9a87c0df6b9b9c6c802249ede4b0bd286ef623',
+  // Write sync result artifact records pre-sync failures as sync_failed, not no_changes (issue #6553).
+  // Per-repo Sync result writer only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '330f0a24f584112fcf2391d7e7653c5cad17e4352ce167c106ec31c4538171c9',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates, noImpactPreview = false }) {

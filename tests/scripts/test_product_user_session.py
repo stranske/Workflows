@@ -1448,3 +1448,356 @@ def test_coordinator_runs_sessions_even_when_review_fails_and_preserves_exit_cod
     )
     assert coordinator.main() == 1
     assert called == ["ran"]
+
+
+def test_stop_rule_pending_while_attempts_stuck_running() -> None:
+    repo = "stranske/Demo-Product"
+    cfg = {
+        "stop_rule": {
+            "decided": "2026-12-24",
+            "products": [repo],
+            "min_new_confirmed_faults": 4,
+        },
+    }
+    state = {
+        "attempts": [
+            {
+                "repo": repo,
+                "date": f"2026-12-2{4 + idx}",
+                "started_at": f"2026-12-2{4 + idx}T01:00:00+00:00",
+                "result": "running",
+            }
+            for idx in range(1, 4)
+        ],
+    }
+    stop_eval = pus.evaluate_stop_rule(cfg, state)
+    assert stop_eval["verdict"] == pus.STOP_RULE_PENDING_VERDICT
+    assert repo not in stop_eval["not_measured"]
+
+
+def test_stop_rule_counts_interrupted_failures_as_not_measured() -> None:
+    repo = "stranske/Demo-Product"
+    cfg = {
+        "stop_rule": {
+            "decided": "2026-12-24",
+            "products": [repo],
+            "min_new_confirmed_faults": 4,
+        },
+    }
+    state = {
+        "attempts": [
+            {
+                "repo": repo,
+                "date": f"2026-12-2{4 + idx}",
+                "started_at": f"2026-12-2{4 + idx}T01:00:00+00:00",
+                "ended_at": f"2026-12-2{4 + idx}T02:00:00+00:00",
+                "result": "failed",
+                "reason": "interrupted",
+            }
+            for idx in range(1, 4)
+        ],
+    }
+    stop_eval = pus.evaluate_stop_rule(cfg, state)
+    assert stop_eval["verdict"] == pus.STOP_RULE_FAIL_VERDICT
+    assert stop_eval["not_measured"] == {repo: "interrupted"}
+
+
+def test_interrupted_attempt_counts_as_failed_at_next_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    import datetime as dt
+
+    repo = "stranske/Demo-Product"
+    cfg = {
+        "schema": "product-user-sessions/v1",
+        "enabled": True,
+        "interval_days": 28,
+        "max_products_per_run": 3,
+        "stop_rule": {
+            "decided": "2026-12-24",
+            "products": [repo],
+            "min_new_confirmed_faults": 4,
+        },
+        "products": [
+            {
+                "repo": repo,
+                "last_session": None,
+                "pinned_commit": None,
+            }
+        ],
+    }
+    output_dir = tmp_path / "output"
+    output_dir.mkdir(parents=True)
+    cfg_path = write(tmp_path / "cfg.json", cfg)
+    issues_path = write(tmp_path / "issues.json", {})
+    state_path = write(
+        output_dir / "product-sessions.json",
+        {
+            "schema": pus.STATE_SCHEMA,
+            "attempts": [
+                {
+                    "id": f"leftover-{idx}",
+                    "repo": repo,
+                    "date": f"2026-12-2{4 + idx}",
+                    "started_at": f"2026-12-2{4 + idx}T01:00:00+00:00",
+                    "ended_at": None,
+                    "commit": "abc123",
+                    "result": "running",
+                    "reason": None,
+                    "queue_file": None,
+                }
+                for idx in range(1, 4)
+            ],
+        },
+    )
+
+    monkeypatch.setattr(
+        pus,
+        "invoke_agent",
+        lambda *_args, **_kwargs: pytest.fail(
+            "product with three interrupted attempts must not be chosen to run again"
+        ),
+    )
+
+    rc = pus.main(
+        [
+            "run",
+            "--config",
+            str(cfg_path),
+            "--output-dir",
+            str(output_dir),
+            "--today",
+            "2026-12-28",
+        ]
+    )
+    capsys.readouterr()
+
+    assert rc == 0
+    state = pus.load_state(state_path)
+    assert len(state["attempts"]) == 3
+    for attempt in state["attempts"]:
+        assert attempt["result"] == "failed"
+        assert attempt["reason"] == "interrupted"
+        assert attempt["ended_at"]
+    assert pus.due_products(cfg, dt.date(2026, 12, 28), state) == []
+
+    rc_report = pus.main(
+        [
+            "report",
+            "--config",
+            str(cfg_path),
+            "--state",
+            str(state_path),
+            "--issues",
+            str(issues_path),
+        ]
+    )
+    report_out = capsys.readouterr().out
+    assert rc_report == 0
+    assert f"{repo}: not measured (interrupted)" in report_out
+    assert f"not measured: {repo} (interrupted)" in report_out.splitlines()[-1]
+
+
+def test_deliberate_break_skipping_mark_running_interrupted_fails_regression(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Acceptance for #6536: leaving ``running`` attempts must fail the interrupted regression."""
+
+    def noop_mark_running_interrupted(self: pus.SessionStateStore) -> dict[str, object]:
+        return self.state
+
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            pus.SessionStateStore,
+            "mark_running_interrupted",
+            noop_mark_running_interrupted,
+        )
+        with pytest.raises(AssertionError):
+            test_interrupted_attempt_counts_as_failed_at_next_run(tmp_path, patched, capsys)
+
+
+def test_coordinator_time_limit_ends_the_agents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import contextlib
+    import os
+    import signal
+    import sys
+    import time
+
+    from scripts import repo_review_coordinator as coordinator
+
+    repo = "stranske/Demo-Product"
+    local_repo = tmp_path / "upstream-demo"
+    _init_local_repo(local_repo)
+    _steward, registry_path, output_dir = _setup_steward_fixture(tmp_path, repo, local_repo)
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    pid_file = tmp_path / "sleeping-agent.pids"
+    python_exe = sys.executable
+
+    # Stand-in codex binary started through the real invoke_agent -> invoke_codex ->
+    # run_with_heartbeat path. Spawns a child in the same process group and sleeps
+    # longer than the coordinator time limit + grace period.
+    codex_script = bin_dir / "codex"
+    codex_script.write_text(
+        f"""#!{python_exe}
+import os, subprocess, sys, time
+
+args = sys.argv[1:]
+if "--version" in args:
+    print("codex-cli 0.177.1")
+    raise SystemExit(0)
+if "exec" in args and "--help" in args:
+    print("usage: codex exec --full-auto")
+    raise SystemExit(0)
+
+_prompt = sys.stdin.read()
+child = subprocess.Popen([{python_exe!r}, "-c", "import time; time.sleep(60)"])
+with open({str(pid_file)!r}, "w", encoding="utf-8") as fh:
+    fh.write(f"{{os.getpid()}}\\n{{child.pid}}\\n")
+    fh.flush()
+time.sleep(60)
+""",
+        encoding="utf-8",
+    )
+    os.chmod(codex_script, 0o755)
+
+    claude_script = bin_dir / "claude"
+    claude_script.write_text(f"#!{python_exe}\nraise SystemExit(0)\n", encoding="utf-8")
+    os.chmod(claude_script, 0o755)
+
+    gh_script = bin_dir / "gh"
+    gh_script.write_text(f'#!{python_exe}\nprint("[]")\n', encoding="utf-8")
+    os.chmod(gh_script, 0o755)
+
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("CLAUDE_CODE_EXECPATH", str(claude_script))
+    monkeypatch.setattr(coordinator, "run", lambda _args: 0)
+    monkeypatch.setattr(coordinator, "PRODUCT_USER_SESSIONS_TIMEOUT_SECONDS", 4)
+    monkeypatch.setattr(coordinator, "PRODUCT_USER_SESSIONS_TERM_GRACE_SECONDS", 5)
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "repo_review_coordinator.py",
+            "--output-dir",
+            str(output_dir),
+            "--registry",
+            str(registry_path),
+        ],
+    )
+
+    def _pid_alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+
+    try:
+        rc = coordinator.main()
+        assert rc == 0
+        assert pid_file.is_file(), "stand-in agent did not start before time limit"
+        pids = [int(line) for line in pid_file.read_text(encoding="utf-8").splitlines() if line]
+        assert len(pids) == 2
+
+        # Allow a tiny moment for kernel reaping of the child process group member.
+        deadline = time.monotonic() + 0.5
+        while any(_pid_alive(pid) for pid in pids) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        for pid in pids:
+            assert not _pid_alive(pid), f"stand-in agent process {pid} is still alive"
+
+        state_path = output_dir / "product-sessions.json"
+        assert state_path.is_file()
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        assert len(state["attempts"]) == 1
+        attempt = state["attempts"][0]
+        assert attempt["repo"] == repo
+        assert attempt["result"] == "failed"
+        assert attempt["ended_at"]
+        assert attempt["queue_file"] is None
+    finally:
+        if pid_file.is_file():
+            for line in pid_file.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(int(line), signal.SIGKILL)
+
+
+def test_wrong_commit_from_the_agent_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import datetime as dt
+    import re
+
+    repo = "stranske/Demo-Product"
+    local_repo = tmp_path / "upstream-demo"
+    head_commit = _init_local_repo(local_repo)
+    wrong_commit = "deadbeef" * 5
+    assert wrong_commit != head_commit
+    steward, registry_path, output_dir = _setup_steward_fixture(tmp_path, repo, local_repo)
+    cfg_path = steward / "config" / "product_user_sessions.json"
+
+    calls: list[str] = []
+
+    def fake_invoke(agent_label, prompt, **kwargs):
+        calls.append(agent_label)
+        out_path = Path(re.search(r"Write `([^`]+)`:", prompt).group(1))
+        out_path.write_text(
+            json.dumps(
+                {
+                    "schema": pus.SESSION_SCHEMA,
+                    "repo": repo,
+                    "commit": wrong_commit,
+                    "date": "2026-12-28",
+                    "scenarios_run": 3,
+                    "claims": [
+                        {
+                            "id": "C1",
+                            "title": "Demo app prints 0 instead of 42",
+                            "scenario": "Run app.py",
+                            "expected": "42",
+                            "command": "python app.py",
+                            "raw_output": "0",
+                            "location": "app.py:1",
+                            "documented_at": "README.md:3",
+                            "verdict": "wrong",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        return True, str(kwargs["log_file"])
+
+    monkeypatch.setattr(pus, "invoke_agent", fake_invoke)
+
+    rc, results = pus.run_sessions(
+        config_path=cfg_path,
+        output_dir=output_dir,
+        today=dt.date(2026, 12, 28),
+        registry_path=registry_path,
+        issues_path=write(tmp_path / "issues.json", []),
+    )
+
+    assert rc == 1
+    assert calls == ["codex"]
+    assert len(results) == 1
+    assert results[0]["result"] == "failed"
+    assert results[0]["reason"] == "check"
+    assert wrong_commit in results[0]["detail"]
+    assert head_commit in results[0]["detail"]
+    assert results[0]["queue_file"] is None
+    assert list(output_dir.rglob("queue.json")) == []
+
+    state = pus.load_state(output_dir / "product-sessions.json")
+    assert len(state["attempts"]) == 1
+    attempt = state["attempts"][0]
+    assert attempt["result"] == "failed"
+    assert attempt["reason"] == "check"
+    assert wrong_commit in attempt["detail"]
+    assert head_commit in attempt["detail"]
+    assert attempt["queue_file"] is None

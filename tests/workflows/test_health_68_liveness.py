@@ -124,6 +124,13 @@ def test_manual_repo_scope_does_not_write_fleet_state(repos, outcome, publishes,
     }
     assert _job_if_selected(jobs["publish-drift"]["if"], context) is publishes
     assert _job_if_selected(jobs["resolve-drift"]["if"], context) is resolves
+    canary_context = {
+        **context,
+        "needs.check-drift.outputs.compared": str(outcome != "skipped").lower(),
+    }
+    assert _job_if_selected(jobs["canary-stuck-delivery"]["if"], canary_context) is (
+        repos == "" and outcome != "skipped"
+    )
 
 
 FLEET_GROUP = "health-68-consumer-sync-drift"
@@ -350,9 +357,14 @@ def test_health_68_issue_publish_job_is_split() -> None:
     assert "publish-drift:" in text
     assert "check-drift:" in text
     assert text.index("publish-drift:") > text.index("check-drift:")
-    publish_section = text.split("publish-drift:", 1)[1]
+    publish_section = text.split("publish-drift:", 1)[1].split("canary-stuck-delivery:", 1)[0]
     assert "issues: write" in publish_section
     assert "Create drift issue" in publish_section
+    canary_section = text.split("canary-stuck-delivery:", 1)[1].split("resolve-drift:", 1)[0]
+    assert "consumer_sync_canary_stuck_issue.js" in canary_section
+    assert "includeAutomatedLabel: false" in Path(
+        ".github/scripts/consumer_sync/consumer_sync_canary_stuck_issue.js"
+    ).read_text(encoding="utf-8")
 
 
 def test_health_68_closes_only_after_an_executed_clean_comparison() -> None:
