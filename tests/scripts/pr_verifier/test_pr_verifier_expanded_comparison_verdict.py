@@ -274,3 +274,53 @@ def test_model_overrides_follow_the_slot_client_order(monkeypatch) -> None:
         )
         == "PASS"
     )
+
+
+def test_failed_call_is_not_a_finding() -> None:
+    failed_call = pr_verifier._fallback_evaluation(
+        "LLM invocation failed: HTTP 503 timeout",
+        provider="openai",
+        model="gpt-default",
+    )
+    passed = pr_verifier.EvaluationResult(
+        verdict="PASS",
+        used_llm=True,
+        provider_used="anthropic",
+        model="claude-default",
+        summary="Looks good.",
+    )
+    real_concern = pr_verifier.EvaluationResult(
+        verdict="CONCERNS",
+        used_llm=True,
+        provider_used="anthropic",
+        model="claude-default",
+        concerns=["Missing null check"],
+        summary="Missing null check.",
+    )
+    recorded_concern_with_parse_error = pr_verifier.EvaluationResult(
+        verdict="CONCERNS",
+        used_llm=True,
+        provider_used="anthropic",
+        model="claude-default",
+        concerns=["Recorded concern"],
+        error="Failed to parse JSON response: ValidationError",
+    )
+    coverage_concern = pr_verifier.EvaluationResult(
+        verdict="CONCERNS",
+        used_llm=False,
+        provider_used="openai",
+        model="gpt-default",
+        concerns=["Verifier input coverage incomplete; PASS withheld: missing diff"],
+    )
+    failed_call_with_real_concern = failed_call.model_copy(
+        update={"concerns": [*failed_call.concerns, "Real issue"]}
+    )
+
+    assert pr_verifier.comparison_verdict([failed_call, passed]) == "UNVERIFIABLE_INPUT"
+    assert pr_verifier.comparison_verdict([failed_call, real_concern]) == "CONCERNS"
+    assert (
+        pr_verifier.comparison_verdict([failed_call, recorded_concern_with_parse_error])
+        == "CONCERNS"
+    )
+    assert pr_verifier.comparison_verdict([coverage_concern, passed]) == "CONCERNS"
+    assert pr_verifier.comparison_verdict([failed_call_with_real_concern, passed]) == "CONCERNS"

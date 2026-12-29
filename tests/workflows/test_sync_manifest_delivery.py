@@ -795,14 +795,13 @@ TREND_TESTED_REMOVAL_SKIP_TARGETS = {
     ".github/scripts/checkout_source.js": "checkout_source.test.js",
     ".github/scripts/agents_belt_scan.js": "agents-belt-scan.test.js",
     ".github/scripts/agents_pr_meta_keepalive.js": "agents-pr-meta-keepalive.test.js",
-    ".github/scripts/keepalive_worker_gate.js": "keepalive-worker-gate.test.js",
 }
 
 
 def test_trend_tested_helpers_skip_removal_while_other_consumers_retire_them() -> None:
     """Regression for Workflows#5527 / Trend_Model_Project#6265:
     Trend_Model_Project retains receiver-owned `.github/scripts/__tests__` suites
-    that require these four helpers at file scope. Each helper must stay out of
+    that require these three helpers at file scope. Each helper must stay out of
     copy-synced sections, remain in `removals:` for other consumers, and skip
     `stranske/Trend_Model_Project` with an explicit test-suite citation."""
     manifest = _load_manifest()

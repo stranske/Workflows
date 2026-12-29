@@ -63,6 +63,11 @@ fingerprint materially changes. Timestamps alone do not constitute new work.
 Local watchers consume the normalized handoff record and do not independently
 decide merge or close disposition.
 
+Per registered consumer, discovery performs one open-PR listing per pass. It
+scans a repository only when that listing includes an open PR on the same
+repository whose head branch matches `sync/workflows-*`, `dependabot/`, or
+`renovate/`; unrelated head names stop after that single listing.
+
 The same marker is the timed continuation queue. Maint 71 classifies every
 handoff as `transient`, `actionable`, or `terminal`, names its candidate,
 delivery, or dev-tool lane, and records an immutable `resume_after` for
@@ -92,13 +97,15 @@ is terminal: it is evidence for that commit. So when every delivery of a
 plan merged on its own (the delivery lane or the scheduled pass), nothing
 woke the commit, and the prepared candidates waited for a manual campaign
 dispatch (2026-11-08 to 2026-11-11). Maint 82 now plans one `campaign`
-continuation, reason `candidate_commit_ready`, once two things are true:
-every candidate handoff of a plan is `campaign_prepared` with
-`merge-current-delivery`, and no delivery handoff of that plan is still in
-flight. Its key binds the candidates' exact heads. An acknowledged run is
-therefore not repeated until a head changes. If the commit is held, for
-example because a candidate fell behind its base, Maint 71 reclassifies that
-candidate and its own transient path takes over.
+continuation, reason `candidate_commit_ready`, as soon as every candidate
+handoff of a plan is sealed and green (`campaign_prepared` with
+`merge-current-delivery`), without waiting for non-candidate deliveries of
+that plan to finish. An unsealed or unprepared candidate still holds the
+commit until the plan's candidates are sealed and green. Its key binds the
+candidates' exact heads. An acknowledged run is therefore not repeated until
+a head changes. If the commit is held, for example because a candidate fell
+behind its base, Maint 71 reclassifies that candidate and its own transient
+path takes over.
 
 Every transient classification has a non-zero retry delay and becomes eligible
 only after that due time has passed. Dev-tool wakes use the explicit `dev-tool`
@@ -162,8 +169,9 @@ pass.
 Maint 68 ([Maint 68 Consumer Sync](../../.github/workflows/maint-68-sync-consumer-repos.yml)) delivers
 template copies on a twice-weekly schedule: **Monday and Thursday at 05:00 UTC** (`0 5 * * 1,4`).
 Routine changes to copied files wait for the next Monday or Thursday run; shared reusable workflows
-called at `@main` take effect immediately without waiting for Maint 68. Health 68's drift coverage
-lease is 108 hours (the 96-hour Thursday-to-Monday gap plus 12 hours).
+called at `@main` take effect immediately. See the
+[Health 68 drift coverage rules](CONSUMER_REPO_MAINTENANCE.md#drift-coverage-states)
+for when delayed delivery becomes actionable.
 
 To send an urgent new-source canary outside the Monday/Thursday schedule, dispatch Maint 68 with an
 explicit `urgent_reason`:

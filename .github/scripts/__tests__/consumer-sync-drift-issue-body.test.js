@@ -265,6 +265,28 @@ test('a stale delivery PR is blocking at once and a covered repo drops its age',
   assert.match(formatIssueBody(report, { now: NOW, previousMarker }), /- `o\/a#7`: the delivery PR has not moved/);
 });
 
+test('stuck and unknown delivery PRs are blocking and name the PR in required actions', () => {
+  const report = inFlight({
+    'o/stuck': {
+      state: 'stuck',
+      blocking: true,
+      reason: 'current compiler-plan sync PR has been open for 148h (exceeds 108h coverage lease)',
+      pr: { repo: 'o/stuck', number: 11 },
+    },
+    'o/unknown': {
+      state: 'unknown',
+      blocking: true,
+      reason: 'current compiler-plan sync PR has no readable creation time',
+      pr: { repo: 'o/unknown', number: 12 },
+    },
+  });
+  const ledger = coverageLedger(report, { now: NOW });
+  assert.deepEqual(ledger.blocking.map((item) => item.repo), ['o/stuck', 'o/unknown']);
+  const body = formatIssueBody(report, { now: NOW });
+  assert.match(body, /- `o\/stuck#11`: current compiler-plan sync PR has been open for 148h/);
+  assert.match(body, /- `o\/unknown#12`: current compiler-plan sync PR has no readable creation time/);
+});
+
 test('a future or malformed carried timestamp restarts the age at now', () => {
   const report = inFlight({ 'o/b': { state: 'untracked_drift' } });
   for (const bad of ['not-a-date', '2099-01-01T00:00:00Z']) {

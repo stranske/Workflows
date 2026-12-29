@@ -2434,6 +2434,9 @@ jobs:
     needs: [prepare, validate, sync]
     runs-on: ubuntu-latest
     if: always() && !inputs.no_impact_preview && inputs.native_scope_run_id == ''
+    outputs:
+      has_delivered_repositories: ${{ steps.sync_run_report.outputs.has_delivered_repositories }}
+      failed_repositories: ${{ steps.sync_run_report.outputs.failed_repositories }}
     permissions:
       actions: read
       checks: write
@@ -2461,6 +2464,7 @@ jobs:
           merge-multiple: true
 
       - name: Build sync run report
+        id: sync_run_report
         run: |
           mkdir -p artifacts
           node << 'REPORT_SCRIPT'
@@ -2517,6 +2521,14 @@ jobs:
             'utf8',
           );
           fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, buildMarkdownSummary(report), 'utf8');
+          fs.appendFileSync(
+            process.env.GITHUB_OUTPUT,
+            `has_delivered_repositories=${report.has_delivered_repositories ? 'true' : 'false'}\n`,
+          );
+          fs.appendFileSync(
+            process.env.GITHUB_OUTPUT,
+            `failed_repositories=${JSON.stringify(report.failed_repositories || [])}\n`,
+          );
           REPORT_SCRIPT
         env:
           TARGET_REPOS_JSON: ${{ needs.prepare.outputs.repos || '{"repo":[]}' }}
@@ -2584,19 +2596,20 @@ jobs:
           github-token: ${{ github.token }}
           script: |
             const fs = require('fs');
-            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            const { createTokenAwareRetry, isRateLimitError, isSecondaryRateLimitError, withRetry: rawWithRetry } = require('./.github/scripts/github-api-with-retry.js');
             const { reportSealedPromotionHealth, publishPromotionHealthCheck } = require(
               './.github/scripts/consumer_sync/maint71_merge_sync_prs.js'
             );
+            const { withRetry: readWithRetry } = await createTokenAwareRetry({
+              github, core, env: process.env,
+              task: 'maint-68-promotion-health', capabilities: ['pulls:read', 'actions:read'],
+            });
+            const writeWithRetry = (fn) => rawWithRetry(fn, { github, core, tokenRegistry: null });
             let health;
             try {
-              const { withRetry } = await createTokenAwareRetry({
-                github, core, env: process.env,
-                task: 'maint-68-promotion-health', capabilities: ['pulls:read', 'actions:read'],
-              });
               const config = JSON.parse(fs.readFileSync('config/consumer_sync_canaries.json', 'utf8'));
               health = await reportSealedPromotionHealth({
-                withRetry, context, core,
+                withRetry: readWithRetry, context, core,
                 expectedCanaries: config.canaries.map((entry) => entry.repo),
               });
             } catch (error) {
@@ -2605,7 +2618,20 @@ jobs:
               await core.summary.addRaw(`${health.line}\n`).write();
               core.warning(`Promotion health unavailable: ${error.message}`);
             }
-            await publishPromotionHealthCheck({ github, context, health });
+            try {
+              await publishPromotionHealthCheck({ github, context, health, withRetry: writeWithRetry });
+            } catch (error) {
+              if (isRateLimitError(error) && !isSecondaryRateLimitError(error)) {
+                core.warning(`health-71 check not written due to API rate limit: ${error.message}`);
+                await core.summary.addRaw(
+                  `\n> :warning: health-71 check was not written due to API rate limit; ` +
+                  `the delivery run completed successfully but the health note could not be published.\n` +
+                  `Health status: ${health.line}\n`
+                ).write();
+              } else {
+                throw error;
+              }
+            }
 
       - name: Upload sync run report
         if: always()
@@ -2616,9 +2642,10 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-      - name: Fail when sync results are missing
+      - name: Fail when sync repositories did not all succeed
         run: |
           missing="$(jq -r '(.missing_results // [])[]' "$CONSUMER_SYNC_RUN_REPORT_JSON")"
+          failed="$(jq -r '(.failed_repositories // [])[]' "$CONSUMER_SYNC_RUN_REPORT_JSON")"
           if [ -n "$missing" ]; then
             echo "::error::Sync results are missing for these target repositories:"
             printf '%s\n' "$missing" | while read -r repo; do
@@ -2626,16 +2653,24 @@ jobs:
             done
             exit 1
           fi
+          if [ -n "$failed" ]; then
+            echo "::error::Sync failed for these repositories:"
+            printf '%s\n' "$failed" | while read -r repo; do
+              echo "::error::sync failed: $repo"
+            done
+            exit 1
+          fi
 
   continue-delivery:
     name: Start generated delivery reconciliation
-    needs: [prepare, sync]
+    needs: [prepare, sync, summary]
     if: >-
       ${{
         always() &&
         !inputs.no_impact_preview && inputs.native_scope_run_id == '' &&
         needs.prepare.result == 'success' &&
-        needs.sync.result == 'success' &&
+        needs.summary.result != 'cancelled' &&
+        needs.summary.outputs.has_delivered_repositories == 'true' &&
         needs.prepare.outputs.has_plan_items == 'true' &&
         (inputs.dry_run || false) != true &&
         needs.prepare.outputs.phase != 'preview'
@@ -2654,6 +2689,26 @@ jobs:
             .github/scripts
             config/consumer_sync_canaries.json
           sparse-checkout-cone-mode: false
+
+      - name: Record partial-sync failures in handover summary
+        env:
+          FAILED_REPOSITORIES_JSON: ${{ needs.summary.outputs.failed_repositories || '[]' }}
+        run: |
+          failed="$(printf '%s' "$FAILED_REPOSITORIES_JSON" | jq -r '.[]?')"
+          if [ -n "$failed" ]; then
+            {
+              echo "### Maint 71 handover with partial sync failures"
+              echo ""
+              printf '%s\n' "$failed" | while read -r repo; do
+                echo "- failed copy step: $repo"
+              done
+              echo ""
+              echo "Successful deliveries still reconcile through Maint 71; failed repositories are not retried in this run."
+            } >> "$GITHUB_STEP_SUMMARY"
+            printf '%s\n' "$failed" | while read -r repo; do
+              echo "::warning::Maint 71 handover continues after sync failure: $repo"
+            done
+          fi
 
       - name: Download per-repository sync results
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -2812,12 +2867,19 @@ jobs:
           REPOS_OVERRIDE: ${{ needs.prepare.outputs.repos_override }}
           REQUESTED_REPOS_INPUT: ${{ inputs.repos || '' }}
           PRIOR_CAMPAIGN_NO_CHANGE_EVIDENCE_JSON: ${{ needs.prepare.outputs.lms_peer_evidence || inputs.prior_campaign_no_change_evidence_json || '' }}
+          FAILED_REPOSITORIES_JSON: ${{ needs.summary.outputs.failed_repositories || '[]' }}
         with:
           github-token: ${{ secrets.OWNER_PR_PAT || secrets.SERVICE_BOT_PAT || github.token }}
           script: |
             const { createTokenAwareRetry } = require(
               './.github/scripts/github-api-with-retry.js'
             );
+            const failedRepositories = JSON.parse(process.env.FAILED_REPOSITORIES_JSON || '[]');
+            if (failedRepositories.length) {
+              core.warning(
+                `Maint 71 handover proceeds after sync failures: ${failedRepositories.join(', ')}`,
+              );
+            }
             const { withRetry } = await createTokenAwareRetry({
               github,
               core,

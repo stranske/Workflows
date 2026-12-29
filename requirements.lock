@@ -131,11 +131,11 @@ jsonschema==4.26.0
     # via workflows (pyproject.toml)
 jsonschema-specifications==2025.9.1
     # via jsonschema
-langchain==1.7.0
+langchain==1.7.1
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
-langchain-anthropic==1.9.1
+langchain-anthropic==1.9.3
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
@@ -145,7 +145,7 @@ langchain-community==0.4.2
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
-langchain-core==1.9.5
+langchain-core==1.9.6
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)

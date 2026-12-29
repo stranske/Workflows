@@ -5,14 +5,18 @@ former repository-wide pause is documented separately below.
 
 ## One PR: `agents:paused`
 
-Use `agents:paused` when a single pull request should stop keepalive dispatch.
+Use `agents:paused` to block new hosted keepalive and autofix dispatches for
+one pull request. The local closer also honors this label.
 
 - Scope: one PR.
 - Consumer: `.github/scripts/keepalive_gate.js` (`PAUSE_LABEL`).
 - Pause: add `agents:paused` to the PR.
-- Resume: remove `agents:paused` from the PR, then allow the next Gate or
-  keepalive event to run.
+- Resume: remove `agents:paused` from the PR. The next eligible Gate or
+  keepalive event can start another round.
 - Pair with a PR comment when a human decision is required.
+
+Already dispatched agent runs continue. CI, required Gate checks, and automation
+for other PRs continue on their usual triggers.
 
 ## Repository-Wide Pause (disable agent workflows)
 
@@ -49,8 +53,9 @@ gh workflow disable agents-verifier.yml -R owner/repo
 gh workflow disable autofix.yml -R owner/repo
 ```
 
-Resume with the same filenames and `gh workflow enable`. Pair with PR-level
-`agents:paused` when only one pull request should stop keepalive dispatch.
+Resume with the same filenames and `gh workflow enable`. Already dispatched
+runs, other workflows such as CI and Gate, and the local Orchestrator lanes can
+continue. See [local lane holds](LOCAL_LANES.md) for those lanes' controls.
 
 ## Legacy Alias: `agents:pause`
 
@@ -59,9 +64,9 @@ Resume with the same filenames and `gh workflow enable`. Pair with PR-level
 no-op while older automation still recognizes it.
 
 - Scope: one PR.
-- Consumers: `.github/scripts/keepalive_loop.js` and reusable PR-health checks
-  still include `agents:pause` in their pause-label sets; `keepalive_gate.js`
-  only checks the canonical `agents:paused` spelling.
+- Consumers: `.github/scripts/keepalive_loop.js`, hosted autofix admission, and
+  reusable PR-health checks still honor `agents:pause`. The separate
+  `keepalive_gate.js` check looks for `agents:paused`.
 - Operator rule: apply `agents:paused` for new pauses.
 - Migration rule: when an existing PR already has `agents:pause`, either leave
   it in place until the human blocker is resolved or replace it with
@@ -82,6 +87,6 @@ repo-local workaround exists.
    `agent:needs-attention`.
 3. Confirm the PR still has one concrete `agent:<name>` label and
    `agents:keepalive`.
-4. Add `agent:retry` when an immediate keepalive dispatch is needed.
+4. For an immediate evaluation, use the [retry route for the PR's repository](../LABELS.md#agentretry).
 5. Record the decision in the PR or issue so the next lane can see why work
    resumed.

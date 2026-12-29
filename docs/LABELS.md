@@ -18,7 +18,7 @@ This document describes all labels that trigger automated workflows or affect CI
 | `agent:vibe` | Issue or PR labeled | Local opener/closer lanes (`stranske/Orchestrator`) recognize the family; no hosted keepalive runner exists in `.github/agents/registry.yml`, so hosted keepalive and autofix refuse the label
 | `agent:copilot` | Issue labeled | Assigns GitHub Copilot (synced via `.github/labels-core.yml`)
 | `agent:auto` | Issue or PR labeled | Delegates routing to the auto-delegation policy; may sit alongside one concrete `agent:<name>` label, which keepalive routing overrides
-| `agent:retry` | PR labeled | Forces a bounded keepalive retry and clears recovery labels when `agents:keepalive` is present (`agents-81-gate-followups.yml` in consolidated consumers; `agents-keepalive-loop.yml` at the Workflows root)
+| `agent:retry` | PR labeled | Requests a bounded keepalive retry in Workflows. Consumers can request one by dispatching Gate Followups. |
 | `agent:rate-limited` | Auto-applied | Marks a PR as backing off from a rate-limit failure
 | ~~`agent:codex-invite`~~ | *(deprecated)* | No workflow, script, or tool references this label by name; the generic `agent:<name>-invite` mechanism in `reusable-agents-issue-bridge.yml` still works but this specific label is unmaintained — see detail section below
 | `agent:needs-attention` | Auto-applied | Indicates agent needs human intervention
@@ -31,7 +31,7 @@ This document describes all labels that trigger automated workflows or affect CI
 | `agents:activated` | Auto-applied | Records that agent automation has been activated on an item (synced via `.github/labels-core.yml`)
 | `agents:auto-pilot-pause` | Issue labeled | Format-guard hold: the issue body does not validate against AGENT_ISSUE_FORMAT; the opener lane rewrites it and clears the label (name kept from the retired Auto-Pilot)
 | `agents:pause` | Issue or PR labeled | Pauses agent work (synced via `.github/labels-core.yml`)
-| `agents:paused` | PR labeled | Pauses keepalive loop on PR
+| `agents:paused` | PR labeled | Blocks new hosted keepalive and autofix dispatches on the PR |
 | `agent:paused` | PR labeled (local automation) | Closer-core hold: the local closer skips the PR until the label clears (`docs/ops/LOCAL_LANES.md`)
 | `intake:held` | Issue labeled (local automation) | Opener-core hold: the opener and range-lane rollout skip intake (`OPENER_HOLD_LABELS` in `stranske/Orchestrator`)
 | `do-not-merge` | Issue or PR labeled (local automation) | Opener-core skips starting the issue; closer-core skips driving the PR (`docs/ops/LOCAL_LANES.md`)
@@ -53,8 +53,8 @@ This document describes all labels that trigger automated workflows or affect CI
 | `risk:low` / `risk:medium` / `risk:high` | PR labeled | Risk classification labels (`risk:low` is checked by guarded automerge and `health-40-repo-selfcheck.yml`)
 | `runtime-ac` / runtime verification labels | PR labeled | Blocks external auto-merge until local Orchestrator runtime AC checks pass
 | `status:in-progress` | Issue labeled | Records an existing legacy Belt claim; merge or the applicable sweep can clear it
-| `from:<agent>` | PR labeled | Records the automation agent that produced the PR
-| `runner:<agent>` | Issue labeled | Retired with Auto-Pilot (#5379): no live workflow reads it
+| `from:<agent>` (`from:codex`, `from:claude`, `from:cursor`, `from:muse`, `from:copilot`) | PR labeled | Records the automation agent that produced the PR |
+| `runner:<agent>` (`runner:codex`, `runner:claude`, `runner:cursor`, `runner:gemini`, `runner:muse`) | Issue labeled | Retired runner overrides from Auto-Pilot (#5379) |
 | `priority:high` / `priority:normal` / `priority:low` | Issue labeled | Opener priority labels used by weekly repo-review and fleet opener selection (synced via `.github/labels-core.yml`)
 | `verify:checkbox` | PR labeled | Runs verifier checkbox mode after merge
 | `verify:evaluate` | PR labeled | Runs verifier evaluation mode after merge
@@ -206,7 +206,12 @@ these holds:
 Any other issue stays open and unprocessed until the repository owner adds a label (that `labeled` event is
 owner-caused and satisfies the trust rule above). Consumer intake skips its routing job entirely until then.
 Closing an issue always runs the format guard,
-for its label cleanup only. To add an account, change the list in every
+for its label cleanup only.
+
+The shared issue bridge (`reusable-agents-issue-bridge.yml`), which creates the branch and the pull request,
+looks at the author alone (the first two rules). A label on someone else's issue wakes the workflows
+above but starts no agent; the run summary then says so. To start one, run the intake workflow by hand with
+the issue number, which takes write access. To add an account, change the list in every
 workflow that `tests/workflows/test_issue_author_gate.py` names; the test fails while they differ.
 
 ---
@@ -338,7 +343,8 @@ workflow that `tests/workflows/test_issue_author_gate.py` names; the test fails 
 
 **Applies to:** Pull Requests
 
-**Trigger:** When applied to a PR with `agents:keepalive`, a `pull_request` / `pull_request_target` `labeled` event for `agent:retry` starts a forced keepalive evaluation.
+**Trigger:** In Workflows, adding the label to a PR with `agents:keepalive` wakes
+the root keepalive loop for a forced evaluation when that loop is enabled.
 
 **Effect:**
 1. Sets `force_retry=true` for the evaluation path so iteration/failure guards and deferred Gate handling can be bypassed within normal policy limits
@@ -349,9 +355,10 @@ workflow that `tests/workflows/test_issue_author_gate.py` names; the test fails 
 - PR has a concrete registry-backed `agent:<name>` label (`agent:codex`, `agent:claude`, `agent:cursor`, `agent:muse`, or `agent:gemini`) so a runner can be re-dispatched
 - PR has `agents:keepalive`
 
-**Recovery:** Add `agent:retry` to the PR, or manually dispatch the keepalive workflow with `force_retry=true` (`agents-81-gate-followups.yml` in consolidated consumers; `agents-keepalive-loop.yml` in the Workflows root).
-
-**Workflow:** Consumer `agents-81-gate-followups.yml` and root `.github/workflows/agents-keepalive-loop.yml` both implement label-driven retry and cleanup. Either workflow also accepts an explicit `force_retry` `workflow_dispatch` input.
+**Recovery:** In Workflows, add `agent:retry` or dispatch `agents-keepalive-loop.yml`
+with `pr_number` and `force_retry=true`. In a consolidated consumer, dispatch
+`agents-81-gate-followups.yml` with the same inputs. The consumer PR Event Hub
+filters `agent:retry` label events out of its keepalive entry points.
 
 ---
 
@@ -697,16 +704,11 @@ removed. Hosted keepalive in this repository is unchanged; use `agents:paused` t
 
 **Applies to:** Pull Requests
 
-**Trigger:** When applied to a PR with active keepalive
+**Trigger:** Hosted automation checks the label when it evaluates the PR for new work.
 
-**Effect:**
-1. Pauses all keepalive activity on the PR
-2. Agent will not be dispatched until label is removed
-3. Useful for manual intervention or debugging
-
-**To Resume:** Remove the `agents:paused` label.
-
-**Workflow:** `agents-keepalive-loop.yml` (Workflows) and `agents-81-gate-followups.yml` (consumers)
+**Effect:** Blocks new hosted keepalive and autofix dispatches. Follow the
+[pause and resume runbook](ops/PAUSE_RESUME_RUNBOOK.md#one-pr-agentspaused) for
+the scope of the hold and the conditions for resuming.
 
 ---
 
@@ -914,6 +916,14 @@ Prefixed labels such as `verify:runtime-ac` are treated the same as
 `.github/workflows/reusable-agents-verifier.yml`.
 
 ---
+
+## Consumer Sync Labels
+
+| Label | Applies to | Effect |
+|-------|------------|--------|
+| `sync` / `automated` | Generated sync PRs | Identifies automated delivery from Workflows. |
+| `sync:delivery-staging` | Generated sync PRs | Marks the delivery as mutable and blocks merge while staging is in progress. |
+| `sync:delivery-ready` | Generated sync PRs | Marks a delivery sealed to its exact reviewed head. Maint 71 still requires the consumer's fresh Gate before merge. |
 
 ## Informational Labels
 

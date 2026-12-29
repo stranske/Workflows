@@ -965,10 +965,10 @@ The consumer's own CI entry point and helper scripts follow its local policy.
 
 ### Drift Guardrails
 
-Workflows runs a daily **Health 68 Consumer Sync Drift Check** to compare the
-consumer repos against the templates/manifest. This guard excludes files marked
-with `sync_mode: create_only`. The integration repo is validated separately via
-Health 67.
+Health 68 compares registered consumers against the templates and manifest. See
+the [drift detection rules](ops/CONSUMER_REPO_MAINTENANCE.md#drift-detection)
+for how create-only files and custom Gates are handled. Health 67 validates the
+integration repo separately.
 
 ### What Each Workflow Does
 

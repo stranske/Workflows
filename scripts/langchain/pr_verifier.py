@@ -6640,6 +6640,14 @@ def _retrieval_only_failure(result: EvaluationResult) -> bool:
     return bool(statements) and all(reason.fullmatch(text) for text in statements)
 
 
+_FALLBACK_EVALUATION_CONCERN = "LLM evaluation could not run."
+
+
+def _is_fallback_call_failure(result: EvaluationResult) -> bool:
+    """True when no model answered and the only concern is `_fallback_evaluation`'s fixed text."""
+    return not result.used_llm and result.concerns == [_FALLBACK_EVALUATION_CONCERN]
+
+
 def comparison_verdict(results: list[EvaluationResult]) -> str:
     """Findings dominate incomplete input; unavailable judges never establish PASS."""
     retrieval_failures = {
@@ -6650,7 +6658,10 @@ def comparison_verdict(results: list[EvaluationResult]) -> str:
     if any(result.verdict == "FAIL" and id(result) not in retrieval_failures for result in results):
         return "FAIL"
     if any(
-        result.verdict == "CONCERNS" and (result.concerns or not result.error) for result in results
+        result.verdict == "CONCERNS"
+        and not _is_fallback_call_failure(result)
+        and (result.concerns or not result.error)
+        for result in results
     ):
         return "CONCERNS"
     if (
@@ -8127,7 +8138,7 @@ def _fallback_evaluation(
     return EvaluationResult(
         verdict="CONCERNS",
         scores=None,
-        concerns=["LLM evaluation could not run."],
+        concerns=[_FALLBACK_EVALUATION_CONCERN],
         summary="Review the PR manually or re-run once LLM credentials are available.",
         provider_used=provider,
         model=model,
@@ -9390,15 +9401,28 @@ def format_comparison_report(results: list[EvaluationResult]) -> str:
 
     labels = [_provider_label(result, index) for index, result in enumerate(results)]
 
+    display_verdicts = [
+        "CALL FAILED" if _is_fallback_call_failure(result) else result.verdict for result in results
+    ]
+    answered = sum(1 for result in results if result.used_llm)
+
     lines.append("### Provider Summary")
+    lines.append(f"Judges asked: {len(results)}; answered: {answered}.")
+    lines.append("")
     lines.append("| Provider | Model | Verdict | Confidence | Summary |")
     lines.append("| --- | --- | --- | --- | --- |")
     for index, result in enumerate(results):
-        summary_source = result.summary or result.raw_content or ""
+        if _is_fallback_call_failure(result):
+            summary_source = result.error or result.summary or _FALLBACK_EVALUATION_CONCERN
+        else:
+            summary_source = result.summary or result.raw_content or ""
         summary = _compact_text(summary_source, limit=200) if summary_source else "N/A"
+        summary = summary.replace("|", "\\|")
         model_name = result.model or "N/A"
         conf = _format_confidence(result.confidence)
-        lines.append(f"| {labels[index]} | {model_name} | {result.verdict} | {conf} | {summary} |")
+        lines.append(
+            f"| {labels[index]} | {model_name} | {display_verdicts[index]} | {conf} | {summary} |"
+        )
     lines.append("")
 
     # Add expandable full details for each provider
@@ -9409,7 +9433,7 @@ def format_comparison_report(results: list[EvaluationResult]) -> str:
         lines.append(f"#### {labels[index]}")
         if result.model:
             lines.append(f"- **Model:** {result.model}")
-        lines.append(f"- **Verdict:** {result.verdict}")
+        lines.append(f"- **Verdict:** {display_verdicts[index]}")
         lines.append(f"- **Confidence:** {_format_confidence(result.confidence)}")
         if result.scores:
             lines.append("- **Scores:**")
@@ -9434,9 +9458,9 @@ def format_comparison_report(results: list[EvaluationResult]) -> str:
 
     lines.append("### Agreement")
     agreements: list[str] = []
-    verdicts = {result.verdict for result in results}
-    if len(verdicts) == 1:
-        verdict = verdicts.pop()
+    verdicts = set(display_verdicts)
+    if len(verdicts) == 1 and verdicts != {"CALL FAILED"}:
+        verdict = next(iter(verdicts))
         agreements.append(f"- Verdict: {verdict} (all providers)")
 
     for key in SCORE_KEYS:
@@ -9464,7 +9488,7 @@ def format_comparison_report(results: list[EvaluationResult]) -> str:
     lines.append("### Disagreement")
     rows: list[tuple[str, list[str]]] = []
     if len(verdicts) > 1:
-        rows.append(("Verdict", [result.verdict for result in results]))
+        rows.append(("Verdict", display_verdicts))
 
     for key in SCORE_KEYS:
         scores = [
