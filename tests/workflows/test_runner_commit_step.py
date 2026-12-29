@@ -35,9 +35,15 @@ exit 0
 
 
 def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+    }
     return subprocess.run(
         ["git", *args],
         cwd=cwd,
+        env=env,
         check=check,
         capture_output=True,
         text=True,
@@ -129,16 +135,40 @@ def _setup_repo(
     }
 
 
+def _prepare_no_sleep_shims(shims_dir: Path) -> tuple[Path, Path]:
+    """Create subprocess shims that skip wall-clock retry sleeps without altering retry counts."""
+    bin_dir = shims_dir / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    sleep_shim = bin_dir / "sleep"
+    sleep_shim.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    sleep_shim.chmod(0o755)
+
+    py_dir = shims_dir / "python"
+    py_dir.mkdir(parents=True, exist_ok=True)
+    (py_dir / "sitecustomize.py").write_text(
+        "import time\n\ntime.sleep = lambda _seconds: None\n",
+        encoding="utf-8",
+    )
+    return bin_dir, py_dir
+
+
 def _run_commit_step(
     ctx: dict[str, Any],
 ) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
     step = _load_commit_step(ctx["workflow"])
     script = str(step["run"]).replace("${{ github.repository }}", REPO)
     runner_temp: Path = ctx["runner_temp"]
-    python_dir = str(Path(sys.executable).resolve().parent)
+    bin_dir, py_dir = _prepare_no_sleep_shims(ctx["work"].parent / "test_shims")
+    python_dirs = [str(Path(sys.executable).parent), str(Path(sys.executable).resolve().parent)]
+    path_prefix = os.pathsep.join(dict.fromkeys([str(bin_dir), *python_dirs]))
+    existing_pythonpath = os.environ.get("PYTHONPATH", "")
+    pythonpath = (
+        f"{py_dir}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else str(py_dir)
+    )
     env = {
         **os.environ,
-        "PATH": f"{python_dir}{os.pathsep}{os.environ['PATH']}",
+        "PATH": f"{path_prefix}{os.pathsep}{os.environ['PATH']}",
+        "PYTHONPATH": pythonpath,
         "GITHUB_OUTPUT": str(ctx["output"]),
         "GITHUB_REPOSITORY": REPO,
         "RUNNER_TEMP": str(runner_temp),
