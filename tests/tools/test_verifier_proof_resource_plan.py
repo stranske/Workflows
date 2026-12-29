@@ -321,17 +321,14 @@ def test_cli_includes_diff_input_when_provided(packet, tmp_path, monkeypatch):
             str(output),
         ],
     )
-    captured: dict[str, bytes] = {}
-    real_build = planner.build_resource_plan
-
-    def build_resource_plan(inputs, *args, **kwargs):
-        captured.update(inputs)
-        return real_build(inputs, *args, **kwargs)
-
-    monkeypatch.setattr(planner, "build_resource_plan", build_resource_plan)
     assert planner.main() == 0
-    assert captured["diff"] == b"diff bytes"
     plan = json.loads(output.read_text())
-    planner.validate_resource_plan(
-        plan, {**inputs, "diff": b"diff bytes"}, records, paths, metadata_paths
+    expected_inputs = {
+        "context": context.read_bytes(),
+        "diff": diff.read_bytes(),
+    }
+    planner.validate_resource_plan(plan, expected_inputs, records, paths, metadata_paths)
+    context_only = planner.build_resource_plan(
+        {"context": expected_inputs["context"]}, records, paths, metadata_paths
     )
+    assert plan["id"] != context_only["id"]
