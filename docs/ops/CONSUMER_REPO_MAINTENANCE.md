@@ -1873,6 +1873,10 @@ merged candidate and promote stale content. If no open candidate, current
 no-change evidence, or same-plan merged candidate exists, the evidence pass
 fails closed. The remediation is to rerun Maint 68 for the intended immutable
 full plan or source range, never to reuse an older evidence artifact. These
+Maint 68 reads its existing native plan artifact through
+[the scoped receipt helper](../../.github/scripts/consumer_sync/maint68_scoped_receipt.js),
+which verifies the plan ID, scope, and source commit before any receipt is
+trusted. These
 rules are enforced by [the sync run contract](../../.github/scripts/consumer_sync/sync_run_contract.js),
 [the Maint 71 merge helper](../../.github/scripts/consumer_sync/maint71_merge_sync_prs.js)
 and [the sync PR merge contract](../../.github/scripts/consumer_sync/sync_pr_merge_contract.js).

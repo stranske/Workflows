@@ -167,3 +167,9 @@ def test_label_sync_inventory_docs_name_the_consumer_source() -> None:
     ):
         text = path.read_text(encoding="utf-8")
         assert "templates/consumer-repo/docs/LABELS.md" in text, path
+
+
+def test_consumer_maintenance_doc_names_maint68_scoped_receipt() -> None:
+    doc = Path("docs/ops/CONSUMER_REPO_MAINTENANCE.md").read_text(encoding="utf-8")
+    assert "maint68_scoped_receipt.js" in doc
+    assert Path(".github/scripts/consumer_sync/maint68_scoped_receipt.js").exists()
