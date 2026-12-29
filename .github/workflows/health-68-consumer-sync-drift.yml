@@ -339,7 +339,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup API client
-        uses: $/.github/actions/setup-api-client
+        uses: ./.github/actions/setup-api-client
         with:
           github_token: ${{ github.token }}
 
