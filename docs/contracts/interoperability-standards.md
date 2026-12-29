@@ -397,8 +397,9 @@ it and still carries its own PDF decoder for UK filings (`adapters/uk.py:139`).
 
 **F1. Reference run.** *Checked.* Each producer has one reference-run entry point that builds a run folder from
 committed sample input in under two minutes: an installed command or a Python module. The synced conformance job
-looks for `scripts/emit_reference_run.sh` today; that name stays valid as a one-line wrapper for CI. CI runs the
-reference run on every change to exported code. *Evidence:* three producers have one today; all eight commands
+(`.github/workflows/backplane-conformance.yml`) invokes an executable scripts/emit_reference_run.sh when present;
+that conventional name stays valid as a one-line wrapper for CI. CI runs the reference run on every change to
+exported code. *Evidence:* three producers have one today; all eight commands
 measured finish in under 20 seconds.
 
 **F2. Producer self-check.** *Checked.* CI runs the shared validator on the reference run: run record, manifest,

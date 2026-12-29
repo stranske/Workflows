@@ -44,8 +44,9 @@ async function persistCanonicalAcceptanceBodiesIfNeeded({ pr }) {
 const ACCEPTANCE_GATE_SCRIPT = path.resolve(__dirname, '../../scripts/runner_lib/acceptance_gate.py');
 
 async function resolveAcceptanceMarkdown(markdown, issueNumber) {
-  if (!issueNumber || !markdown) return markdown;
-  const commands = await extractAcceptanceCommands(markdown);
+  if (!issueNumber) return markdown;
+  const body = markdown || '';
+  const commands = await extractAcceptanceCommands(body);
   if (commands.length > 0) return markdown;
   const stdout = await new Promise((resolve, reject) => {
     const child = execFile(process.env.PYTHON || 'python3', [
@@ -60,9 +61,9 @@ async function resolveAcceptanceMarkdown(markdown, issueNumber) {
     child.stdin.on('error', (error) => {
       reject(new Error(`Acceptance markdown resolution failed: ${error.message}`));
     });
-    child.stdin.end(markdown);
+    child.stdin.end(body);
   });
-  if (!stdout || stdout.trimEnd() === markdown.trimEnd()) {
+  if (!stdout || stdout.trimEnd() === body.trimEnd()) {
     return markdown;
   }
   return stdout.trimEnd();
@@ -4428,7 +4429,7 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       ['run', 'fix'].includes(action) &&
       !forceRetry &&
       tasksRemaining &&
-      workflowRefusalBlocksHead(completion, pr.head.sha, combinedChecklist)
+      workflowRefusalBlocksHead(completion, pr.head.sha, normalisedSections?.tasks)
     ) {
       core?.info?.(
         `Head ${pr.head.sha} already had its workflow-file changes refused and every open ` +

@@ -22,6 +22,11 @@ const run = (id, name, conclusion, status = 'completed') => ({
   app: { slug: 'github-actions' },
 });
 
+const srun = (id, name, conclusion, suiteId, status = 'completed') => ({
+  ...run(id, name, conclusion, status),
+  check_suite: { id: suiteId },
+});
+
 function fakeGithub({ head, state, threads = [[]], checkRuns = [], statuses = [] }) {
   const calls = { graphql: 0, checkRuns: 0, statuses: 0 };
   return {
@@ -162,6 +167,46 @@ test('a moved head or an active thread stops before the checks are read', async 
   assert.match(verdict.reason, /1 active review thread/);
   assert.equal(moved.calls.checkRuns + threaded.calls.checkRuns, 0);
   assert.equal(threaded.calls.graphql, 2);
+});
+
+test('multi-suite: an earlier check_suite failure is not hidden by a later check_suite pass with the same name (#6586)', () => {
+  const checks = classifyChecks(
+    [srun(1, 'ci', 'failure', 100), srun(2, 'ci', 'success', 200)],
+    [],
+  );
+  assert.deepEqual(checks.failing, ['ci']);
+  assert.deepEqual(checks.pending, []);
+  const pr = { headRefOid: 'h', mergeStateStatus: 'UNSTABLE', activeThreads: 0 };
+  assert.equal(decide(pr, 'h', checks).passed, false);
+});
+
+test('multi-suite: a lower-id cancelled guard in one suite is excused by a higher-id success guard in another suite (#6586)', () => {
+  const checks = classifyChecks(
+    [srun(1, 'guard', 'cancelled', 100), srun(2, 'guard', 'success', 200)],
+    [],
+  );
+  assert.deepEqual(checks.pending, []);
+  assert.deepEqual(checks.failing, []);
+  assert.deepEqual(checks.cancelledDuplicates, [{ name: 'guard', cancelled: 1 }]);
+  const pr = { headRefOid: 'h', mergeStateStatus: 'UNSTABLE', activeThreads: 0 };
+  assert.equal(decide(pr, 'h', checks).passed, true);
+});
+
+test('a skipped run does not excuse a following cancelled run (#6586)', () => {
+  const checks = classifyChecks(
+    [srun(1, 'guard', 'skipped', 100), srun(2, 'guard', 'cancelled', 100)],
+    [],
+  );
+  assert.deepEqual(checks.failing, ['guard']);
+  assert.deepEqual(checks.cancelledDuplicates, []);
+  const pr = { headRefOid: 'h', mergeStateStatus: 'UNSTABLE', activeThreads: 0 };
+  assert.equal(decide(pr, 'h', checks).passed, false);
+  // A standalone skipped check still does not fail on its own.
+  assert.deepEqual(classifyChecks([srun(1, 'guard', 'skipped', 100)], []), {
+    pending: [],
+    failing: [],
+    cancelledDuplicates: [],
+  });
 });
 
 test('other merge states stop and name the state', async () => {

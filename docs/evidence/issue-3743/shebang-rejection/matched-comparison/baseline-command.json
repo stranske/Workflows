@@ -5,7 +5,7 @@
     "coverage",
     "run",
     "--rcfile=docs/evidence/issue-3743/shebang-rejection/coverage.ini",
-    "--data-file=/tmp/shebang-matched-comparison-6ws84n7t/baseline.coverage",
+    "--data-file=/tmp/shebang-matched-comparison-3_5ougtm/baseline.coverage",
     "-m",
     "pytest",
     "tests/scripts/test_check_deliberate_break.py",
@@ -29,7 +29,7 @@
   ],
   "cwd": "/home/runner/work/Workflows/Workflows",
   "exit": 0,
-  "duration_seconds": 146.609,
+  "duration_seconds": 103.72,
   "env_overrides": {
     "PYTEST_ADDOPTS": null,
     "COVERAGE_FILE": null
