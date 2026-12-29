@@ -870,6 +870,53 @@ test('acceptanceGatePlan resolves #6614 gates when linked issue body is empty', 
   );
 });
 
+test('task appendix resolves #6614 legacy acceptance when gate markdown is non-runnable', async () => {
+  const legacyLine =
+    '- [ ] If confirmed, both call sites pass `normalisedSections.tasks` to `workflowRefusalBlocksHead()`, '
+    + 'and the regression test in `.github/scripts/__tests__/keepalive-loop.test.js` verifies that an '
+    + 'unchecked acceptance criterion naming a test path does not prevent keepalive from skipping the next '
+    + 'hosted round on the same head. The test fails before the fix and passes after it.';
+  const pr = {
+    number: 6615,
+    head: { sha: 'gate-head' },
+    body: `Closes #6614
+### Tasks
+- [x] Test workflowRefusalBlocksHead on main.
+- [x] Fix call sites if confirmed.
+### Acceptance Criteria
+${legacyLine}`,
+  };
+  const legacySections = {
+    tasks: '- [x] Test workflowRefusalBlocksHead on main.\n- [x] Fix call sites if confirmed.',
+    acceptance: legacyLine,
+  };
+  const deterministicGates = {
+    markdown: `## Acceptance Criteria\n${legacyLine}`,
+    commands: [],
+    total: 0,
+    passed: 0,
+    results: [],
+    head_sha: pr.head.sha,
+    source_hash: 'legacy',
+    complete: false,
+  };
+  const appendixSections = await resolveAppendixAcceptanceSections(
+    legacySections,
+    deterministicGates,
+    pr,
+  );
+  const appendix = buildTaskAppendix(
+    appendixSections,
+    { total: 2, checked: 2, unchecked: 0 },
+    {},
+  );
+  assert.match(appendix, /test_issue_6614_open_acceptance_does_not_block_workflow_refusal_skip/);
+  assert.match(
+    appendix,
+    /test_issue_6614_deliberate_break_combined_checklist_redispatches_hosted_round/,
+  );
+});
+
 test('acceptanceGatePlan loads pytest gates for legacy issue #6358 acceptance prose', async () => {
   const issueBody = `## Tasks
 - [x] Test enforcement.
