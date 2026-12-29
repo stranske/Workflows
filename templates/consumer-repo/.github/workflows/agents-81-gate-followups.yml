@@ -899,6 +899,8 @@ jobs:
               const replyBody = buildReplyBody(payload, headSha);
               for (const thread of threads) {
                 if (alreadyNotified(thread, headSha)) continue;
+                // The guard above blocks Node for minutes, so GitHub may have closed the idle connection.
+                // A repeated reply is harmless: same text, and alreadyNotified stops later runs.
                 await withRetry((client) => client.graphql(
                   `mutation($input: AddPullRequestReviewThreadReplyInput!) {
                     addPullRequestReviewThreadReply(input: $input) {
@@ -911,7 +913,7 @@ jobs:
                       body: replyBody,
                     },
                   },
-                ));
+                ), { allowNonIdempotentRetries: true, core });
               }
             }
 
