@@ -1298,20 +1298,26 @@ promoted non-canaries use `sync/workflows-delivery`.
 |-------|---------|------------|
 | `converged` | The consumer matches the compiled plan. | No |
 | `covered` | A matching PR is open and its `created_at` age is within the lease. | No |
-| `pending_delivery` | Maint 68 last promoted within the lease and has yet to deliver the current plan. | If the uncovered clock exceeds the lease |
+| `pending_delivery` | Maint 68 has yet to deliver the current plan and the oldest undelivered source change is within the lease. When Git cannot establish the change time, the checker falls back to the last successful Maint 68 promotion. | If the cached uncovered clock exceeds the lease |
 | `stuck` | A matching PR is open past the lease, measured from `created_at`. | Yes |
 | `unknown` | A matching PR has no readable `created_at`. | Yes |
 | `blocked` | A comparison, lookup, or content error prevented classification. | Yes |
-| `untracked_drift` | No PR covers the drift. The checker ages it from the first Maint 68 delivery of the current plan. | Past the lease, or immediately if delivery history is unreadable or contains no recent delivery and the plan has never been delivered |
+| `untracked_drift` | No PR covers the drift, and Maint 68 already delivered the current plan, the undelivered change has exceeded the lease, or the checker lacks enough history to establish coverage. | Past the lease, or immediately if delivery history is unreadable or neither a source-change time nor a recent delivery is available for an undelivered plan |
+
+Before the first delivery of a plan, the checker uses the oldest undelivered
+source change for each consumer, regardless of the age of the last promotion.
+When it finds the source change, the report names the file and its commit time.
+After the first delivery, the checker uses that delivery time for the plan.
 
 Covered drift exits zero and stays out of alert comments. Fleet comparisons
 cache when each repository was first observed uncovered. That
 clock resets when the repo is `converged` or `covered`. The checker uses the
-earlier of this clock and the delivery anchor where both exist, so a later or
-scoped promotion cannot renew an expired lease. The run summary lists blocking
-and drainable repos. Blocking drift fails the comparison, and a blocking fleet
-comparison opens or refreshes one transient alert. A clean fleet comparison
-closes the alert. The report's `counts.unmeasured_create_only` is informational.
+earlier of this clock and the timestamp from source or delivery history where
+both exist, so a later or scoped promotion cannot renew an expired lease. The
+run summary lists blocking and drainable repos. Blocking drift fails the comparison.
+A blocking fleet comparison opens or refreshes one transient alert. A clean
+fleet comparison closes the alert. The report's
+`counts.unmeasured_create_only` is informational.
 
 ### Adding a New Consumer Repo
 

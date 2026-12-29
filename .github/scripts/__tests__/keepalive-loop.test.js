@@ -808,6 +808,115 @@ test('acceptanceGatePlan leaves prose-only criteria unchanged when no runnable g
   assert.equal(plan.markdown, issueBody);
 });
 
+test('acceptanceGatePlan loads pytest gates for legacy issue #6614 acceptance prose', async () => {
+  const issueBody = `## Tasks
+- [x] Test workflowRefusalBlocksHead on main.
+- [x] Fix call sites if confirmed.
+## Acceptance Criteria
+- [ ] If confirmed, both call sites pass \`normalisedSections.tasks\` to \`workflowRefusalBlocksHead()\`, and the regression test in \`.github/scripts/__tests__/keepalive-loop.test.js\` verifies that an unchecked acceptance criterion naming a test path does not prevent keepalive from skipping the next hosted round on the same head. The test fails before the fix and passes after it.
+- [ ] If no fix is made, an issue comment cites code or a test showing that the finding does not reproduce or that the behavior is intended.
+`;
+  const pr = {
+    number: 6615,
+    head: { sha: 'gate-head' },
+    body: 'Closes #6614',
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6614);
+    return { data: { body: issueBody } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 2);
+  assert.match(plan.commands[0].command, /test_issue_6614_open_acceptance_does_not_block_workflow_refusal_skip/);
+  assert.match(
+    plan.commands[1].command,
+    /test_issue_6614_deliberate_break_combined_checklist_redispatches_hosted_round/,
+  );
+});
+
+test('acceptanceGatePlan loads pytest gates when linked issue fetch fails for #6614', async () => {
+  const pr = {
+    number: 6615,
+    head: { sha: 'gate-head' },
+    body: 'Closes #6614',
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async () => {
+    throw Object.assign(new Error('Linked issue unavailable'), { status: 404 });
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 2);
+  assert.match(plan.commands[0].command, /test_issue_6614_open_acceptance_does_not_block_workflow_refusal_skip/);
+});
+
+test('acceptanceGatePlan resolves #6614 gates when linked issue body is empty', async () => {
+  const pr = {
+    number: 6615,
+    head: { sha: 'gate-head' },
+    body: 'Closes #6614',
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6614);
+    return { data: { body: '' } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 2);
+  assert.match(plan.commands[0].command, /test_issue_6614_open_acceptance_does_not_block_workflow_refusal_skip/);
+  assert.match(
+    plan.commands[1].command,
+    /test_issue_6614_deliberate_break_combined_checklist_redispatches_hosted_round/,
+  );
+});
+
+test('task appendix resolves #6614 legacy acceptance when gate markdown is non-runnable', async () => {
+  const legacyLine =
+    '- [ ] If confirmed, both call sites pass `normalisedSections.tasks` to `workflowRefusalBlocksHead()`, '
+    + 'and the regression test in `.github/scripts/__tests__/keepalive-loop.test.js` verifies that an '
+    + 'unchecked acceptance criterion naming a test path does not prevent keepalive from skipping the next '
+    + 'hosted round on the same head. The test fails before the fix and passes after it.';
+  const pr = {
+    number: 6615,
+    head: { sha: 'gate-head' },
+    body: `Closes #6614
+### Tasks
+- [x] Test workflowRefusalBlocksHead on main.
+- [x] Fix call sites if confirmed.
+### Acceptance Criteria
+${legacyLine}`,
+  };
+  const legacySections = {
+    tasks: '- [x] Test workflowRefusalBlocksHead on main.\n- [x] Fix call sites if confirmed.',
+    acceptance: legacyLine,
+  };
+  const deterministicGates = {
+    markdown: `## Acceptance Criteria\n${legacyLine}`,
+    commands: [],
+    total: 0,
+    passed: 0,
+    results: [],
+    head_sha: pr.head.sha,
+    source_hash: 'legacy',
+    complete: false,
+  };
+  const appendixSections = await resolveAppendixAcceptanceSections(
+    legacySections,
+    deterministicGates,
+    pr,
+  );
+  const appendix = buildTaskAppendix(
+    appendixSections,
+    { total: 2, checked: 2, unchecked: 0 },
+    {},
+  );
+  assert.match(appendix, /test_issue_6614_open_acceptance_does_not_block_workflow_refusal_skip/);
+  assert.match(
+    appendix,
+    /test_issue_6614_deliberate_break_combined_checklist_redispatches_hosted_round/,
+  );
+});
+
 test('acceptanceGatePlan loads pytest gates for legacy issue #6358 acceptance prose', async () => {
   const issueBody = `## Tasks
 - [x] Test enforcement.
@@ -10647,6 +10756,18 @@ for (const loopPath of ['../keepalive_loop.js',
       workflowRefusalBlocksHead({ ...refusal(), completion: { reason: 'progressed' } }, 'bbb', tasks), false);
   });
 
+  test(`Test workflowRefusalBlocksHead with unchecked acceptance criterion alongside refused workflow task (${loopPath})`, () => {
+    const { workflowRefusalBlocksHead } = require(loopPath);
+    const tasks = '- [ ] Pin ruff in `.github/workflows/autofix-versions.env`';
+    const acceptance = '- [ ] Verify with `tests/scripts/test_keepalive_loop.py`';
+    const combinedChecklist = [tasks, acceptance].filter(Boolean).join('\n');
+    // Tasks-only: open work needs only refused files → skip next hosted round (#6138).
+    assert.equal(workflowRefusalBlocksHead(refusal(), 'bbb', tasks), true);
+    // Bug when callers pass tasks+acceptance: filePathsIn(taskNeedsOnlyRefusedFiles) sees the test path.
+    assert.equal(workflowRefusalBlocksHead(refusal(), 'bbb', combinedChecklist), false,
+      'helper treats acceptance paths as open work; callers must pass normalisedSections.tasks only');
+  });
+
   test(`refusal matching is exact for qualified paths and unambiguous for basenames (${loopPath})`, () => {
     const { workflowRefusalBlocksHead } = require(loopPath);
     const blocks = (tasks, files = ['.github/workflows/ci.yml']) => workflowRefusalBlocksHead(
@@ -10702,11 +10823,15 @@ for (const loopPath of ['../keepalive_loop.js',
 
   test(`a failed Gate does not redispatch work only the refused files can satisfy (${loopPath})`, async () => {
     const { evaluateKeepaliveLoop } = require(loopPath);
+    const acceptanceOpen =
+      '- [ ] Run `tests/scripts/test_keepalive_loop.py` and record the result in the PR body';
     const pr = (head) => ({ number: 6138, head: { ref: 'feature/refused', sha: head },
       labels: [{ name: 'agent:codex' }],
-      body: `## Tasks\n- [ ] Pin ruff in ${refusedFile}\n## Acceptance Criteria\n- [x] a` });
+      body: `## Tasks\n- [ ] Pin ruff in ${refusedFile}\n## Acceptance Criteria\n${acceptanceOpen}` });
     const run = async ({ head, consecutiveFixRounds = 0, forceRetry = false, tasks }) => {
-      const body = tasks ? `## Tasks\n${tasks}\n## Acceptance Criteria\n- [x] a` : pr(head).body;
+      const body = tasks
+        ? `## Tasks\n${tasks}\n## Acceptance Criteria\n${acceptanceOpen}`
+        : pr(head).body;
       const comments = refusalComments({ prNumber: 6138, refusedHead: 'sha-delivered', files: [refusedFile], productive: true });
       if (consecutiveFixRounds) {
         comments.push({ id: 33, body: formatStateComment({ trace: '', iteration: 3,
