@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -1818,8 +1819,19 @@ def _format_error_paths(errors: Iterator[ValidationError]) -> Iterator[str]:
         yield from _format_error_paths(iter(error.context))
 
 
-@pytest.mark.parametrize("directory", ["tests/fixtures", "docs/contracts"])
-def test_checked_in_contract_records_for_format_regressions(directory: str) -> None:
+_FORMAT_AUDIT_CORPORA = [
+    pytest.param(ROOT / "tests/fixtures", None, id="fixtures"),
+    pytest.param(ROOT / "docs/contracts", None, id="contract-docs"),
+]
+# Supply extracted records from recent, distinct workflow runs for every emitted type.
+if workflow_records := os.environ.get("BACKPLANE_WORKFLOW_RECORDS"):
+    _FORMAT_AUDIT_CORPORA.append(pytest.param(Path(workflow_records), 20, id="workflow-artifacts"))
+
+
+@pytest.mark.parametrize(("directory", "minimum_per_type"), _FORMAT_AUDIT_CORPORA)
+def test_contract_record_corpora_for_format_regressions(
+    directory: Path, minimum_per_type: int | None
+) -> None:
     mod = _import_validator()
     discriminators = set()
     validators = {}
@@ -1831,17 +1843,17 @@ def test_checked_in_contract_records_for_format_regressions(directory: str) -> N
                 discriminators.add((key, version))
                 validators[version] = validator
 
-    expected_failures = {
-        ("tests/fixtures/backplane/invalid_document_mirror_bad_urls.json", 1): {
+    expected_failures = {}
+    if minimum_per_type is None and directory == ROOT / "tests/fixtures":
+        expected_failures["backplane/invalid_document_mirror_bad_urls.json", 1] = {
             "$.created_at",
             "$.blobs[0].source_refs[0].url",
             "$.blobs[1].source_refs[0].web_url",
-        },
-    }
+        }
     failures = {}
     checked: Counter[str] = Counter()
     rejected: Counter[str] = Counter()
-    for path in sorted((ROOT / directory).rglob("*")):
+    for path in sorted(directory.rglob("*")):
         if path.suffix not in {".json", ".jsonl", ".ndjson", ".md"} or path.is_relative_to(
             SCHEMA_DIR
         ):
@@ -1866,19 +1878,26 @@ def test_checked_in_contract_records_for_format_regressions(directory: str) -> N
             paths = set(_format_error_paths(validators[version].iter_errors(record)))
             if paths:
                 rejected[version] += 1
-                failures[path.relative_to(ROOT).as_posix(), index] = paths
+                failures[path.relative_to(directory).as_posix(), index] = paths
 
     for version in sorted(validators):
         print(
             f"{directory} {version}: {checked[version]} checked, {rejected[version]} rejected by format"
         )
 
-    assert checked
-    assert failures == {
-        record: paths
-        for record, paths in expected_failures.items()
-        if record[0].startswith(f"{directory}/")
-    }
+    assert checked, f"No contract records found in {directory}"
+    assert failures == expected_failures
+    if minimum_per_type is not None:
+        sampled_types = [
+            version for version in sorted(checked) if validators[version].format_checker is not None
+        ]
+        assert sampled_types, "No workflow records with format checks were found"
+        undersampled = {
+            version: checked[version]
+            for version in sampled_types
+            if checked[version] < minimum_per_type
+        }
+        assert not undersampled, f"Fewer than {minimum_per_type} records: {undersampled}"
 
 
 def test_validator_discovers_nested_format_in_new_schema(tmp_path: Path) -> None:
