@@ -444,6 +444,7 @@ jobs:
         env:
           PROMPT_FILE: ${{ runner.temp }}/user-review-context/prompt.md
         run: |
+          rm -rf "${GITHUB_WORKSPACE}/.workflows-lib"
           node -e '
             const fs = require("node:fs");
             const crypto = require("node:crypto");
@@ -456,6 +457,7 @@ jobs:
           '
 
       - name: Checkout shared model table
+        id: model_table_checkout
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -471,12 +473,16 @@ jobs:
 
       - name: Resolve pinned model from shared table
         id: model_table
+        working-directory: ${{ runner.temp }}
+        env:
+          CHECKOUT_OUTCOME: ${{ steps.model_table_checkout.outcome }}
+          WORKSPACE_DIR: ${{ github.workspace }}
         run: |
           set -uo pipefail
-          resolver=".workflows-lib/scripts/agent_model_table.py"
-          table=".workflows-lib/.github/agents/model-table.json"
+          resolver="$WORKSPACE_DIR/.workflows-lib/scripts/agent_model_table.py"
+          table="$WORKSPACE_DIR/.workflows-lib/.github/agents/model-table.json"
           resolved="${RUNNER_TEMP:-/tmp}/model-table-claude.txt"
-          if [ -f "$resolver" ] && [ -f "$table" ] && python3 "$resolver" resolve \
+          if [ "$CHECKOUT_OUTCOME" = "success" ] && [ -f "$resolver" ] && [ -f "$table" ] && python3 -I "$resolver" resolve \
               --agent claude --surface hosted --work-kind implement \
               --table "$table" > "$resolved"; then
             cat "$resolved" >> "$GITHUB_OUTPUT"
