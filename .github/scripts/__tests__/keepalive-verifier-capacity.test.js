@@ -33,6 +33,7 @@ for (const modulePath of [
       const env = {
         GITHUB_WORKFLOW: receiver ? 'Agents Gate Followups' : 'Agents Keepalive Loop',
         KEEPALIVE_METRICS_PATH: path.join(temp, 'metrics.ndjson'),
+        ROUTE_WEIGHTS_URL: 'https://route-weights.example.test/current.json',
         HAS_CODEX_AUTH: 'true',
         HAS_CLAUDE_AUTH: 'true',
         HAS_CLAUDE_OAUTH: 'false',
@@ -59,6 +60,7 @@ for (const modulePath of [
       const pacingReset = Math.floor(now / 1000) + 60;
       const doc = {
         schema: 'orchestrator.route-weights/v1',
+        capacity_schema: 'orchestrator.route-weights-capacity/v1',
         generated_at: new Date().toISOString(),
         capacity: {
           // Keep the fallback held independently of the verifier's shed state.
@@ -70,7 +72,8 @@ for (const modulePath of [
           implement: { ranking: [{ agent: verifier, pool_state: 'ok' }] },
         },
       };
-      t.mock.method(globalThis, 'fetch', async () => {
+      const fetchWeights = t.mock.method(globalThis, 'fetch', async (url) => {
+        assert.equal(url, env.ROUTE_WEIGHTS_URL);
         const snapshot = structuredClone(doc);
         return { status: 200, json: async () => snapshot };
       });
@@ -88,6 +91,7 @@ for (const modulePath of [
       const core = { ...buildCore(), warning: (message) => warnings.push(message) };
       const completeHeldRound = async (phase) => {
         const firstAction = github.actions.length;
+        const previousReads = fetchWeights.mock.callCount();
         const result = await evaluateKeepaliveLoop({ github, context, core });
         // The runner jobs consume the evaluator's action and agent outputs.
         assert.deepEqual(
@@ -95,6 +99,7 @@ for (const modulePath of [
           ['defer', 'verification-capacity-held', '', null],
           `Keepalive must withhold runner admission for ${pendingReason} ${phase} while ${verifier} is held`,
         );
+        assert.equal(fetchWeights.mock.callCount(), previousReads + 1);
         assert.deepEqual([...heldAgentsFromRouteWeights(doc)].sort(), [implementingAgent, verifier].sort());
         assert.deepEqual(result.state.verification, verification);
         await updateKeepaliveLoopSummary({ github, context, core, inputs: {
@@ -137,6 +142,11 @@ for (const modulePath of [
       assert.deepEqual(resumed.state.verification, verification);
       assert.equal(warnings.some((message) => /capacity holds unreadable/.test(message)), false,
         'the fresh publisher release must be read successfully');
+
+      t.mock.timers.tick(60_000);
+      doc.generated_at = new Date().toISOString();
+      doc.capacity[verifier].state = 'shed';
+      await completeHeldRound('after the publisher reapplies the hold on the same head');
 
       doc.capacity[verifier].state = 'exhausted';
       doc.generated_at = new Date(Date.now() - 15 * 86_400_000).toISOString();
