@@ -14,6 +14,7 @@ import json
 import re
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -1777,17 +1778,20 @@ def test_contract_examples_pass_format_aware_validation(path: Path) -> None:
         mod._validator_for_schema(SCHEMA_DIR, schema_name).validate(record)
 
 
-def _contract_records(value: object, versions: set[str]) -> Iterator[tuple[str, dict]]:
+def _contract_records(
+    value: object, discriminators: set[tuple[str, str]]
+) -> Iterator[tuple[str, dict]]:
     if isinstance(value, dict):
-        version = value.get("schema_version", value.get("contract"))
-        if isinstance(version, str) and version in versions:
-            yield version, value
-        else:
-            for child in value.values():
-                yield from _contract_records(child, versions)
+        for key in ("schema_version", "contract", "schema"):
+            version = value.get(key)
+            if isinstance(version, str) and (key, version) in discriminators:
+                yield version, value
+                return
+        for child in value.values():
+            yield from _contract_records(child, discriminators)
     elif isinstance(value, list):
         for child in value:
-            yield from _contract_records(child, versions)
+            yield from _contract_records(child, discriminators)
 
 
 def _format_error_paths(errors: Iterator[ValidationError]) -> Iterator[str]:
@@ -1800,29 +1804,33 @@ def _format_error_paths(errors: Iterator[ValidationError]) -> Iterator[str]:
 @pytest.mark.parametrize("directory", ["tests/fixtures", "docs/contracts"])
 def test_checked_in_contract_records_for_format_regressions(directory: str) -> None:
     mod = _import_validator()
-    validators = {
-        "/".join(path.name.removesuffix(".schema.json").rsplit("-", 1)): mod._validator_for_schema(
-            SCHEMA_DIR, path.name
-        )
-        for path in SCHEMA_DIR.glob("*.schema.json")
-    }
-    versions = set(validators)
+    discriminators = set()
+    validators = {}
+    for path in SCHEMA_DIR.glob("*.schema.json"):
+        validator = mod._validator_for_schema(SCHEMA_DIR, path.name)
+        for key in ("schema_version", "contract", "schema"):
+            version = validator.schema.get("properties", {}).get(key, {}).get("const")
+            if isinstance(version, str):
+                discriminators.add((key, version))
+                validators[version] = validator
+
     expected_failures = {
-        "tests/fixtures/backplane/invalid_document_mirror_bad_urls.json": {
+        ("tests/fixtures/backplane/invalid_document_mirror_bad_urls.json", 1): {
             "$.created_at",
             "$.blobs[0].source_refs[0].url",
             "$.blobs[1].source_refs[0].web_url",
         },
     }
     failures = {}
-    checked = 0
+    checked: Counter[str] = Counter()
+    rejected: Counter[str] = Counter()
     for path in sorted((ROOT / directory).rglob("*")):
         if path.suffix not in {".json", ".jsonl", ".ndjson", ".md"} or path.is_relative_to(
             SCHEMA_DIR
         ):
             continue
         contents = path.read_text(encoding="utf-8")
-        if not any(f'"{version}"' in contents for version in versions):
+        if not any(f'"{version}"' in contents for version in validators):
             continue
         if path.suffix == ".md":
             documents = re.findall(r"^```json[ \t]*\n(.*?)^```[ \t]*$", contents, re.M | re.S)
@@ -1830,17 +1838,29 @@ def test_checked_in_contract_records_for_format_regressions(directory: str) -> N
             documents = [line for line in contents.splitlines() if line.strip()]
         else:
             documents = [contents]
-        for document in documents:
-            for version, record in _contract_records(json.loads(document), versions):
-                checked += 1
-                # Some fixtures and documentation snippets deliberately omit fields.
-                paths = set(_format_error_paths(validators[version].iter_errors(record)))
-                if paths:
-                    failures.setdefault(path.relative_to(ROOT).as_posix(), set()).update(paths)
+        records = (
+            record
+            for document in documents
+            for record in _contract_records(json.loads(document), discriminators)
+        )
+        for index, (version, record) in enumerate(records, start=1):
+            checked[version] += 1
+            # Some fixtures and documentation snippets deliberately omit fields.
+            paths = set(_format_error_paths(validators[version].iter_errors(record)))
+            if paths:
+                rejected[version] += 1
+                failures[path.relative_to(ROOT).as_posix(), index] = paths
 
-    assert checked > 0
+    for version in sorted(validators):
+        print(
+            f"{directory} {version}: {checked[version]} checked, {rejected[version]} rejected by format"
+        )
+
+    assert checked
     assert failures == {
-        path: paths for path, paths in expected_failures.items() if path.startswith(f"{directory}/")
+        record: paths
+        for record, paths in expected_failures.items()
+        if record[0].startswith(f"{directory}/")
     }
 
 
