@@ -12110,3 +12110,73 @@ Run node script.js
 `;
   assert.equal(logContainsRateLimit(mixedLog), true);
 });
+
+test('a task that names a folder is not ticked by a file of the same name elsewhere', async () => {
+  // Regression test for #6422: keepalive should not tick a task naming src/config.md
+  // when the change is in docs/config.md (different folder, same basename).
+  // A task naming only config.md should still be ticked by docs/config.md.
+  const commits = [
+    { sha: 'abc123', commit: { message: 'docs: some unrelated change' } },
+  ];
+  const files = [
+    { filename: 'docs/config.md' },
+  ];
+
+  const github = {
+    rest: {
+      repos: {
+        async compareCommits() {
+          return { data: { commits } };
+        },
+      },
+      pulls: {
+        async listFiles() {
+          return { data: files };
+        },
+      },
+    },
+  };
+
+  // Task with folder path should NOT match docs/config.md
+  const taskWithFolder = `
+- [ ] Fix src/config.md
+- [ ] Other task
+`;
+
+  const resultWithFolder = await analyzeTaskCompletion({
+    github,
+    context: { repo: { owner: 'test', repo: 'repo' } },
+    prNumber: 1,
+    baseSha: 'base123',
+    headSha: 'head456',
+    taskText: taskWithFolder,
+    core: buildCore(),
+  });
+
+  const configTaskWithFolder = resultWithFolder.matches.find(m =>
+    m.task.includes('src/config.md')
+  );
+  assert.strictEqual(configTaskWithFolder, undefined,
+    'Task naming src/config.md should NOT match change in docs/config.md');
+
+  // Task with bare filename SHOULD match docs/config.md
+  const taskBareName = `
+- [ ] Fix config.md
+- [ ] Other task
+`;
+
+  const resultBareName = await analyzeTaskCompletion({
+    github,
+    context: { repo: { owner: 'test', repo: 'repo' } },
+    prNumber: 1,
+    baseSha: 'base123',
+    headSha: 'head456',
+    taskText: taskBareName,
+    core: buildCore(),
+  });
+
+  const configTaskBareName = resultBareName.matches.find(m =>
+    m.task.includes('config.md')
+  );
+  assert.ok(configTaskBareName, 'Task naming config.md should match change in docs/config.md');
+});
