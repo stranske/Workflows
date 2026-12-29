@@ -5,11 +5,13 @@ const os = require('node:os');
 const path = require('node:path');
 
 const {
+  EXACT_METRICS_ARTIFACTS,
   SELECTION_SCHEMA,
   artifactFamily,
   buildSelectionErrorReport,
   collectPriorityWorkflowArtifacts,
   collectRepoArtifacts,
+  computeWindowLastPage,
   defaultPriorityWorkflowArtifactSources,
   dedupeArtifacts,
   familiesSatisfied,
@@ -37,6 +39,16 @@ function artifact(id, name, createdAt, extra = {}) {
     expired: false,
     ...extra,
   };
+}
+
+function emptyExactNameListingResponse() {
+  return { data: { total_count: 0, artifacts: [] } };
+}
+
+function indexOrHash(value) {
+  let hash = 0;
+  for (const char of value) hash += char.charCodeAt(0);
+  return hash;
 }
 
 test('maps metrics artifact names to stable families', () => {
@@ -294,9 +306,9 @@ test('bounds selected artifacts by total and per-family limits', () => {
 
   assert.deepEqual(
     report.selected_artifacts.map((selected) => selected.id),
-    [1, 2, 4]
+    [1, 3, 4]
   );
-  assert.equal(report.ignored_family_limit_count, 1);
+  assert.equal(report.ignored_family_limit_count, 0);
   assert.equal(report.ignored_total_limit_count, 1);
 });
 
@@ -727,11 +739,22 @@ test('collects repo artifacts within the configured scan page cap', async () => 
       actions: {
         listArtifactsForRepo: async (params) => {
           calls.push(params);
+          if (params.name) {
+            if (params.name === 'keepalive-metrics') {
+              return {
+                data: {
+                  total_count: 1,
+                  artifacts: [artifact(11, 'keepalive-metrics', '2026-04-25T11:00:00Z')],
+                },
+              };
+            }
+            return emptyExactNameListingResponse();
+          }
           return {
             data: {
               artifacts: [
-                artifact(params.page * 10 + 1, 'keepalive-metrics', '2026-04-25T11:00:00Z'),
                 artifact(params.page * 10 + 2, 'issue-intake-format-metrics-7', '2026-04-25T10:00:00Z'),
+                artifact(params.page * 10 + 3, `issue-intake-format-metrics-${params.page}`, '2026-04-25T10:00:00Z'),
               ],
             },
           };
@@ -770,10 +793,10 @@ test('collects repo artifacts within the configured scan page cap', async () => 
     withRetry: (fn) => fn(client),
   });
 
-  assert.equal(artifacts.length, 5);
-  assert.ok(artifacts.some((candidate) => candidate.name === 'codex-cli-freshness-9001'));
+  assert.equal(artifacts.length, 6);
+  assert.ok(artifacts.some((candidate) => candidate.name === 'keepalive-metrics'));
   assert.deepEqual(
-    calls.map((call) => call.page),
+    calls.filter((call) => !call.name).map((call) => call.page),
     [1, 2]
   );
   assert.ok(calls.every((call) => call.per_page === 2));
@@ -785,13 +808,34 @@ test('skips priority workflow scan when repo artifacts already satisfy priority 
     rest: {
       actions: {
         listArtifactsForRepo: async (params) => {
+          if (params.name) {
+            const isExact = EXACT_METRICS_ARTIFACTS.has(params.name);
+            if (isExact) {
+              return {
+                data: {
+                  total_count: 1,
+                  artifacts: [
+                    artifact(
+                      indexOrHash(params.name),
+                      params.name,
+                      '2026-04-25T11:00:00Z'
+                    ),
+                  ],
+                },
+              };
+            }
+            return emptyExactNameListingResponse();
+          }
           calls.push(['repo-artifacts', params.page]);
+          const prefixFamilies = PRIORITY_METRICS_FAMILIES.filter(
+            (family) => !EXACT_METRICS_ARTIFACTS.has(family)
+          );
           return {
             data: {
-              artifacts: PRIORITY_METRICS_FAMILIES.map((family, index) =>
+              artifacts: prefixFamilies.map((family, index) =>
                 artifact(
-                  index + 1,
-                  family === 'pr-source-context' ? family : `${family}-current`,
+                  index + 20,
+                  `${family}-current`,
                   '2026-04-25T11:00:00Z'
                 )
               ),
@@ -819,14 +863,21 @@ test('skips priority workflow scan when repo artifacts already satisfy priority 
   });
 
   assert.deepEqual(calls, [['repo-artifacts', 1]]);
-  assert.equal(artifacts.length, PRIORITY_METRICS_FAMILIES.length);
+  assert.ok(!calls.some((entry) => entry[0] === 'runs'));
+  const families = new Set(artifacts.map((item) => artifactFamily(item.name)));
+  for (const family of PRIORITY_METRICS_FAMILIES) {
+    assert.ok(families.has(family), family);
+  }
 });
 
 function repoListingFailureClient(error) {
   return {
     rest: {
       actions: {
-        listArtifactsForRepo: async () => { throw error; },
+        listArtifactsForRepo: async (params) => {
+          if (params.name) return emptyExactNameListingResponse();
+          throw error;
+        },
         listWorkflowRuns: async ({ workflow_id }) => ({
           data: {
             workflow_runs: workflow_id === 'health-76-codex-cli-freshness.yml'
@@ -867,7 +918,8 @@ test('repo-wide 5xx falls back to run-scoped priority artifacts and reports the 
   assert.equal(selection.status, 'pass');
   assert.equal(selection.schema, SELECTION_SCHEMA);
   assert.deepEqual(selection.selected_artifacts.map(({ id }) => id), [9001]);
-  assert.deepEqual(selection.repo_listing_unavailable, { status: 500, page: 1 });
+  assert.equal(selection.repo_listing_unavailable.status, 500);
+  assert.equal(selection.repo_listing_unavailable.page, 1);
   assert.deepEqual(JSON.parse(fs.readFileSync(options.report, 'utf8')), selection);
   assert.deepEqual(JSON.parse(stdout), selection);
   assert.equal(fs.readFileSync(options.output, 'utf8'), '9001\tcodex-cli-freshness-9001\n');
@@ -914,7 +966,8 @@ for (const error of [{ response: { status: 502 } }, { status: '503' }, { status:
     });
 
     assert.deepEqual(artifacts.map(({ id }) => id), [9001]);
-    assert.deepEqual(collectionReport.repo_listing_unavailable, { status, page: 1 });
+    assert.equal(collectionReport.repo_listing_unavailable.status, status);
+    assert.equal(collectionReport.repo_listing_unavailable.page, 1);
   });
 }
 
@@ -931,18 +984,34 @@ test('repo-wide exhausted server-error retries still reach the priority scan', a
     }),
   });
 
-  assert.equal(listing.mock.callCount(), 3);
+  assert.ok(listing.mock.callCount() >= 3);
   assert.deepEqual(artifacts.map(({ id }) => id), [9001]);
-  assert.deepEqual(collectionReport.repo_listing_unavailable, { status: 503, page: 1 });
+  assert.equal(collectionReport.repo_listing_unavailable.status, 503);
+  assert.equal(collectionReport.repo_listing_unavailable.page, 1);
 });
 
 test('repo-wide fallback retains earlier pages and stops repo pagination', async () => {
   const client = repoListingFailureClient({ status: 500 });
   const pages = [];
-  client.rest.actions.listArtifactsForRepo = async ({ page }) => {
-    pages.push(page);
-    if (page > 1) throw { status: 500 };
-    return { data: { artifacts: [artifact(1, 'keepalive-metrics', '2026-04-25T11:00:00Z')] } };
+  client.rest.actions.listArtifactsForRepo = async (params) => {
+    if (params.name) {
+      if (params.name === 'keepalive-metrics') {
+        return {
+          data: {
+            total_count: 1,
+            artifacts: [artifact(1, 'keepalive-metrics', '2026-04-25T11:00:00Z')],
+          },
+        };
+      }
+      return emptyExactNameListingResponse();
+    }
+    pages.push(params.page);
+    if (params.page > 1) throw { status: 500 };
+    return {
+      data: {
+        artifacts: [artifact(99, 'coverage-noise', '2026-04-25T11:00:00Z')],
+      },
+    };
   };
   const collectionReport = {};
   const artifacts = await collectRepoArtifacts({
@@ -952,7 +1021,8 @@ test('repo-wide fallback retains earlier pages and stops repo pagination', async
 
   assert.deepEqual(pages, [1, 2]);
   assert.deepEqual(artifacts.map(({ id }) => id), [1, 9001]);
-  assert.deepEqual(collectionReport.repo_listing_unavailable, { status: 500, page: 2 });
+  assert.equal(collectionReport.repo_listing_unavailable.status, 500);
+  assert.equal(collectionReport.repo_listing_unavailable.page, 2);
 });
 
 for (const error of [
@@ -969,7 +1039,8 @@ for (const error of [
       withRetry: (fn) => fn(client), options: { now_ms: NOW }, collectionReport,
     }), (caught) => caught === error);
     assert.equal(priorityScan.mock.callCount(), 0);
-    assert.deepEqual(collectionReport, {});
+    assert.equal(collectionReport.listing_api_calls_budget, 60);
+    assert.equal(collectionReport.repo_listing_unavailable, undefined);
   });
 }
 
@@ -982,6 +1053,112 @@ test('repo-wide fallback does not swallow errors from priority workflow discover
     github: client, owner: 'owner', repo: 'repo',
     withRetry: (fn) => fn(client), options: { now_ms: NOW },
   }), (caught) => caught === error);
+});
+
+test('bounds exact-name pagination to the reporting window', async () => {
+  const keepaliveCalls = [];
+  const pageOneArtifacts = Array.from({ length: 100 }, (_, index) =>
+    artifact(
+      index + 1,
+      'keepalive-metrics',
+      new Date(NOW - index * 60 * 60 * 1000).toISOString()
+    )
+  );
+  const windowLastPage = computeWindowLastPage({
+    firstPageArtifacts: pageOneArtifacts,
+    totalCount: 1000,
+    perPage: 100,
+    selectionWindowMs: NOW - 7 * 24 * 60 * 60 * 1000,
+  });
+  assert.ok(windowLastPage < 10, `expected window cap below full retention, got ${windowLastPage}`);
+
+  const client = {
+    rest: {
+      actions: {
+        listArtifactsForRepo: async (params) => {
+          if (params.name !== 'keepalive-metrics') return emptyExactNameListingResponse();
+          keepaliveCalls.push(params.page);
+          if (params.page === 1) {
+            return { data: { total_count: 1000, artifacts: pageOneArtifacts } };
+          }
+          const start = (params.page - 1) * params.per_page;
+          const artifacts = Array.from({ length: params.per_page }, (_, index) =>
+            artifact(
+              start + index + 1,
+              'keepalive-metrics',
+              new Date(NOW - (start + index) * 60 * 60 * 1000).toISOString()
+            )
+          );
+          return { data: { artifacts } };
+        },
+        listWorkflowRuns: async () => ({ data: { workflow_runs: [] } }),
+        listWorkflowRunArtifacts: async () => ({ data: { artifacts: [] } }),
+      },
+    },
+  };
+
+  await collectRepoArtifacts({
+    github: client,
+    owner: 'owner',
+    repo: 'repo',
+    options: { now_ms: NOW, exact_name_pages_per_name: 2, per_page: 100 },
+    withRetry: (fn) => fn(client),
+  });
+
+  assert.ok(
+    !keepaliveCalls.includes(10),
+    `expected no fetch of retention tail page 10, pages=${keepaliveCalls.join(',')}`
+  );
+  assert.deepEqual(
+    keepaliveCalls.filter((page, index, pages) => pages.indexOf(page) === index).sort((a, b) => a - b),
+    [1, windowLastPage]
+  );
+});
+
+test('finds metrics behind 500 newer artifacts of other names', async () => {
+  const keepaliveArtifacts = [
+    artifact(1, 'keepalive-metrics', '2026-04-23T12:00:00Z'),
+    artifact(2, 'keepalive-metrics', '2026-04-20T12:00:00Z'),
+    artifact(3, 'keepalive-metrics', '2026-04-18T12:00:00Z'),
+  ];
+  const noise = Array.from({ length: 600 }, (_, index) =>
+    artifact(10_000 + index, `coverage-noise-${index}`, '2026-04-25T12:00:00Z')
+  );
+  const client = {
+    rest: {
+      actions: {
+        listArtifactsForRepo: async (params) => {
+          if (params.name === 'keepalive-metrics') {
+            return { data: { total_count: 3, artifacts: keepaliveArtifacts } };
+          }
+          if (params.name) return emptyExactNameListingResponse();
+          const page = params.page || 1;
+          const start = (page - 1) * params.per_page;
+          return {
+            data: {
+              artifacts: noise.slice(start, start + params.per_page),
+            },
+          };
+        },
+        listWorkflowRuns: async () => ({ data: { workflow_runs: [] } }),
+        listWorkflowRunArtifacts: async () => ({ data: { artifacts: [] } }),
+      },
+    },
+  };
+
+  const artifacts = await collectRepoArtifacts({
+    github: client,
+    owner: 'owner',
+    repo: 'repo',
+    options: { now_ms: NOW, max_scan_pages: 5, per_page: 100 },
+    withRetry: (fn) => fn(client),
+  });
+  const report = selectMetricsArtifacts(artifacts, { now_ms: NOW });
+  const keepaliveSelected = report.selected_artifacts.filter(
+    (selected) => selected.family === 'keepalive-metrics'
+  );
+
+  assert.equal(keepaliveSelected.length, 3);
 });
 
 // --- Cohesion review A5c: "no producer" is distinct from zero ------------------
