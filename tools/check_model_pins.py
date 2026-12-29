@@ -149,6 +149,8 @@ NOT_PIN_SOURCES: dict[str, str] = {
     "scripts/langchain/pr_verifier.py": "ids in help-text and docstring examples",
     "scripts/model_eval/run_model_eval_api_confirm.py": "an id-prefix guard, not a selection",
     "tools/langchain_client.py": "per-model API quirks keyed on ids, not a selection",
+    "tools/apply_verifier_corpus_registry_promotion.py": "ids in operator CLI help and docstring examples",
+    "tools/verifier_corpus_fetch_run.py": "ids in operator follow-up command examples",
 }
 
 _YAML_KEY_RE = re.compile(r"^([^:#]+?):(?:\s+(.*))?$")
