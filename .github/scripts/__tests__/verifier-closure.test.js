@@ -545,13 +545,28 @@ test('bound non-issue automation PRs with same-line closing text do not block cl
 
   const nonSiblings = [
     {
-      name: 'bound release-please PR with same-line fixes #6533',
+      name: 'bound release-please PR authored by workflows app with same-line fixes #6533',
       owner: 'stranske',
       repo: 'Workflows',
       pull: {
         number: 6604,
         state: 'open',
         title: 'chore(main): release 1.68.0',
+        user: { login: 'agents-workflows-bot[bot]' },
+        body: '### Bug Fixes\n\n* **verifier:** fixes #6533 in release notes',
+        head: { ref: 'release-please--branches--main', repo: { full_name: 'stranske/Workflows' } },
+        base: { ref: 'main', repo: { full_name: 'stranske/Workflows' } },
+      },
+    },
+    {
+      name: 'bound release-please PR authored by github-actions[bot] with same-line fixes #6533',
+      owner: 'stranske',
+      repo: 'Workflows',
+      pull: {
+        number: 6606,
+        state: 'open',
+        title: 'chore(main): release 1.68.0',
+        user: { login: 'github-actions[bot]' },
         body: '### Bug Fixes\n\n* **verifier:** fixes #6533 in release notes',
         head: { ref: 'release-please--branches--main', repo: { full_name: 'stranske/Workflows' } },
         base: { ref: 'main', repo: { full_name: 'stranske/Workflows' } },
@@ -603,6 +618,34 @@ test('bound non-issue automation PRs with same-line closing text do not block cl
 
   const realSiblings = [
     {
+      name: 'human-authored same-repo PR on release-please branch with Closes #6533',
+      owner: 'stranske',
+      repo: 'Workflows',
+      pull: {
+        number: 800,
+        state: 'open',
+        title: 'chore(main): release 1.68.0',
+        user: { login: 'human' },
+        body: 'Closes #6533',
+        head: { ref: 'release-please--branches--main', repo: { full_name: 'stranske/Workflows' } },
+        base: { ref: 'main', repo: { full_name: 'stranske/Workflows' } },
+      },
+    },
+    {
+      name: 'same-repo release-please branch missing author metadata with Closes #6533',
+      owner: 'stranske',
+      repo: 'Workflows',
+      pull: {
+        number: 804,
+        state: 'open',
+        title: 'chore(main): release 1.68.0',
+        user: {},
+        body: 'Closes #6533',
+        head: { ref: 'release-please--branches--main', repo: { full_name: 'stranske/Workflows' } },
+        base: { ref: 'main', repo: { full_name: 'stranske/Workflows' } },
+      },
+    },
+    {
       name: 'fork PR spoofing release-please branch name with Closes #6533',
       owner: 'stranske',
       repo: 'Workflows',
@@ -610,6 +653,7 @@ test('bound non-issue automation PRs with same-line closing text do not block cl
         number: 801,
         state: 'open',
         title: 'chore(main): release 1.68.0',
+        user: { login: 'github-actions[bot]' },
         body: 'Closes #6533',
         head: { ref: 'release-please--branches--main', repo: { full_name: 'fork/Workflows' } },
         base: { ref: 'main', repo: { full_name: 'stranske/Workflows' } },
@@ -623,6 +667,7 @@ test('bound non-issue automation PRs with same-line closing text do not block cl
         number: 802,
         state: 'open',
         title: 'chore(main): release 1.68.0',
+        user: { login: 'github-actions[bot]' },
         body: 'Closes #6533',
         head: { ref: 'release-please--branches--main' },
       },
@@ -643,35 +688,164 @@ test('bound non-issue automation PRs with same-line closing text do not block cl
     },
   ];
 
-  for (const [label, checkSibling] of [
-    ['source', hasOpenSiblingPullRequest],
-    ['template', templateHasOpenSiblingPullRequest],
-  ]) {
-    for (const tc of nonSiblings) {
+  const previousAuthor = process.env.RELEASE_PLEASE_AUTHOR;
+  delete process.env.RELEASE_PLEASE_AUTHOR;
+  try {
+    for (const [label, checkSibling] of [
+      ['source', hasOpenSiblingPullRequest],
+      ['template', templateHasOpenSiblingPullRequest],
+    ]) {
+      for (const tc of nonSiblings) {
+        assert.equal(
+          await checkSibling({
+            github: githubWithOpenPulls([tc.pull]),
+            owner: tc.owner,
+            repo: tc.repo,
+            issueNumber: 6533,
+            excludingPrNumber: 6608,
+          }),
+          false,
+          `${label}: ${tc.name}`,
+        );
+      }
+      for (const tc of realSiblings) {
+        assert.equal(
+          await checkSibling({
+            github: githubWithOpenPulls([tc.pull]),
+            owner: tc.owner,
+            repo: tc.repo,
+            issueNumber: 6533,
+            excludingPrNumber: 6608,
+          }),
+          true,
+          `${label}: ${tc.name}`,
+        );
+      }
+    }
+  } finally {
+    if (previousAuthor === undefined) delete process.env.RELEASE_PLEASE_AUTHOR;
+    else process.env.RELEASE_PLEASE_AUTHOR = previousAuthor;
+  }
+});
+
+test('release-please exclusion requires configured RELEASE_PLEASE_AUTHOR and keeps human siblings open', async () => {
+  const previousAuthor = process.env.RELEASE_PLEASE_AUTHOR;
+  process.env.RELEASE_PLEASE_AUTHOR = 'release-service[bot]';
+  try {
+    const basePull = {
+      number: 810,
+      state: 'open',
+      title: 'chore(main): release 1.68.0',
+      body: 'Closes #6533',
+      head: { ref: 'release-please--branches--main', repo: { full_name: 'stranske/Workflows' } },
+      base: { ref: 'main', repo: { full_name: 'stranske/Workflows' } },
+    };
+    const configuredReleasePull = { ...basePull, user: { login: 'release-service[bot]' } };
+    const humanPull = { ...basePull, user: { login: 'human' } };
+    const issuePlan = {
+      ...plan,
+      issue_number: 6533,
+      repository: 'stranske/Workflows',
+      pr_number: 6608,
+    };
+    const issueResult = { ...issuePlan, results: [{ ...command, exit_code: 0 }] };
+
+    for (const [label, checkSibling, closeSources] of [
+      ['source', hasOpenSiblingPullRequest, closeVerifiedSources],
+      ['template', templateHasOpenSiblingPullRequest, templateCloseVerifiedSources],
+    ]) {
       assert.equal(
         await checkSibling({
-          github: githubWithOpenPulls([tc.pull]),
-          owner: tc.owner,
-          repo: tc.repo,
+          github: githubWithOpenPulls([configuredReleasePull]),
+          owner: 'stranske',
+          repo: 'Workflows',
           issueNumber: 6533,
           excludingPrNumber: 6608,
         }),
         false,
-        `${label}: ${tc.name}`,
+        `${label}: configured RELEASE_PLEASE_AUTHOR is excluded`,
       );
-    }
-    for (const tc of realSiblings) {
-      assert.equal(
-        await checkSibling({
-          github: githubWithOpenPulls([tc.pull]),
-          owner: tc.owner,
-          repo: tc.repo,
-          issueNumber: 6533,
-          excludingPrNumber: 6608,
+      for (const nonMatchingUser of [
+        { login: 'human' },
+        { login: 'github-actions[bot]' },
+        { login: 'agents-workflows-bot[bot]' },
+        {},
+      ]) {
+        assert.equal(
+          await checkSibling({
+            github: githubWithOpenPulls([{ ...basePull, user: nonMatchingUser }]),
+            owner: 'stranske',
+            repo: 'Workflows',
+            issueNumber: 6533,
+            excludingPrNumber: 6608,
+          }),
+          true,
+          `${label}: author ${JSON.stringify(nonMatchingUser)} must count as a sibling`,
+        );
+      }
+
+      const humanWrites = [];
+      const humanMessages = [];
+      const humanGithub = githubWithOpenPulls([humanPull], {
+        pulls: {
+          get: async () => ({ data: { merged: true, merge_commit_sha: mergeSha } }),
+        },
+        issues: {
+          get: async () => ({ data: { body, state: 'open' } }),
+          createComment: async args => humanWrites.push(args),
+          update: async args => humanWrites.push(args),
+        },
+      });
+      assert.deepEqual(
+        await closeSources({
+          github: humanGithub,
+          core: { info: message => humanMessages.push(message), warning: () => {} },
+          context: { repo: { owner: 'stranske', repo: 'Workflows' } },
+          verdict: 'PASS',
+          mergeSha,
+          prNumber: 6608,
+          plans: [issuePlan],
+          results: [issueResult],
+          ci,
         }),
-        true,
-        `${label}: ${tc.name}`,
+        [],
+        `${label}: human-authored PR on release-please branch must keep issue open`,
       );
+      assert.deepEqual(humanWrites, []);
+      assert.equal(
+        humanMessages[0],
+        'stranske/Workflows#6533: kept open — open-sibling-pull-request',
+      );
+
+      const publisherWrites = [];
+      const publisherGithub = githubWithOpenPulls([configuredReleasePull], {
+        pulls: {
+          get: async () => ({ data: { merged: true, merge_commit_sha: mergeSha } }),
+        },
+        issues: {
+          get: async () => ({ data: { body, state: 'open' } }),
+          createComment: async args => publisherWrites.push(args),
+          update: async args => publisherWrites.push(args),
+        },
+      });
+      assert.deepEqual(
+        await closeSources({
+          github: publisherGithub,
+          context: { repo: { owner: 'stranske', repo: 'Workflows' } },
+          verdict: 'PASS',
+          mergeSha,
+          prNumber: 6608,
+          plans: [issuePlan],
+          results: [issueResult],
+          ci,
+        }),
+        [6533],
+        `${label}: configured RELEASE_PLEASE_AUTHOR PR must not block closure`,
+      );
+      assert.equal(publisherWrites[1].state, 'closed');
     }
+  } finally {
+    if (previousAuthor === undefined) delete process.env.RELEASE_PLEASE_AUTHOR;
+    else process.env.RELEASE_PLEASE_AUTHOR = previousAuthor;
   }
 });
