@@ -13,10 +13,22 @@ then the next dispatch appendix shows ``Rounds without ticking a task: 0`` (not 
 | Captured (UTC) | Keepalive iteration | Prompt streak line |
 | --- | --- | --- |
 | 2026-12-29 (round facts in agent prompt) | 3 | **Rounds without ticking a task: 2** |
-| 2026-12-29 (this agent round) | 3 | **Rounds without ticking a task: 5** |
+| 2026-12-29 (agent round) | 3 | **Rounds without ticking a task: 5** |
+| 2026-12-29 (keepalive iteration 4, this round) | 4 | **Rounds without ticking a task: 7** |
 
 The live values are cumulative counters on this PR's keepalive history (multiple agent rounds without ticking a
 task checkbox), not a replay of the isolated three-Gate-wait protocol. They do **not** reproduce the pre-fix
 ``Rounds without ticking a task: 4`` artifact after a single task-ticking round plus three Gate waits; the node
 regression gate ``three gate waits after a task tick do not inflate the next agent prompt streak`` guards that
 scenario.
+
+### Streak regression gate (2026-12-29, keepalive iteration 4)
+
+``node --test --test-name-pattern='three gate waits after a task tick' .github/scripts/__tests__/keepalive-loop.test.js`` → **pass** (exit 0).
+Next-dispatch appendix in the test shows ``Rounds without ticking a task: 0`` after one task-ticking agent round and three ``gate-pending`` waits (not ``4``).
+
+### PR task checkbox links (codex #6460)
+
+``pytest tests/scripts/test_issue_6642_acceptance_gates.py::test_issue_6642_codex_task_checkboxes_link_to_fix_and_test -m "not slow"`` → **pass**.
+``pr_body_with_keepalive_gates`` rewrites the two legacy task lines to cite fix ``210bc146e`` and regression gates
+``issue 6642 summary preserves streak on gate-pending`` / ``issue 6642 evaluate does not pre-increment streak`` (each with a ``deliberate-break`` marker).

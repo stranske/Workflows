@@ -18,7 +18,11 @@ from scripts.issue_6642_acceptance import (
     issue_body_with_keepalive_gates,
     pr_body_with_keepalive_gates,
 )
-from scripts.runner_lib.acceptance_gate import Command, extract_commands
+from scripts.runner_lib.acceptance_gate import (
+    Command,
+    extract_commands,
+    resolve_acceptance_markdown,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -59,6 +63,24 @@ def test_issue_6642_patch_adds_task_tracking_and_gates() -> None:
 
 def test_issue_6642_legacy_acceptance_yields_no_deterministic_gates() -> None:
     assert extract_commands(ISSUE_6642_LEGACY_ACCEPTANCE_CRITERIA) == []
+
+
+def test_issue_6642_legacy_acceptance_resolves_to_passing_regression_gates() -> None:
+    """Legacy prose-only AC resolves to canonical gates; all documented commands pass."""
+    resolved = resolve_acceptance_markdown(ISSUE_6642_LEGACY_ACCEPTANCE_CRITERIA, 6642)
+    commands = extract_commands(resolved)
+    assert len(commands) == 5
+    assert commands == extract_commands(ISSUE_6642_PR_ACCEPTANCE_CRITERIA)
+    gate_env = {**os.environ, "PYTEST_ADDOPTS": '-m "not slow"'}
+    for command in commands:
+        completed = subprocess.run(
+            command.command,
+            cwd=REPO_ROOT,
+            shell=True,
+            check=False,
+            env=gate_env,
+        )
+        assert completed.returncode == 0, command.command
 
 
 def test_issue_6642_documented_gate_commands_pass() -> None:
