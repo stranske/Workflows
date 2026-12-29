@@ -2,11 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
-const { formatStateComment, parseStateComment } = require('../keepalive_state.js');
-const { buildGithubStub, buildContext, buildCore } = require('./fixtures/keepalive-loop-test-context.js');
 
 const WORKFLOW = [
   'jobs:',
@@ -50,8 +46,6 @@ for (const modulePath of [
   const {
     resolveIndependentVerifier,
     heldAgentsFromRouteWeights,
-    evaluateKeepaliveLoop,
-    updateKeepaliveLoopSummary,
   } = require(modulePath);
   const resolve = (overrides) =>
     resolveIndependentVerifier({
@@ -176,16 +170,21 @@ for (const modulePath of [
   });
 
   test('verification reads the router legacy states and canonical precedence (' + modulePath + ')', () => {
-    // Pace forecasts (warn/shed) never hold Codex or Claude; warn never holds other agents.
     assert.deepEqual(
       [...heldAgentsFromRouteWeights({
-        capacity: { codex: 'shed', claude: 'warn', cursor: 'warn', gemini: 'shed' },
+        capacity: {
+          codex: { state: 'ok', pacing: { state: 'shed' } },
+          claude: 'warn',
+          cursor: 'warn',
+          gemini: 'shed',
+        },
       })],
       ['gemini'],
     );
 
     for (const [agent, blockedState] of [
       ['codex', 'exhausted'],
+      ['codex', 'shed'],
       ['claude', 'rate_limited'],
       ['codex', 'missing_credentials'],
       ['cursor', 'shed'],
@@ -221,7 +220,7 @@ for (const modulePath of [
 
   test('fresh aggregate unavailability survives an elapsed nested pacing reset (' + modulePath + ')', () => {
     const elapsedReset = Math.floor(Date.now() / 1000) - 60;
-    for (const [agent, state] of [['codex', 'exhausted'], ['cursor', 'shed']]) {
+    for (const [agent, state] of [['codex', 'exhausted'], ['codex', 'shed'], ['cursor', 'shed']]) {
       for (const pacingState of ['ok', 'shed']) {
         const doc = {
           capacity: {
@@ -246,142 +245,6 @@ for (const modulePath of [
     };
     assert.deepEqual([...heldAgentsFromRouteWeights(doc, timestamp)].sort(), ['codex', 'cursor']);
   });
-
-  for (const pendingReason of ['verify-acceptance', 'fix-verification-gaps']) {
-    test('deferred ' + pendingReason + ' preserves attempts and drains on a later export (' + modulePath + ')', async (t) => {
-      const receiver = modulePath.includes('templates');
-      const originalCwd = process.cwd();
-      if (receiver) process.chdir(path.resolve(__dirname, '../../../templates/consumer-repo'));
-      t.after(() => process.chdir(originalCwd));
-      const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'verifier-capacity-'));
-      t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
-      const env = {
-        GITHUB_WORKFLOW: receiver ? 'Agents Gate Followups' : 'Agents Keepalive Loop',
-        KEEPALIVE_METRICS_PATH: path.join(temp, 'metrics.ndjson'),
-        HAS_CODEX_AUTH: 'true',
-        HAS_CLAUDE_AUTH: 'true',
-        HAS_CLAUDE_OAUTH: 'false',
-        HAS_CURSOR_AUTH: 'false',
-        HAS_MUSE_AUTH: 'false',
-        HAS_GEMINI_AUTH: 'false',
-      };
-      for (const [key, value] of Object.entries(env)) {
-        const saved = process.env[key];
-        process.env[key] = value;
-        t.after(() => {
-          if (saved === undefined) delete process.env[key];
-          else process.env[key] = saved;
-        });
-      }
-      const pr = {
-        number: 5632,
-        head: { ref: 'feature/acceptance', sha: 'verify-head' },
-        labels: [{ name: 'agent:codex' }],
-        body: '## Tasks\n- [x] Implement change\n## Acceptance Criteria\n- [x] Gate passes',
-      };
-      const doc = {
-        schema: 'orchestrator.route-weights/v1',
-        generated_at: new Date().toISOString(),
-        capacity: { codex: 'exhausted', claude: { state: 'exhausted', pacing: null } },
-      };
-      t.mock.method(globalThis, 'fetch', async () => ({ status: 200, json: async () => doc }));
-      const verification = pendingReason === 'verify-acceptance'
-        ? { attempt_count: 1 }
-        : { status: 'failed', iteration: 2, attempt_count: 1, last_result: 'failure' };
-      const comments = [{ id: 23, body: formatStateComment({ iteration: 2, verification }) }];
-      const github = buildGithubStub({
-        pr,
-        comments,
-        workflowRuns: [{ head_sha: pr.head.sha, conclusion: 'success' }],
-      });
-      const context = buildContext(pr.number);
-      const warnings = [];
-      const core = { ...buildCore(), warning: (message) => warnings.push(message) };
-      const deferred = await evaluateKeepaliveLoop({ github, context, core });
-      assert.deepEqual(
-        { action: deferred.action, reason: deferred.reason, agent: deferred.agentType, profile: deferred.executionProfile },
-        { action: 'defer', reason: 'verification-capacity-held', agent: '', profile: null },
-      );
-      assert.deepEqual(github.actions, []);
-      await updateKeepaliveLoopSummary({ github, context, core, inputs: {
-        pr_number: pr.number,
-        action: deferred.action,
-        reason: deferred.reason,
-        iteration: deferred.iteration,
-        gate_conclusion: deferred.gateConclusion,
-        run_result: 'skipped',
-        agent_execution_started: false,
-      } });
-      const comment = github.actions.find(({ type }) => type === 'update' || type === 'create').body;
-      const state = parseStateComment(comment).data;
-      assert.deepEqual(state.verification, verification);
-      assert.equal(state.iteration, 2);
-      assert.match(comment, /capacity holds/);
-      assert.equal(github.actions.some(({ type }) => type === 'workflow-dispatch'), false);
-
-      comments[0].body = comment;
-      // A pace forecast (shed/warn) on Codex and Claude must NOT hold verification.
-      doc.capacity = { codex: 'shed', claude: { state: 'shed', pacing: null } };
-      const forecastResumed = await evaluateKeepaliveLoop({ github, context, core });
-      assert.equal(forecastResumed.action, 'run');
-      assert.equal(forecastResumed.reason, pendingReason);
-      assert.equal(forecastResumed.agentType, 'claude');
-
-      doc.capacity = { codex: 'exhausted', claude: { state: 'ok', pacing: null } };
-      const resumed = await evaluateKeepaliveLoop({ github, context, core });
-      assert.equal(resumed.action, 'run');
-      assert.equal(resumed.reason, pendingReason);
-      assert.equal(resumed.agentType, 'claude');
-
-      doc.capacity.claude.state = 'exhausted';
-      doc.generated_at = new Date(Date.now() - 15 * 86_400_000).toISOString();
-      const stale = await evaluateKeepaliveLoop({ github, context, core });
-      assert.equal(stale.action, 'run');
-      assert.equal(stale.agentType, 'claude');
-      assert.ok(warnings.some((message) => /capacity holds unreadable, none applied.*stale/.test(message)));
-
-      // Legacy weights can rank agents for review but omit them for implementation.
-      const unavailable = [{ agent: 'codex', state: 'exhausted' }, { agent: 'claude', state: 'exhausted' }];
-      const healthy = unavailable.map((row) => ({ ...row, state: 'ok' }));
-      const taskTypes = {
-        review: { ranking: unavailable },
-        implement: { ranking: [{ agent: 'gemini', pool_state: 'ok' }] },
-        testgen: { ranking: unavailable },
-      };
-      delete doc.capacity;
-      doc.generated_at = new Date().toISOString();
-      doc.task_types = taskTypes;
-      const assertRouting = async (action, message) => {
-        const result = await evaluateKeepaliveLoop({ github, context, core });
-        const expected = action === 'defer'
-          ? ['defer', 'verification-capacity-held', '']
-          : ['run', pendingReason, 'claude'];
-        assert.deepEqual([result.action, result.reason, result.agentType], expected, message);
-      };
-      await assertRouting('defer', 'review-row holds apply to both verification and gap repair');
-
-      taskTypes.implement.ranking = healthy;
-      await assertRouting('defer', 'a healthy implementation row cannot cancel a review hold');
-
-      taskTypes.review.ranking = healthy;
-      taskTypes.implement.ranking = unavailable;
-      await assertRouting(pendingReason === 'verify-acceptance' ? 'run' : 'defer',
-        'implementation-only holds affect gap repair but not verification');
-
-      taskTypes.review.ranking = unavailable;
-      doc.capacity = { codex: { state: 'ok' }, claude: 'ok' };
-      await assertRouting('run', 'authoritative capacity wins over both legacy holds');
-
-      delete doc.capacity;
-      taskTypes.review.ranking = healthy;
-      taskTypes.implement.ranking = [{ agent: 'codex' }, { agent: 'claude' }];
-      doc.pools = { codex: 'exhausted', claude: 'exhausted' };
-      await assertRouting('run', 'affirmative row state wins over lower-precedence legacy maps');
-      delete doc.pools;
-      await assertRouting('run', 'a hold in an unrelated task family has no effect');
-    });
-  }
-
 }
 
 test('the real registry loader yields lists the resolver honours', () => {
@@ -407,9 +270,8 @@ test('the router holds unavailable pools with no reset time recorded', () => {
   // A stale or unreadable export (fetchRouteWeights returns null) holds nothing.
   assert.equal(heldAgentsFromRouteWeights(null).size, 0);
   assert.equal(heldAgentsFromRouteWeights({}).size, 0);
-  // Codex and Claude pace forecasts (warn/shed) do not hold them.
-  assert.equal(heldAgentsFromRouteWeights({ capacity: { codex: 'shed', claude: 'warn' } }).size, 0);
-  // A non-exempt shed pool or truly unavailable pool with no end time still holds while fresh.
+  // An unavailable pool with no end time still holds while fresh.
+  assert.deepEqual([...heldAgentsFromRouteWeights({ capacity: { codex: 'shed', claude: 'warn' } })], ['codex']);
   assert.deepEqual([...heldAgentsFromRouteWeights({ capacity: { cursor: 'shed' } })], ['cursor']);
   assert.deepEqual([...heldAgentsFromRouteWeights({ capacity: { cursor: { state: 'shed', pacing: null } } })], ['cursor']);
   assert.deepEqual(

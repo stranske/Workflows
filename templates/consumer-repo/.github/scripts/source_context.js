@@ -279,22 +279,22 @@ function extractClosingIssueNumbersFromText(text, options = {}) {
         continue;
       }
     }
-    const prefix = before
-      .replace(/\r\n?/g, '\n')
-      .replace(/[_\[\]()`~]/g, ' ')
+    // GitHub closing keywords cannot cross a line boundary; keep both the
+    // negation governor and the verb check on the same line as `#NNNN`.
+    const linePrefix = (before.split(/\r\n?|\n/).pop() || '')
+      .replace(/[_\[\]()`~>*]/g, ' ')
       .trim()
-      .replace(/[>*]/g, ' ')
       .replace(/\s+/g, ' ');
     // A negated verb is not closing intent. Keep this governor on the same
     // line and immediately before the verb so it cannot hide a later directive.
-    const linePrefix = before.split(/\r?\n/).pop().replace(/[_\[\]()`~>*]/g, ' ');
-    if (/\b(?:not|never|without|avoid(?:s|ing)?|(?:do|does|did|should|would|could|must)n['’]t|can['’]t|won['’]t)\s+(?:(?:actually|directly|currently|fully|completely|yet)\s+){0,2}(?:close[sd]?|closing|fix(?:e[sd])?|fixing|resolve[sd]?|resolving)(?:\s+(?:source\s+issue|github\s+issue|issue))?\s*[:#-]?\s*$/i.test(linePrefix)) {
+    // Accept the same `owner/repo#NNNN` qualified syntax as the closing check.
+    if (/\b(?:not|never|without|avoid(?:s|ing)?|(?:do|does|did|should|would|could|must)n['’]t|can['’]t|won['’]t)\s+(?:(?:actually|directly|currently|fully|completely|yet)\s+){0,2}(?:close[sd]?|closing|fix(?:e[sd])?|fixing|resolve[sd]?|resolving)(?:\s+(?:source\s+issue|github\s+issue|issue))?(?:\s*[:#-]?|\s+[^\s/]+\/[^\s#]+)\s*$/i.test(linePrefix)) {
       continue;
     }
     if (hasHistoricalFixReferencePrefix(before)) {
       continue;
     }
-    if (!closingIntentPrefixMatches(prefix)) {
+    if (!closingIntentPrefixMatches(linePrefix)) {
       continue;
     }
     const parsed = Number.parseInt(match[1], 10);
@@ -485,6 +485,21 @@ function parseConsumerSyncSource(body) {
   }
 }
 
+function hasTrustedDependencyRepairPromotionContext(
+  pull = {},
+  dependencyRepairPromotion = parseDependencyRepairPromotionSource(pull?.body),
+) {
+  if (!dependencyRepairPromotion) {
+    return false;
+  }
+  const labels = labelNames(pull).map((label) => label.toLowerCase());
+  return (
+    labels.includes('dependency:repair-promotion') &&
+    (labels.includes('workflow:source-dependabot') ||
+      labels.includes('workflow_source_dependabot'))
+  );
+}
+
 function hasBoundGeneratedSyncContext(pull = {}, syncSource = parseConsumerSyncSource(pull?.body)) {
   if (!syncSource) {
     return false;
@@ -617,14 +632,11 @@ function resolvePrSourceContext(pull = {}) {
   const block = parseWorkflowSourceBlock(body);
   const dependencyRepairPromotion = parseDependencyRepairPromotionSource(body);
   const consumerSyncSource = parseConsumerSyncSource(body);
-  const labels = labelNames(pull).map((label) => label.toLowerCase());
   // The marker is supplied in untrusted PR text. Promotion labels are applied
   // by the controlled promotion workflow after it has established provenance.
-  const trustedDependencyRepairPromotion = Boolean(
-    dependencyRepairPromotion &&
-      labels.includes('dependency:repair-promotion') &&
-      (labels.includes('workflow:source-dependabot') ||
-        labels.includes('workflow_source_dependabot')),
+  const trustedDependencyRepairPromotion = hasTrustedDependencyRepairPromotionContext(
+    pull,
+    dependencyRepairPromotion,
   );
   // Generated sync bodies can legitimately mention consumer issue numbers in
   // their file summary. Only the controlled labels, stable branch, and complete
@@ -755,6 +767,8 @@ module.exports = {
   extractIssueSourceFromPull,
   parseWorkflowSourceBlock,
   parseDependencyRepairPromotionSource,
+  hasBoundGeneratedSyncContext,
+  hasTrustedDependencyRepairPromotionContext,
   hasBoundVerifierCorpusHarvestContext,
   sourceTypeFromCheckedTemplate,
   sourceTypeFromLabels,

@@ -197,7 +197,7 @@ python scripts/aggregate_metrics.py metrics.ndjson --format markdown
 
 ---
 
-### 8. Progress Reviewer Integration (`scripts/langchain/progress_reviewer.py`)
+### 8. Progress Reviewer Integration (progress_reviewer.py — removed from tree)
 
 **Changes:**
 - Added `langsmith_trace_id` and `langsmith_trace_url` fields to `ProgressReviewResult`
@@ -219,13 +219,13 @@ python scripts/aggregate_metrics.py metrics.ndjson --format markdown
 🔍 LangSmith Trace: https://smith.langchain.com/r/abc123...
 ```
 
-**Usage:** Used by `agents-keepalive-loop.yml` to detect agent scope drift after 8+ rounds
+**Usage:** Historically used by keepalive progress-review rounds (removed with the script; see `.github/sync-manifest.yml` removal entry).
 
-**Commit:** `46fd992`
+**Commit:** `46fd992` (the script was later removed in #6460 for #6423)
 
 ---
 
-### 9. Capability Check Integration (`scripts/langchain/capability_check.py`)
+### 9. Capability Check Integration (capability_check.py — removed from tree)
 
 **Changes:**
 - Added `langsmith_trace_id` and `langsmith_trace_url` fields to `CapabilityCheckResult`
@@ -243,7 +243,7 @@ python scripts/aggregate_metrics.py metrics.ndjson --format markdown
 }
 ```
 
-**Usage:** Retired 2026-12-24 with `agents-capability-check.yml`; kept here as the record of the integration.
+**Usage:** Retired 2026-12-24 with agents-capability-check.yml (both workflow and script removed per `.github/sync-manifest.yml`); kept here as the record of the integration.
 
 **Commit:** `46fd992`
 
@@ -314,7 +314,7 @@ This run satisfies the “live workflow” acceptance criterion from Issue #974 
    - Manually trigger verifier on a merged PR to observe traces in production
    - Verify traces appear in LangSmith dashboard
    - Confirm runtime wiring (secrets, dispatch inputs, comment emission)
-   - Test keepalive progress reviewer traces (8+ rounds)
+   - Confirm removed keepalive progress-reviewer surfaces stay absent after sync (no dangling script paths)
 
 2. **Weekly metrics dashboard (delivered).** Read the trace coverage and fleet results in the [dashboard issue](https://github.com/stranske/Workflows/issues/2415).
 
@@ -329,8 +329,8 @@ This run satisfies the “live workflow” acceptance criterion from Issue #974 
 - `tools/llm_provider.py` - Added `extract_trace_id()` and `derive_langsmith_trace_url()`
 - `scripts/langchain/pr_verifier.py` - Added trace extraction, JSON output, and comment formatting
 - `scripts/langchain/followup_issue_generator.py` - Added trace extraction for all 4 LLM calls
-- `scripts/langchain/progress_reviewer.py` - Added trace extraction for keepalive intelligence
-- `scripts/langchain/capability_check.py` - Added trace extraction for agent eligibility decisions
+- progress_reviewer.py (removed) — Added trace extraction for keepalive intelligence before sync-manifest removal
+- capability_check.py (removed) — Added trace extraction for agent eligibility decisions before capability-check retirement
 - `.github/workflows/reusable-agents-verifier.yml` - Extract and log trace URLs via GitHub notices
 - `scripts/aggregate_metrics.py` - Created (aggregates trace coverage from NDJSON metrics)
 - `tests/tools/test_llm_provider.py` - Added 9 trace extraction test cases

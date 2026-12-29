@@ -1298,20 +1298,26 @@ promoted non-canaries use `sync/workflows-delivery`.
 |-------|---------|------------|
 | `converged` | The consumer matches the compiled plan. | No |
 | `covered` | A matching PR is open and its `created_at` age is within the lease. | No |
-| `pending_delivery` | Maint 68 last promoted within the lease and has yet to deliver the current plan. | If the uncovered clock exceeds the lease |
+| `pending_delivery` | Maint 68 has yet to deliver the current plan and the oldest undelivered source change is within the lease. When Git cannot establish the change time, the checker falls back to the last successful Maint 68 promotion. | If the cached uncovered clock exceeds the lease |
 | `stuck` | A matching PR is open past the lease, measured from `created_at`. | Yes |
 | `unknown` | A matching PR has no readable `created_at`. | Yes |
 | `blocked` | A comparison, lookup, or content error prevented classification. | Yes |
-| `untracked_drift` | No PR covers the drift. The checker ages it from the first Maint 68 delivery of the current plan. | Past the lease, or immediately if delivery history is unreadable or contains no recent delivery and the plan has never been delivered |
+| `untracked_drift` | No PR covers the drift, and Maint 68 already delivered the current plan, the undelivered change has exceeded the lease, or the checker lacks enough history to establish coverage. | Past the lease, or immediately if delivery history is unreadable or neither a source-change time nor a recent delivery is available for an undelivered plan |
+
+Before the first delivery of a plan, the checker uses the oldest undelivered
+source change for each consumer, regardless of the age of the last promotion.
+When it finds the source change, the report names the file and its commit time.
+After the first delivery, the checker uses that delivery time for the plan.
 
 Covered drift exits zero and stays out of alert comments. Fleet comparisons
 cache when each repository was first observed uncovered. That
 clock resets when the repo is `converged` or `covered`. The checker uses the
-earlier of this clock and the delivery anchor where both exist, so a later or
-scoped promotion cannot renew an expired lease. The run summary lists blocking
-and drainable repos. Blocking drift fails the comparison, and a blocking fleet
-comparison opens or refreshes one transient alert. A clean fleet comparison
-closes the alert. The report's `counts.unmeasured_create_only` is informational.
+earlier of this clock and the timestamp from source or delivery history where
+both exist, so a later or scoped promotion cannot renew an expired lease. The
+run summary lists blocking and drainable repos. Blocking drift fails the comparison.
+A blocking fleet comparison opens or refreshes one transient alert. A clean
+fleet comparison closes the alert. The report's
+`counts.unmeasured_create_only` is informational.
 
 ### Adding a New Consumer Repo
 
@@ -1846,16 +1852,18 @@ writing canary PRs; Maint 71 dispatches `phase=promote` only after the persisted
 evidence is complete and every candidate exact head is prepared or safely
 recovered. Candidate PRs stay open. A successful promotion dispatches the
 `campaign` selector, which prepares the stable candidate and delivery PRs for
-the same plan across the entire registered non-admin fleet. Maint 71 emits a
-commit authorization only when every repository in the readiness set is
-exact-head ready or proven unchanged, then rechecks the authorized heads and
-merges the batch. The readiness set excludes a consumer whose GitHub Actions is
-disabled: it can never produce a
-Gate result, so Maint 71 records it as `consumer_actions_disabled` and the
-authorization leaves it out of the required set, lists it under `not_delivered`,
-and names it in the step summary (`owner=repository-owner;
-next=enable-consumer-actions`). An authorized batch with a non-empty
-`not_delivered` list is therefore a partial delivery, not fleet-wide readiness.
+the same plan across the entire registered non-admin fleet. Every configured
+canary must be exact-head ready, already merged for that plan, or proven
+unchanged. An open, unfinished non-canary delivery for that plan covers its
+repository in the preflight. Maint 71 lists it under `not_ready` with its
+current status and leaves it open to finish independently. A missing PR without
+verified no-change or merge evidence still blocks authorization. Maint 71
+rechecks each authorized head before merging it.
+
+A non-canary whose GitHub Actions is disabled cannot produce a Gate result.
+Maint 71 records it as `consumer_actions_disabled`, excludes it from the
+required set, lists it under `not_delivered`, and names it in the step summary
+(`owner=repository-owner; next=enable-consumer-actions`).
 The permission is read afresh on every pass and never cached, so a repository
 whose Actions is enabled again rejoins the next pass with no manual step. A
 permission that cannot be read does not exclude anything: the repository keeps
@@ -1873,6 +1881,10 @@ merged candidate and promote stale content. If no open candidate, current
 no-change evidence, or same-plan merged candidate exists, the evidence pass
 fails closed. The remediation is to rerun Maint 68 for the intended immutable
 full plan or source range, never to reuse an older evidence artifact. These
+Maint 68 reads its existing native plan artifact through
+[the scoped receipt helper](../../.github/scripts/consumer_sync/maint68_scoped_receipt.js),
+which verifies the plan ID, scope, and source commit before any receipt is
+trusted. These
 rules are enforced by [the sync run contract](../../.github/scripts/consumer_sync/sync_run_contract.js),
 [the Maint 71 merge helper](../../.github/scripts/consumer_sync/maint71_merge_sync_prs.js)
 and [the sync PR merge contract](../../.github/scripts/consumer_sync/sync_pr_merge_contract.js).
