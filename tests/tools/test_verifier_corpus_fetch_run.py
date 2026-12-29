@@ -1,0 +1,90 @@
+"""Maint 89 corpus artifact fetch helper for session adjudication."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+from tools import verifier_corpus_fetch_run as fetch
+
+
+def test_build_download_argv():
+    argv = fetch.build_download_argv(run_id="52540827258", dest=Path("/tmp/corpus"))
+    assert argv == ["gh", "run", "download", "52540827258", "-D", "/tmp/corpus"]
+
+
+def test_build_download_argv_rejects_bad_run_id():
+    with pytest.raises(ValueError, match="numeric"):
+        fetch.build_download_argv(run_id="orch/issue-6490", dest=Path("out"))
+
+
+def test_discover_record_paths_filters_valid_shards(tmp_path: Path):
+    (tmp_path / "verifier-shadow-corpus-0").mkdir()
+    good = tmp_path / "verifier-shadow-corpus-0" / "corpus-0.json"
+    good.write_text(json.dumps([{"corpus": {"case_id": "c1"}}]), encoding="utf-8")
+    (tmp_path / "verifier-shadow-corpus-0" / "readme.txt").write_text("x", encoding="utf-8")
+    (tmp_path / "corpus-report.json").write_text("{}", encoding="utf-8")
+    assert fetch.discover_record_paths(tmp_path) == [good]
+
+
+def test_run_download_dry_run(capsys):
+    rc = fetch.run_download(
+        ["gh", "run", "download", "1", "-D", "out"],
+        dry_run=True,
+    )
+    assert rc == 0
+    assert "gh run download" in capsys.readouterr().out
+
+
+def test_main_download_and_prompts(tmp_path: Path, monkeypatch):
+    dest = tmp_path / "dl"
+    dest.mkdir()
+    shard = dest / "verifier-shadow-corpus-1" / "corpus-1.json"
+    shard.parent.mkdir(parents=True)
+    shard.write_text(json.dumps([{"corpus": {"case_id": "x"}}]), encoding="utf-8")
+
+    monkeypatch.setattr(fetch.shutil, "which", lambda _n: "/usr/bin/gh")
+    calls: list[list[str]] = []
+
+    def fake_download(argv, *, dry_run, gh_executable="gh"):  # noqa: ARG001
+        calls.append(list(argv))
+        return 0
+
+    prompts_dir = tmp_path / "prompts"
+    monkeypatch.setattr(fetch, "run_download", fake_download)
+    monkeypatch.setattr(
+        fetch,
+        "prepare_prompts",
+        lambda paths, out: print(f"prompts:{len(paths)}:{out}"),
+    )
+
+    rc = fetch.main(
+        [
+            "--run-id",
+            "52540827258",
+            "--dest",
+            str(dest),
+            "--prepare-prompts",
+            str(prompts_dir),
+        ]
+    )
+    assert rc == 0
+    assert calls[0][3] == "52540827258"
+
+
+def test_main_invokes_gh(monkeypatch, tmp_path: Path):
+    dest = tmp_path / "out"
+    shard = dest / "corpus-0.json"
+    dest.mkdir()
+    shard.write_text("[]", encoding="utf-8")
+
+    monkeypatch.setattr(fetch.shutil, "which", lambda _n: "/usr/bin/gh")
+
+    def fake_run(cmd, check=False):  # noqa: ARG001
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(fetch.subprocess, "run", fake_run)
+    rc = fetch.main(["--run-id", "99", "--dest", str(dest)])
+    assert rc == 0

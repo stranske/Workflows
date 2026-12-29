@@ -12,6 +12,11 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
+from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 WORKFLOW_FILE = "maint-89-verifier-shadow-report.yml"
 WORKFLOW_TITLE = "Maint 89 Verifier Shadow Report"
