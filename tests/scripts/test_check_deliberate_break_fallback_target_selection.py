@@ -81,12 +81,17 @@ def test_bare_named_test_token_pairs_separate_file_backtick(helper) -> None:
 
 
 def test_ignore_extras_deliberate_break_selects_pa_core_config(helper) -> None:
-    """Regression for Portable-Alpha-Extension-Model deliberate-break parsing."""
+    """Regression guard for #6521 named_test_id parsing and PAEM ignore-extras prose."""
+
     extract = helper["_extract_fallback_test_name"]
     assert extract("Named test: `custom.py::test_edge[case]`.") == "test_edge[case]"
     assert (
         extract("Named test: `test_primary` with `test_secondary`.") == "test_primary"
     ), "named_test_id must beat a later with-clause decoy when pairing tests"
+
+    split_spec = helper["parse_deliberate_break_spec"](_SPLIT_FILE_NAMED_TEST_BODY)
+    assert split_spec is not None
+    assert split_spec.test_id == "tests/foo/test_bar.py::test_only"
 
     spec = helper["parse_deliberate_break_spec"](_PAEM_IGNORE_EXTRAS_BODY)
     assert spec is not None
