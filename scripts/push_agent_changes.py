@@ -201,6 +201,12 @@ def _unpushed_includes_merge(base: str) -> bool:
     return any(len(parents.split()) >= 2 for parents in log.splitlines() if parents)
 
 
+def _workflow_paths_in_unpushed_history(base: str) -> list[str]:
+    """Workflow paths touched in unpushed commits even when HEAD matches ``base`` for them."""
+    names = _git_bytes("log", "--name-only", "-z", "--format=", f"{base}..HEAD", "--", WORKFLOW_DIR)
+    return list(dict.fromkeys(os.fsdecode(name) for name in names.split(b"\0") if name))
+
+
 def _save_patch(patch_path: Path, base: str, files: list[str]) -> None:
     """Write the refused changes without dropping an earlier refusal in this job.
 
@@ -240,39 +246,43 @@ def split_refused(remote: str, branch: str, patch_path: Path) -> Split:
         "diff", "--name-only", "-z", "--no-renames", base, "HEAD", "--", WORKFLOW_DIR
     )
     files = [os.fsdecode(name) for name in names.split(b"\0") if name]
+    history_files: list[str] = []
     if not files:
-        # The agent edited a workflow file and later reverted it. GitHub still refuses the
-        # intermediate commit, so squash the history; nothing is refused and no patch is written.
-        touched = _git("log", "--format=%H", f"{base}..HEAD", "--", WORKFLOW_DIR).stdout.strip()
-        if not touched:
+        history_files = _workflow_paths_in_unpushed_history(base)
+        if not history_files:
             raise PushError(
                 "push was refused for a workflow file, but no unpushed commit touches one"
             )
-    else:
-        _save_patch(patch_path, base, files)
-    if files and _unpushed_includes_merge(base):
+    refused_names = files if files else history_files
+    if _unpushed_includes_merge(base):
+        if files:
+            _save_patch(patch_path, base, files)
         bundle_path = patch_path.with_name(BUNDLE_NAME)
         _save_unpushed_bundle(bundle_path, base)
-        _write_outputs(
-            push_outcome=WORKFLOW_MERGE_PUSH_REFUSED,
-            refused_files=",".join(_refused_so_far(files)),
-            refused_patch=str(patch_path),
-            refused_merge_bundle=str(bundle_path),
-            refusal_head_sha=base,
-        )
+        outputs: dict[str, str] = {
+            "push_outcome": WORKFLOW_MERGE_PUSH_REFUSED,
+            "refused_files": ",".join(_refused_so_far(refused_names)),
+            "refused_merge_bundle": str(bundle_path),
+            "refusal_head_sha": base,
+        }
+        if files:
+            outputs["refused_patch"] = str(patch_path)
+        _write_outputs(**outputs)
         print(
-            f"::warning::GitHub refused {len(files)} workflow file(s) on an unpushed merge commit "
-            f"({', '.join(files)}). Leaving the branch unchanged; a local agent must finish the "
-            "merge and push.",
+            f"::warning::GitHub refused workflow file history on an unpushed merge commit "
+            f"({', '.join(refused_names)}). Leaving the remote branch unchanged; a local agent "
+            "must finish the merge and push.",
             file=sys.stderr,
         )
         return Split(
-            files=files,
+            files=refused_names,
             patch_path=patch_path,
             remaining=False,
             rejected_head=base,
             blocked_merge=True,
         )
+    if files:
+        _save_patch(patch_path, base, files)
     message = _git("log", "-1", "--format=%B", "HEAD").stdout.strip() or "Agent update"
 
     # One new commit replaces the agent's commits: GitHub checks every pushed commit, so a later
@@ -444,39 +454,69 @@ def _fence(text: str) -> str:
 def build_comment(
     files: list[str], patch: str, *, run_url: str, head_sha: str, artifact: str, outcome: str = ""
 ) -> str:
-    truncated = len(patch) > COMMENT_PATCH_LIMIT
-    shown = patch[:COMMENT_PATCH_LIMIT]
-    fence = _fence(shown)
     listed = "\n".join(f"- `{path}`" for path in files)
-    note = (
-        f"\n\n_The patch is truncated here; download the full file from the run artifact `{artifact}`._"
-        if truncated
-        else ""
-    )
-    if outcome == WORKFLOW_MERGE_PUSH_REFUSED:
+    bundle_only = outcome == WORKFLOW_MERGE_PUSH_REFUSED and not patch
+    if bundle_only:
+        action = (
+            f"**A local agent must finish the merge and push.** The remote branch is still at "
+            f"`{head_sha or 'unknown'}`; the unpushed merge commits are in the bundle "
+            f"`{BUNDLE_NAME}` in the run artifact `{artifact}`."
+        )
+        intro = (
+            "The hosted agent left an unpushed merge commit whose history touches "
+            "`.github/workflows/`. GitHub refuses any push that carries those commits from the "
+            "GitHub App without the `workflows` permission, so **the remote branch was not "
+            "updated** and these workflow paths appear in the refused history:\n\n"
+        )
+        patch_block = ""
+    elif outcome == WORKFLOW_MERGE_PUSH_REFUSED:
         action = (
             f"**A local agent must finish the merge and push.** The workflow file changes are saved "
             f"as the patch `{PATCH_NAME}` and the unpushed merge commits are in the bundle "
             f"`{BUNDLE_NAME}`. Both are available in the run artifact `{artifact}`."
         )
+        intro = (
+            "The hosted agent changed files under `.github/workflows/`. GitHub refuses those from "
+            "the GitHub App without the `workflows` permission, so the other changes were pushed "
+            "and these were not:\n\n"
+        )
+        patch_block = _comment_patch_block(patch)
     else:
         action = (
             f"**A local agent must apply this patch** (`git apply {PATCH_NAME}`). It is also saved "
             f"as the run artifact `{artifact}`."
         )
+        intro = (
+            "The hosted agent changed files under `.github/workflows/`. GitHub refuses those from "
+            "the GitHub App without the `workflows` permission, so the other changes were pushed "
+            "and these were not:\n\n"
+        )
+        patch_block = _comment_patch_block(patch)
     return (
         f"{COMMENT_MARKER}\n"
         "### Workflow file changes refused by GitHub\n\n"
-        "The hosted agent changed files under `.github/workflows/`. GitHub refuses those from the "
-        "GitHub App without the `workflows` permission, so the other changes were pushed and "
-        "these were not:\n\n"
+        f"{intro}"
         f"{listed}\n\n"
         f"{action}\n\n"
+        f"{patch_block}"
+        f"_Latest refused round: head `{head_sha or 'unknown'}`, [run]({run_url}). "
+        "This comment is edited in later rounds._\n"
+    )
+
+
+def _comment_patch_block(patch: str) -> str:
+    truncated = len(patch) > COMMENT_PATCH_LIMIT
+    shown = patch[:COMMENT_PATCH_LIMIT]
+    fence = _fence(shown)
+    note = (
+        "\n\n_The patch is truncated here; download the full file from the run artifact._"
+        if truncated
+        else ""
+    )
+    return (
         f"<details>\n<summary>{PATCH_NAME}</summary>\n\n"
         f"{fence}diff\n{shown}{'' if shown.endswith(chr(10)) else chr(10)}{fence}\n"
         f"</details>{note}\n\n"
-        f"_Latest refused round: head `{head_sha or 'unknown'}`, [run]({run_url}). "
-        "This comment is edited in later rounds._\n"
     )
 
 
@@ -565,12 +605,19 @@ def _cmd_split(args: argparse.Namespace) -> int:
 def _cmd_comment(args: argparse.Namespace) -> int:
     patch_path = Path(args.patch_file)
     files = [path for path in args.files.split(",") if path]
-    if not files or not patch_path.is_file():
+    if not files:
         print("No refused workflow files to report.")
         return 0
+    bundle_only = args.outcome == WORKFLOW_MERGE_PUSH_REFUSED and not patch_path.is_file()
+    if not patch_path.is_file() and not bundle_only:
+        print("No refused workflow files to report.")
+        return 0
+    patch = ""
+    if patch_path.is_file():
+        patch = patch_path.read_bytes().decode("utf-8", errors="replace")
     body = build_comment(
         files,
-        patch_path.read_bytes().decode("utf-8", errors="replace"),
+        patch,
         run_url=args.run_url,
         head_sha=args.head_sha,
         artifact=args.artifact,

@@ -620,9 +620,9 @@ def test_refusal_only_publish_binds_to_the_rejected_target_head(
     assert _git(agent_repo["remote"], "rev-parse", "refs/heads/feature") == advanced
 
 
-def test_refused_push_never_flattens_a_merge(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _merge_refusal_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, revert_workflow_at_tip: bool
+) -> tuple[Path, Path, str, str, str, Path, Path]:
     for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("GIT_AUTHOR_NAME", "agent")
@@ -651,6 +651,10 @@ def test_refused_push_never_flattens_a_merge(
     (work / "src/app.py").write_text("VALUE = 2\n", encoding="utf-8")
     _git(work, "commit", "-q", "-am", "feature work")
     _git(work, "merge", "-q", "--no-ff", "main", "-m", "merge main with workflow")
+    merge_commit = _git(work, "rev-parse", "HEAD")
+    if revert_workflow_at_tip:
+        (work / ".github/workflows/ci.yml").write_text("name: CI\n", encoding="utf-8")
+        _git(work, "commit", "-q", "-am", "revert workflow at tip")
 
     hook = remote / "hooks/pre-receive"
     hook.write_text(PRE_RECEIVE, encoding="utf-8")
@@ -661,23 +665,39 @@ def test_refused_push_never_flattens_a_merge(
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     monkeypatch.chdir(work)
 
-    merge_head = _git(work, "rev-parse", "HEAD")
-    assert len(_git(work, "rev-parse", "--parents", "-n1", "HEAD").split()) == 3
+    head_before_push = _git(work, "rev-parse", "HEAD")
+    patch = tmp_path / "out" / pac.PATCH_NAME
+    return remote, work, remote_tip, head_before_push, merge_commit, output, patch
 
-    status = pac.push_agent_changes(
-        str(remote), "feature", tmp_path / "out" / pac.PATCH_NAME, sleep_seconds=0
-    )
 
-    assert status == 0
+def _assert_merge_refusal_preserved(
+    remote: Path,
+    work: Path,
+    remote_tip: str,
+    head_before_push: str,
+    merge_commit: str,
+    output: Path,
+    patch: Path,
+    *,
+    expect_patch: bool,
+) -> None:
     assert _git(remote, "rev-parse", "refs/heads/feature") == remote_tip
-    assert _git(work, "rev-parse", "HEAD") == merge_head
-    assert len(_git(work, "rev-parse", "--parents", "-n1", "HEAD").split()) == 3
+    assert _git(work, "rev-parse", "HEAD") == head_before_push
+    assert (
+        subprocess.run(
+            ["git", "merge-base", "--is-ancestor", merge_commit, head_before_push],
+            cwd=work,
+            check=False,
+        ).returncode
+        == 0
+    )
     outputs = _outputs(output)
     assert outputs["push-outcome"] == pac.WORKFLOW_MERGE_PUSH_REFUSED
-    assert outputs["commit-sha"] == ""
+    assert outputs.get("commit-sha", "") == ""
     assert outputs["refusal-head-sha"] == remote_tip
     assert ".github/workflows/ci.yml" in outputs["refused-files"]
-    bundle = tmp_path / "out" / pac.BUNDLE_NAME
+    assert patch.is_file() is expect_patch
+    bundle = patch.with_name(pac.BUNDLE_NAME)
     assert bundle.is_file()
     verify = subprocess.run(
         ["git", "bundle", "verify", str(bundle)],
@@ -685,6 +705,69 @@ def test_refused_push_never_flattens_a_merge(
         check=False,
     )
     assert verify.returncode == 0, verify.stderr.decode()
+
+
+def test_refused_push_never_flattens_a_merge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    remote, work, remote_tip, head, merge_commit, output, patch = _merge_refusal_fixture(
+        tmp_path, monkeypatch, revert_workflow_at_tip=False
+    )
+    assert len(_git(work, "rev-parse", "--parents", "-n1", "HEAD").split()) == 3
+
+    assert pac.push_agent_changes(str(remote), "feature", patch, sleep_seconds=0) == 0
+    _assert_merge_refusal_preserved(
+        remote, work, remote_tip, head, merge_commit, output, patch, expect_patch=True
+    )
+
+    remote2, work2, remote_tip2, head2, merge_commit2, output2, patch2 = _merge_refusal_fixture(
+        tmp_path / "reverted", monkeypatch, revert_workflow_at_tip=True
+    )
+    assert pac.push_agent_changes(str(remote2), "feature", patch2, sleep_seconds=0) == 0
+    _assert_merge_refusal_preserved(
+        remote2,
+        work2,
+        remote_tip2,
+        head2,
+        merge_commit2,
+        output2,
+        patch2,
+        expect_patch=False,
+    )
+    body = pac.build_comment(
+        [".github/workflows/ci.yml"],
+        "",
+        run_url="https://example.invalid/run/2",
+        head_sha=remote_tip2,
+        artifact="refused-workflow-files-9-1",
+        outcome=pac.WORKFLOW_MERGE_PUSH_REFUSED,
+    )
+    assert "remote branch was not updated" in body
+    assert pac.BUNDLE_NAME in body
+    assert pac.PATCH_NAME not in body.split("This comment is edited")[0]
+
+    original = pac._unpushed_includes_merge
+    monkeypatch.setattr(pac, "_unpushed_includes_merge", lambda _base: False)
+    remote3, work3, _remote_tip3, head3, _merge3, _output3, patch3 = _merge_refusal_fixture(
+        tmp_path / "broken", monkeypatch, revert_workflow_at_tip=True
+    )
+    assert pac.push_agent_changes(str(remote3), "feature", patch3, sleep_seconds=0) == 0
+    assert _git(work3, "rev-parse", "HEAD") != head3
+    monkeypatch.setattr(pac, "_unpushed_includes_merge", original)
+    remote4, work4, remote_tip4, head4, merge_commit4, output4, patch4 = _merge_refusal_fixture(
+        tmp_path / "restored", monkeypatch, revert_workflow_at_tip=True
+    )
+    assert pac.push_agent_changes(str(remote4), "feature", patch4, sleep_seconds=0) == 0
+    _assert_merge_refusal_preserved(
+        remote4,
+        work4,
+        remote_tip4,
+        head4,
+        merge_commit4,
+        output4,
+        patch4,
+        expect_patch=False,
+    )
 
 
 def test_publish_does_not_split_for_other_failures_or_verification(
