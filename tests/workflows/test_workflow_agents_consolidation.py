@@ -898,18 +898,77 @@ def test_weekly_metrics_post_summary_updates_issue_body_and_adds_comment(tmp_pat
     assert "Stale June body" not in result["body"]
 
 
+def _normalize_gha_expression(value: object) -> str:
+    return " ".join(str(value or "").split())
+
+
+def _weekly_metrics_step(workflow: dict, name: str) -> tuple[int, dict]:
+    steps = (workflow.get("jobs") or {}).get("aggregate", {}).get("steps") or []
+    for index, step in enumerate(steps):
+        if step.get("name") == name:
+            return index, step
+    raise AssertionError(f"Weekly metrics workflow must define step {name!r}")
+
+
 def test_weekly_metrics_aggregate_script_is_synced_to_consumers():
     manifest = yaml.safe_load(Path(".github/sync-manifest.yml").read_text(encoding="utf-8"))
     manifest_sources = {entry.get("source") for entry in manifest.get("scripts", [])}
-    workflow_text = (WORKFLOWS_DIR / "agents-weekly-metrics.yml").read_text(encoding="utf-8")
-    template_workflow_text = Path(
+    workflow_path = WORKFLOWS_DIR / "agents-weekly-metrics.yml"
+    template_workflow_path = Path(
         "templates/consumer-repo/.github/workflows/agents-weekly-metrics.yml"
-    ).read_text(encoding="utf-8")
+    )
+    workflow_text = workflow_path.read_text(encoding="utf-8")
+    template_workflow_text = template_workflow_path.read_text(encoding="utf-8")
 
     assert "scripts/aggregate_agent_metrics.py" in workflow_text
     assert "scripts/aggregate_agent_metrics.py" in template_workflow_text
     assert "scripts/aggregate_agent_metrics.py" in manifest_sources
     assert Path("scripts/aggregate_agent_metrics.py").is_file()
+
+    forbidden_pins = {"${{ github.token }}", "${{ secrets.GITHUB_TOKEN }}"}
+    for path, text, require_app_token in (
+        (workflow_path, workflow_text, False),
+        (template_workflow_path, template_workflow_text, True),
+    ):
+        workflow = yaml.safe_load(text)
+        setup_index, setup_step = _weekly_metrics_step(workflow, "Setup API client")
+        assert setup_step.get("uses") == "./.github/actions/setup-api-client"
+
+        download_index, download_step = _weekly_metrics_step(workflow, "Download metrics artifacts")
+        post_index, post_step = _weekly_metrics_step(workflow, "Post summary to tracking issue")
+        assert (
+            setup_index < download_index < post_index
+        ), f"{path} must export PATs via setup-api-client before download and tracker post"
+
+        download_token = _normalize_gha_expression((download_step.get("env") or {}).get("GH_TOKEN"))
+        post_token = _normalize_gha_expression((post_step.get("with") or {}).get("github-token"))
+
+        for label, expr in (
+            ("Download metrics artifacts GH_TOKEN", download_token),
+            ("Post summary to tracking issue github-token", post_token),
+        ):
+            assert expr, f"{path}: {label} must be explicitly configured"
+            assert expr not in forbidden_pins, f"{path}: {label} must not pin github.token"
+            assert (
+                "env.ACTIONS_BOT_PAT" in expr
+            ), f"{path}: {label} must prefer exported PAT credentials before github.token"
+            assert (
+                "env.SERVICE_BOT_PAT" in expr
+            ), f"{path}: {label} must include SERVICE_BOT_PAT fallback before github.token"
+            if require_app_token:
+                assert (
+                    "steps.app_token.outputs.token" in expr
+                ), f"{path}: {label} must keep scoped app_token ahead of PAT fallback"
+                assert expr.index("steps.app_token.outputs.token") < expr.index(
+                    "env.ACTIONS_BOT_PAT"
+                )
+            if "github.token" in expr:
+                assert expr.index("env.ACTIONS_BOT_PAT") < expr.index("github.token")
+                assert expr.index("env.SERVICE_BOT_PAT") < expr.index("github.token")
+
+        assert (
+            download_token == post_token
+        ), f"{path}: Download metrics artifacts and Post summary must share the same credential"
 
 
 def test_keepalive_metrics_emit_compact_ndjson():
