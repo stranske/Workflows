@@ -1702,17 +1702,21 @@ def test_reusable_agent_runners_export_actual_execution_start():
 
 
 def test_blocker_section_does_not_need_the_consumer_gate() -> None:
-    followups = Path(
-        "templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml"
-    ).read_text(encoding="utf-8")
-    gate = Path("templates/consumer-repo/.github/workflows/pr-00-gate.yml").read_text(
-        encoding="utf-8"
-    )
+    consumer_workflows = Path("templates/consumer-repo/.github/workflows")
+    followups_path = consumer_workflows / "agents-81-gate-followups.yml"
+    followups = followups_path.read_text(encoding="utf-8")
     assert "prepareGateBlockerPublish" in followups
     assert "python -m tools.post_ci_summary" in followups
     assert "upsertGateBlockerComment" in followups
-    assert "GATE_BLOCKER_DATA" not in followups
-    assert "GATE_BLOCKER_DATA" not in gate
+
+    for path in (
+        followups_path,
+        consumer_workflows / "pr-00-gate.yml",
+        WORKFLOWS_DIR / "pr-00-gate.yml",
+        Path(".github/scripts/maint-post-ci.js"),
+    ):
+        has_legacy_switch = "GATE_BLOCKER_DATA" in path.read_text(encoding="utf-8")
+        assert not has_legacy_switch, f"Legacy GATE_BLOCKER_DATA switch in {path}"
 
 
 def test_langchain_workflows_do_not_depend_on_optional_extra_declarations():

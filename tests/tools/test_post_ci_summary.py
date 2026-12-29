@@ -1625,7 +1625,12 @@ def test_blocker_section_states_the_facts(tmp_path: Path) -> None:
     assert "test file" not in rendered.casefold()
 
 
-def test_failing_test_text_stops_at_the_pytest_summary() -> None:
+@pytest.mark.parametrize(
+    "log_name",
+    ["pytest-failure-summary-boundary.log", "pytest-failure-step-boundary.txt"],
+    ids=["pytest-summary", "actions-step"],
+)
+def test_failing_test_text_stops_at_the_pytest_summary(log_name: str) -> None:
     runs: list[dict[str, object]] = [
         {
             "present": True,
@@ -1634,7 +1639,7 @@ def test_failing_test_text_stops_at_the_pytest_summary() -> None:
                     "name": "python ci / tests",
                     "conclusion": "failure",
                     "status": "completed",
-                    "log_file": str(FIXTURES / "pytest-failure-summary-boundary.log"),
+                    "log_file": str(FIXTURES / log_name),
                 }
             ],
         }
@@ -1643,6 +1648,7 @@ def test_failing_test_text_stops_at_the_pytest_summary() -> None:
     rendered = "\n".join(lines)
     assert "tests/tools/test_widget.py::test_reports_expected_value" in rendered
     assert "AssertionError: widget mismatch" in rendered
+    assert "= widget mismatch details =" in rendered
     assert "short test summary info" not in rendered
     assert "1 failed in 0.12s" not in rendered
     assert "Publish test results" not in rendered

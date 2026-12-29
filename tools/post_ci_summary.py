@@ -872,6 +872,7 @@ BLOCKER_HEADING = "## Why this pull request is not merged"
 BLOCKER_API_CALL_BUDGET = 18
 GATE_STATUS_CONTEXT = "Gate / gate"
 _ERROR_LINE_PREFIXES = ("error:", "ERROR:", "FAILED ", "E  ")
+_LOG_EXCERPT_BOUNDARIES = ("=====", "##[")
 _MAX_FAILING_TEST_CASES = 5
 _MAX_ERROR_CHARS = 1200
 _FAILED_PYTEST_LINE = re.compile(r"^FAILED (\S+)")
@@ -915,10 +916,8 @@ def _iter_pytest_failures(log_text: str) -> Iterable[tuple[str, str]]:
         index += 1
         while index < len(lines):
             stripped = lines[index].strip()
-            if (
-                _FAILED_PYTEST_LINE.match(lines[index])
-                or stripped.startswith("=")
-                or stripped.startswith("##[")
+            if _FAILED_PYTEST_LINE.match(lines[index]) or stripped.startswith(
+                _LOG_EXCERPT_BOUNDARIES
             ):
                 break
             error_lines.append(lines[index])
@@ -1008,13 +1007,17 @@ def _failing_tests_fact_lines(failures: Sequence[tuple[str, str]]) -> list[str]:
 
 
 def _first_log_error(log_text: str) -> str | None:
-    """Return the first error line of a masked job log plus the two lines after it."""
+    """Return the first error line and up to two more lines before a log boundary."""
 
     lines = [_strip_log_timestamp(line) for line in log_text.splitlines()]
     for index, line in enumerate(lines):
         if line.startswith(_ERROR_LINE_PREFIXES):
-            excerpt = "\n".join(lines[index : index + 3]).rstrip()
-            return _truncate_error_text(excerpt)
+            excerpt = [line]
+            for following_line in lines[index + 1 : index + 3]:
+                if following_line.lstrip().startswith(_LOG_EXCERPT_BOUNDARIES):
+                    break
+                excerpt.append(following_line)
+            return _truncate_error_text("\n".join(excerpt))
     return None
 
 
