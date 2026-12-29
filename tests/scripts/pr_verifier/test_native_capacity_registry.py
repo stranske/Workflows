@@ -298,7 +298,9 @@ def test_native_facts_and_helper_are_managed_with_exact_template_parity():
         ("openai", "gpt-6.1-sol"),
         ("openai", "gpt-6.2-sol"),
         ("anthropic", "claude-sonnet-5-5"),
+        ("anthropic", "claude-sonnet-5-6"),
         ("anthropic", "claude-opus-5-5"),
+        ("anthropic", "claude-opus-5-6"),
     }
     source = (ROOT / "scripts/langchain/pr_verifier.py").read_text()
     native_block = source[

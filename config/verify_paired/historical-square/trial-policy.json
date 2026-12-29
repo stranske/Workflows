@@ -17,7 +17,7 @@
     },
     {
       "provider": "anthropic",
-      "model": "claude-sonnet-5-5"
+      "model": "claude-sonnet-5-6"
     }
   ],
   "native_capacity_claim": false,
