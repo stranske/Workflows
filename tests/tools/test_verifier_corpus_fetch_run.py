@@ -74,6 +74,18 @@ def test_main_download_and_prompts(tmp_path: Path, monkeypatch):
     assert calls[0][3] == "52540827258"
 
 
+def test_print_session_followup_uses_candidate_flags(capsys):
+    fetch.print_session_followup(
+        [Path("corpus-0.json")],
+        "52540827258",
+        provider="anthropic",
+        model_id="claude-sonnet-5-6",
+    )
+    out = capsys.readouterr().out
+    assert "claude-sonnet-5-6" in out
+    assert "--provider anthropic" in out
+
+
 def test_main_invokes_gh(monkeypatch, tmp_path: Path):
     dest = tmp_path / "out"
     shard = dest / "corpus-0.json"

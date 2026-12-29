@@ -594,6 +594,24 @@ def test_text_pins_skip_comments_and_marked_lines() -> None:
     assert cmp.collect_text_pins("x: gemini-4-argon\n", "x.yml", "api")[0].provider == "google"
 
 
+def test_selection_corpus_operator_hints_include_dispatch_runbook(monkeypatch) -> None:
+    monkeypatch.setenv("GITHUB_HEAD_REF", "orch/issue-6490")
+    stale = [
+        {
+            "kind": "selection",
+            "provider": "anthropic",
+            "successor": "claude-sonnet-5-6",
+            "location": "config/model_registry.json:selections[1].model_id",
+        }
+    ]
+    lines = cmp.selection_corpus_operator_hints(stale)
+    joined = "\n".join(lines)
+    assert "dispatch_verifier_corpus_trial.py" in joined
+    assert "--ref orch/issue-6490" in joined
+    assert "anthropic:claude-sonnet-5-6" in joined
+    assert "--print-runbook" in joined
+
+
 def test_screen_list_incumbent_follows_the_selection_not_its_own_task() -> None:
     """A paired-screen list must name the incumbent; only the selection pin reports it stale."""
     screen = "scripts/model_eval/run_model_eval_cli_screen.py"

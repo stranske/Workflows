@@ -70,8 +70,16 @@ def prepare_prompts(record_paths: Sequence[Path], out_dir: Path) -> int:
     return 0
 
 
-def print_session_followup(record_paths: Sequence[Path], run_id: str) -> None:
+def print_session_followup(
+    record_paths: Sequence[Path],
+    run_id: str,
+    *,
+    provider: str | None,
+    model_id: str | None,
+) -> None:
     joined = " ".join(f'"{p}"' for p in record_paths)
+    prov = (provider or "").strip() or "<provider>"
+    mid = (model_id or "").strip() or "<model-id>"
     print(
         "\nNext (after filling blind answers under prompts/):\n"
         f"  python -m tools.verifier_shadow_corpus apply {joined} \\\n"
@@ -82,7 +90,7 @@ def print_session_followup(record_paths: Sequence[Path], run_id: str) -> None:
         "When the report shows **MEETS**, advance config/model_registry.json:\n"
         "  python tools/apply_verifier_corpus_registry_promotion.py \\\n"
         f"    --report-json maint-89-run-{run_id}-report.json --run-id {run_id} \\\n"
-        "    --provider anthropic --model-id claude-sonnet-5-6 --write\n"
+        f"    --provider {prov} --model-id {mid} --write\n"
     )
 
 
@@ -107,6 +115,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="After download, write blind session adjudication prompts to DIR",
     )
     parser.add_argument("--dry-run", action="store_true", help="Print gh download command only")
+    parser.add_argument(
+        "--provider",
+        default=None,
+        help="Provider for apply_verifier_corpus_registry_promotion (follow-up text only)",
+    )
+    parser.add_argument(
+        "--model-id",
+        default=None,
+        help="Promoted model_id for apply_verifier_corpus_registry_promotion (follow-up text only)",
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     dest = args.dest or Path(f"maint-89-corpus-{args.run_id}")
@@ -136,7 +154,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"found {len(record_paths)} corpus shard file(s) under {dest}")
     if args.prepare_prompts is not None:
         prepare_prompts(record_paths, args.prepare_prompts)
-    print_session_followup(record_paths, args.run_id)
+    print_session_followup(
+        record_paths,
+        args.run_id,
+        provider=args.provider,
+        model_id=args.model_id,
+    )
     return 0
 
 
