@@ -1024,11 +1024,13 @@ function mergeHandoffReassessments(previous = [], incoming = [], blockedKeys = [
 // `mergeable_state: clean` on that unchanged head is the recovery signal. Each head is re-planned at most once:
 // `checks_recovery_head` marks it, and mergeDeliveryHandoffs carries the mark onto Maint 71's next report.
 const CHECKS_RECOVERY_REASON = 'checks_failed';
-// GitHub's view that required checks now pass: `clean`, or `unstable` (mergeable; only a non-required check is not
-// green) or `has_hooks`. `unstable` matters: on 2026-11-11 four recovered sync PRs (Counter_Risk#1244,
-// Inv-Man-Intake#1073, Manager-Database#1911, learning-management-system#827) were held only by cancelled
-// non-required autofix bookkeeping runs. `blocked`, `behind`, `dirty` and `unknown` never re-plan. Maint 71 still
-// re-checks the required checks itself, and checks_recovery_head bounds this to one re-plan per head.
+// GitHub's view that checks may have recovered: `clean`, `unstable` or `has_hooks`. Without a required check
+// on the branch, `unstable` can also mean a failed Gate, so `unstable` alone is not proof of recovery: the
+// call site additionally requires `Gate / gate` to be `success` for `unstable`. `unstable` matters: on
+// 2026-11-11 four recovered sync PRs (Counter_Risk#1244, Inv-Man-Intake#1073, Manager-Database#1911,
+// learning-management-system#827) were held only by cancelled non-required autofix bookkeeping runs.
+// `blocked`, `behind`, `dirty` and `unknown` never re-plan. Maint 71 still re-checks the required checks
+// itself, and checks_recovery_head bounds this to one re-plan per head.
 const CHECKS_RECOVERED_MERGEABLE_STATES = new Set(['clean', 'unstable', 'has_hooks']);
 
 function checksRecoveredHandoff(retained = {}, pr = {}, now = '') {
@@ -1158,7 +1160,17 @@ async function reconcileClosedDeliveryHandoffs(previous = [], incoming = [], api
           }
           continue;
         }
-        const recovered = checksRecoveredHandoff(retained, pr, now);
+        let recovered = checksRecoveredHandoff(retained, pr, now);
+        if (recovered && pr.mergeable_state === 'unstable') {
+          // Without a required check, `unstable` also covers a failed `Gate / gate`
+          // (GENERATED_DELIVERY_REQUIRED_CONTEXTS in maint71_merge_sync_prs.js), so only a
+          // green Gate proves recovery; otherwise leave the head's one retry unspent.
+          const { data: combinedStatus } = await withRetry((client) => client.rest.repos.getCombinedStatusForRef({
+            owner, repo, ref: retained.head_sha,
+          }));
+          const gate = (combinedStatus?.statuses || []).find((status) => status?.context === 'Gate / gate');
+          if (gate?.state !== 'success') recovered = null;
+        }
         if (recovered) records.push(recovered);
         const pendingReviewWake = retained.continuation.reason === 'review_recovered';
         const newReviewWake = reviewBlockedCampaignHandoff(retained)
