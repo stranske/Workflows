@@ -10647,14 +10647,16 @@ for (const loopPath of ['../keepalive_loop.js',
       workflowRefusalBlocksHead({ ...refusal(), completion: { reason: 'progressed' } }, 'bbb', tasks), false);
   });
 
-  test(`workflow refusal blocking ignores acceptance criteria in the checklist text (${loopPath})`, () => {
+  test(`Test workflowRefusalBlocksHead with unchecked acceptance criterion alongside refused workflow task (${loopPath})`, () => {
     const { workflowRefusalBlocksHead } = require(loopPath);
     const tasks = '- [ ] Pin ruff in `.github/workflows/autofix-versions.env`';
     const acceptance = '- [ ] Verify with `tests/scripts/test_keepalive_loop.py`';
     const combinedChecklist = [tasks, acceptance].filter(Boolean).join('\n');
+    // Tasks-only: open work needs only refused files → skip next hosted round (#6138).
     assert.equal(workflowRefusalBlocksHead(refusal(), 'bbb', tasks), true);
+    // Bug when callers pass tasks+acceptance: filePathsIn(taskNeedsOnlyRefusedFiles) sees the test path.
     assert.equal(workflowRefusalBlocksHead(refusal(), 'bbb', combinedChecklist), false,
-      'helper treats acceptance paths as open work; callers must pass tasks only');
+      'helper treats acceptance paths as open work; callers must pass normalisedSections.tasks only');
   });
 
   test(`refusal matching is exact for qualified paths and unambiguous for basenames (${loopPath})`, () => {
