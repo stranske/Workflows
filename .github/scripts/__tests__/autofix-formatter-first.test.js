@@ -34,6 +34,7 @@ async function runLane(lane, scenario) {
       },
       pulls: { get: named('pulls.get', async () => {
         pullCalls += 1;
+        if (scenario.failPullsAfter != null && pullCalls > scenario.failPullsAfter) throw new Error('api down');
         const sha = scenario.moveAtPoll > 0 && pullCalls > scenario.moveAtPoll ? newHead : headSha;
         const lbls = [{ name: 'agent:codex' }];
         if (scenario.pausedAfterFirst && pullCalls > 1) lbls.push({ name: 'agents:paused' });
@@ -111,6 +112,12 @@ for (const lane of LANES) {
     const r = await runLane(lane, { jobs: LINT, moveAtPoll: 0, gateForNewHead: false, pausedAfterFirst: true });
     assert.equal(r.outputs.should_run, 'false');
     assert.equal(r.outputs.stop_reason, 'agents_paused');
+    assert.equal(r.calls.filter((c) => c === 'addLabels').length, 0);
+  });
+  test(`${lane.name}: eligibility recheck API failure -> no agent, no label`, async () => {
+    const r = await runLane(lane, { jobs: LINT, moveAtPoll: 0, gateForNewHead: false, failPullsAfter: 1 });
+    assert.equal(r.outputs.should_run, 'false');
+    assert.equal(r.outputs.stop_reason, 'eligibility_recheck_failed');
     assert.equal(r.calls.filter((c) => c === 'addLabels').length, 0);
   });
   test(`${lane.name}: no layout fault -> agent starts at once`, async () => {

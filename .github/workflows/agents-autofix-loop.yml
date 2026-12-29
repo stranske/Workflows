@@ -769,7 +769,10 @@ jobs:
                 if (isAgentsPaused(freshLabels)) {
                   return stop('agents:paused halts agent activity on this pull request', 'agents_paused');
                 }
-              } catch (e) { core.warning(`Formatter-first eligibility recheck failed: ${e.message}`); }
+              } catch (e) {
+                core.warning(`Formatter-first eligibility recheck failed: ${e.message}`);
+                return stop('could not revalidate pull request eligibility after formatter wait', 'eligibility_recheck_failed');
+              }
             }
 
             // Auto-escalation: only after confirming real failed/timed-out Gate jobs.
