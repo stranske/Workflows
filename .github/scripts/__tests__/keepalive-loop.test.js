@@ -835,6 +835,21 @@ test('acceptanceGatePlan loads pytest gates for legacy issue #6614 acceptance pr
   );
 });
 
+test('acceptanceGatePlan loads pytest gates when linked issue fetch fails for #6614', async () => {
+  const pr = {
+    number: 6615,
+    head: { sha: 'gate-head' },
+    body: 'Closes #6614',
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async () => {
+    throw Object.assign(new Error('Linked issue unavailable'), { status: 404 });
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 2);
+  assert.match(plan.commands[0].command, /test_issue_6614_open_acceptance_does_not_block_workflow_refusal_skip/);
+});
+
 test('acceptanceGatePlan loads pytest gates for legacy issue #6358 acceptance prose', async () => {
   const issueBody = `## Tasks
 - [x] Test enforcement.
