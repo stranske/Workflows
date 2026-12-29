@@ -11,13 +11,15 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import re
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError
+from jsonschema.exceptions import SchemaError, ValidationError
 from referencing.jsonschema import DRAFT202012
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -1773,6 +1775,73 @@ def test_contract_examples_pass_format_aware_validation(path: Path) -> None:
         version = record["schema_version"] if "schema_version" in record else record["contract"]
         schema_name = f"{version.replace('/', '-')}.schema.json"
         mod._validator_for_schema(SCHEMA_DIR, schema_name).validate(record)
+
+
+def _contract_records(value: object, versions: set[str]) -> Iterator[tuple[str, dict]]:
+    if isinstance(value, dict):
+        version = value.get("schema_version", value.get("contract"))
+        if isinstance(version, str) and version in versions:
+            yield version, value
+        else:
+            for child in value.values():
+                yield from _contract_records(child, versions)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _contract_records(child, versions)
+
+
+def _format_error_paths(errors: Iterator[ValidationError]) -> Iterator[str]:
+    for error in errors:
+        if error.validator == "format":
+            yield error.json_path
+        yield from _format_error_paths(iter(error.context))
+
+
+@pytest.mark.parametrize("directory", ["tests/fixtures", "docs/contracts"])
+def test_checked_in_contract_records_for_format_regressions(directory: str) -> None:
+    mod = _import_validator()
+    validators = {
+        "/".join(path.name.removesuffix(".schema.json").rsplit("-", 1)): mod._validator_for_schema(
+            SCHEMA_DIR, path.name
+        )
+        for path in SCHEMA_DIR.glob("*.schema.json")
+    }
+    versions = set(validators)
+    expected_failures = {
+        "tests/fixtures/backplane/invalid_document_mirror_bad_urls.json": {
+            "$.created_at",
+            "$.blobs[0].source_refs[0].url",
+            "$.blobs[1].source_refs[0].web_url",
+        },
+    }
+    failures = {}
+    checked = 0
+    for path in sorted((ROOT / directory).rglob("*")):
+        if path.suffix not in {".json", ".jsonl", ".ndjson", ".md"} or path.is_relative_to(
+            SCHEMA_DIR
+        ):
+            continue
+        contents = path.read_text(encoding="utf-8")
+        if not any(f'"{version}"' in contents for version in versions):
+            continue
+        if path.suffix == ".md":
+            documents = re.findall(r"^```json[ \t]*\n(.*?)^```[ \t]*$", contents, re.M | re.S)
+        elif path.suffix in {".jsonl", ".ndjson"}:
+            documents = [line for line in contents.splitlines() if line.strip()]
+        else:
+            documents = [contents]
+        for document in documents:
+            for version, record in _contract_records(json.loads(document), versions):
+                checked += 1
+                # Some fixtures and documentation snippets deliberately omit fields.
+                paths = set(_format_error_paths(validators[version].iter_errors(record)))
+                if paths:
+                    failures.setdefault(path.relative_to(ROOT).as_posix(), set()).update(paths)
+
+    assert checked > 0
+    assert failures == {
+        path: paths for path, paths in expected_failures.items() if path.startswith(f"{directory}/")
+    }
 
 
 def test_validator_discovers_nested_format_in_new_schema(tmp_path: Path) -> None:
