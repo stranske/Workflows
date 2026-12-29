@@ -18,6 +18,7 @@ const {
   sortFailedJobsForLogProcessing,
   sortFailingJobDetailsForAppendix,
   summarizeFailingJobDetailsForAppendix,
+  buildRepairAppendixLines,
 } = require('../failed_job_lines.js');
 
 const FIXTURES = path.join(__dirname, 'fixtures', 'failed-job-lines');
@@ -156,6 +157,21 @@ test('summarizeFailingJobDetailsForAppendix lists the first excerpt line per job
   const summary = summarizeFailingJobDetailsForAppendix([withExcerpt]);
   assert.match(summary, new RegExp(FAILURE_SIGNALS_HEADER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   assert.match(summary, /lint \(failure\): would reformat/);
+});
+
+test('buildRepairAppendixLines puts identified failure signals before Gate metadata', () => {
+  const withExcerpt = decorateFailingJobDetail(['- lint (failure)'], {
+    logText: readFixture('format-check.log'),
+  }).join('\n');
+  const failureSignals = summarizeFailingJobDetailsForAppendix([withExcerpt]);
+  const appendix = buildRepairAppendixLines({
+    metadataLines: ['Gate run: https://example.test/runs/1', 'Conclusion: failure'],
+    failureSignals,
+    failingJobDetails: [withExcerpt],
+  }).join('\n');
+  const signalIndex = appendix.indexOf(FAILURE_SIGNALS_HEADER);
+  const gateIndex = appendix.indexOf('Gate run:');
+  assert.ok(signalIndex >= 0 && gateIndex > signalIndex);
 });
 
 test('agentClaimedFailureUnidentified matches the Codex give-up phrase', () => {

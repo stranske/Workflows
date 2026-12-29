@@ -311,6 +311,32 @@ function appendixHadLogExcerpts(appendixText) {
   return failingJobDetailHasLogExcerpt(appendixText);
 }
 
+/**
+ * Build the autofix repair appendix with condensed failure signals first so Codex reads
+ * diagnostics before Gate metadata and full job sections.
+ */
+function buildRepairAppendixLines({
+  metadataLines = [],
+  failureSignals = '',
+  failingJobDetails = [],
+} = {}) {
+  const meta = Array.isArray(metadataLines) ? metadataLines : [];
+  const jobs = Array.isArray(failingJobDetails) ? failingJobDetails : [];
+  const lines = [];
+  if (jobs.length > 0) {
+    if (failureSignals) {
+      lines.push(failureSignals);
+    }
+    lines.push(APPENDIX_LOG_DATA_NOTE);
+    lines.push(...meta);
+    lines.push('Failing jobs:', ...jobs);
+  } else {
+    lines.push(...meta);
+    lines.push('Failing jobs: none reported.');
+  }
+  return lines;
+}
+
 function agentClaimedFailureUnidentified(message) {
   return FAILURE_COULD_NOT_BE_IDENTIFIED_RE.test(String(message || ''));
 }
@@ -344,6 +370,7 @@ module.exports = {
   MAX_LINES,
   agentClaimedFailureUnidentified,
   appendixHadLogExcerpts,
+  buildRepairAppendixLines,
   decodeJobLogBuffer,
   decorateFailingJobDetail,
   extractFailedJobLines,

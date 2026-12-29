@@ -2503,7 +2503,7 @@ jobs:
             outputs.max_attempts = String(maxAttempts);
 
             const {
-              APPENDIX_LOG_DATA_NOTE,
+              buildRepairAppendixLines,
               decodeJobLogBuffer,
               decorateFailingJobDetail,
               isFailingJobStep,
@@ -2610,27 +2610,19 @@ jobs:
             outputs.trigger_job = triggerJob?.name || triggerJob?.id || '';
             outputs.trigger_step = triggerStep?.name || '';
 
-            const appendixLines = [
-              `Gate run: ${run.html_url || run.id}`,
-              `Conclusion: ${run.conclusion || run.status || 'unknown'}`,
-              `PR: #${prNumber}`,
-              `Head SHA: ${headSha}`,
-              `Autofix attempts for this head: ${attemptCount} / ${maxAttempts}`,
-              `Gate runs examined: ${gateRunsById.size}; gate attempts examined: ${gateAttemptsExamined}; attempts with failing jobs: ${attemptsWithFailingJobs}`,
-              'Fix scope: src/, tests/, tools/, scripts/, agents/, templates/, .github/',
-            ];
-
-            if (orderedFailingJobs.length > 0) {
-              appendixLines.push(APPENDIX_LOG_DATA_NOTE);
-              if (failureSignals) {
-                appendixLines.push(failureSignals);
-              }
-              appendixLines.push('Failing jobs:', ...orderedFailingJobs);
-            } else {
-              appendixLines.push('Failing jobs: none reported.');
-            }
-
-            outputs.appendix = appendixLines.join('\n');
+            outputs.appendix = buildRepairAppendixLines({
+              metadataLines: [
+                `Gate run: ${run.html_url || run.id}`,
+                `Conclusion: ${run.conclusion || run.status || 'unknown'}`,
+                `PR: #${prNumber}`,
+                `Head SHA: ${headSha}`,
+                `Autofix attempts for this head: ${attemptCount} / ${maxAttempts}`,
+                `Gate runs examined: ${gateRunsById.size}; gate attempts examined: ${gateAttemptsExamined}; attempts with failing jobs: ${attemptsWithFailingJobs}`,
+                'Fix scope: src/, tests/, tools/, scripts/, agents/, templates/, .github/',
+              ],
+              failureSignals,
+              failingJobDetails: orderedFailingJobs,
+            }).join('\n');
 
             if (orderedFailingJobs.length === 0) {
               return stop('Gate has no failing jobs', 'no_failing_jobs');
