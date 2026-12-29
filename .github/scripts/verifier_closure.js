@@ -2,9 +2,45 @@
 
 const { createHash } = require('crypto');
 const { ensureRateLimitWrapped } = require('./github-rate-limited-wrapper.js');
-const { extractClosingIssueNumbersFromText } = require('./source_context.js');
+const {
+  extractClosingIssueNumbersFromText,
+  hasBoundGeneratedSyncContext,
+  hasBoundVerifierCorpusHarvestContext,
+  hasTrustedDependencyRepairPromotionContext,
+} = require('./source_context.js');
+
+function normalizeRepoName(value) {
+  return String(value || '').trim().toLowerCase();
+}
+
+function isNonIssueAutomationPull(pull, repository) {
+  if (
+    hasBoundGeneratedSyncContext(pull)
+    || hasTrustedDependencyRepairPromotionContext(pull)
+    || hasBoundVerifierCorpusHarvestContext(pull)
+  ) {
+    return true;
+  }
+  const branch = String(pull?.head?.ref || '').trim().toLowerCase();
+  if (!branch.startsWith('release-please--branches--')) {
+    return false;
+  }
+  const expectedRepo = normalizeRepoName(repository);
+  const headRepo = normalizeRepoName(pull?.head?.repo?.full_name);
+  const baseRepo = normalizeRepoName(pull?.base?.repo?.full_name);
+  if (!headRepo || !baseRepo || headRepo !== baseRepo) {
+    return false;
+  }
+  if (expectedRepo && headRepo !== expectedRepo) {
+    return false;
+  }
+  return true;
+}
 
 function openPullTargetsIssue(pull, issueNum, repository) {
+  if (isNonIssueAutomationPull(pull, repository)) {
+    return false;
+  }
   const bodyText = String(pull?.body || '');
   const closingOptions = repository ? { repository } : {};
   for (const match of bodyText.matchAll(/<!--\s*meta:issue:([0-9]+)\s*-->/gi)) {

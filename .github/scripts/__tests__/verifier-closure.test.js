@@ -4,6 +4,10 @@ const assert = require('node:assert/strict');
 const {
   sourceHash, closingRule, closureDecision, closeVerifiedSources, hasOpenSiblingPullRequest,
 } = require('../verifier_closure.js');
+const {
+  hasOpenSiblingPullRequest: templateHasOpenSiblingPullRequest,
+  closeVerifiedSources: templateCloseVerifiedSources,
+} = require('../../../templates/consumer-repo/.github/scripts/verifier_closure.js');
 function githubWithNoSiblingPr(rest) {
   return {
     paginate: {
@@ -411,3 +415,263 @@ for (const [name, ci] of Object.entries({
     assert.equal(closingRule({...input, verdict: 'PASS', ci}), null);
   });
 }
+
+function githubWithOpenPulls(openPulls, restOverrides = {}) {
+  return {
+    paginate: {
+      iterator: () => (async function* () {
+        yield { data: openPulls };
+      })(),
+    },
+    rest: {
+      pulls: {
+        list: async () => ({ data: openPulls }),
+        ...restOverrides.pulls,
+      },
+      ...restOverrides,
+    },
+  };
+}
+
+test('an open release PR whose only issue reference is a changelog entry does not count as a sibling PR', async () => {
+  const changelogBody = [
+    ':robot: I have created a release *beep* *boop*',
+    '---',
+    '',
+    '## [1.68.0](https://github.com/stranske/Workflows/compare/v1.67.1...v1.68.0) (2026-12-29)',
+    '',
+    '### Bug Fixes',
+    '',
+    '* **#6533:** correct agent:retry docs and stop test writing repo root ([#6608](https://github.com/stranske/Workflows/issues/6608)) ([d60dc4e](https://github.com/stranske/Workflows/commit/d60dc4e4163dd00ebf7710fd38484fb75475d5eb))',
+    '',
+    '---',
+    'This PR was generated with [Release Please](https://github.com/googleapis/release-please).',
+  ].join('\n');
+  const releasePull = {
+    number: 6604,
+    state: 'open',
+    title: 'chore(main): release 1.68.0',
+    user: { login: 'agents-workflows-bot[bot]' },
+    labels: [{ name: 'autorelease: pending' }],
+    head: {
+      ref: 'release-please--branches--main',
+      repo: { full_name: 'stranske/Workflows' },
+    },
+    base: {
+      ref: 'main',
+      repo: { full_name: 'stranske/Workflows' },
+    },
+    body: changelogBody,
+  };
+  // Also check the raw changelog body without release branch/repo metadata so
+  // multiline heading/bullet parsing cannot match `### Bug Fixes\n\n* **#6533:**`.
+  const changelogOnlyPull = {
+    number: 6605,
+    state: 'open',
+    title: 'docs: preview changelog',
+    body: changelogBody,
+  };
+
+  for (const [label, checkSibling, closeSources] of [
+    ['source', hasOpenSiblingPullRequest, closeVerifiedSources],
+    ['template', templateHasOpenSiblingPullRequest, templateCloseVerifiedSources],
+  ]) {
+    for (const pull of [releasePull, changelogOnlyPull]) {
+      assert.equal(
+        await checkSibling({
+          github: githubWithOpenPulls([pull]),
+          owner: 'stranske',
+          repo: 'Workflows',
+          issueNumber: 6533,
+          excludingPrNumber: 6608,
+        }),
+        false,
+        `${label}: PR #${pull.number} must not count as a sibling PR`,
+      );
+    }
+
+    const writes = [];
+    const issuePlan = {
+      ...plan,
+      issue_number: 6533,
+      repository: 'stranske/Workflows',
+      pr_number: 6608,
+    };
+    const issueResult = { ...issuePlan, results: [{ ...command, exit_code: 0 }] };
+    const github = githubWithOpenPulls([releasePull], {
+      pulls: {
+        get: async () => ({ data: { merged: true, merge_commit_sha: mergeSha } }),
+      },
+      issues: {
+        get: async () => ({ data: { body, state: 'open' } }),
+        createComment: async args => writes.push(args),
+        update: async args => writes.push(args),
+      },
+    });
+    assert.deepEqual(
+      await closeSources({
+        github,
+        context: { repo: { owner: 'stranske', repo: 'Workflows' } },
+        verdict: 'PASS',
+        mergeSha,
+        prNumber: 6608,
+        plans: [issuePlan],
+        results: [issueResult],
+        ci,
+      }),
+      [6533],
+      `${label}: PASS closure must not be blocked by the open release PR`,
+    );
+    assert.equal(writes[1].state, 'closed');
+  }
+});
+
+test('bound non-issue automation PRs with same-line closing text do not block closure, while untrusted ones still do', async () => {
+  const syncMetadata = {
+    schema: 'workflows-consumer-sync-pr/v1',
+    consumer_repo: 'stranske/Fine-Art-Archive',
+    source_repository: 'stranske/Workflows',
+    source_sha: 'b'.repeat(40),
+    plan_id: `sha256:${'a'.repeat(64)}`,
+    source_commit: 'b'.repeat(40),
+    sync_branch: 'sync/workflows-delivery',
+  };
+  const promotionMarker = `<!-- dependency-repair-promotion:v1 ${JSON.stringify({
+    source_pr: 2795,
+    source_base_sha: 'a'.repeat(40),
+    source_head_sha: 'b'.repeat(40),
+    promotion_base_sha: 'c'.repeat(40),
+  })} -->`;
+
+  const nonSiblings = [
+    {
+      name: 'bound release-please PR with same-line fixes #6533',
+      owner: 'stranske',
+      repo: 'Workflows',
+      pull: {
+        number: 6604,
+        state: 'open',
+        title: 'chore(main): release 1.68.0',
+        body: '### Bug Fixes\n\n* **verifier:** fixes #6533 in release notes',
+        head: { ref: 'release-please--branches--main', repo: { full_name: 'stranske/Workflows' } },
+        base: { ref: 'main', repo: { full_name: 'stranske/Workflows' } },
+      },
+    },
+    {
+      name: 'bound consumer sync PR with resolved: #6533',
+      owner: 'stranske',
+      repo: 'Fine-Art-Archive',
+      pull: {
+        number: 701,
+        state: 'open',
+        title: 'chore: sync workflow templates',
+        body: `- AGENTS.md (Incident: resolved: #6533)\n<!-- workflows-consumer-sync:v1 ${JSON.stringify(syncMetadata)} -->`,
+        head: { ref: 'sync/workflows-delivery', repo: { full_name: 'stranske/Fine-Art-Archive' } },
+        base: { ref: 'main', repo: { full_name: 'stranske/Fine-Art-Archive' } },
+        labels: [{ name: 'sync' }, { name: 'automated' }, { name: 'workflow:source-sync' }],
+      },
+    },
+    {
+      name: 'trusted dependency repair promotion PR with Fixes #6533',
+      owner: 'stranske',
+      repo: 'Workflows',
+      pull: {
+        number: 702,
+        state: 'open',
+        title: 'fix(deps): promote repair',
+        body: `${promotionMarker}\nFixes #6533`,
+        head: { ref: 'agent/deps-repair-2795', repo: { full_name: 'stranske/Workflows' } },
+        base: { ref: 'main', repo: { full_name: 'stranske/Workflows' } },
+        labels: [{ name: 'dependency:repair-promotion' }, { name: 'workflow:source-dependabot' }],
+      },
+    },
+    {
+      name: 'bound verifier corpus harvest PR with meta:issue and Closes #6533',
+      owner: 'stranske',
+      repo: 'Workflows',
+      pull: {
+        number: 703,
+        state: 'open',
+        title: 'chore(verifier): harvest corpus',
+        body: '<!-- meta:issue:6533 -->\nCloses #6533',
+        head: { ref: 'verifier-corpus-harvest/auto', repo: { full_name: 'stranske/Workflows' } },
+        base: { ref: 'main', repo: { full_name: 'stranske/Workflows' } },
+        labels: [{ name: 'automation' }, { name: 'model-selection' }],
+      },
+    },
+  ];
+
+  const realSiblings = [
+    {
+      name: 'fork PR spoofing release-please branch name with Closes #6533',
+      owner: 'stranske',
+      repo: 'Workflows',
+      pull: {
+        number: 801,
+        state: 'open',
+        title: 'chore(main): release 1.68.0',
+        body: 'Closes #6533',
+        head: { ref: 'release-please--branches--main', repo: { full_name: 'fork/Workflows' } },
+        base: { ref: 'main', repo: { full_name: 'stranske/Workflows' } },
+      },
+    },
+    {
+      name: 'unbound release-please branch without repo metadata and same-line Closes #6533',
+      owner: 'stranske',
+      repo: 'Workflows',
+      pull: {
+        number: 802,
+        state: 'open',
+        title: 'chore(main): release 1.68.0',
+        body: 'Closes #6533',
+        head: { ref: 'release-please--branches--main' },
+      },
+    },
+    {
+      name: 'unbound sync PR missing controlled labels with Closes #6533',
+      owner: 'stranske',
+      repo: 'Fine-Art-Archive',
+      pull: {
+        number: 803,
+        state: 'open',
+        title: 'chore: sync workflow templates',
+        body: `Closes #6533\n<!-- workflows-consumer-sync:v1 ${JSON.stringify(syncMetadata)} -->`,
+        head: { ref: 'sync/workflows-delivery', repo: { full_name: 'stranske/Fine-Art-Archive' } },
+        base: { ref: 'main', repo: { full_name: 'stranske/Fine-Art-Archive' } },
+        labels: [{ name: 'sync' }],
+      },
+    },
+  ];
+
+  for (const [label, checkSibling] of [
+    ['source', hasOpenSiblingPullRequest],
+    ['template', templateHasOpenSiblingPullRequest],
+  ]) {
+    for (const tc of nonSiblings) {
+      assert.equal(
+        await checkSibling({
+          github: githubWithOpenPulls([tc.pull]),
+          owner: tc.owner,
+          repo: tc.repo,
+          issueNumber: 6533,
+          excludingPrNumber: 6608,
+        }),
+        false,
+        `${label}: ${tc.name}`,
+      );
+    }
+    for (const tc of realSiblings) {
+      assert.equal(
+        await checkSibling({
+          github: githubWithOpenPulls([tc.pull]),
+          owner: tc.owner,
+          repo: tc.repo,
+          issueNumber: 6533,
+          excludingPrNumber: 6608,
+        }),
+        true,
+        `${label}: ${tc.name}`,
+      );
+    }
+  }
+});
