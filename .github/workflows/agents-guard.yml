@@ -1680,11 +1680,11 @@ jobs:
                   const existingPrMatch = typeof existing.description === 'string'
                     ? existing.description.match(/^\[guard-pr:(\d+)\] /)
                     : null;
-                  const foreignReceipt = Boolean(
+                  const foreignReceipt = existing.state === 'success' && Boolean(
                     existingPrMatch && Number(existingPrMatch[1]) !== pullRequest.number,
                   );
                   const isFreshEvalFailure = existing.state === 'failure'
-                    && typeof existing.description === 'string'
+                    && Boolean(existingPrMatch && Number(existingPrMatch[1]) === pullRequest.number)
                     && existing.description.includes('fresh evaluation required');
                   if (passed && (foreignReceipt || isFreshEvalFailure)) {
                     let noProtectedChanges = false;
