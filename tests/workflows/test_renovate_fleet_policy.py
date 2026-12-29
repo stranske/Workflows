@@ -141,6 +141,29 @@ def test_lock_file_maintenance_has_the_same_explicit_weekly_cadence() -> None:
     }
 
 
+def test_python_lock_refreshes_do_not_share_a_branch_with_npm_and_cargo() -> None:
+    """renovate/stability-days is one status per branch, so an npm or cargo entry, which keeps
+    the Renovate age check, holds every Python refresh that shares its branch."""
+    preset = _preset()
+
+    def effective(manager: str) -> dict:
+        config = dict(preset["lockFileMaintenance"])
+        config["minimumReleaseAge"] = preset["minimumReleaseAge"]
+        for rule in preset["packageRules"]:  # Renovate applies matching rules in order
+            if "lockFileMaintenance" in rule.get("matchUpdateTypes", []) and manager in rule.get(
+                "matchManagers", []
+            ):
+                config.update({k: v for k, v in rule.items() if not k.startswith("match")})
+        return config
+
+    python = [effective("pip-compile"), effective("pep621")]
+    other = [effective("npm"), effective("cargo")]
+    assert {c["groupName"] for c in python} == {"weekly lock file maintenance"}
+    assert {c["groupName"] for c in other} == {"weekly npm and cargo lock file maintenance"}
+    assert {c["minimumReleaseAge"] for c in python} == {None}
+    assert {c["minimumReleaseAge"] for c in other} == {"3 days"}
+
+
 def test_workflows_and_consumer_entrypoints_share_the_bounded_fleet_policy() -> None:
     expected_preset = "github>stranske/Workflows//renovate-presets/fleet"
     entrypoints = (
@@ -254,7 +277,12 @@ def test_lock_refresh_age_limit_lives_in_uv(
         if "minimumReleaseAge" in rule and rule["minimumReleaseAge"] is None
     ]
     assert len(dropped) == 2
-    lock_rule = _rule(preset, matchUpdateTypes=["lockFileMaintenance"], minimumReleaseAge=None)
+    lock_rule = _rule(
+        preset,
+        matchManagers=["pip-compile", "pep621"],
+        matchUpdateTypes=["lockFileMaintenance"],
+        minimumReleaseAge=None,
+    )
     assert lock_rule["matchUpdateTypes"] == ["lockFileMaintenance"]
     actions_digest = _rule(
         preset,
