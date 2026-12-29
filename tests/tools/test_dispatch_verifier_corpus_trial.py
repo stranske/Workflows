@@ -1,0 +1,107 @@
+"""Maint 89 corpus trial dispatch helper."""
+
+from __future__ import annotations
+
+import subprocess
+
+import pytest
+
+from tools import dispatch_verifier_corpus_trial as dispatch
+
+
+def test_build_gh_argv_defaults():
+    argv = dispatch.build_gh_argv(
+        ref="orch/issue-6490",
+        candidates="anthropic:claude-sonnet-5-6",
+        corpus_fresh=True,
+        adjudicator="session",
+    )
+    assert argv[:5] == [
+        "gh",
+        "workflow",
+        "run",
+        dispatch.WORKFLOW_TITLE,
+        "--ref",
+    ]
+    assert "orch/issue-6490" in argv
+    assert "-f" in argv and "corpus=true" in argv
+    assert "corpus_candidates=anthropic:claude-sonnet-5-6" in argv
+    assert "corpus_adjudicator=session" in argv
+    assert "corpus_fresh=true" in argv
+
+
+def test_build_gh_argv_accepts_multiple_candidates():
+    argv = dispatch.build_gh_argv(
+        ref="main",
+        candidates="anthropic:claude-sonnet-5-6,openai:gpt-6.2-sol",
+        corpus_fresh=False,
+        adjudicator="api",
+    )
+    joined = " ".join(argv)
+    assert "anthropic:claude-sonnet-5-6,openai:gpt-6.2-sol" in joined
+    assert "corpus_fresh=false" in joined
+    assert "corpus_adjudicator=api" in joined
+
+
+def test_build_gh_argv_rejects_bad_candidate():
+    with pytest.raises(ValueError, match="invalid candidate"):
+        dispatch.build_gh_argv(
+            ref="main",
+            candidates="anthropic claude-sonnet-5-6",
+            corpus_fresh=True,
+            adjudicator="session",
+        )
+
+
+def test_dispatch_dry_run_prints_command(capsys):
+    rc = dispatch.dispatch(
+        ["gh", "workflow", "run", "Maint 89", "--ref", "x", "-f", "corpus=true"],
+        dry_run=True,
+    )
+    assert rc == 0
+    out = capsys.readouterr().out.strip()
+    assert out.startswith("gh workflow run")
+
+
+def test_main_dry_run(capsys):
+    rc = dispatch.main(
+        [
+            "--ref",
+            "orch/issue-6490",
+            "--candidates",
+            "anthropic:claude-sonnet-5-6",
+            "--dry-run",
+        ]
+    )
+    assert rc == 0
+    assert "corpus_candidates=anthropic:claude-sonnet-5-6" in capsys.readouterr().out
+
+
+def test_main_missing_gh(monkeypatch):
+    monkeypatch.setattr(dispatch.shutil, "which", lambda _name: None)
+    rc = dispatch.main(
+        ["--ref", "main", "--candidates", "anthropic:claude-sonnet-5-6"],
+    )
+    assert rc == 2
+
+
+def test_main_invokes_gh(monkeypatch):
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, check=False):  # noqa: ARG001
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(dispatch.shutil, "which", lambda _name: "/usr/bin/gh")
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+    rc = dispatch.main(
+        [
+            "--ref",
+            "orch/issue-6490",
+            "--candidates",
+            "anthropic:claude-sonnet-5-6",
+        ]
+    )
+    assert rc == 0
+    assert calls[0][0] == "gh"
+    assert "corpus_fresh=true" in calls[0]
