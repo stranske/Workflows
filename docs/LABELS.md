@@ -18,7 +18,7 @@ This document describes all labels that trigger automated workflows or affect CI
 | `agent:vibe` | Issue or PR labeled | Local opener/closer lanes (`stranske/Orchestrator`) recognize the family; no hosted keepalive runner exists in `.github/agents/registry.yml`, so hosted keepalive and autofix refuse the label
 | `agent:copilot` | Issue labeled | Assigns GitHub Copilot (synced via `.github/labels-core.yml`)
 | `agent:auto` | Issue or PR labeled | Delegates routing to the auto-delegation policy; may sit alongside one concrete `agent:<name>` label, which keepalive routing overrides
-| `agent:retry` | PR labeled | Requests a bounded keepalive retry in Workflows. Consumers can request one by dispatching Gate Followups. |
+| `agent:retry` | PR labeled | Requests a bounded keepalive retry in Workflows and in consolidated consumers (`USE_CONSOLIDATED_WORKFLOWS == 'true'`) when `agents:keepalive` is present; non-consolidated consumers dispatch Gate Followups manually. |
 | `agent:rate-limited` | Auto-applied | Marks a PR as backing off from a rate-limit failure
 | ~~`agent:codex-invite`~~ | *(deprecated)* | No workflow, script, or tool references this label by name; the generic `agent:<name>-invite` mechanism in `reusable-agents-issue-bridge.yml` still works but this specific label is unmaintained — see detail section below
 | `agent:needs-attention` | Auto-applied | Indicates agent needs human intervention
@@ -344,7 +344,11 @@ workflow that `tests/workflows/test_issue_author_gate.py` names; the test fails 
 **Applies to:** Pull Requests
 
 **Trigger:** In Workflows, adding the label to a PR with `agents:keepalive` wakes
-the root keepalive loop for a forced evaluation when that loop is enabled.
+the root keepalive loop for a forced evaluation when that loop is enabled. In a
+consolidated consumer (`USE_CONSOLIDATED_WORKFLOWS == 'true'`), a
+`pull_request_target` `labeled` event for `agent:retry` on a PR with
+`agents:keepalive` starts the same forced evaluation in
+`agents-81-gate-followups.yml`.
 
 **Effect:**
 1. Sets `force_retry=true` for the evaluation path so iteration/failure guards and deferred Gate handling can be bypassed within normal policy limits
@@ -356,9 +360,9 @@ the root keepalive loop for a forced evaluation when that loop is enabled.
 - PR has `agents:keepalive`
 
 **Recovery:** In Workflows, add `agent:retry` or dispatch `agents-keepalive-loop.yml`
-with `pr_number` and `force_retry=true`. In a consolidated consumer, dispatch
-`agents-81-gate-followups.yml` with the same inputs. The consumer PR Event Hub
-filters `agent:retry` label events out of its keepalive entry points.
+with `pr_number` and `force_retry=true`. In a consolidated consumer, add
+`agent:retry` to a PR with `agents:keepalive`; a non-consolidated consumer must
+dispatch `agents-81-gate-followups.yml` with the same inputs.
 
 ---
 

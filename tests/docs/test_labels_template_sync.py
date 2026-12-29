@@ -75,6 +75,22 @@ def test_labels_divergence_between_workflows_and_consumer_copy_is_declared() -> 
     assert root - template == WORKFLOWS_ONLY_LABELS
 
 
+def test_agent_retry_docs_match_gate_followups_label_handler() -> None:
+    root = Path("docs/LABELS.md").read_text(encoding="utf-8")
+    quick = Path("docs/QUICK_REFERENCE.md").read_text(encoding="utf-8")
+    workflow = Path(
+        "templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml"
+    ).read_text(encoding="utf-8")
+
+    assert "pull_request_target" in workflow
+    assert "github.event.label.name == 'agent:retry'" in workflow
+    retry_section = root.split("### `agent:retry`", 1)[1].split("\n---", 1)[0]
+    assert "USE_CONSOLIDATED_WORKFLOWS" in retry_section
+    assert "filters `agent:retry` label events out" not in retry_section
+    retry_row = next(line for line in quick.splitlines() if line.startswith("| `agent:retry`"))
+    assert "consolidated" in retry_row.lower()
+
+
 def test_consumer_template_labels_exclude_workflows_only_retry_surfaces() -> None:
     root = Path("docs/LABELS.md").read_text(encoding="utf-8")
     template = Path("templates/consumer-repo/docs/LABELS.md").read_text(encoding="utf-8")
