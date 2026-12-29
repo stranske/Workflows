@@ -2625,6 +2625,24 @@ jobs:
                 return stop('formatter pushed a fix and a new Gate started', 'formatter_first');
               }
               core.info(`Formatter-first wait ended after ${ffWaitedMs}ms; starting agent.`);
+              // Revalidate eligibility after the wait: an operator may have
+              // added agents:paused / agents:local-loop (or closed the PR)
+              // while we waited, and the guards above used pre-wait prData.
+              try {
+                const fresh = await withRetry((client) => client.rest.pulls.get({ owner, repo, pull_number: prNumber }));
+                const freshLabels = Array.isArray(fresh.data?.labels)
+                  ? fresh.data.labels.map((l) => (l?.name || '').toLowerCase()).filter(Boolean)
+                  : [];
+                if (!fresh.data || fresh.data.state !== 'open' || fresh.data.draft) {
+                  return stop('pull request no longer eligible after formatter wait', 'pr_not_open_after_wait');
+                }
+                if (isLocalLoopOwned(freshLabels)) {
+                  return stop('agents:local-loop owns this pull request', 'local_loop');
+                }
+                if (isAgentsPaused(freshLabels)) {
+                  return stop('agents:paused halts agent activity on this pull request', 'agents_paused');
+                }
+              } catch (e) { core.warning(`Formatter-first eligibility recheck failed: ${e.message}`); }
             }
 
             // Auto-escalation: only after confirming real failed/timed-out Gate jobs.

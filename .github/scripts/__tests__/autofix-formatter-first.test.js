@@ -35,7 +35,9 @@ async function runLane(lane, scenario) {
       pulls: { get: named('pulls.get', async () => {
         pullCalls += 1;
         const sha = scenario.moveAtPoll > 0 && pullCalls > scenario.moveAtPoll ? newHead : headSha;
-        return { data: { number: 12, state: 'open', draft: false, body: '', head: { sha, ref: 'codex/x', repo: { full_name: 'octo/repo' } }, labels: [{ name: 'agent:codex' }] } };
+        const lbls = [{ name: 'agent:codex' }];
+        if (scenario.pausedAfterFirst && pullCalls > 1) lbls.push({ name: 'agents:paused' });
+        return { data: { number: 12, state: 'open', draft: false, body: '', head: { sha, ref: 'codex/x', repo: { full_name: 'octo/repo' } }, labels: lbls } };
       }) },
       issues: { addLabels: named('addLabels', async () => ({})), removeLabel: named('removeLabel', async () => ({})), createComment: named('createComment', async () => ({})) },
     },
@@ -96,6 +98,12 @@ for (const lane of LANES) {
     const r = await runLane(lane, { jobs, moveAtPoll: 1, gateForNewHead: true });
     assert.equal(r.outputs.should_run, 'true');
     assert.ok(r.elapsed < 100, `expected no wait, got ${r.elapsed}ms`);
+  });
+  test(`${lane.name}: agents:paused added during wait -> no agent, no label`, async () => {
+    const r = await runLane(lane, { jobs: LINT, moveAtPoll: 0, gateForNewHead: false, pausedAfterFirst: true });
+    assert.equal(r.outputs.should_run, 'false');
+    assert.equal(r.outputs.stop_reason, 'agents_paused');
+    assert.equal(r.calls.filter((c) => c === 'addLabels').length, 0);
   });
   test(`${lane.name}: no layout fault -> agent starts at once`, async () => {
     const jobs = [{ id: 1, name: 'python ci', conclusion: 'failure', steps: [{ name: 'pytest', conclusion: 'failure' }] }];
