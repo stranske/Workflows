@@ -417,6 +417,31 @@ def create_issue(
     return data
 
 
+def close_issue(
+    repo: str,
+    issue_number: int,
+    token: str,
+    *,
+    state_reason: str | None = None,
+    retry_attempts: int | None = None,
+    retry_backoff: float | None = None,
+) -> dict[str, Any]:
+    url = f"{GITHUB_API}/repos/{repo}/issues/{issue_number}"
+    payload: dict[str, Any] = {"state": "closed"}
+    if state_reason:
+        payload["state_reason"] = state_reason
+    data = _request_json(
+        "PATCH",
+        url,
+        token,
+        payload=payload,
+        **_retry_kwargs(retry_attempts, retry_backoff),
+    )
+    if not isinstance(data, dict):
+        raise RuntimeError("GitHub API did not return a JSON object when closing the issue.")
+    return data
+
+
 def fetch_oauth_scopes(
     token: str,
     *,

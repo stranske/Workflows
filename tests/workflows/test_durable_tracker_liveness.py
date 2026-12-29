@@ -934,3 +934,900 @@ def test_api_failure_propagates_instead_of_looking_healthy(monkeypatch) -> None:
         assert "403" in str(exc)
     else:  # pragma: no cover
         raise AssertionError("expected the API failure to propagate")
+
+
+# --- Fleet-wide dead scheduled workflow detection (#6446) ----------------
+
+_NOW = check_durable_tracker_liveness._parse_iso("2026-12-28T06:00:00Z")
+
+
+def _iso_ago(*, days: float = 0.0, hours: float = 0.0) -> str:
+    from datetime import timedelta
+
+    dt = _NOW - timedelta(days=days, hours=hours)
+    return dt.isoformat().replace("+00:00", "Z")
+
+
+def _sched_run(
+    run_id: int,
+    workflow_file: str,
+    created_at: str,
+    *,
+    conclusion: str = "failure",
+    repo: str = "stranske/Manager-Database",
+    name: str | None = None,
+) -> dict[str, object]:
+    return {
+        "id": run_id,
+        "name": name or workflow_file,
+        "path": f".github/workflows/{workflow_file}",
+        "workflow_id": 1000 + run_id % 100,
+        "event": "schedule",
+        "conclusion": conclusion,
+        "created_at": created_at,
+        "html_url": f"https://github.com/{repo}/actions/runs/{run_id}",
+    }
+
+
+class _SavedFleetApi:
+    """In-memory fixture reproducing saved GitHub REST API answers."""
+
+    def __init__(self) -> None:
+        self.permissions: dict[str, dict[str, object] | Exception] = {}
+        self.failed_runs: dict[str, list[dict[str, object]] | Exception] = {}
+        self.workflows: dict[tuple[str, str], dict[str, object] | Exception] = {}
+        self.files: dict[tuple[str, str], bool | Exception] = {}
+        self.last_good: dict[tuple[str, str], list[dict[str, object]] | Exception] = {}
+        self.jobs: dict[tuple[str, int], dict[str, object] | Exception] = {}
+        self.logs: dict[tuple[str, int], str | Exception] = {}
+        self.issues: dict[str, list[dict[str, object]] | Exception] = {}
+        self.open_errors: dict[str, Exception] = {}
+        self.close_errors: dict[tuple[str, int], Exception] = {}
+        self.created_issues: list[dict[str, object]] = []
+        self.closed_issues: list[tuple[str, int]] = []
+        self.comments: list[tuple[str, int, str]] = []
+        self.get_paths: list[str] = []
+        self._next_issue_number = 500
+
+    def add_repo(
+        self,
+        repo: str,
+        *,
+        actions_enabled: bool = True,
+        failed_runs: list[dict[str, object]] | None = None,
+        issues: list[dict[str, object]] | None = None,
+    ) -> None:
+        self.permissions[repo] = {"enabled": actions_enabled}
+        self.failed_runs[repo] = list(failed_runs or [])
+        self.issues[repo] = list(issues or [])
+
+    def add_workflow(
+        self,
+        repo: str,
+        workflow_file: str,
+        *,
+        state: str = "active",
+        exists: bool = True,
+        last_good: list[dict[str, object]] | None = None,
+    ) -> None:
+        self.workflows[(repo, workflow_file)] = {
+            "id": 900,
+            "name": workflow_file,
+            "path": f".github/workflows/{workflow_file}",
+            "state": state,
+        }
+        self.files[(repo, workflow_file)] = exists
+        self.last_good[(repo, workflow_file)] = list(last_good or [])
+
+    def gh_api(self, path: str, _token: str | None = None) -> dict[str, object]:
+        self.get_paths.append(path)
+
+        perm_match = re.fullmatch(r"repos/([^/]+/[^/]+)/actions/permissions", path)
+        if perm_match:
+            repo = perm_match.group(1)
+            answer = self.permissions[repo]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        runs_match = re.fullmatch(
+            r"repos/([^/]+/[^/]+)/actions/runs\?event=schedule&status=failure&.+", path
+        )
+        if runs_match:
+            repo = runs_match.group(1)
+            answer = self.failed_runs[repo]
+            if isinstance(answer, Exception):
+                raise answer
+            return {"workflow_runs": answer}
+
+        wf_match = re.fullmatch(r"repos/([^/]+/[^/]+)/actions/workflows/([^/?]+)", path)
+        if wf_match:
+            key = (wf_match.group(1), wf_match.group(2))
+            if key not in self.workflows:
+                raise RuntimeError("GitHub API error 404: Not Found")
+            answer = self.workflows[key]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        contents_match = re.fullmatch(
+            r"repos/([^/]+/[^/]+)/contents/\.github/workflows/([^/?]+)", path
+        )
+        if contents_match:
+            key = (contents_match.group(1), contents_match.group(2))
+            exists = self.files.get(key, True)
+            if isinstance(exists, Exception):
+                raise exists
+            if not exists:
+                raise RuntimeError("GitHub API error 404: Not Found")
+            return {"name": key[1], "path": f".github/workflows/{key[1]}"}
+
+        good_match = re.fullmatch(
+            r"repos/([^/]+/[^/]+)/actions/workflows/([^/?]+)/runs\?event=schedule&status=success&.+",
+            path,
+        )
+        if good_match:
+            key = (good_match.group(1), good_match.group(2))
+            answer = self.last_good.get(key, [])
+            if isinstance(answer, Exception):
+                raise answer
+            return {"workflow_runs": answer}
+
+        jobs_match = re.fullmatch(r"repos/([^/]+/[^/]+)/actions/runs/(\d+)/jobs\?.+", path)
+        if jobs_match:
+            key = (jobs_match.group(1), int(jobs_match.group(2)))
+            answer = self.jobs.get(
+                key,
+                {
+                    "jobs": [
+                        {
+                            "id": 7001,
+                            "name": "scheduled-job",
+                            "conclusion": "failure",
+                            "steps": [
+                                {"name": "Checkout", "conclusion": "success"},
+                                {"name": "Run scheduled task", "conclusion": "failure"},
+                            ],
+                        }
+                    ]
+                },
+            )
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        raise AssertionError(f"Unexpected API GET path: {path}")
+
+    def fetch_actions_job_log(
+        self, owner: str, repo_name: str, job_id: int, _token: str | None = None
+    ) -> str:
+        repo = f"{owner}/{repo_name}"
+        answer = self.logs.get((repo, job_id), "line 1\nERROR: scheduled task failed\n")
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def fetch_issues(
+        self, repo: str, _token: str, *, labels=None, page: int = 1, per_page: int = 100
+    ) -> list[dict[str, object]]:
+        if page > 1:
+            return []
+        answer = self.issues.get(repo, [])
+        if isinstance(answer, Exception):
+            raise answer
+        return list(answer)
+
+    def create_issue(
+        self,
+        repo: str,
+        _token: str,
+        title: str,
+        body: str | None,
+        labels: list[str] | None,
+    ) -> dict[str, object]:
+        if repo in self.open_errors:
+            raise self.open_errors[repo]
+        number = self._next_issue_number
+        self._next_issue_number += 1
+        issue = {
+            "number": number,
+            "title": title,
+            "body": body or "",
+            "labels": list(labels or []),
+            "created_at": _NOW.isoformat().replace("+00:00", "Z"),
+            "html_url": f"https://github.com/{repo}/issues/{number}",
+        }
+        self.created_issues.append({"repo": repo, **issue})
+        existing = self.issues.setdefault(repo, [])
+        if isinstance(existing, list):
+            existing.append(issue)
+        return issue
+
+    def close_issue(
+        self, repo: str, issue_number: int, _token: str, **_kwargs
+    ) -> dict[str, object]:
+        if (repo, issue_number) in self.close_errors:
+            raise self.close_errors[(repo, issue_number)]
+        self.closed_issues.append((repo, issue_number))
+        existing = self.issues.get(repo)
+        if isinstance(existing, list):
+            self.issues[repo] = [item for item in existing if item.get("number") != issue_number]
+        return {"number": issue_number, "state": "closed"}
+
+    def create_issue_comment(
+        self, repo: str, issue_number: int, _token: str, body: str
+    ) -> dict[str, object]:
+        self.comments.append((repo, issue_number, body))
+        return {"body": body}
+
+    def install(self, monkeypatch) -> None:
+        monkeypatch.setattr(check_durable_tracker_liveness, "_gh_api", self.gh_api)
+        monkeypatch.setattr(
+            check_durable_tracker_liveness.api_client,
+            "fetch_actions_job_log",
+            self.fetch_actions_job_log,
+        )
+        monkeypatch.setattr(
+            check_durable_tracker_liveness.api_client,
+            "fetch_issues",
+            self.fetch_issues,
+        )
+        monkeypatch.setattr(
+            check_durable_tracker_liveness.api_client,
+            "create_issue",
+            self.create_issue,
+        )
+        monkeypatch.setattr(
+            check_durable_tracker_liveness.api_client,
+            "close_issue",
+            self.close_issue,
+        )
+        monkeypatch.setattr(
+            check_durable_tracker_liveness.api_client,
+            "create_issue_comment",
+            self.create_issue_comment,
+        )
+
+
+def test_find_dead_schedules_names_two_failures_with_no_success_for_eight_days(
+    monkeypatch,
+) -> None:
+    api = _SavedFleetApi()
+    repo_weekly = "stranske/Trend_Model_Project"
+    repo_never = "stranske/trip-planner"
+    repo_quiet = "stranske/Ready"
+
+    api.add_repo(
+        repo_weekly,
+        failed_runs=[
+            _sched_run(102, "settings-effectiveness.yml", _iso_ago(days=0.5), repo=repo_weekly),
+            _sched_run(101, "settings-effectiveness.yml", _iso_ago(days=7.5), repo=repo_weekly),
+        ],
+    )
+    api.add_workflow(
+        repo_weekly,
+        "settings-effectiveness.yml",
+        last_good=[
+            _sched_run(
+                90,
+                "settings-effectiveness.yml",
+                _iso_ago(days=20),
+                conclusion="success",
+                repo=repo_weekly,
+            )
+        ],
+    )
+    api.add_repo(
+        repo_never,
+        failed_runs=[
+            _sched_run(202, "baseline-report.yml", _iso_ago(days=0.5), repo=repo_never),
+            _sched_run(201, "baseline-report.yml", _iso_ago(days=7.5), repo=repo_never),
+        ],
+    )
+    api.add_workflow(repo_never, "baseline-report.yml", last_good=[])
+    api.add_repo(repo_quiet, failed_runs=[])
+    api.install(monkeypatch)
+
+    result = check_durable_tracker_liveness.find_dead_schedules(
+        repos=[repo_weekly, repo_never, repo_quiet],
+        token="test-token",
+        now=_NOW,
+    )
+
+    assert {(d["repo"], d["workflow"]) for d in result["dead"]} == {
+        (repo_weekly, "settings-effectiveness.yml"),
+        (repo_never, "baseline-report.yml"),
+    }
+    assert result["workflows_looked_at"] == 2
+    assert result["not_read"] == []
+    # Quiet repo never had individual workflow or last-good queries issued.
+    assert not any(f"repos/{repo_quiet}/actions/workflows/" in p for p in api.get_paths)
+
+
+def test_find_dead_schedules_daily_after_three_days_and_weekly_not(monkeypatch) -> None:
+    api = _SavedFleetApi()
+    repo_daily = "stranske/Manager-Database"
+    repo_weekly = "stranske/Trend_Model_Project"
+
+    # Daily workflow: failed every night for 3 nights, last good 4 days ago -> DEAD.
+    api.add_repo(
+        repo_daily,
+        failed_runs=[
+            _sched_run(303, "nightly.yml", _iso_ago(days=1), repo=repo_daily),
+            _sched_run(302, "nightly.yml", _iso_ago(days=2), repo=repo_daily),
+            _sched_run(301, "nightly.yml", _iso_ago(days=3), repo=repo_daily),
+            # Another daily workflow with last good only 2 days ago -> NOT dead yet.
+            _sched_run(312, "hourly-sync.yml", _iso_ago(hours=6), repo=repo_daily),
+            _sched_run(311, "hourly-sync.yml", _iso_ago(hours=30), repo=repo_daily),
+        ],
+    )
+    api.add_workflow(
+        repo_daily,
+        "nightly.yml",
+        last_good=[
+            _sched_run(300, "nightly.yml", _iso_ago(days=4), conclusion="success", repo=repo_daily)
+        ],
+    )
+    api.add_workflow(
+        repo_daily,
+        "hourly-sync.yml",
+        last_good=[
+            _sched_run(
+                310,
+                "hourly-sync.yml",
+                _iso_ago(days=2),
+                conclusion="success",
+                repo=repo_daily,
+            )
+        ],
+    )
+
+    # Non-daily (weekly/twice-weekly) workflow: 2 failures spaced 3.5 days apart,
+    # last good 5 days ago (< 8 days) -> NOT dead.
+    api.add_repo(
+        repo_weekly,
+        failed_runs=[
+            _sched_run(402, "weekly-audit.yml", _iso_ago(days=0.5), repo=repo_weekly),
+            _sched_run(401, "weekly-audit.yml", _iso_ago(days=4.0), repo=repo_weekly),
+        ],
+    )
+    api.add_workflow(
+        repo_weekly,
+        "weekly-audit.yml",
+        last_good=[
+            _sched_run(
+                400,
+                "weekly-audit.yml",
+                _iso_ago(days=5.0),
+                conclusion="success",
+                repo=repo_weekly,
+            )
+        ],
+    )
+    api.install(monkeypatch)
+
+    result = check_durable_tracker_liveness.find_dead_schedules(
+        repos=[repo_daily, repo_weekly],
+        token="test-token",
+        now=_NOW,
+    )
+
+    assert [
+        (d["repo"], d["workflow"], d["daily"], d["threshold_days"]) for d in result["dead"]
+    ] == [(repo_daily, "nightly.yml", True, 3)]
+
+
+def test_find_dead_schedules_one_failure_is_not_dead(monkeypatch) -> None:
+    api = _SavedFleetApi()
+    repo = "stranske/Manager-Database"
+    api.add_repo(
+        repo,
+        failed_runs=[_sched_run(501, "nightly.yml", _iso_ago(days=1), repo=repo)],
+    )
+    api.add_workflow(repo, "nightly.yml", last_good=[])
+    api.install(monkeypatch)
+
+    result = check_durable_tracker_liveness.find_dead_schedules(
+        repos=[repo], token="test-token", now=_NOW
+    )
+
+    assert result["dead"] == []
+    assert result["workflows_looked_at"] == 1
+
+
+def test_find_dead_schedules_success_in_between_is_not_dead(monkeypatch) -> None:
+    api = _SavedFleetApi()
+    repo = "stranske/Manager-Database"
+    # Workflow 1: two failures with a good run in between (even > 3 days ago for daily).
+    # Workflow 2: two failures followed by a newer good run (already recovered).
+    api.add_repo(
+        repo,
+        failed_runs=[
+            _sched_run(603, "intermittent.yml", _iso_ago(days=1), repo=repo),
+            _sched_run(602, "intermittent.yml", _iso_ago(days=5), repo=repo),
+            _sched_run(601, "intermittent.yml", _iso_ago(days=6), repo=repo),
+            _sched_run(612, "recovered.yml", _iso_ago(days=2), repo=repo),
+            _sched_run(611, "recovered.yml", _iso_ago(days=3), repo=repo),
+        ],
+    )
+    api.add_workflow(
+        repo,
+        "intermittent.yml",
+        last_good=[
+            _sched_run(
+                605,
+                "intermittent.yml",
+                _iso_ago(days=4),
+                conclusion="success",
+                repo=repo,
+            )
+        ],
+    )
+    api.add_workflow(
+        repo,
+        "recovered.yml",
+        last_good=[
+            _sched_run(
+                615,
+                "recovered.yml",
+                _iso_ago(hours=6),
+                conclusion="success",
+                repo=repo,
+            )
+        ],
+    )
+    api.install(monkeypatch)
+
+    result = check_durable_tracker_liveness.find_dead_schedules(
+        repos=[repo], token="test-token", now=_NOW
+    )
+
+    assert result["dead"] == []
+
+
+def test_find_dead_schedules_excludes_actions_off_disabled_and_marks_not_read(
+    monkeypatch,
+) -> None:
+    api = _SavedFleetApi()
+    api.add_repo("stranske/Counter_Risk", actions_enabled=False)
+    api.add_repo(
+        "stranske/Manager-Database",
+        failed_runs=[
+            _sched_run(702, "disabled.yml", _iso_ago(days=1), repo="stranske/Manager-Database"),
+            _sched_run(701, "disabled.yml", _iso_ago(days=2), repo="stranske/Manager-Database"),
+        ],
+    )
+    api.add_workflow(
+        "stranske/Manager-Database",
+        "disabled.yml",
+        state="disabled_manually",
+        last_good=[],
+    )
+    api.permissions["stranske/Unreadable-Repo"] = RuntimeError("GitHub API error 403: Forbidden")
+    api.install(monkeypatch)
+
+    result = check_durable_tracker_liveness.find_dead_schedules(
+        repos=[
+            "stranske/Counter_Risk",
+            "stranske/Manager-Database",
+            "stranske/Unreadable-Repo",
+        ],
+        token="test-token",
+        now=_NOW,
+    )
+
+    assert result["repos_skipped_actions_off"] == ["stranske/Counter_Risk"]
+    assert result["dead"] == []
+    assert len(result["not_read"]) == 1
+    assert result["not_read"][0]["repo"] == "stranske/Unreadable-Repo"
+    assert not any("Counter_Risk/actions/runs" in p for p in api.get_paths)
+
+    summary = check_durable_tracker_liveness.format_dead_schedule_summary(result)
+    assert "not read: 1" in summary
+    assert "`stranske/Unreadable-Repo`: not read" in summary
+    assert "dead 0" in summary
+
+
+def test_fleet_repositories_includes_registered_consumers_and_workflows() -> None:
+    repos = check_durable_tracker_liveness._fleet_repositories("stranske/Workflows")
+    assert "stranske/Workflows" in repos
+    assert "stranske/Manager-Database" in repos
+    assert "stranske/Counter_Risk" in repos
+    assert len(repos) == len({r.casefold() for r in repos})
+
+
+def test_manage_dead_schedules_second_pass_opens_no_second_issue_and_uses_right_labels(
+    monkeypatch,
+) -> None:
+    api = _SavedFleetApi()
+    repo = "stranske/Manager-Database"
+    api.add_repo(
+        repo,
+        failed_runs=[
+            _sched_run(803, "nightly.yml", _iso_ago(days=1), repo=repo),
+            _sched_run(802, "nightly.yml", _iso_ago(days=2), repo=repo),
+            _sched_run(801, "nightly.yml", _iso_ago(days=3), repo=repo),
+        ],
+    )
+    api.add_workflow(
+        repo,
+        "nightly.yml",
+        last_good=[
+            _sched_run(800, "nightly.yml", _iso_ago(days=20), conclusion="success", repo=repo)
+        ],
+    )
+    api.jobs[(repo, 803)] = {
+        "jobs": [
+            {
+                "id": 9901,
+                "name": "nightly-ingest",
+                "conclusion": "failure",
+                "steps": [
+                    {"name": "Checkout", "conclusion": "success"},
+                    {"name": "Sync database", "conclusion": "failure"},
+                ],
+            }
+        ]
+    }
+    api.logs[(repo, 9901)] = "\n".join(f"log-line-{idx}" for idx in range(1, 26)) + "\n"
+    api.install(monkeypatch)
+
+    first = check_durable_tracker_liveness.manage_dead_schedules(
+        repos=[repo], token="test-token", now=_NOW
+    )
+    assert len(first["opened"]) == 1
+    assert len(api.created_issues) == 1
+    created = api.created_issues[0]
+    assert created["repo"] == repo
+    assert created["labels"] == ["priority:normal"]
+    assert "automated" not in created["labels"]
+    body = str(created["body"])
+    assert check_durable_tracker_liveness.dead_schedule_marker("nightly.yml") in body
+    assert "nightly-ingest" in body
+    assert "Sync database" in body
+    assert "log-line-11" in body
+    assert "log-line-25" in body
+    assert "log-line-10" not in body
+    assert "Effect to look for after the merge" in body
+
+    # Second pass (even 2 days later) must not open a second issue.
+    from datetime import timedelta
+
+    second = check_durable_tracker_liveness.manage_dead_schedules(
+        repos=[repo], token="test-token", now=_NOW + timedelta(days=2)
+    )
+    assert second["opened"] == []
+    assert len(second["already_open"]) == 1
+    assert len(api.created_issues) == 1
+
+
+def test_manage_dead_schedules_closes_on_good_run_after_open_only(monkeypatch) -> None:
+    api = _SavedFleetApi()
+    repo = "stranske/Manager-Database"
+    opened_at = _iso_ago(days=2)
+    marker = check_durable_tracker_liveness.dead_schedule_marker("nightly.yml")
+    existing_issue = {
+        "number": 42,
+        "title": "Scheduled workflow `nightly.yml` is failing every run",
+        "body": f"{marker}\n\nbody",
+        "created_at": opened_at,
+        "html_url": f"https://github.com/{repo}/issues/42",
+    }
+
+    # Case 1: last good run was BEFORE the issue was opened -> stays open.
+    api.add_repo(repo, failed_runs=[], issues=[dict(existing_issue)])
+    api.add_workflow(
+        repo,
+        "nightly.yml",
+        last_good=[
+            _sched_run(900, "nightly.yml", _iso_ago(days=10), conclusion="success", repo=repo)
+        ],
+    )
+    api.install(monkeypatch)
+
+    still_open = check_durable_tracker_liveness.manage_dead_schedules(
+        repos=[repo], token="test-token", now=_NOW
+    )
+    assert still_open["closed"] == []
+    assert len(still_open["already_open"]) == 1
+    assert api.closed_issues == []
+
+    # Case 2: a good scheduled run completes AFTER the issue was opened -> closes it.
+    api.add_workflow(
+        repo,
+        "nightly.yml",
+        last_good=[
+            _sched_run(905, "nightly.yml", _iso_ago(hours=3), conclusion="success", repo=repo)
+        ],
+    )
+    recovered = check_durable_tracker_liveness.manage_dead_schedules(
+        repos=[repo], token="test-token", now=_NOW
+    )
+    assert len(recovered["closed"]) == 1
+    assert api.closed_issues == [(repo, 42)]
+    assert len(api.comments) == 1
+    assert "first good scheduled run succeeded" in api.comments[0][2]
+
+
+def test_manage_dead_schedules_closes_when_workflow_switched_off_or_file_gone(
+    monkeypatch,
+) -> None:
+    api = _SavedFleetApi()
+    repo = "stranske/Trend_Model_Project"
+    api.add_repo(
+        repo,
+        failed_runs=[],
+        issues=[
+            {
+                "number": 71,
+                "title": "disabled workflow",
+                "body": check_durable_tracker_liveness.dead_schedule_marker("disabled-wf.yml"),
+                "created_at": _iso_ago(days=3),
+            },
+            {
+                "number": 72,
+                "title": "deleted workflow",
+                "body": check_durable_tracker_liveness.dead_schedule_marker("gone-wf.yml"),
+                "created_at": _iso_ago(days=3),
+            },
+        ],
+    )
+    api.add_workflow(repo, "disabled-wf.yml", state="disabled_manually", exists=True)
+    api.add_workflow(repo, "gone-wf.yml", state="active", exists=False)
+    api.install(monkeypatch)
+
+    report = check_durable_tracker_liveness.manage_dead_schedules(
+        repos=[repo], token="test-token", now=_NOW
+    )
+
+    assert len(report["closed"]) == 2
+    assert set(api.closed_issues) == {(repo, 71), (repo, 72)}
+    reasons = {item["number"]: item["reason"] for item in report["closed"]}
+    assert "switched off" in reasons[71]
+    assert "gone" in reasons[72]
+
+
+def test_manage_dead_schedules_opens_at_most_three_per_day_oldest_first(monkeypatch) -> None:
+    api = _SavedFleetApi()
+    repos = []
+    # Create 5 dead workflows with distinct last-good dates (out of order).
+    specs = [
+        ("stranske/Repo-C", "wf-c.yml", 20),
+        ("stranske/Repo-A", "wf-a.yml", 60),
+        ("stranske/Repo-E", "wf-e.yml", 10),
+        ("stranske/Repo-B", "wf-b.yml", 40),
+        ("stranske/Repo-D", "wf-d.yml", 15),
+    ]
+    for idx, (repo, wf_file, last_good_days_ago) in enumerate(specs, start=1):
+        repos.append(repo)
+        api.add_repo(
+            repo,
+            failed_runs=[
+                _sched_run(idx * 10 + 2, wf_file, _iso_ago(days=0.5), repo=repo),
+                _sched_run(idx * 10 + 1, wf_file, _iso_ago(days=7.5), repo=repo),
+            ],
+        )
+        api.add_workflow(
+            repo,
+            wf_file,
+            last_good=[
+                _sched_run(
+                    idx * 10,
+                    wf_file,
+                    _iso_ago(days=last_good_days_ago),
+                    conclusion="success",
+                    repo=repo,
+                )
+            ],
+        )
+    api.install(monkeypatch)
+
+    first = check_durable_tracker_liveness.manage_dead_schedules(
+        repos=repos, token="test-token", now=_NOW
+    )
+    assert [item["workflow"] for item in first["opened"]] == ["wf-a.yml", "wf-b.yml", "wf-c.yml"]
+    assert len(first["deferred"]) == 2
+
+    # Same-day second run must respect the 3/day cap across runs.
+    second = check_durable_tracker_liveness.manage_dead_schedules(
+        repos=repos, token="test-token", now=_NOW
+    )
+    assert second["opened"] == []
+
+
+def test_manage_dead_schedules_refused_write_counts_serves_others_and_exits_red(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    api = _SavedFleetApi()
+    repo_refused = "stranske/Manager-Database"
+    repo_ok = "stranske/Trend_Model_Project"
+
+    for idx, (repo, wf_file) in enumerate(
+        [(repo_refused, "nightly.yml"), (repo_ok, "settings-effectiveness.yml")],
+        start=1,
+    ):
+        api.add_repo(
+            repo,
+            failed_runs=[
+                _sched_run(idx * 100 + 2, wf_file, _iso_ago(days=0.5), repo=repo),
+                _sched_run(idx * 100 + 1, wf_file, _iso_ago(days=7.5), repo=repo),
+            ],
+        )
+        api.add_workflow(repo, wf_file, last_good=[])
+
+    api.open_errors[repo_refused] = RuntimeError(
+        "GitHub API error 403: Resource not accessible by integration"
+    )
+    api.install(monkeypatch)
+    monkeypatch.setattr(check_durable_tracker_liveness, "_utc_now", lambda: _NOW)
+    monkeypatch.setattr(
+        check_durable_tracker_liveness,
+        "_fleet_repositories",
+        lambda _current="stranske/Workflows": [repo_refused, repo_ok],
+    )
+    monkeypatch.setenv("GH_TOKEN", "owner-pat-fixture")
+    summary_file = tmp_path / "summary.md"
+
+    exit_code = check_durable_tracker_liveness.main(
+        ["--dead-schedules", "--summary-file", str(summary_file)]
+    )
+    captured = capsys.readouterr()
+
+    assert exit_code == 1
+    assert "1 fleet read(s) or write(s) refused" in captured.err
+    assert [item["repo"] for item in api.created_issues] == [repo_ok]
+    summary_text = summary_file.read_text(encoding="utf-8")
+    assert "opened today: 1" in summary_text
+    assert "Refused writes" in summary_text
+    assert repo_refused in summary_text
+
+
+def test_manage_dead_schedules_refused_read_counts_serves_others_and_exits_red(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    api = _SavedFleetApi()
+    repo_bad = "stranske/Unreadable-Repo"
+    repo_ok = "stranske/Trend_Model_Project"
+
+    api.permissions[repo_bad] = RuntimeError("GitHub API error 403: Forbidden")
+    api.add_repo(
+        repo_ok,
+        failed_runs=[
+            _sched_run(202, "settings-effectiveness.yml", _iso_ago(days=0.5), repo=repo_ok),
+            _sched_run(201, "settings-effectiveness.yml", _iso_ago(days=7.5), repo=repo_ok),
+        ],
+    )
+    api.add_workflow(repo_ok, "settings-effectiveness.yml", last_good=[])
+    api.install(monkeypatch)
+    monkeypatch.setattr(check_durable_tracker_liveness, "_utc_now", lambda: _NOW)
+    monkeypatch.setattr(
+        check_durable_tracker_liveness,
+        "_fleet_repositories",
+        lambda _current="stranske/Workflows": [repo_bad, repo_ok],
+    )
+    monkeypatch.setenv("GH_TOKEN", "owner-pat-fixture")
+    summary_file = tmp_path / "summary.md"
+
+    exit_code = check_durable_tracker_liveness.main(
+        ["--dead-schedules", "--summary-file", str(summary_file)]
+    )
+    captured = capsys.readouterr()
+
+    assert exit_code == 1
+    assert "1 fleet read(s) or write(s) refused" in captured.err
+    assert [item["repo"] for item in api.created_issues] == [repo_ok]
+    summary_text = summary_file.read_text(encoding="utf-8")
+    assert "not read: 1" in summary_text
+    assert f"`{repo_bad}`: not read" in summary_text
+    assert "opened today: 1" in summary_text
+
+
+def test_dead_schedules_missing_token_in_github_actions_exits_red(monkeypatch, capsys) -> None:
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+
+    exit_code = check_durable_tracker_liveness.main(["--dead-schedules"])
+    captured = capsys.readouterr()
+
+    assert exit_code == 1
+    assert "OWNER_PR_PAT" in captured.err
+
+
+def test_dead_schedules_nothing_dead_prints_dead_zero(monkeypatch, tmp_path, capsys) -> None:
+    api = _SavedFleetApi()
+    api.add_repo("stranske/Workflows", failed_runs=[])
+    api.install(monkeypatch)
+    monkeypatch.setattr(
+        check_durable_tracker_liveness,
+        "_fleet_repositories",
+        lambda _current="stranske/Workflows": ["stranske/Workflows"],
+    )
+    monkeypatch.setenv("GH_TOKEN", "owner-pat-fixture")
+    summary_file = tmp_path / "summary.md"
+
+    exit_code = check_durable_tracker_liveness.main(
+        ["--dead-schedules", "--summary-file", str(summary_file)]
+    )
+    captured = capsys.readouterr()
+
+    assert exit_code == 0
+    for text in (captured.out, summary_file.read_text(encoding="utf-8")):
+        assert "scheduled workflows looked at: 0" in text
+        assert "dead 0" in text
+        assert "issue already open: 0" in text
+        assert "opened today: 0" in text
+        assert "closed today: 0" in text
+        assert "not read: 0" in text
+
+
+def test_generated_dead_schedule_issue_passes_issue_format_cli(tmp_path) -> None:
+    import subprocess
+    import sys
+
+    entry = {
+        "repo": "stranske/Manager-Database",
+        "workflow": "nightly.yml",
+        "workflow_path": ".github/workflows/nightly.yml",
+        "failure_count": 8,
+        "threshold_days": 3,
+        "oldest_failure_at": _iso_ago(days=7),
+        "latest_failure_at": _iso_ago(days=1),
+        "latest_failed_run_url": "https://github.com/stranske/Manager-Database/actions/runs/999",
+        "last_good_at": "2026-10-17T02:00:00Z",
+        "last_good_url": "https://github.com/stranske/Manager-Database/actions/runs/111",
+    }
+    details = {
+        # Include a banned adjective and backticks in job/step names and fences/headings
+        # in the log tail to prove sanitization keeps issue_format.py happy.
+        "failing_job": "Run `good` fast nightly",
+        "failing_step": "Check `clean` output",
+        "log_tail": "```bash\n## Tasks\nError: connection refused to postgres\n```",
+    }
+    title, body = check_durable_tracker_liveness.build_dead_schedule_issue(entry, details)
+    assert "nightly.yml" in title
+    assert "## Effect to look for after the merge" in body
+    acceptance_section = body.split("## Acceptance Criteria", 1)[1].split("## ", 1)[0]
+    assert "good scheduled run" not in acceptance_section.lower()
+
+    # Validate via .github/scripts/issue_format.py CLI both from repo root and from
+    # a simulated consumer checkout containing .github/workflows/nightly.yml.
+    issue_format_script = Path(".github/scripts/issue_format.py").resolve()
+    body_file = tmp_path / "issue-body.md"
+    body_file.write_text(body, encoding="utf-8")
+
+    result_root = subprocess.run(
+        [sys.executable, str(issue_format_script), str(body_file)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result_root.returncode == 0, result_root.stdout + result_root.stderr
+
+    consumer_root = tmp_path / "consumer"
+    (consumer_root / ".github" / "workflows").mkdir(parents=True)
+    (consumer_root / ".github" / "workflows" / "nightly.yml").write_text(
+        "name: Nightly\n", encoding="utf-8"
+    )
+    result_consumer = subprocess.run(
+        [sys.executable, str(issue_format_script), str(body_file)],
+        cwd=consumer_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result_consumer.returncode == 0, result_consumer.stdout + result_consumer.stderr
+
+
+def test_health_71_wires_dead_schedules_with_owner_pat_and_no_continue_on_error() -> None:
+    doc = yaml.safe_load(HEALTH_71.read_text(encoding="utf-8"))
+    steps = doc["jobs"]["check-sync-health"]["steps"]
+    dead_step = next(step for step in steps if step.get("id") == "dead_schedules")
+
+    assert dead_step.get("continue-on-error") is not True
+    gh_token = dead_step["env"]["GH_TOKEN"]
+    assert "secrets.OWNER_PR_PAT" in gh_token
+    assert "DURABLE_TRACKER_TOKEN" not in gh_token
+    assert "GITHUB_TOKEN" not in gh_token
+    assert "--dead-schedules" in dead_step["run"]
+    assert "$GITHUB_STEP_SUMMARY" in dead_step["run"]
