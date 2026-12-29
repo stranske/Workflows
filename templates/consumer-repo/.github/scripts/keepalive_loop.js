@@ -2126,22 +2126,35 @@ function parseKeepaliveChecklistSections(body) {
   let capturing = false;
   const detailsState = { stack: [], pendingSummary: null };
   let additionalPrTasksDepth = null;
+  let additionalPrTasksHasChecklistItem = false;
   for (const line of visibleChecklistContent(outside).split('\n')) {
     advanceSourceIssueDetailsState(line, detailsState);
-    if (additionalPrTasksDepth !== null && detailsState.stack.length < additionalPrTasksDepth) {
+    if (additionalPrTasksDepth !== null && detailsState.stack.length !== additionalPrTasksDepth) {
       additionalPrTasksDepth = null;
+      additionalPrTasksHasChecklistItem = false;
     }
     const headingState = isAdditionalPrTasksHeading(line);
     if (headingState === 'enter') {
       additionalPrTasksDepth = detailsState.stack.length;
+      additionalPrTasksHasChecklistItem = false;
     } else if (headingState === 'exit') {
       additionalPrTasksDepth = null;
+      additionalPrTasksHasChecklistItem = false;
+    }
+    const item = extractChecklistItems(line)[0];
+    if (additionalPrTasksDepth !== null && line.trim() && headingState !== 'enter'
+      && (/^#{1,6}\s/.test(line.trim())
+        || (additionalPrTasksHasChecklistItem && !item && !/^\s+\S/.test(line)))) {
+      additionalPrTasksDepth = null;
+      additionalPrTasksHasChecklistItem = false;
+    }
+    if (additionalPrTasksDepth !== null && item) {
+      additionalPrTasksHasChecklistItem = true;
     }
     const echoContext = {
       inCollapsedSourceIssueCopy: detailsState.stack.some((frame) => frame.isSourceIssueCopy),
       inAdditionalPrTasks: additionalPrTasksDepth !== null,
     };
-    const item = extractChecklistItems(line)[0];
     if (item) {
       const echo = isAutomationWrittenTaskEcho(item, checkedCanonicalTaskKeys, echoContext);
       capturing = !echo
