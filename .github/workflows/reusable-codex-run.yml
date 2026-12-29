@@ -1066,6 +1066,11 @@ jobs:
           CODEX_PUBLISHER
           OUT
 
+      - name: Record Codex starting commit
+        id: codex_base
+        if: always()
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Summarize setup failure
         id: setup_failure
         # Runs only when a step before the agent run failed. Its summary reaches the keepalive
@@ -1079,11 +1084,6 @@ jobs:
         run: |
           cause="${INSTALL_ERROR:-${PREFLIGHT_DETAIL:-a setup step failed; see the job log}}"
           echo "summary=Setup failed before the agent started: ${cause}" >> "$GITHUB_OUTPUT"
-
-      - name: Record Codex starting commit
-        id: codex_base
-        if: always()
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Run Codex
         id: run_codex

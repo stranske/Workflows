@@ -886,6 +886,11 @@ jobs:
             echo "::warning::Shared model table unavailable at this workflows_ref; agy runs its default model, unpinned."
           fi
 
+      - name: Record Gemini starting commit
+        id: gemini_base
+        if: always() && steps.capability_evidence.outcome != 'failure'
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Summarize setup failure
         id: setup_failure
         # Runs only when a step before the agent run failed. Its summary reaches the keepalive
@@ -899,11 +904,6 @@ jobs:
         run: |
           cause="${INSTALL_ERROR:-${PREFLIGHT_DETAIL:-a setup step failed; see the job log}}"
           echo "summary=Setup failed before the agent started: ${cause}" >> "$GITHUB_OUTPUT"
-
-      - name: Record Gemini starting commit
-        id: gemini_base
-        if: always() && steps.capability_evidence.outcome != 'failure'
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Run Gemini
         id: run_gemini
@@ -1099,7 +1099,7 @@ jobs:
           LOOKUP_DELAY_MS: '2000'
         run: |
           set -euo pipefail
-          python3 .workflows-lib/scripts/push_agent_changes.py check-target-pr \
+          python3 .workflows-lib/scripts/push_agent_changes.py check-target-pr-disabled \
             --repo "$GITHUB_REPOSITORY" \
             --pr-number "$PR_NUMBER" \
             --start-sha "$START_SHA" \

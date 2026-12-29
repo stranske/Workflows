@@ -781,6 +781,11 @@ jobs:
             echo "::warning::Shared model table unavailable at this workflows_ref; the muse CLI default model runs unpinned."
           fi
 
+      - name: Record Muse starting commit
+        id: muse_base
+        if: always() && steps.capability_evidence.outcome != 'failure'
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Summarize setup failure
         id: setup_failure
         # Runs only when a step before the agent run failed. Its summary reaches the keepalive
@@ -794,11 +799,6 @@ jobs:
         run: |
           cause="${INSTALL_ERROR:-${PREFLIGHT_DETAIL:-a setup step failed; see the job log}}"
           echo "summary=Setup failed before the agent started: ${cause}" >> "$GITHUB_OUTPUT"
-
-      - name: Record Muse starting commit
-        id: muse_base
-        if: always() && steps.capability_evidence.outcome != 'failure'
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Run Muse
         id: run_muse
