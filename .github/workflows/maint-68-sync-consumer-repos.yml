@@ -2360,7 +2360,8 @@ jobs:
               for edit in product_edit_record.get("product_edits") or []
           )
 
-          if sync_outcome == "failure":
+          if sync_outcome != "success":
+              # Clone/base failures skip sync; do not record pre-sync breakage as no-change.
               status = "sync_failed"
           elif labels_outcome == "failure":
               status = "label_failed"
