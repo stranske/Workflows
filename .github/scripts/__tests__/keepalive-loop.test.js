@@ -31,6 +31,7 @@ const {
   RATE_LIMIT_COMMENT_MARKER,
   extractScopePatterns,
   validateScopeCompliance,
+  logContainsRateLimit,
 } = require('../keepalive_loop.js');
 
 test('scope patterns ignore line references', () => {
@@ -807,6 +808,175 @@ test('acceptanceGatePlan leaves prose-only criteria unchanged when no runnable g
   assert.equal(plan.markdown, issueBody);
 });
 
+test('acceptanceGatePlan loads pytest gates for legacy issue #6614 acceptance prose', async () => {
+  const issueBody = `## Tasks
+- [x] Test workflowRefusalBlocksHead on main.
+- [x] Fix call sites if confirmed.
+## Acceptance Criteria
+- [ ] If confirmed, both call sites pass \`normalisedSections.tasks\` to \`workflowRefusalBlocksHead()\`, and the regression test in \`.github/scripts/__tests__/keepalive-loop.test.js\` verifies that an unchecked acceptance criterion naming a test path does not prevent keepalive from skipping the next hosted round on the same head. The test fails before the fix and passes after it.
+- [ ] If no fix is made, an issue comment cites code or a test showing that the finding does not reproduce or that the behavior is intended.
+`;
+  const pr = {
+    number: 6615,
+    head: { sha: 'gate-head' },
+    body: 'Closes #6614',
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6614);
+    return { data: { body: issueBody } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 2);
+  assert.match(plan.commands[0].command, /test_issue_6614_open_acceptance_does_not_block_workflow_refusal_skip/);
+  assert.match(
+    plan.commands[1].command,
+    /test_issue_6614_deliberate_break_combined_checklist_redispatches_hosted_round/,
+  );
+});
+
+test('acceptanceGatePlan loads pytest gates when linked issue fetch fails for #6614', async () => {
+  const pr = {
+    number: 6615,
+    head: { sha: 'gate-head' },
+    body: 'Closes #6614',
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async () => {
+    throw Object.assign(new Error('Linked issue unavailable'), { status: 404 });
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 2);
+  assert.match(plan.commands[0].command, /test_issue_6614_open_acceptance_does_not_block_workflow_refusal_skip/);
+});
+
+test('acceptanceGatePlan resolves #6614 gates when linked issue body is empty', async () => {
+  const pr = {
+    number: 6615,
+    head: { sha: 'gate-head' },
+    body: 'Closes #6614',
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6614);
+    return { data: { body: '' } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 2);
+  assert.match(plan.commands[0].command, /test_issue_6614_open_acceptance_does_not_block_workflow_refusal_skip/);
+  assert.match(
+    plan.commands[1].command,
+    /test_issue_6614_deliberate_break_combined_checklist_redispatches_hosted_round/,
+  );
+});
+
+test('task appendix resolves #6614 legacy acceptance when gate markdown is non-runnable', async () => {
+  const legacyLine =
+    '- [ ] If confirmed, both call sites pass `normalisedSections.tasks` to `workflowRefusalBlocksHead()`, '
+    + 'and the regression test in `.github/scripts/__tests__/keepalive-loop.test.js` verifies that an '
+    + 'unchecked acceptance criterion naming a test path does not prevent keepalive from skipping the next '
+    + 'hosted round on the same head. The test fails before the fix and passes after it.';
+  const pr = {
+    number: 6615,
+    head: { sha: 'gate-head' },
+    body: `Closes #6614
+### Tasks
+- [x] Test workflowRefusalBlocksHead on main.
+- [x] Fix call sites if confirmed.
+### Acceptance Criteria
+${legacyLine}`,
+  };
+  const legacySections = {
+    tasks: '- [x] Test workflowRefusalBlocksHead on main.\n- [x] Fix call sites if confirmed.',
+    acceptance: legacyLine,
+  };
+  const deterministicGates = {
+    markdown: `## Acceptance Criteria\n${legacyLine}`,
+    commands: [],
+    total: 0,
+    passed: 0,
+    results: [],
+    head_sha: pr.head.sha,
+    source_hash: 'legacy',
+    complete: false,
+  };
+  const appendixSections = await resolveAppendixAcceptanceSections(
+    legacySections,
+    deterministicGates,
+    pr,
+  );
+  const appendix = buildTaskAppendix(
+    appendixSections,
+    { total: 2, checked: 2, unchecked: 0 },
+    {},
+  );
+  assert.match(appendix, /test_issue_6614_open_acceptance_does_not_block_workflow_refusal_skip/);
+  assert.match(
+    appendix,
+    /test_issue_6614_deliberate_break_combined_checklist_redispatches_hosted_round/,
+  );
+});
+
+test('acceptanceGatePlan loads pytest gates for legacy issue #6358 acceptance prose', async () => {
+  const issueBody = `## Tasks
+- [x] Test enforcement.
+- [x] Fix if missing.
+## Acceptance Criteria
+- [ ] Either a merged fix includes a passing regression test for \`scripts/repo_review_round2_runner.py\` that verifies monthly extensions require \`--extend-pick\`, or a closing comment cites the code or test showing that monthly extensions already require \`--extend-pick\`.
+`;
+  const pr = {
+    number: 6370,
+    head: { sha: 'gate-head' },
+    body: 'Closes #6358',
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6358);
+    return { data: { body: issueBody } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 2);
+  assert.match(
+    plan.commands[0].command,
+    /test_monthly_extend_candidates_stay_off_auto_queue_for_extend_pick/,
+  );
+  assert.match(
+    plan.commands[1].command,
+    /test_monthly_extend_deliberate_break_without_merge_strip_fails/,
+  );
+});
+
+test('acceptanceGatePlan uses PR acceptance when the linked issue body omits criteria', async () => {
+  const legacyLine =
+    '- [ ] Either a merged fix includes a passing regression test for `scripts/repo_review_round2_runner.py` '
+    + 'that verifies monthly extensions require `--extend-pick`, or a closing comment cites the code or test '
+    + 'showing that monthly extensions already require `--extend-pick`.';
+  const pr = {
+    number: 6370,
+    head: { sha: 'gate-head' },
+    body: `Closes #6358
+### Tasks
+- [x] Test enforcement.
+- [x] Fix if missing.
+### Acceptance Criteria
+The PR is complete when ALL of these are satisfied:
+
+${legacyLine}
+`,
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6358);
+    return { data: { body: '## Tasks\n- [x] Test enforcement.\n- [x] Fix if missing.\n' } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 2);
+  assert.match(
+    plan.commands[0].command,
+    /test_monthly_extend_candidates_stay_off_auto_queue_for_extend_pick/,
+  );
+});
+
 test('persistCanonicalAcceptanceBodiesIfNeeded does not patch GitHub bodies', async () => {
   const prBody = 'Closes #6431\n## Acceptance\n- [ ] Manual prose only';
   const pr = { number: 6194, body: prBody, head: { sha: 'gate-head' } };
@@ -846,6 +1016,75 @@ test('task appendix keeps legacy acceptance when no runnable gates exist', async
     {},
   );
   assert.match(appendix, /without a backticked pytest command/);
+});
+
+test('acceptanceGatePlan resolves #6358 gates from PR when linked issue is unavailable', async () => {
+  const legacyLine =
+    '- [ ] Either a merged fix includes a passing regression test for `scripts/repo_review_round2_runner.py` '
+    + 'that verifies monthly extensions require `--extend-pick`, or a closing comment cites the code or test '
+    + 'showing that monthly extensions already require `--extend-pick`.';
+  const pr = {
+    number: 6370,
+    head: { sha: 'gate-head' },
+    body: `Closes #6358
+### Acceptance Criteria
+${legacyLine}`,
+  };
+  const github = {
+    rest: {
+      issues: {
+        get: async () => {
+          throw Object.assign(new Error('Not Found'), { status: 404 });
+        },
+      },
+    },
+  };
+  const plan = await acceptanceGatePlan({ github, context: {}, pr, state: {} });
+  assert.equal(plan.total, 2);
+  assert.match(plan.commands[0].command, /test_monthly_extend_candidates_stay_off_auto_queue_for_extend_pick/);
+});
+
+test('task appendix resolves #6358 legacy acceptance when gate markdown is non-runnable', async () => {
+  const legacyLine =
+    '- [ ] Either a merged fix includes a passing regression test for `scripts/repo_review_round2_runner.py` '
+    + 'that verifies monthly extensions require `--extend-pick`, or a closing comment cites the code or test '
+    + 'showing that monthly extensions already require `--extend-pick`.';
+  const pr = {
+    number: 6370,
+    head: { sha: 'gate-head' },
+    body: `Closes #6358
+### Tasks
+- [x] Test enforcement.
+- [x] Fix if missing.
+### Acceptance Criteria
+${legacyLine}`,
+  };
+  const legacySections = {
+    tasks: '- [x] Test enforcement.\n- [x] Fix if missing.',
+    acceptance: legacyLine,
+  };
+  const deterministicGates = {
+    markdown: `## Acceptance Criteria\n${legacyLine}`,
+    commands: [],
+    total: 0,
+    passed: 0,
+    results: [],
+    head_sha: pr.head.sha,
+    source_hash: 'legacy',
+    complete: false,
+  };
+  const appendixSections = await resolveAppendixAcceptanceSections(
+    legacySections,
+    deterministicGates,
+    pr,
+  );
+  const appendix = buildTaskAppendix(
+    appendixSections,
+    { total: 2, checked: 2, unchecked: 0 },
+    {},
+  );
+  assert.match(appendix, /test_monthly_extend_candidates_stay_off_auto_queue_for_extend_pick/);
+  assert.match(appendix, /test_monthly_extend_deliberate_break_without_merge_strip_fails/);
 });
 
 test('deterministic verification refuses completion when the linked issue cannot be fetched', async () => {
@@ -1475,6 +1714,190 @@ test('evaluateKeepaliveLoop resumes a reopened outside task despite saved comple
   assert.match(reopened.taskAppendix, /- \[ \] Exercise the retry path/);
 });
 
+function assertCollapsedEchoProgressRegressions(snapshotFor, { summary, taskA, modulePath }) {
+  const tasks = ['Task 1', 'Task 2', 'Task 3', 'Task 4', 'Task 5'];
+  const acceptance = ['AC 1', 'AC 2', 'AC 3', 'AC 4'];
+  const orchestratorStyleBody = [
+    '<!-- auto-status-summary:start -->',
+    '## Tasks',
+    ...tasks.map((t) => `- [x] ${t}`),
+    '## Acceptance Criteria',
+    ...acceptance.map((a) => `- [x] ${a}`),
+    '<!-- auto-status-summary:end -->',
+    '',
+    '<details>',
+    '<summary>Full Issue Text</summary>',
+    '### Tasks',
+    ...tasks.map((t) => `- [ ] ${t}`),
+    '### Acceptance Criteria',
+    ...acceptance.map((a) => `- [ ] ${a}`),
+    '</details>',
+  ].join('\n');
+  const orchestratorSnapshot = snapshotFor(orchestratorStyleBody);
+  assert.deepEqual(
+    { total: orchestratorSnapshot.total, completed: orchestratorSnapshot.completed },
+    { total: 9, completed: 9 },
+    `${modulePath} must not count unchecked acceptance echoes in Full Issue Text`,
+  );
+
+  const backtickDetailsBody = [
+    summary,
+    '',
+    '<details>',
+    '<summary>Full Issue Text</summary>',
+    'Avoid raw `` `<details>` `` tokens in prose.',
+    '</details>',
+    '',
+    `- [ ] ${taskA}`,
+  ].join('\n');
+  const backtickSnapshot = snapshotFor(backtickDetailsBody);
+  assert.deepEqual(
+    { total: backtickSnapshot.total, completed: backtickSnapshot.completed },
+    { total: 4, completed: 3 },
+    `${modulePath} must count reviewer follow-ups after Full Issue Text with backtick-wrapped details tokens`,
+  );
+
+  const taskB = 'Named regression test passes';
+  const twoTaskSummary = [
+    '<!-- auto-status-summary:start -->',
+    '## Tasks',
+    `- [x] ${taskA}`,
+    `- [x] ${taskB}`,
+    '<!-- auto-status-summary:end -->',
+  ].join('\n');
+  const minimalBacktickBody = [
+    twoTaskSummary,
+    '',
+    '<details>',
+    '<summary>Full Issue Text</summary>',
+    'Avoid raw `` `<details>` `` tokens in prose.',
+    '</details>',
+    '',
+    `- [ ] ${taskA}`,
+  ].join('\n');
+  const minimalBacktickSnapshot = snapshotFor(minimalBacktickBody);
+  assert.deepEqual(
+    { total: minimalBacktickSnapshot.total, completed: minimalBacktickSnapshot.completed },
+    { total: 3, completed: 2 },
+    `${modulePath} must count reviewer follow-up when backtick <details> prose would stall at {2,2}`,
+  );
+}
+
+function isInCollapsedSourceIssueCopy(detailsState) {
+  return detailsState.stack.some((frame) => frame.isSourceIssueCopy);
+}
+
+test('advanceSourceIssueDetailsState ignores backtick-wrapped details tags (#6471)', () => {
+  for (const modulePath of [
+    '../keepalive_loop.js',
+    '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js',
+  ]) {
+    const { advanceSourceIssueDetailsState: advanceDetails } = require(modulePath);
+    const lines = [
+      '<details>',
+      '<summary>Full Issue Text</summary>',
+      'Avoid raw `` `<details>` `` tokens in prose.',
+      '</details>',
+      '',
+      '- [ ] reviewer follow-up after closed block',
+    ];
+    const detailsState = { stack: [], pendingSummary: null };
+    let inCopyOnFollowUp = null;
+    for (const line of lines) {
+      advanceDetails(line, detailsState);
+      if (/reviewer follow-up/.test(line)) {
+        inCopyOnFollowUp = isInCollapsedSourceIssueCopy(detailsState);
+      }
+    }
+    assert.equal(
+      inCopyOnFollowUp,
+      false,
+      `${modulePath} must clear source-issue copy before post-details checklist lines`,
+    );
+    assert.equal(detailsState.stack.length, 0);
+  }
+});
+
+test('buildTaskProgressSnapshot ignores collapsed issue echoes (Orchestrator #2020)', () => {
+  const taskA = 'Wire the primary reader before downstream consumers run';
+  const summary = [
+    '<!-- auto-status-summary:start -->',
+    '## Tasks',
+    `- [x] ${taskA}`,
+    `- [x] Named regression test passes`,
+    '## Acceptance Criteria',
+    '- [x] Verify delivery end to end',
+    '<!-- auto-status-summary:end -->',
+  ].join('\n');
+  for (const modulePath of [
+    '../keepalive_loop.js',
+    '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js',
+  ]) {
+    const { buildTaskProgressSnapshot: snapshotFor } = require(modulePath);
+    assertCollapsedEchoProgressRegressions(snapshotFor, { summary, taskA, modulePath });
+  }
+});
+
+test('buildTaskProgressSnapshot ignores acceptance echoes embedded in Additional PR tasks (#6471)', () => {
+  const body = [
+    '<!-- auto-status-summary:start -->',
+    '#### Tasks',
+    '- [x] Implement the retry path',
+    '### Additional PR tasks',
+    '- [ ] Verify the retry path',
+    '  Stale continuation copied from the source issue.',
+    '- [ ] Exercise the timeout path',
+    '#### Acceptance Criteria',
+    '- [x] Verify the retry path',
+    '<!-- auto-status-summary:end -->',
+  ].join('\n');
+  for (const modulePath of [
+    '../keepalive_loop.js',
+    '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js',
+  ]) {
+    const { buildTaskProgressSnapshot: snapshotFor } = require(modulePath);
+    const { total, completed } = snapshotFor(body);
+    assert.deepEqual({ total, completed }, { total: 3, completed: 2 }, modulePath);
+  }
+});
+
+test('buildTaskProgressSnapshot respects matching backtick runs in source-issue details (#6471)', () => {
+  const summary = [
+    '<!-- auto-status-summary:start -->',
+    '## Tasks',
+    '- [x] Implement the retry path',
+    '## Acceptance Criteria',
+    '- [x] Verify the retry path',
+    '<!-- auto-status-summary:end -->',
+  ];
+  const issueCopies = [
+    ['Opening tag in code', 'Example ``<details> with a literal ` delimiter``.', '</details>'],
+    ['Closing tag in code', 'Example ``</details> with a literal ` delimiter``.',
+      '- [ ] Verify the retry path', '</details>'],
+    ['Unmatched backtick before a real tag', 'A stray ` before </details>'],
+    ['Differently sized backtick runs around a real tag', 'Two `` before </details> and one `'],
+    ['Escaped backtick before a real tag', 'A literal \\` before </details> and a stray `'],
+  ];
+  for (const modulePath of [
+    '../keepalive_loop.js',
+    '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js',
+  ]) {
+    const { buildTaskProgressSnapshot: snapshotFor } = require(modulePath);
+    for (const [label, ...issueCopy] of issueCopies) {
+      const body = [
+        ...summary,
+        '<details>',
+        '<summary>Full Issue Text</summary>',
+        ...issueCopy,
+        '## Reviewer follow-up',
+        '- [ ] Implement the retry path',
+      ].join('\n');
+      const { total, completed } = snapshotFor(body);
+      assert.deepEqual({ total, completed }, { total: 3, completed: 2 }, `${modulePath}: ${label}`);
+    }
+  }
+});
+
 test('automation-written echoes of checked tasks do not hold progress', async () => {
   const taskA = 'Wire the primary reader before downstream consumers run';
   const taskB = 'Named regression test passes';
@@ -1568,6 +1991,8 @@ test('automation-written echoes of checked tasks do not hold progress', async ()
       { total: 4, completed: 3 },
       `${modulePath} must keep counting reviewer work inside non-source-issue details blocks`,
     );
+
+    assertCollapsedEchoProgressRegressions(snapshotFor, { summary, taskA, modulePath });
   }
   const result = await evaluateKeepaliveLoop({
     github,
@@ -1577,6 +2002,67 @@ test('automation-written echoes of checked tasks do not hold progress', async ()
   assert.equal(result.action, 'stop');
   assert.equal(result.reason, 'tasks-complete');
   assert.deepEqual(result.checkboxCounts, { total: 3, checked: 3, unchecked: 0 });
+});
+
+test('reviewer follow-up after Additional PR tasks is not treated as automation echo', async () => {
+  const taskA = 'Wire the primary reader before downstream consumers run';
+  const taskB = 'Named regression test passes';
+  const body = [
+    '<!-- auto-status-summary:start -->',
+    '## Tasks',
+    `- [x] ${taskA}`,
+    `- [x] ${taskB}`,
+    '## Acceptance Criteria',
+    '- [x] Verify delivery end to end',
+    '<!-- auto-status-summary:end -->',
+    '',
+    '### Additional PR tasks',
+    `- [ ] ${taskA}`,
+    `- [ ] ${taskB}`,
+    '',
+    '<details>',
+    '<summary>Reviewer follow-up</summary>',
+    `- [ ] ${taskA}`,
+    '  and apply the reviewer-requested correction',
+    '</details>',
+  ].join('\n');
+  for (const modulePath of [
+    '../keepalive_loop.js',
+    '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js',
+  ]) {
+    const { buildTaskProgressSnapshot: snapshotFor } = require(modulePath);
+    const snapshot = snapshotFor(body);
+    assert.ok(
+      snapshot.total - snapshot.completed >= 1,
+      `${modulePath} must leave reviewer follow-up unchecked`,
+    );
+    assert.deepEqual(
+      { total: snapshot.total, completed: snapshot.completed },
+      { total: 4, completed: 3 },
+      `${modulePath} reviewer snapshot`,
+    );
+  }
+  const pr = {
+    number: 6470,
+    head: { ref: 'codex/issue-6470', sha: 'reviewer-followup-head' },
+    labels: [{ name: 'agent:codex' }],
+    body,
+  };
+  const github = buildGithubStub({
+    pr,
+    comments: [{ id: 23, body: formatStateComment({ verification: { status: 'done' } }) }],
+    workflowRuns: [{ head_sha: pr.head.sha, conclusion: 'success' }],
+  });
+  const result = await evaluateKeepaliveLoop({
+    github,
+    context: buildContext(pr.number),
+    core: buildCore(),
+  });
+  assert.equal(result.action, 'run');
+  assert.equal(result.reason, 'ready');
+  assert.ok(result.checkboxCounts.unchecked >= 1);
+  assert.notEqual(result.reason, 'tasks-complete');
+  assert.match(result.taskAppendix, /and apply the reviewer-requested correction/);
 });
 
 test('evaluateKeepaliveLoop ignores outside examples and metrics but counts visible duplicate work', async () => {
@@ -10270,6 +10756,18 @@ for (const loopPath of ['../keepalive_loop.js',
       workflowRefusalBlocksHead({ ...refusal(), completion: { reason: 'progressed' } }, 'bbb', tasks), false);
   });
 
+  test(`Test workflowRefusalBlocksHead with unchecked acceptance criterion alongside refused workflow task (${loopPath})`, () => {
+    const { workflowRefusalBlocksHead } = require(loopPath);
+    const tasks = '- [ ] Pin ruff in `.github/workflows/autofix-versions.env`';
+    const acceptance = '- [ ] Verify with `tests/scripts/test_keepalive_loop.py`';
+    const combinedChecklist = [tasks, acceptance].filter(Boolean).join('\n');
+    // Tasks-only: open work needs only refused files → skip next hosted round (#6138).
+    assert.equal(workflowRefusalBlocksHead(refusal(), 'bbb', tasks), true);
+    // Bug when callers pass tasks+acceptance: filePathsIn(taskNeedsOnlyRefusedFiles) sees the test path.
+    assert.equal(workflowRefusalBlocksHead(refusal(), 'bbb', combinedChecklist), false,
+      'helper treats acceptance paths as open work; callers must pass normalisedSections.tasks only');
+  });
+
   test(`refusal matching is exact for qualified paths and unambiguous for basenames (${loopPath})`, () => {
     const { workflowRefusalBlocksHead } = require(loopPath);
     const blocks = (tasks, files = ['.github/workflows/ci.yml']) => workflowRefusalBlocksHead(
@@ -10325,11 +10823,15 @@ for (const loopPath of ['../keepalive_loop.js',
 
   test(`a failed Gate does not redispatch work only the refused files can satisfy (${loopPath})`, async () => {
     const { evaluateKeepaliveLoop } = require(loopPath);
+    const acceptanceOpen =
+      '- [ ] Run `tests/scripts/test_keepalive_loop.py` and record the result in the PR body';
     const pr = (head) => ({ number: 6138, head: { ref: 'feature/refused', sha: head },
       labels: [{ name: 'agent:codex' }],
-      body: `## Tasks\n- [ ] Pin ruff in ${refusedFile}\n## Acceptance Criteria\n- [x] a` });
+      body: `## Tasks\n- [ ] Pin ruff in ${refusedFile}\n## Acceptance Criteria\n${acceptanceOpen}` });
     const run = async ({ head, consecutiveFixRounds = 0, forceRetry = false, tasks }) => {
-      const body = tasks ? `## Tasks\n${tasks}\n## Acceptance Criteria\n- [x] a` : pr(head).body;
+      const body = tasks
+        ? `## Tasks\n${tasks}\n## Acceptance Criteria\n${acceptanceOpen}`
+        : pr(head).body;
       const comments = refusalComments({ prNumber: 6138, refusedHead: 'sha-delivered', files: [refusedFile], productive: true });
       if (consecutiveFixRounds) {
         comments.push({ id: 33, body: formatStateComment({ trace: '', iteration: 3,
@@ -11389,6 +11891,135 @@ test('a dispatch-refused stop clears by new head, other agent or time', async ()
   assert.equal(clearedByTime.action, 'run');
 });
 
+test('a forced retry restarts a pull request stopped by dispatch refusals', async () => {
+  const headSha = 'sha-dispatch-refused-forced';
+  const evaluate = (forceRetry) => evaluateKeepaliveLoop({
+    github: buildGithubStub({
+      pr: {
+        number: 64212,
+        head: { ref: 'feature/dispatch-refused-forced', sha: headSha },
+        labels: [{ name: 'agent:codex' }],
+        body: prBodyFixture,
+      },
+      comments: [{
+        id: 64212,
+        body: formatStateComment({
+          trace: 'fixture-trace',
+          iteration: 3,
+          max_iterations: 12,
+          failure_threshold: 3,
+          consecutive_dispatch_refusals: 2,
+          last_dispatch_refusal_at: new Date(Date.now() - 60_000).toISOString(),
+          dispatch_refusal_head_sha: headSha,
+          dispatch_refusal_agent: 'codex',
+          current_agent: 'codex',
+          head_sha: headSha,
+          tasks: { total: 2, unchecked: 2 },
+        }),
+        html_url: 'https://example.com/64212',
+      }],
+      workflowRuns: [{ head_sha: headSha, conclusion: 'success' }],
+    }),
+    context: buildContext(64212),
+    core: buildCore(),
+    forceRetry,
+  });
+
+  assert.equal((await evaluate(false)).reason, 'dispatch-refused');
+  const forced = await evaluate(true);
+  assert.equal(forced.action, 'run');
+  assert.notEqual(forced.reason, 'dispatch-refused');
+});
+
+test('dispatch refusals of an independent verifier pause that verifier and survive a waiting round', async () => {
+  const headSha = 'sha-dispatch-refused-verifier';
+  const buildVerifierGithub = ({ refusedAgent, verifierAgent = 'claude', body }) => buildGithubStub({
+    pr: {
+      number: 64213,
+      head: { ref: 'feature/dispatch-refused-verifier', sha: headSha },
+      labels: [{ name: 'agent:codex' }],
+      body: [
+        '<!-- keepalive-config:start -->',
+        JSON.stringify({ verifier_agent: verifierAgent }),
+        '<!-- keepalive-config:end -->',
+        '',
+        '## Tasks',
+        '- [x] Completed implementation',
+      ].join('\n'),
+    },
+    comments: [{
+      id: 64213,
+      body: body || formatStateComment({
+        trace: 'trace-refused-verifier',
+        iteration: 3,
+        max_iterations: 12,
+        failure_threshold: 3,
+        consecutive_dispatch_refusals: 2,
+        last_dispatch_refusal_at: new Date(Date.now() - 60_000).toISOString(),
+        dispatch_refusal_head_sha: headSha,
+        dispatch_refusal_agent: refusedAgent,
+        current_agent: 'codex',
+        head_sha: headSha,
+      }),
+      html_url: 'https://example.com/64213',
+    }],
+    workflowRuns: [{ head_sha: headSha, conclusion: 'success' }],
+  });
+  const evaluate = (github) => evaluateKeepaliveLoop({
+    github, context: buildContext(64213), core: buildCore(),
+  });
+
+  const refusedVerifier = await evaluate(buildVerifierGithub({ refusedAgent: 'claude' }));
+  assert.equal(refusedVerifier.action, 'stop');
+  assert.equal(refusedVerifier.reason, 'dispatch-refused');
+  assert.equal(refusedVerifier.agentType, 'claude');
+
+  const refusedImplementer = await evaluate(buildVerifierGithub({ refusedAgent: 'codex' }));
+  assert.equal(refusedImplementer.action, 'run', 'refusals of the implementer must not stop another verifier');
+  assert.equal(refusedImplementer.reason, 'verify-acceptance');
+
+  const summarise = async (overrides) => {
+    const github = buildVerifierGithub({ refusedAgent: 'claude' });
+    await updateKeepaliveLoopSummary({
+      github,
+      context: buildContext(64213),
+      core: buildCore(),
+      inputs: {
+        prNumber: 64213,
+        head_sha: headSha,
+        action: 'wait',
+        reason: 'gate-pending',
+        runResult: 'skipped',
+        agent_execution_started: false,
+        agent_type: 'codex',
+        gateConclusion: '',
+        tasksTotal: 1,
+        tasksUnchecked: 0,
+        keepaliveEnabled: true,
+        iteration: 3,
+        maxIterations: 12,
+        failureThreshold: 3,
+        trace: 'trace-refused-verifier',
+        ...overrides,
+      },
+    });
+    return github.actions.filter((entry) => entry.type === 'update').at(-1).body;
+  };
+  const saved = await summarise({});
+  assert.equal(parseStateComment(saved).data.consecutive_dispatch_refusals, 2);
+  assert.equal(parseStateComment(saved).data.dispatch_refusal_agent, 'claude');
+  assert.equal((await evaluate(buildVerifierGithub({ body: saved }))).reason, 'dispatch-refused');
+
+  const cancelled = await summarise({
+    action: 'run', reason: 'ready', runResult: 'cancelled', agent_execution_started: true,
+  });
+  assert.equal(
+    parseStateComment(cancelled).data.consecutive_dispatch_refusals,
+    0,
+    'another agent that really started clears the earlier refusals',
+  );
+});
+
 test('no pull request is stopped by refusals prints zero', async () => {
   const { summarizeDispatchRefusedStopsForPullRequests } = require('../keepalive_loop.js');
   const summary = await summarizeDispatchRefusedStopsForPullRequests({ pullRequests: [] });
@@ -11396,4 +12027,121 @@ test('no pull request is stopped by refusals prints zero', async () => {
   assert.equal(summary.pastClearTimeCount, 0);
   assert.match(summary.text, /Dispatch-refused stops: 0/);
   assert.match(summary.text, /past clear time: 0/);
+});
+
+test('script text in a cancelled Gate log is not a rate limit', () => {
+  // Log with script content containing "rate limit" but no actual error
+  const scriptLog = `
+Run node .github/scripts/keepalive_loop.js
+// This script checks for rate limit issues
+const patterns = [/rate limit/i, /api rate/i];
+if (error.message.includes('rate limit')) {
+  console.log('Found rate limit');
+}
+`;
+  // Should NOT detect rate limit (no error line)
+  assert.equal(logContainsRateLimit(scriptLog), false);
+
+  // Log with real rate limit error via ##[error]
+  const errorLog = `
+##[error]API rate limit exceeded
+`;
+  // Should detect rate limit (has error line with rate limit text)
+  assert.equal(logContainsRateLimit(errorLog), true);
+
+  // Log with HTTP 429 and rate limit text on same line
+  const httpErrorLog = `
+##[error]HttpError: rate limit exceeded (HTTP 429)
+`;
+  assert.equal(logContainsRateLimit(httpErrorLog), true);
+
+  // Log with status: 429 and rate limit text on same line
+  const status429Log = `
+##[error]Error: status 429 - rate limit exceeded
+`;
+  assert.equal(logContainsRateLimit(status429Log), true);
+
+  // Log with status 403 and rate limit text on same line
+  const status403Log = `
+##[error]Error: status 403 - rate limit exceeded
+`;
+  assert.equal(logContainsRateLimit(status403Log), true);
+
+  // Log with script text AND error (should still detect)
+  const mixedLog = `
+Run node script.js
+// check rate limit
+##[error]Rate limit exceeded
+`;
+  assert.equal(logContainsRateLimit(mixedLog), true);
+});
+
+test('a task that names a folder is not ticked by a file of the same name elsewhere', async () => {
+  // Regression test for #6422: keepalive should not tick a task naming src/config.md
+  // when the change is in docs/config.md (different folder, same basename).
+  // A task naming only config.md should still be ticked by docs/config.md.
+  const commits = [
+    { sha: 'abc123', commit: { message: 'docs: some unrelated change' } },
+  ];
+  const files = [
+    { filename: 'docs/config.md' },
+  ];
+
+  const github = {
+    rest: {
+      repos: {
+        async compareCommits() {
+          return { data: { commits } };
+        },
+      },
+      pulls: {
+        async listFiles() {
+          return { data: files };
+        },
+      },
+    },
+  };
+
+  // Task with folder path should NOT match docs/config.md
+  const taskWithFolder = `
+- [ ] Fix src/config.md
+- [ ] Other task
+`;
+
+  const resultWithFolder = await analyzeTaskCompletion({
+    github,
+    context: { repo: { owner: 'test', repo: 'repo' } },
+    prNumber: 1,
+    baseSha: 'base123',
+    headSha: 'head456',
+    taskText: taskWithFolder,
+    core: buildCore(),
+  });
+
+  const configTaskWithFolder = resultWithFolder.matches.find(m =>
+    m.task.includes('src/config.md')
+  );
+  assert.strictEqual(configTaskWithFolder, undefined, 
+    'Task naming src/config.md should NOT match change in docs/config.md');
+
+  // Task with bare filename SHOULD match docs/config.md
+  const taskBareName = `
+- [ ] Fix config.md
+- [ ] Other task
+`;
+
+  const resultBareName = await analyzeTaskCompletion({
+    github,
+    context: { repo: { owner: 'test', repo: 'repo' } },
+    prNumber: 1,
+    baseSha: 'base123',
+    headSha: 'head456',
+    taskText: taskBareName,
+    core: buildCore(),
+  });
+
+  const configTaskBareName = resultBareName.matches.find(m =>
+    m.task.includes('config.md')
+  );
+  assert.ok(configTaskBareName, 'Task naming config.md should match change in docs/config.md');
 });

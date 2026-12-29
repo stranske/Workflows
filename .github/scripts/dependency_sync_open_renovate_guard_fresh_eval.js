@@ -9,18 +9,35 @@ function isRenovatePull(pr) {
   return RENOVATE_AUTHORS.has(author) || branch.startsWith('renovate/');
 }
 
-function guardFreshEvalFailure(statuses) {
-  if (!Array.isArray(statuses)) return null;
-  for (const status of statuses) {
-    if (status?.context !== GUARD_CONTEXT || status?.state !== 'failure') continue;
-    const description = String(status.description || '');
-    if (!description.includes(FRESH_EVAL_MARKER)) continue;
-    return description;
-  }
-  return null;
+function statusTime(status) {
+  const time = Date.parse(status?.created_at || '');
+  return Number.isFinite(time) ? time : null;
 }
 
-async function collectOpenRenovateGuardFreshEval({ repos, withRetry, paginateWithRetry, collectionFailures }) {
+// listCommitStatusesForRef returns every historical status, newest first.
+// Only the latest guard-context status counts; never fall through to an older one.
+function guardFreshEvalFailure(statuses) {
+  if (!Array.isArray(statuses)) return null;
+  let guardStatuses = statuses.filter((status) => status?.context === GUARD_CONTEXT);
+  if (guardStatuses.length === 0) return null;
+  if (guardStatuses.every((status) => statusTime(status) !== null)) {
+    guardStatuses = [...guardStatuses].sort(
+      (a, b) => (statusTime(b) - statusTime(a)) || ((Number(b.id) || 0) - (Number(a.id) || 0)),
+    );
+  }
+  const latest = guardStatuses[0];
+  if (latest.state !== 'failure') return null;
+  const description = String(latest.description || '');
+  return description.includes(FRESH_EVAL_MARKER) ? description : null;
+}
+
+async function collectOpenRenovateGuardFreshEval({
+  repos,
+  withRetry,
+  paginateWithRetry,
+  listCommitStatusesForRef,
+  collectionFailures,
+}) {
   const openRenovateGuardFreshEval = [];
   let guardScanIncomplete = false;
   for (const repo of repos) {
@@ -34,16 +51,22 @@ async function collectOpenRenovateGuardFreshEval({ repos, withRetry, paginateWit
         }));
       } catch (error) {
         collectionFailures.push(`${owner}/${name}: open pulls: ${error.message}`);
+        guardScanIncomplete = true;
         break;
       }
       for (const pr of prPage.data) {
         if (!isRenovatePull(pr) || !pr.head?.sha) continue;
         try {
           const allStatuses = await paginateWithRetry(
-            (client) => client.rest.repos.getCombinedStatusForRef,
-            { owner, repo: name, ref: pr.head.sha, per_page: 100 }
+            listCommitStatusesForRef,
+            { owner, repo: name, ref: pr.head.sha, per_page: 100 },
           );
-          const guardDescription = guardFreshEvalFailure(allStatuses?.statuses);
+          if (!Array.isArray(allStatuses)) {
+            collectionFailures.push(`${owner}/${name}#${pr.number}: guard status: incomplete status inventory`);
+            guardScanIncomplete = true;
+            continue;
+          }
+          const guardDescription = guardFreshEvalFailure(allStatuses);
           if (guardDescription) {
             openRenovateGuardFreshEval.push({
               repo: `${owner}/${name}`,
@@ -70,7 +93,13 @@ module.exports = {
   collectOpenRenovateGuardFreshEval,
   // Legacy export for backwards compatibility - returns just the results
   collectOpenRenovateGuardFreshEvalLegacy: async ({ repos, withRetry, collectionFailures }) => {
-    const { results } = await collectOpenRenovateGuardFreshEval({ repos, withRetry, paginateWithRetry: withRetry, collectionFailures });
+    const { results } = await collectOpenRenovateGuardFreshEval({
+      repos,
+      withRetry,
+      paginateWithRetry: withRetry,
+      listCommitStatusesForRef: null,
+      collectionFailures,
+    });
     return results;
   },
 };

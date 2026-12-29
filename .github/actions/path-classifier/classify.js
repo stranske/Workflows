@@ -24,7 +24,14 @@ const OUTPUT_NAMES = {
 const DEFAULT_CATEGORIES = {
   'docs-only': { paths: ['docs/**', '*.md', 'README.md'], requireAll: true },
   'python-code': {
-    paths: ['**/*.py', 'src/trend_analysis/preset_data/**', 'pyproject.toml', 'requirements*.txt'],
+    paths: [
+      '**/*.py',
+      'src/trend_analysis/preset_data/**',
+      'pyproject.toml',
+      'requirements*.txt',
+      'requirements*.lock',
+      'uv.lock',
+    ],
     requireAll: false,
   },
   'workflow-change': { paths: ['.github/workflows/**', '.github/actions/**'], requireAll: false },
@@ -467,7 +474,9 @@ function classifyFiles(files, config, { forceFull = false, conservativeFull = fa
     const matches = changedFiles.filter((filePath) => matchesAny(filePath, patterns));
     let enabled;
     if (forceFull || conservativeFull) {
-      enabled = true;
+      // Run everything. A require-all category (docs-only, test-only) exists to skip jobs,
+      // so it must be off: Gates skip Python CI when is-docs-only is true.
+      enabled = !rule.requireAll;
     } else if (changedFiles.length === 0) {
       enabled = false;
     } else if (rule.requireAll) {

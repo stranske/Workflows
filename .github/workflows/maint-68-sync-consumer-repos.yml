@@ -2327,6 +2327,8 @@ jobs:
           LABELS_OUTCOME: ${{ steps.labels.outcome || 'skipped' }}
           CREATE_PR_OUTCOME: ${{ steps.create_pr.outcome || 'skipped' }}
           CREATE_PR_STATUS: ${{ steps.create_pr.outputs.status || '' }}
+          OPEN_PR_OUTCOME: ${{ steps.open_pr.outcome || 'skipped' }}
+          JOB_STATUS: ${{ job.status }}
           LEGACY_IN_FLIGHT: ${{ steps.open_pr.outputs.legacy_in_flight || 'false' }}
           PR_NUMBER: ${{ steps.create_pr.outputs.pr_number || '' }}
           PR_URL: ${{ steps.create_pr.outputs.pr_url || '' }}
@@ -2349,6 +2351,8 @@ jobs:
           labels_outcome = os.environ.get("LABELS_OUTCOME", "skipped")
           create_outcome = os.environ.get("CREATE_PR_OUTCOME", "skipped")
           create_status = os.environ.get("CREATE_PR_STATUS", "")
+          open_pr_outcome = os.environ.get("OPEN_PR_OUTCOME", "skipped")
+          job_status = os.environ.get("JOB_STATUS", "success")
           legacy_in_flight = os.environ.get("LEGACY_IN_FLIGHT", "false") == "true"
           # Product edits kept/merged and "cannot tell" copies (#6134).
           record_path = Path("product_edits.json")
@@ -2360,7 +2364,8 @@ jobs:
               for edit in product_edit_record.get("product_edits") or []
           )
 
-          if sync_outcome == "failure":
+          if sync_outcome != "success":
+              # Clone/base failures skip sync; do not record pre-sync breakage as no-change.
               status = "sync_failed"
           elif labels_outcome == "failure":
               status = "label_failed"
@@ -2369,6 +2374,8 @@ jobs:
           elif create_outcome == "failure":
               # A PR creation or refresh failure takes precedence over product edit hold (#6134).
               status = "create_pr_failed"
+          elif open_pr_outcome == "failure" or job_status != "success":
+              status = "sync_failed"
           elif not has_changes:
               # Withheld files must never be recorded as no-change evidence when no
               # other files changed (#6134). When other files changed, deliver them
@@ -2951,6 +2958,7 @@ jobs:
     needs: [prepare, validate, sync]
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
       issues: write
     # A refused dispatch input (needs.prepare.outputs.input_refusal) is
@@ -2962,6 +2970,9 @@ jobs:
         with:
           sparse-checkout: |
             .github
+            scripts/__init__.py
+            scripts/api_client.py
+            scripts/consumer_sync
           sparse-checkout-cone-mode: false
 
       - name: Determine failure details
@@ -3017,69 +3028,78 @@ jobs:
       - name: Create or update failure issue
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EXISTING_ISSUE: ${{ steps.check.outputs.existing_issue }}
           FAILED_JOBS: ${{ steps.failure.outputs.failed_jobs }}
           RUN_URL: >-
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TRIGGER_EVENT: ${{ github.event_name }}
           TRIGGER_SHA: ${{ github.sha }}
           TRIGGER_REF: ${{ github.ref_name }}
         run: |
-          # Format consumer repos as markdown list
-          affected_repos=$(echo "$REGISTERED_CONSUMER_REPOS" \
-            | sed '/^$/d' \
-            | sed 's/^/          - /')
+          issue_body_file="${RUNNER_TEMP:-/tmp}/maint68-failure-issue.md"
+          comment_body_file="${RUNNER_TEMP:-/tmp}/maint68-failure-comment.md"
+          timestamp="$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
 
-          issue_body="## 🚨 Consumer Repo Sync Failed
+          if ! python3 scripts/consumer_sync/describe_sync_failure.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "${GITHUB_RUN_ATTEMPT:-1}" \
+            --failed-jobs "$FAILED_JOBS" \
+            --trigger-event "$TRIGGER_EVENT" \
+            --trigger-ref "$TRIGGER_REF" \
+            --trigger-sha "$TRIGGER_SHA" \
+            --run-url "$RUN_URL" \
+            --timestamp "$timestamp" \
+            --issue-body-file "$issue_body_file" \
+            --comment-body-file "$comment_body_file"; then
+            cat >"$issue_body_file" <<EOF
+          ## 🚨 Consumer Repo Sync Failed
 
-          The sync workflow failed to push updates to consumer repositories.
+          The consumer repo sync workflow failed.
 
           ### Failure Details
           - **Failed Jobs:** ${FAILED_JOBS}
-          - **Trigger:** Push to \`${TRIGGER_REF}\` (${TRIGGER_SHA:0:7})
+          - **Trigger:** \`${TRIGGER_EVENT}\` on \`${TRIGGER_REF}\` (${TRIGGER_SHA:0:7})
           - **Run:** [View workflow run](${RUN_URL})
-          - **Time:** $(date -u '+%Y-%m-%d %H:%M:%S UTC')
+          - **Time:** ${timestamp}
+
+          ### Failed Job Errors
+          - The cause could not be read
 
           ### Impact
-          Consumer repos are NOT receiving the latest workflow templates, scripts, and prompts.
-          This means new features and bug fixes are not being deployed to:
-          ${affected_repos}
-
-          ### Common Causes
-          1. **Lint errors** in Python scripts listed in \`sync-manifest.yml\`
-          2. **YAML syntax errors** in workflow templates
-          3. **Missing files** referenced in the manifest
-          4. **API/auth failures** when pushing to consumer repos
-
-          ### Resolution Steps
-          1. Check the [failed workflow run](${RUN_URL}) for specific error messages
-          2. Fix the underlying issue (lint errors, syntax errors, etc.)
-          3. For routine template copies, wait for the next scheduled Maint 68 run
-             (Monday or Thursday at 05:00 UTC)
-          4. For an urgent new-source canary that cannot wait, trigger manually with a
-             reason: \`gh workflow run 'Maint 68 Sync Consumer Repos' -f urgent_reason='<why this cannot wait>'\`
-             (open-campaign repairs, refreshes, promotions, and previews do not need \`urgent_reason\`)
-
-          ### Prevention
-          Run \`ruff check scripts/\` locally before pushing changes to synced scripts.
+          The cause could not be read
 
           ---
-          *This issue was automatically created by the sync workflow failure handler.*"
+          *This issue was automatically created by the sync workflow failure handler.*
+          EOF
+            cat >"$comment_body_file" <<EOF
+          ### 🔄 Sync failed again
+
+          - **Failed Jobs:** ${FAILED_JOBS}
+          - **Trigger:** \`${TRIGGER_EVENT}\` on \`${TRIGGER_REF}\` (${TRIGGER_SHA:0:7})
+          - **Run:** [View workflow run](${RUN_URL})
+          - **Time:** ${timestamp}
+
+          ### Failed Job Errors
+          - The cause could not be read
+
+          ### Impact
+          The cause could not be read
+
+          The sync workflow continues to fail. Please investigate.
+          EOF
+          fi
 
           if [ -n "$EXISTING_ISSUE" ]; then
             # Add comment to existing issue
-            gh issue comment "$EXISTING_ISSUE" --body "### 🔄 Sync failed again
-
-          - **Run:** [View workflow run](${RUN_URL})
-          - **Failed Jobs:** ${FAILED_JOBS}
-          - **Time:** $(date -u '+%Y-%m-%d %H:%M:%S UTC')
-
-          The sync workflow continues to fail. Please investigate."
+            gh issue comment "$EXISTING_ISSUE" --body-file "$comment_body_file"
             echo "::warning::Added comment to existing issue #$EXISTING_ISSUE"
           else
             # Create new issue
             gh issue create \
               --title "🚨 Consumer Repo Sync Failed - Action Required" \
-              --body "$issue_body" \
+              --body-file "$issue_body_file" \
               --label "sync-failure,automated,bug"
             echo "::warning::Created new sync failure issue"
           fi
