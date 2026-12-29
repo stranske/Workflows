@@ -670,8 +670,8 @@ jobs:
                 } else {
                   // # best-effort: job log download only augments the repair appendix; autofix evaluation proceeds with job/step names.
                   try {
-                    const { data } = await withRetry((client) =>
-                      client.rest.actions.downloadJobLogsForWorkflowRun({
+                    const { data } = await withRetry(() =>
+                      github.rest.actions.downloadJobLogsForWorkflowRun({
                         owner,
                         repo,
                         job_id: job.id,
