@@ -128,8 +128,10 @@ for (const modulePath of [
 
       await completeHeldRound('before the pacing reset');
       t.mock.timers.tick(120_000);
+      await completeHeldRound('after the pacing reset with the publisher snapshot unchanged');
+
       doc.generated_at = new Date().toISOString();
-      await completeHeldRound('after the pacing reset');
+      await completeHeldRound('after the publisher refreshes the snapshot with the hold intact');
 
       t.mock.timers.tick(60_000);
       doc.generated_at = new Date().toISOString();
