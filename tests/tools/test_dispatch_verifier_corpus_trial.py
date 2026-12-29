@@ -113,6 +113,23 @@ def test_validate_corpus_dispatch_accepts_incumbent_pair(monkeypatch):
     dispatch.validate_corpus_dispatch("anthropic:claude-sonnet-5-6")
 
 
+def test_print_runbook_includes_promotion_step(capsys):
+    rc = dispatch.main(
+        [
+            "--ref",
+            "orch/issue-6490",
+            "--candidates",
+            "anthropic:claude-sonnet-5-6",
+            "--print-runbook",
+        ]
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "apply_verifier_corpus_registry_promotion.py" in out
+    assert "claude-sonnet-5-6" in out
+    assert "orch/issue-6490" in out
+
+
 def test_main_invokes_gh(monkeypatch):
     calls: list[list[str]] = []
 

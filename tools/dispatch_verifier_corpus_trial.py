@@ -87,6 +87,56 @@ def build_gh_argv(
     return argv
 
 
+def operator_runbook_lines(
+    *,
+    ref: str,
+    candidates: str,
+    adjudicator: str,
+    corpus_fresh: bool,
+) -> list[str]:
+    """Operator steps after dispatch through registry promotion (session adjudication path)."""
+    dispatch_cmd = subprocess.list2cmdline(
+        build_gh_argv(
+            ref=ref,
+            candidates=candidates,
+            corpus_fresh=corpus_fresh,
+            adjudicator=adjudicator,
+        )
+    )
+    helper = (
+        f"python3 tools/dispatch_verifier_corpus_trial.py --ref {ref} " f"--candidates {candidates}"
+    )
+    if adjudicator != "session":
+        helper += f" --adjudicator {adjudicator}"
+    if not corpus_fresh:
+        helper += " --no-fresh"
+    return [
+        "Verifier corpus trial operator runbook",
+        "",
+        "1. Dispatch Maint 89 on the PR branch (gh auth required):",
+        f"   {helper}",
+        f"   (equivalent: {dispatch_cmd})",
+        "",
+        "2. Record the workflow run id:",
+        "   gh run list --workflow='Maint 89 Verifier Shadow Report' -L 3",
+        "",
+        "3. After the run finishes, download corpus shards and blind prompts:",
+        "   python3 tools/verifier_corpus_fetch_run.py --run-id <RUN_ID> "
+        "--prepare-prompts prompts/",
+        "",
+        "4. Session adjudication (see docs/ops/VERIFIER_SHADOW.md): answer prompts, then:",
+        "   python -m tools.verifier_shadow_corpus apply <corpus-shard-json> ...",
+        "   python -m tools.verifier_shadow_corpus report <corpus-shard-json> ...",
+        "",
+        "5. When report JSON shows MEETS for the candidate, promote the registry:",
+        "   python3 tools/apply_verifier_corpus_registry_promotion.py \\",
+        "     --report-json maint-89-run-<RUN_ID>-report.json --run-id <RUN_ID> \\",
+        f"     --provider anthropic --model-id {candidates.split(':', 1)[-1].split(',')[0]} --write",
+        "",
+        "6. Verify: python3 tools/check_model_pins.py prints `0 stale` for registry selections.",
+    ]
+
+
 def dispatch(
     argv: Sequence[str],
     *,
@@ -135,9 +185,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Skip registry incumbent checks (not for promotion trials)",
     )
+    parser.add_argument(
+        "--print-runbook",
+        action="store_true",
+        help="Print dispatch through registry promotion steps and exit 0",
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
-    if shutil.which("gh") is None and not args.dry_run:
+    if shutil.which("gh") is None and not args.dry_run and not args.print_runbook:
         print("gh CLI not found on PATH", file=sys.stderr)
         return 2
 
@@ -153,6 +208,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+
+    if args.print_runbook:
+        for line in operator_runbook_lines(
+            ref=args.ref,
+            candidates=args.candidates,
+            adjudicator=args.adjudicator,
+            corpus_fresh=not args.no_fresh,
+        ):
+            print(line)
+        return 0
 
     return dispatch(cmd, dry_run=args.dry_run)
 
