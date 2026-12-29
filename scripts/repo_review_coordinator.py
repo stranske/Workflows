@@ -1982,6 +1982,37 @@ PRODUCT_USER_SESSIONS_TIMEOUT_SECONDS = 90 * 60
 PRODUCT_USER_SESSIONS_TERM_GRACE_SECONDS = 30
 
 
+def _terminate_subprocess_group(
+    proc: subprocess.Popen[bytes],
+    *,
+    term_grace_seconds: int,
+) -> bool:
+    """Send SIGTERM to the child's process group, then SIGKILL if needed.
+
+    Returns ``True`` when SIGKILL was required after the grace period.
+    """
+    if proc.poll() is not None:
+        return False
+    try:
+        pgid = os.getpgid(proc.pid)
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        with suppress(ProcessLookupError, OSError):
+            proc.send_signal(signal.SIGTERM)
+    try:
+        proc.wait(timeout=term_grace_seconds)
+        return False
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except ProcessLookupError:
+            with suppress(ProcessLookupError, OSError):
+                proc.kill()
+        with suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=5)
+        return True
+
+
 def run_product_user_sessions(args: argparse.Namespace) -> StepResult | None:
     """Run due product user sessions as one bounded subprocess after ``run()`` returns."""
     if args.repos:
@@ -2018,26 +2049,22 @@ def run_product_user_sessions(args: argparse.Namespace) -> StepResult | None:
     timed_out = False
     killed = False
     with log_path.open("w", encoding="utf-8") as fh:
-        proc = subprocess.Popen(
-            cmd,
-            cwd=cwd,
-            stdout=fh,
-            stderr=subprocess.STDOUT,
-        )
+        popen_kwargs: dict[str, Any] = {
+            "cwd": cwd,
+            "stdout": fh,
+            "stderr": subprocess.STDOUT,
+        }
+        if os.name == "posix":
+            popen_kwargs["start_new_session"] = True
+        proc = subprocess.Popen(cmd, **popen_kwargs)
         try:
             proc.wait(timeout=PRODUCT_USER_SESSIONS_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired:
             timed_out = True
-            with suppress(ProcessLookupError, OSError):
-                proc.send_signal(signal.SIGTERM)
-            try:
-                proc.wait(timeout=PRODUCT_USER_SESSIONS_TERM_GRACE_SECONDS)
-            except subprocess.TimeoutExpired:
-                killed = True
-                with suppress(ProcessLookupError, OSError):
-                    proc.kill()
-                with suppress(subprocess.TimeoutExpired):
-                    proc.wait(timeout=5)
+            killed = _terminate_subprocess_group(
+                proc,
+                term_grace_seconds=PRODUCT_USER_SESSIONS_TERM_GRACE_SECONDS,
+            )
     duration = (datetime.now(UTC) - started).total_seconds()
     if timed_out:
         suffix = " (SIGKILL after grace period)" if killed else " (terminated via SIGTERM)"

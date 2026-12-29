@@ -41,13 +41,70 @@ async function persistCanonicalAcceptanceBodiesIfNeeded({ pr }) {
   return pr;
 }
 
+const ACCEPTANCE_GATE_SCRIPT = path.resolve(__dirname, '../../scripts/runner_lib/acceptance_gate.py');
+
+async function resolveAcceptanceMarkdown(markdown, issueNumber) {
+  if (!issueNumber || !markdown) return markdown;
+  const commands = await extractAcceptanceCommands(markdown);
+  if (commands.length > 0) return markdown;
+  const stdout = await new Promise((resolve, reject) => {
+    const child = execFile(process.env.PYTHON || 'python3', [
+      ACCEPTANCE_GATE_SCRIPT, '--resolve-markdown', '--issue', String(issueNumber),
+    ], { encoding: 'utf8', timeout: 30000 }, (error, output, stderr) => {
+      if (error) {
+        reject(new Error(`Acceptance markdown resolution failed: ${error.message || stderr}`));
+      } else {
+        resolve(output);
+      }
+    });
+    child.stdin.on('error', (error) => {
+      reject(new Error(`Acceptance markdown resolution failed: ${error.message}`));
+    });
+    child.stdin.end(markdown);
+  });
+  if (!stdout || stdout.trimEnd() === markdown.trimEnd()) {
+    return markdown;
+  }
+  return stdout.trimEnd();
+}
+
 async function acceptanceGatePlan({ github, context, pr, state, markdown: issueSnapshot }) {
   const issueNumber = extractIssueNumberFromPull(pr);
   // Deliberately bypass the API cache: edits must affect this verify round.
-  const markdown = issueSnapshot ?? (issueNumber
-    ? (await github.rest.issues.get({ ...context.repo, issue_number: issueNumber })).data.body || ''
-    : pr.body || '');
-  const commands = await extractAcceptanceCommands(markdown);
+  let linkedIssueFetchFailed = false;
+  let markdown = issueSnapshot;
+  if (markdown == null) {
+    if (issueNumber) {
+      try {
+        markdown = (await github.rest.issues.get({ ...context.repo, issue_number: issueNumber })).data.body || '';
+      } catch (error) {
+        linkedIssueFetchFailed = true;
+        markdown = '';
+      }
+    } else {
+      markdown = pr.body || '';
+    }
+  }
+  markdown = await resolveAcceptanceMarkdown(markdown, issueNumber);
+  let commands = await extractAcceptanceCommands(markdown);
+  // Acceptance often lives only on the PR; fall back before reporting 0/0 gates.
+  if (commands.length === 0 && pr.body) {
+    const prAcceptance = parseScopeTasksAcceptanceSections(pr.body).acceptance;
+    if (prAcceptance?.trim()) {
+      const resolvedPr = await resolveAcceptanceMarkdown(
+        `### Acceptance Criteria\n${prAcceptance.trim()}`,
+        issueNumber,
+      );
+      const prCommands = await extractAcceptanceCommands(resolvedPr);
+      if (prCommands.length > 0) {
+        markdown = resolvedPr;
+        commands = prCommands;
+      }
+    }
+  }
+  if (linkedIssueFetchFailed && commands.length === 0) {
+    throw new Error('Linked issue unavailable');
+  }
   const authored = markdown.replace(/(?:\n)?^Deterministic gates: \d+\/\d+ passed[^\S\n]*\n?(?:Criterion \d+:.*\n?)*/gm, '');
   const sections = parseScopeTasksAcceptanceSections(authored);
   const sourceHash = crypto.createHash('sha256').update(JSON.stringify({
@@ -1898,6 +1955,15 @@ function isAdditionalPrTasksHeading(line) {
   return null;
 }
 
+function maskInlineCodeSpansForHtmlScan(text) {
+  // A Markdown code span closes with a backtick run of the same length.
+  // Preserve offsets for slicing the original line around HTML tags.
+  const codeSpan = /\\[\\`]|(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)/g;
+  return text.replace(codeSpan, (match, delimiter, content) => (
+    delimiter ? `${delimiter}${' '.repeat(content.length)}${delimiter}` : match
+  ));
+}
+
 function advanceSourceIssueDetailsState(line, state) {
   const text = String(line || '');
   const applySummaryLabel = (rawLabel) => {
@@ -1912,7 +1978,7 @@ function advanceSourceIssueDetailsState(line, state) {
 
   let remaining = text;
   if (state.pendingSummary !== null) {
-    const closeIdx = remaining.search(/<\/summary>/i);
+    const closeIdx = maskInlineCodeSpansForHtmlScan(remaining).search(/<\/summary>/i);
     if (closeIdx < 0) {
       state.pendingSummary += ` ${remaining}`;
       return;
@@ -1925,8 +1991,9 @@ function advanceSourceIssueDetailsState(line, state) {
 
   let cursor = 0;
   const tagRe = /<details\b[^>]*>|<\/details>|<summary\b[^>]*>([\s\S]*?)<\/summary>|<summary\b[^>]*>/gi;
+  const scanRemaining = maskInlineCodeSpansForHtmlScan(remaining);
   let match;
-  while ((match = tagRe.exec(remaining)) !== null) {
+  while ((match = tagRe.exec(scanRemaining)) !== null) {
     const before = remaining.slice(cursor, match.index).trim();
     if (before && state.stack.length > 0) {
       state.stack[state.stack.length - 1].awaitingSummary = false;
@@ -1964,9 +2031,13 @@ function isAutomationWrittenTaskEcho(
   return Boolean(inCollapsedSourceIssueCopy || inAdditionalPrTasks);
 }
 
-function stripAutomationTaskEchoesFromTasksSection(tasksMarkdown) {
+function stripAutomationTaskEchoesFromTasksSection(tasksMarkdown, acceptanceMarkdown) {
   const lines = String(tasksMarkdown || '').split('\n');
-  const checkedCanonicalTaskKeys = new Set();
+  const checkedCanonicalTaskKeys = new Set(
+    extractChecklistItems(acceptanceMarkdown)
+      .filter((item) => item.checked && isActionableChecklistItemText(item.text))
+      .map((item) => normaliseTaskKey(item.text)),
+  );
   let inAdditional = false;
   let hasAdditionalSection = false;
   for (const line of lines) {
@@ -2055,7 +2126,7 @@ function parseKeepaliveChecklistSections(body) {
   for (const key of ['tasks', 'acceptance']) {
     sections[key] = visibleChecklistContent(sections[key]);
   }
-  const canonicalTasks = stripAutomationTaskEchoesFromTasksSection(sections.tasks);
+  const canonicalTasks = stripAutomationTaskEchoesFromTasksSection(sections.tasks, sections.acceptance);
   sections.tasks = canonicalTasks.tasks;
   const { checkedCanonicalTaskKeys } = canonicalTasks;
   const outside = String(body || '').replace(
@@ -2069,22 +2140,35 @@ function parseKeepaliveChecklistSections(body) {
   let capturing = false;
   const detailsState = { stack: [], pendingSummary: null };
   let additionalPrTasksDepth = null;
+  let additionalPrTasksHasChecklistItem = false;
   for (const line of visibleChecklistContent(outside).split('\n')) {
     advanceSourceIssueDetailsState(line, detailsState);
-    if (additionalPrTasksDepth !== null && detailsState.stack.length < additionalPrTasksDepth) {
+    if (additionalPrTasksDepth !== null && detailsState.stack.length !== additionalPrTasksDepth) {
       additionalPrTasksDepth = null;
+      additionalPrTasksHasChecklistItem = false;
     }
     const headingState = isAdditionalPrTasksHeading(line);
     if (headingState === 'enter') {
       additionalPrTasksDepth = detailsState.stack.length;
+      additionalPrTasksHasChecklistItem = false;
     } else if (headingState === 'exit') {
       additionalPrTasksDepth = null;
+      additionalPrTasksHasChecklistItem = false;
+    }
+    const item = extractChecklistItems(line)[0];
+    if (additionalPrTasksDepth !== null && line.trim() && headingState !== 'enter'
+      && (/^#{1,6}\s/.test(line.trim())
+        || (additionalPrTasksHasChecklistItem && !item && !/^\s+\S/.test(line)))) {
+      additionalPrTasksDepth = null;
+      additionalPrTasksHasChecklistItem = false;
+    }
+    if (additionalPrTasksDepth !== null && item) {
+      additionalPrTasksHasChecklistItem = true;
     }
     const echoContext = {
       inCollapsedSourceIssueCopy: detailsState.stack.some((frame) => frame.isSourceIssueCopy),
       inAdditionalPrTasks: additionalPrTasksDepth !== null,
     };
-    const item = extractChecklistItems(line)[0];
     if (item) {
       const echo = isAutomationWrittenTaskEcho(item, checkedCanonicalTaskKeys, echoContext);
       capturing = !echo
@@ -2286,12 +2370,19 @@ function mergeCanonicalAcceptanceSections(sections, deterministicGates) {
  */
 async function resolveAppendixAcceptanceSections(normalisedSections, deterministicGates, pr) {
   const merged = mergeCanonicalAcceptanceSections(normalisedSections, deterministicGates);
-  if (deterministicGates?.markdown) return merged;
   const issueNumber = extractIssueNumberFromPull(pr);
   if (!issueNumber || !merged?.acceptance) return merged;
-  const gateScript = path.join(path.resolve(__dirname, '../..'), 'scripts/runner_lib/acceptance_gate.py');
-  if (!fs.existsSync(gateScript)) return merged;
-  await extractAcceptanceCommands(merged.acceptance);
+  if (!fs.existsSync(ACCEPTANCE_GATE_SCRIPT)) return merged;
+  const acceptanceCommands = await extractAcceptanceCommands(merged.acceptance);
+  if (acceptanceCommands.length > 0) return merged;
+  const resolved = await resolveAcceptanceMarkdown(
+    `### Acceptance Criteria\n${merged.acceptance}`,
+    issueNumber,
+  );
+  const gated = parseKeepaliveChecklistSections(resolved);
+  if (gated?.acceptance) {
+    return { ...merged, acceptance: gated.acceptance };
+  }
   return merged;
 }
 
@@ -3075,7 +3166,18 @@ function logContainsRateLimit(data) {
     return false;
   }
   const sample = text.length > 500000 ? `${text.slice(0, 250000)}\n${text.slice(-250000)}` : text;
-  return hasRateLimitSignal(sample);
+
+  const lines = sample.split('\n');
+  // Pattern to identify error lines: ##[error] or HTTP 403/429 or status 403/429 or plain-text Error:
+  const errorIndicatorPattern = /##\[error\]|HTTP(?:\/\d(?:\.\d)?)?\s*[:=]?\s*(?:403|429)\b|status\s*[:=]?\s*(?:403|429)\b|\bError:/i;
+
+  for (const line of lines) {
+    const normalisedLine = normalise(line);
+    if (errorIndicatorPattern.test(normalisedLine) && hasRateLimitSignal(normalisedLine)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 async function detectRateLimitCancellation({ github, context, runId, core }) {
@@ -4296,7 +4398,7 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
         action = 'stop';
         reason = 'tasks-complete';
       }
-    } else if (shouldStopForDispatchRefusal) {
+    } else if (shouldStopForDispatchRefusal && !forceRetry) {
       action = 'stop';
       reason = 'dispatch-refused';
       if (core) {
@@ -4318,21 +4420,6 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     } else if (tasksRemaining) {
       action = 'run';
       reason = 'ready';
-    }
-
-    if (
-      shouldStopForDispatchRefusal &&
-      ['run', 'fix'].includes(action) &&
-      !forceRetry
-    ) {
-      action = 'stop';
-      reason = 'dispatch-refused';
-      if (core) {
-        core.warning(
-          `Dispatcher refused ${dispatchRefusalStop.count} consecutive agent starts on this head — stopping until ` +
-          'a new head, a different agent, or 24 hours since the last refusal.',
-        );
-      }
     }
 
     // Another hosted round would repeat work GitHub already refused for this exact head, whether it
@@ -4426,6 +4513,23 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       }
     }
     const resolvedAgentType = isVerificationReason ? verifierAgentType : agentType;
+
+    // Refusals are recorded against the agent that was dispatched, which for an independent
+    // verification round is the verifier, so check the pause against that same agent.
+    const executionRefusalStop = evaluateDispatchRefusalStop(state, {
+      headSha: pr.head.sha,
+      agentType: resolvedAgentType,
+    });
+    if (executionRefusalStop.stopped && ['run', 'fix'].includes(action) && !forceRetry) {
+      action = 'stop';
+      reason = 'dispatch-refused';
+      if (core) {
+        core.warning(
+          `Dispatcher refused ${executionRefusalStop.count} consecutive agent starts on this head — stopping until ` +
+          'a new head, a different agent, or 24 hours since the last refusal.',
+        );
+      }
+    }
 
     // Apply the failure-threshold pause against the final chosen execution
     // action and agent (after scope enforcement, rate-limit deferral, and
@@ -5317,12 +5421,16 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       headSha: resolvedHeadSha,
       agentType,
     });
-    if (dispatchRefusalPause.headChanged || dispatchRefusalPause.agentChanged) {
+    const refusedThisRound = isDispatchRefusalRound({ action, runResult, agentExecutionStarted });
+    // Waiting rounds report the implementing agent, so only a dispatched round shows a real change
+    // of agent; otherwise one Gate wait would erase the refusals of an independent verifier.
+    const agentWasDispatched = refusedThisRound || agentExecutionStarted === true;
+    if (dispatchRefusalPause.headChanged || (dispatchRefusalPause.agentChanged && agentWasDispatched)) {
       consecutiveDispatchRefusals = 0;
       lastDispatchRefusalAt = '';
       dispatchRefusalHeadSha = '';
       dispatchRefusalAgent = '';
-    } else if (isDispatchRefusalRound({ action, runResult, agentExecutionStarted })) {
+    } else if (refusedThisRound) {
       consecutiveDispatchRefusals += 1;
       lastDispatchRefusalAt = new Date().toISOString();
       dispatchRefusalHeadSha = normalise(resolvedHeadSha);
@@ -7494,6 +7602,7 @@ module.exports = {
   completionProducedWork,
   loadLatestCompletion,
   acceptanceGatePlan,
+  resolveAcceptanceMarkdown,
   persistCanonicalAcceptanceBodiesIfNeeded,
   renderDeterministicGates,
   countCheckboxes,
@@ -7533,4 +7642,7 @@ module.exports = {
   summarizeDispatchRefusedStopsForPullRequests,
   agentRoundRanForZeroActivity,
   isDispatchRefusalRound,
+  advanceSourceIssueDetailsState,
+  // Rate limit detection for testing
+  logContainsRateLimit,
 };

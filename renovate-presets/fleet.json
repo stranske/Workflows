@@ -35,8 +35,8 @@
       "enabled": false
     },
     {
-      "description": "Lock refresh age limit lives in uv, not in Renovate (stranske/Workflows#6136): a whole-lock rebuild nearly always holds some release under 3 days old, so renovate/stability-days never cleared on lockFileMaintenance PRs (December 2026: 35 opened, 3 merged). scripts/sync_dev_dependencies.py writes [tool.uv] exclude-newer = the top-level minimumReleaseAge into each product pyproject.toml, so uv refuses those releases while it resolves. Only lock maintenance of requirements.lock (pip-compile) and uv.lock (pep621) drops the Renovate age; both resolve through uv; ordinary updates keep theirs. Known trade-off: the uv limit also applies when a security alert re-locks, so a fix released under 3 days ago fails to lock (a visible Renovate artifact error) and locks on the next run after it ages past the limit; Renovate's env option is top-level only, so no per-alert bypass exists. Pilot repos only until a pilot refresh shows no release under the limit",
-      "matchRepositories": ["stranske/Doc-Lineage", "stranske/Manager-Mosaic", "stranske/Manager-Database", "stranske/Fine-Art-Archive", "stranske/Inv-Man-Intake"],
+      "description": "Lock refresh age limit lives in uv, not in Renovate (stranske/Workflows#6136): a whole-lock rebuild nearly always holds some release under 3 days old, so renovate/stability-days never cleared on lockFileMaintenance PRs (December 2026: 35 opened, 3 merged). scripts/sync_dev_dependencies.py writes [tool.uv] exclude-newer = the top-level minimumReleaseAge into each product pyproject.toml, so uv refuses those releases while it resolves. Only lock maintenance of requirements.lock (pip-compile) and uv.lock (pep621) drops the Renovate age; both resolve through uv; ordinary updates keep theirs. Known trade-off: the uv limit also applies when a security alert re-locks, so a fix released under 3 days ago fails to lock (a visible Renovate artifact error) and locks on the next run after it ages past the limit; Renovate's env option is top-level only, so no per-alert bypass exists. List a repo only once its pyproject.toml on main carries exclude-newer, otherwise neither side holds the limit",
+      "matchRepositories": ["stranske/Doc-Lineage", "stranske/Manager-Mosaic", "stranske/Manager-Database", "stranske/Fine-Art-Archive", "stranske/Inv-Man-Intake", "stranske/Travel-Plan-Permission", "stranske/trip-planner", "stranske/Trend_Model_Project", "stranske/Portable-Alpha-Extension-Model", "stranske/Pension-Data", "stranske/learning-management-system", "stranske/Deliverable-Render", "stranske/Workflows"],
       "matchManagers": ["pip-compile", "pep621"],
       "matchUpdateTypes": ["lockFileMaintenance"],
       "minimumReleaseAge": null
@@ -72,10 +72,19 @@
       "allowedVersions": "<3.14"
     },
     {
-      "description": "Trusted GitHub Actions digest, pin, minor, and patch updates: group + automerge on green",
+      "description": "Trusted GitHub Actions digest and pin updates: group + automerge on green. Drops minimumReleaseAge (stranske/Workflows#6540): the fleet preset's 3-day default applies to the whole grouped branch, so one minor/patch still inside the window left renovate/stability-days pending and blocked digest/pin automerges in grouped Orchestrator github-actions PRs",
       "matchManagers": ["github-actions"],
-      "matchUpdateTypes": ["digest", "pin", "minor", "patch"],
+      "matchUpdateTypes": ["digest", "pin"],
       "groupName": "github-actions",
+      "automerge": true,
+      "minimumReleaseAge": null
+    },
+    {
+      "description": "Trusted GitHub Actions minor and patch updates: same github-actions group + automerge on green, keep the fleet 3-day release age so version bumps stay gated separately from digest refreshes (stranske/Workflows#6540)",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "github-actions",
+      "minimumReleaseAge": "3 days",
       "automerge": true
     },
     {

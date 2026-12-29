@@ -252,14 +252,32 @@ function extractIssueNumberFromText(text) {
   return issueNumbers.size > 0 ? Array.from(issueNumbers)[0] : null;
 }
 
-function extractClosingIssueNumbersFromText(text) {
+function normalizeRepositoryIdentity(value) {
+  return String(value || '').trim().toLowerCase();
+}
+
+const CLOSING_VERB_PREFIX = /\b(?:close[sd]?|closing|fix(?:e[sd])?|fixing|resolve[sd]?|resolving)(?:\s+(?:source\s+issue|github\s+issue|issue))?/i;
+
+function closingIntentPrefixMatches(prefix) {
+  return (
+    new RegExp(`${CLOSING_VERB_PREFIX.source}\\s*[:#-]?\\s*$`, 'i').test(prefix)
+    || new RegExp(`${CLOSING_VERB_PREFIX.source}\\s+(?:[^\\s/]+/[^\\s#]+)\\s*$`, 'i').test(prefix)
+  );
+}
+
+function extractClosingIssueNumbersFromText(text, options = {}) {
+  const repository = options.repository
+    ? normalizeRepositoryIdentity(options.repository)
+    : null;
   const value = String(text || '');
   const issueNumbers = new Set();
   for (const match of value.matchAll(/#([0-9]+)/g)) {
     const before = value.slice(Math.max(0, match.index - 100), match.index);
     const token = before.split(/\s/).pop() || '';
     if (token.includes('/')) {
-      continue;
+      if (!repository || normalizeRepositoryIdentity(token) !== repository) {
+        continue;
+      }
     }
     const prefix = before
       .replace(/\r\n?/g, '\n')
@@ -276,11 +294,7 @@ function extractClosingIssueNumbersFromText(text) {
     if (hasHistoricalFixReferencePrefix(before)) {
       continue;
     }
-    if (
-      !/\b(?:close[sd]?|closing|fix(?:e[sd])?|fixing|resolve[sd]?|resolving)(?:\s+(?:source\s+issue|github\s+issue|issue))?\s*[:#-]?\s*$/i.test(
-        prefix
-      )
-    ) {
+    if (!closingIntentPrefixMatches(prefix)) {
       continue;
     }
     const parsed = Number.parseInt(match[1], 10);
