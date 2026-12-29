@@ -275,7 +275,7 @@ def _pull_request_target_policy_update_command(repo: str, policy_id: int) -> lis
         "gh",
         "api",
         "--method",
-        "PATCH",
+        "PUT",
         f"/repos/{repo}/actions/policies/{policy_id}",
         "--input",
         "-",
@@ -286,8 +286,31 @@ def _repo_metadata_command(repo: str) -> list[str]:
     return ["gh", "api", f"/repos/{repo}"]
 
 
-def _action_policies_command(repo: str) -> list[str]:
-    return ["gh", "api", f"/repos/{repo}/actions/policies"]
+def _action_policy_detail_command(repo: str, policy_id: int) -> list[str]:
+    return ["gh", "api", f"/repos/{repo}/actions/policies/{policy_id}"]
+
+
+def _list_action_policies(repo: str) -> list[dict[str, Any]]:
+    """List every repository Actions policy (paginated list summaries)."""
+    proc = subprocess.run(
+        ["gh", "api", "--paginate", "--slurp", f"/repos/{repo}/actions/policies?per_page=100"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    payload = json.loads(proc.stdout)
+    if not isinstance(payload, list):
+        raise ValueError("Malformed policies list payload")
+    policies: list[dict[str, Any]] = []
+    for page in payload:
+        if isinstance(page, dict):
+            chunk = page.get("policies", [])
+            if not isinstance(chunk, list):
+                raise ValueError("Malformed policies page payload")
+            policies.extend(chunk)
+        else:
+            raise ValueError("Unexpected policies list page shape")
+    return [policy for policy in policies if isinstance(policy, dict)]
 
 
 def _run_gh_json(command: list[str]) -> Any:
@@ -310,6 +333,39 @@ def _find_pull_request_target_policy(policies: list[dict[str, Any]]) -> dict[str
     return None
 
 
+def _pull_request_target_policy_update_body(
+    policy_detail: dict[str, Any],
+    include_paths: list[str],
+) -> dict[str, Any]:
+    """Build a PUT body from an existing policy, changing only include paths."""
+    conditions = policy_detail.get("conditions")
+    if not isinstance(conditions, dict):
+        conditions = {}
+    workflow_path = conditions.get("workflow_path")
+    if not isinstance(workflow_path, dict):
+        workflow_path = {}
+    exclude = workflow_path.get("exclude", [])
+    if not isinstance(exclude, list):
+        exclude = []
+    rules = policy_detail.get("rules")
+    if not isinstance(rules, list):
+        rules = []
+    return {
+        "name": policy_detail.get("name", PULL_REQUEST_TARGET_POLICY_NAME),
+        "target": policy_detail.get("target", "actions"),
+        "enforcement": policy_detail.get("enforcement", "active"),
+        "conditions": {
+            **conditions,
+            "workflow_path": {
+                **workflow_path,
+                "exclude": exclude,
+                "include": include_paths,
+            },
+        },
+        "rules": rules,
+    }
+
+
 def _pull_request_target_policy_findings(
     repo: str,
 ) -> tuple[bool, list[str]]:
@@ -319,14 +375,14 @@ def _pull_request_target_policy_findings(
         metadata = _run_gh_json(_repo_metadata_command(repo))
         if metadata.get("private") is True:
             return True, []
-        policies_payload = _run_gh_json(_action_policies_command(repo))
-        policies = policies_payload.get("policies", [])
-        if not isinstance(policies, list):
-            raise ValueError("Malformed policies payload")
-        policy = _find_pull_request_target_policy(policies)
+        policy = _find_pull_request_target_policy(_list_action_policies(repo))
         if policy is None:
             return False, expected
-        current = set(_policy_include_paths(policy))
+        policy_id = policy.get("id")
+        if not isinstance(policy_id, int):
+            raise ValueError("Existing pull_request_target policy is missing an id")
+        detail = _run_gh_json(_action_policy_detail_command(repo, policy_id))
+        current = set(_policy_include_paths(detail))
         missing = sorted(set(expected) - current)
         return not missing, missing
     except (subprocess.CalledProcessError, json.JSONDecodeError, ValueError):
@@ -338,45 +394,11 @@ def resolve_pull_request_target_policy_operation(
 ) -> dict[str, object] | None:
     """Return a create/update operation, or None when bootstrap should skip the policy."""
     expected = _discover_template_pull_request_target_workflow_paths()
-    try:
-        metadata = _run_gh_json(_repo_metadata_command(repo))
-        if metadata.get("private") is True:
-            return None
-        policies_payload = _run_gh_json(_action_policies_command(repo))
-        policies = policies_payload.get("policies", [])
-        if not isinstance(policies, list):
-            raise ValueError("Malformed policies payload")
-        policy = _find_pull_request_target_policy(policies)
-        if policy is None:
-            body = _pull_request_target_policy_payload(expected)
-            return {
-                "id": "pull_request_target_policy",
-                "description": (
-                    "3.3.2 create Actions policy allowing pull_request_target for "
-                    "named agent workflow files"
-                ),
-                "command": _pull_request_target_policy_create_command(repo),
-                "stdin": json.dumps(body),
-            }
-        policy_id = policy.get("id")
-        if not isinstance(policy_id, int):
-            raise ValueError("Existing pull_request_target policy is missing an id")
-        current = set(_policy_include_paths(policy))
-        missing = sorted(set(expected) - current)
-        if not missing:
-            return None
-        merged = sorted(current | set(expected))
-        body = _pull_request_target_policy_payload(merged)
-        return {
-            "id": "pull_request_target_policy",
-            "description": (
-                "3.3.2 update Actions policy to add missing pull_request_target "
-                f"workflow paths: {', '.join(missing)}"
-            ),
-            "command": _pull_request_target_policy_update_command(repo, policy_id),
-            "stdin": json.dumps(body),
-        }
-    except (subprocess.CalledProcessError, json.JSONDecodeError, ValueError):
+    metadata = _run_gh_json(_repo_metadata_command(repo))
+    if metadata.get("private") is True:
+        return None
+    policy = _find_pull_request_target_policy(_list_action_policies(repo))
+    if policy is None:
         body = _pull_request_target_policy_payload(expected)
         return {
             "id": "pull_request_target_policy",
@@ -387,6 +409,25 @@ def resolve_pull_request_target_policy_operation(
             "command": _pull_request_target_policy_create_command(repo),
             "stdin": json.dumps(body),
         }
+    policy_id = policy.get("id")
+    if not isinstance(policy_id, int):
+        raise ValueError("Existing pull_request_target policy is missing an id")
+    detail = _run_gh_json(_action_policy_detail_command(repo, policy_id))
+    current = set(_policy_include_paths(detail))
+    missing = sorted(set(expected) - current)
+    if not missing:
+        return None
+    merged = sorted(current | set(expected))
+    body = _pull_request_target_policy_update_body(detail, merged)
+    return {
+        "id": "pull_request_target_policy",
+        "description": (
+            "3.3.2 update Actions policy to add missing pull_request_target "
+            f"workflow paths: {', '.join(missing)}"
+        ),
+        "command": _pull_request_target_policy_update_command(repo, policy_id),
+        "stdin": json.dumps(body),
+    }
 
 
 def _pull_request_target_policy_plan_operation(repo: str) -> dict[str, object]:
@@ -922,10 +963,10 @@ def main() -> int:
             if isinstance(stdin_payload, str):
                 run_kwargs["input"] = stdin_payload
                 run_kwargs["text"] = True
-            # The command is an argv list (never a shell string), and every repo
-            # component has already passed _split_repo's strict allowlist.
-            # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
-            subprocess.run(cmd, check=True, **run_kwargs)
+            # argv list only; repo path segments passed _split_repo's allowlist.
+            subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
+                cmd, check=True, **run_kwargs
+            )
         apply_priority_labels(args.repo)
         return 0
 

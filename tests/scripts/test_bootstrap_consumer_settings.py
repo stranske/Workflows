@@ -8,6 +8,21 @@ from unittest.mock import MagicMock, patch
 import pytest
 from scripts import bootstrap_consumer_settings as bcs
 
+_REAL_PULL_REQUEST_TARGET_POLICY_FINDINGS = bcs._pull_request_target_policy_findings
+_REAL_RESOLVE_PULL_REQUEST_TARGET_POLICY_OPERATION = (
+    bcs.resolve_pull_request_target_policy_operation
+)
+
+
+def _independent_template_pull_request_target_paths() -> list[str]:
+    """Discovery duplicated in tests so acceptance checks do not share the plan helper."""
+    include_paths: list[str] = []
+    for workflow_path in sorted(bcs.CONSUMER_TEMPLATE_WORKFLOWS_DIR.glob("*.yml")):
+        text = workflow_path.read_text(encoding="utf-8")
+        if bcs._PULL_REQUEST_TARGET_ON_TRIGGER_RE.search(text):
+            include_paths.append(f".github/workflows/{workflow_path.name}")
+    return include_paths
+
 
 @pytest.fixture(autouse=True)
 def _default_pull_request_target_policy_ok(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -869,7 +884,7 @@ def test_check_consumer_health_all_ok_and_render_details() -> None:
 
 
 def test_public_plan_pull_request_target_policy_matches_template_files() -> None:
-    expected = bcs._discover_template_pull_request_target_workflow_paths()
+    expected = _independent_template_pull_request_target_paths()
     assert len(expected) >= 1
     plan = bcs.build_bootstrap_plan("stranske/Foo")
     policy_op = next(op for op in plan if op["id"] == "pull_request_target_policy")
@@ -883,7 +898,7 @@ def test_public_plan_pull_request_target_policy_matches_template_files() -> None
 
 def test_deliberate_break_omitting_pull_request_target_path_fails_plan_match() -> None:
     """Acceptance deliberate-break: one omitted include path fails the public-plan check."""
-    expected = bcs._discover_template_pull_request_target_workflow_paths()
+    expected = _independent_template_pull_request_target_paths()
     assert len(expected) >= 2
     with patch.object(
         bcs,
@@ -893,7 +908,95 @@ def test_deliberate_break_omitting_pull_request_target_path_fails_plan_match() -
         plan = bcs.build_bootstrap_plan("stranske/Foo")
         policy_op = next(op for op in plan if op["id"] == "pull_request_target_policy")
         payload = json.loads(str(policy_op["stdin"]))
-        assert payload["conditions"]["workflow_path"]["include"] != expected
+        assert sorted(payload["conditions"]["workflow_path"]["include"]) != sorted(expected)
+
+
+def test_pull_request_target_policy_update_uses_put() -> None:
+    cmd = bcs._pull_request_target_policy_update_command("stranske/Foo", 42)
+    assert cmd[cmd.index("--method") + 1] == "PUT"
+
+
+def test_policy_findings_fetches_detail_not_summary_only() -> None:
+    expected = bcs._discover_template_pull_request_target_workflow_paths()
+    assert expected
+    summary_policy = {"name": bcs.PULL_REQUEST_TARGET_POLICY_NAME, "id": 9}
+    detail_policy = {
+        "name": bcs.PULL_REQUEST_TARGET_POLICY_NAME,
+        "conditions": {"workflow_path": {"include": expected, "exclude": []}},
+    }
+    calls: list[list[str]] = []
+
+    def fake_run_gh_json(command: list[str]) -> object:
+        calls.append(command)
+        endpoint = command[-1]
+        if endpoint == "/repos/stranske/Foo":
+            return {"private": False}
+        if endpoint == "/repos/stranske/Foo/actions/policies/9":
+            return detail_policy
+        raise AssertionError(f"unexpected command {command}")
+
+    with (
+        patch.object(bcs, "_run_gh_json", side_effect=fake_run_gh_json),
+        patch.object(bcs, "_list_action_policies", return_value=[summary_policy]),
+    ):
+        ok, missing = _REAL_PULL_REQUEST_TARGET_POLICY_FINDINGS("stranske/Foo")
+    assert ok is True
+    assert missing == []
+    assert any(cmd[-1] == "/repos/stranske/Foo/actions/policies/9" for cmd in calls)
+
+
+def test_resolve_pull_request_target_policy_update_preserves_existing_rules() -> None:
+    expected = bcs._discover_template_pull_request_target_workflow_paths()
+    assert len(expected) >= 2
+    partial = expected[:-1]
+    missing_path = expected[-1]
+    summary_policy = {"name": bcs.PULL_REQUEST_TARGET_POLICY_NAME, "id": 3}
+    detail_policy = {
+        "name": bcs.PULL_REQUEST_TARGET_POLICY_NAME,
+        "target": "actions",
+        "enforcement": "active",
+        "conditions": {"workflow_path": {"include": partial, "exclude": []}},
+        "rules": [
+            {
+                "type": "restrict_actors",
+                "parameters": {"actors": ["@stranske/some-team"]},
+            },
+            {
+                "type": "restrict_action_events",
+                "parameters": {"allowed_events": ["pull_request_target"]},
+            },
+        ],
+    }
+
+    def fake_run_gh_json(command: list[str]) -> object:
+        if command[-1] == "/repos/stranske/Foo":
+            return {"private": False}
+        if command[-1] == "/repos/stranske/Foo/actions/policies/3":
+            return detail_policy
+        raise AssertionError(f"unexpected command {command}")
+
+    with (
+        patch.object(bcs, "_run_gh_json", side_effect=fake_run_gh_json),
+        patch.object(bcs, "_list_action_policies", return_value=[summary_policy]),
+    ):
+        op = _REAL_RESOLVE_PULL_REQUEST_TARGET_POLICY_OPERATION("stranske/Foo")
+    assert op is not None
+    assert op["command"][op["command"].index("--method") + 1] == "PUT"
+    body = json.loads(str(op["stdin"]))
+    assert missing_path in body["conditions"]["workflow_path"]["include"]
+    assert body["rules"][0]["type"] == "restrict_actors"
+
+
+def test_resolve_pull_request_target_policy_propagates_metadata_read_failure() -> None:
+    with (
+        patch.object(
+            bcs,
+            "_run_gh_json",
+            side_effect=subprocess.CalledProcessError(1, ["gh"]),
+        ),
+        pytest.raises(subprocess.CalledProcessError),
+    ):
+        _REAL_RESOLVE_PULL_REQUEST_TARGET_POLICY_OPERATION("stranske/Foo")
 
 
 def test_private_plan_omits_pull_request_target_policy() -> None:

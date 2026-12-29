@@ -510,6 +510,10 @@ still start.
 python scripts/bootstrap_consumer_settings.py --repo stranske/<your-repo> --execute
 ```
 
+If `ALLOWED_KEEPALIVE_LOGINS` is already a comma-separated list (section 3.3), pass
+`--keepalive-logins` with that exact value on both `--execute` and `--verify` so bootstrap
+does not replace the list with the repository owner alone.
+
 That creates or updates the repository policy named
 `Allow pull_request_target for named agent workflows`, allowing the event only for
 the workflow files in the consumer template that listen on `pull_request_target`
@@ -520,6 +524,7 @@ the workflow files in the consumer template that listen on `pull_request_target`
 ```bash
 python scripts/bootstrap_consumer_settings.py --repo stranske/<your-repo> --verify
 # Expect: [OK] pull_request_target_policy
+# (add --keepalive-logins when section 3.3 uses a multi-login list)
 ```
 
 When verification fails, `--verify` prints any missing `.github/workflows/...` paths
