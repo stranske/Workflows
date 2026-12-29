@@ -9,13 +9,23 @@ from pathlib import Path
 
 import pytest
 
+from tests.workflows.test_issue_6039_keepalive_pagination import _build_scratch_checkout
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _KEEPALIVE_LOOP_TEST = _REPO_ROOT / ".github/scripts/__tests__/keepalive-loop.test.js"
+_KEEPALIVE_LOOP_JS = (
+    _REPO_ROOT / ".github/scripts/keepalive_loop.js",
+    _REPO_ROOT / "templates/consumer-repo/.github/scripts/keepalive_loop.js",
+)
 
 _HELPER_REGRESSION = "workflow refusal blocking ignores acceptance criteria in the checklist text"
 _INTEGRATION_REGRESSION = (
     "a failed Gate does not redispatch work only the refused files can satisfy"
 )
+_WORKFLOW_REFUSAL_TASKS_ONLY = (
+    "workflowRefusalBlocksHead(completion, pr.head.sha, normalisedSections?.tasks)"
+)
+_WORKFLOW_REFUSAL_COMBINED = "workflowRefusalBlocksHead(completion, pr.head.sha, combinedChecklist)"
 
 
 def _require_node() -> None:
@@ -60,10 +70,63 @@ def _assert_both_loop_copies_pass(result: subprocess.CompletedProcess[str], labe
     )
 
 
+def test_issue_6614_call_sites_pass_tasks_checklist_only() -> None:
+    """Both keepalive_loop.js copies must not fold acceptance into workflowRefusalBlocksHead."""
+    for path in _KEEPALIVE_LOOP_JS:
+        source = path.read_text(encoding="utf-8")
+        assert _WORKFLOW_REFUSAL_TASKS_ONLY in source, path
+        assert _WORKFLOW_REFUSAL_COMBINED not in source, path
+
+
 def test_issue_6614_helper_rejects_combined_tasks_and_acceptance_checklist() -> None:
     """Unchecked acceptance paths make the helper return false when folded into tasksText."""
     result = _run_keepalive_loop_pattern(_HELPER_REGRESSION)
     _assert_both_loop_copies_pass(result, "workflowRefusalBlocksHead helper regression")
+
+
+def test_issue_6614_deliberate_break_combined_checklist_redispatches_hosted_round(
+    tmp_path: Path,
+) -> None:
+    """Passing combinedChecklist at the call site regresses skip to fix-lint (#6138)."""
+    _require_node()
+    original_mtimes = [path.stat().st_mtime_ns for path in _KEEPALIVE_LOOP_JS]
+
+    scratch_root = _build_scratch_checkout(tmp_path / "checkout")
+    for rel in (
+        Path(".github/scripts/keepalive_loop.js"),
+        Path("templates/consumer-repo/.github/scripts/keepalive_loop.js"),
+    ):
+        loop_path = scratch_root / rel
+        source = loop_path.read_text(encoding="utf-8")
+        assert _WORKFLOW_REFUSAL_TASKS_ONLY in source
+        loop_path.write_text(
+            source.replace(_WORKFLOW_REFUSAL_TASKS_ONLY, _WORKFLOW_REFUSAL_COMBINED),
+            encoding="utf-8",
+        )
+
+    env = {
+        **os.environ,
+        "NODE_OPTIONS": "--experimental-test-isolation=none",
+        "HAS_CODEX_AUTH": "true",
+        "HAS_CLAUDE_OAUTH": "true",
+        "ROUTE_WEIGHTS_URL": "http://127.0.0.1:9/route-weights-unreachable.json",
+    }
+    command = [
+        "node",
+        "--test",
+        "--test-reporter=tap",
+        f"--test-name-pattern={_INTEGRATION_REGRESSION}",
+        str(scratch_root / ".github/scripts/__tests__/keepalive-loop.test.js"),
+    ]
+    failed = subprocess.run(command, capture_output=True, text=True, cwd=scratch_root, env=env)
+    assert [path.stat().st_mtime_ns for path in _KEEPALIVE_LOOP_JS] == original_mtimes
+    assert failed.returncode != 0, failed.stdout + failed.stderr
+    not_ok = [
+        line
+        for line in failed.stdout.splitlines()
+        if line.startswith("not ok ") and _INTEGRATION_REGRESSION in line
+    ]
+    assert len(not_ok) == 2, failed.stdout + failed.stderr
 
 
 def test_issue_6614_open_acceptance_does_not_block_workflow_refusal_skip() -> None:
