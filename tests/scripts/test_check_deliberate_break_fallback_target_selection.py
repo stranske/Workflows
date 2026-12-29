@@ -84,6 +84,9 @@ def test_ignore_extras_deliberate_break_selects_pa_core_config(helper) -> None:
     """Regression for Portable-Alpha-Extension-Model deliberate-break parsing."""
     extract = helper["_extract_fallback_test_name"]
     assert extract("Named test: `custom.py::test_edge[case]`.") == "test_edge[case]"
+    assert (
+        extract("Named test: `test_primary` with `test_secondary`.") == "test_primary"
+    ), "named_test_id must beat a later with-clause decoy when pairing tests"
 
     spec = helper["parse_deliberate_break_spec"](_PAEM_IGNORE_EXTRAS_BODY)
     assert spec is not None
@@ -166,6 +169,13 @@ def test_root_and_template_parse_ignore_extras_fixture_consistently() -> None:
             f"{label} must not pair keepalive task regex checklists with runtime-ac prose "
             "after the auto-status summary"
         )
+        extract = helper["_extract_fallback_test_name"]
+        assert (
+            extract("Named test: `custom.py::test_edge[case]`.") == "test_edge[case]"
+        ), f"{label} must parse bracketed node ids after Named test: via named_test_id"
+        split_spec = helper["parse_deliberate_break_spec"](_SPLIT_FILE_NAMED_TEST_BODY)
+        assert split_spec is not None, f"{label} must parse split file/test named-test prose"
+        assert split_spec.test_id == "tests/foo/test_bar.py::test_only", label
 
     main_spec = main_helper["parse_deliberate_break_spec"](_PAEM_IGNORE_EXTRAS_BODY)
     template_spec = template_helper["parse_deliberate_break_spec"](_PAEM_IGNORE_EXTRAS_BODY)
@@ -187,3 +197,7 @@ def test_root_and_template_parse_ignore_extras_fixture_consistently() -> None:
         == template_helper["_infer_break_file"](break_line, named_line, _PAEM_IGNORE_EXTRAS_BODY)
         == "pa_core/config.py"
     )
+    split_main = main_helper["parse_deliberate_break_spec"](_SPLIT_FILE_NAMED_TEST_BODY)
+    split_template = template_helper["parse_deliberate_break_spec"](_SPLIT_FILE_NAMED_TEST_BODY)
+    assert split_main is not None and split_template is not None
+    assert split_main.test_id == split_template.test_id == "tests/foo/test_bar.py::test_only"
