@@ -941,54 +941,130 @@ jobs:
       - name: Checkout runner library
         uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |
+            .github/scripts/autofix_metrics.js
+            .github/scripts/error_classifier.js
+            .github/scripts/github-api-with-retry.js
+            .github/scripts/token_load_balancer.js
             scripts/runner_lib
             scripts/state_fingerprint.py
             scripts/reference_packs.py
           sparse-checkout-cone-mode: false
 
-      - name: Record completion
+      - name: Collect autofix head observation
+        id: collect
+        uses: actions/github-script@v9
+        env:
+          PR_NUMBER: ${{ needs.prepare.outputs.pr_number || 0 }}
+          HEAD_SHA_BEFORE: ${{ needs.prepare.outputs.head_sha }}
+          GATE_CONCLUSION_BEFORE: ${{ needs.prepare.outputs.gate_conclusion }}
+          CODEX_AUTOFIX_RESULT: ${{ needs.autofix.result }}
+          CLAUDE_AUTOFIX_RESULT: ${{ needs.autofix-claude.result }}
+          CURSOR_AUTOFIX_RESULT: ${{ needs.autofix-cursor.result }}
+          MUSE_AUTOFIX_RESULT: ${{ needs.autofix-muse.result }}
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const fs = require('fs');
+            const retryPath = './.github/scripts/github-api-with-retry.js';
+            const { createTokenAwareRetry } = fs.existsSync(retryPath)
+                ? require(retryPath)
+                : { createTokenAwareRetry: async () => ({
+                  withRetry: (fn) => fn(github),
+                  paginateWithRetry: async (method, params) => {
+                    const perPage = params?.per_page || 100;
+                    const items = [];
+                    let page = params?.page || 1;
+                    while (true) {
+                      const response = await method({ ...params, per_page: perPage, page });
+                      const data = response?.data;
+                      const pageItems = Array.isArray(data)
+                        ? data
+                        : Object.values(data || {}).find((value) => Array.isArray(value)) || [];
+                      items.push(...pageItems);
+                      if (pageItems.length < perPage) break;
+                      page += 1;
+                    }
+                    return items;
+                  }
+                }) };
+            const { withRetry, paginateWithRetry } = await createTokenAwareRetry({ github, core });
+
+            const prNumber = Number(process.env.PR_NUMBER || 0) || 0;
+            const headShaBefore = process.env.HEAD_SHA_BEFORE || '';
+            const gateConclusionBefore =
+              process.env.GATE_CONCLUSION_BEFORE || 'unknown';
+            const codexAutofixResult = process.env.CODEX_AUTOFIX_RESULT || '';
+            const claudeAutofixResult = process.env.CLAUDE_AUTOFIX_RESULT || '';
+            const cursorAutofixResult = process.env.CURSOR_AUTOFIX_RESULT || '';
+            const museAutofixResult = process.env.MUSE_AUTOFIX_RESULT || '';
+            const autofixResult =
+              codexAutofixResult && codexAutofixResult !== 'skipped'
+                ? codexAutofixResult
+                : (claudeAutofixResult && claudeAutofixResult !== 'skipped'
+                    ? claudeAutofixResult
+                    : (cursorAutofixResult && cursorAutofixResult !== 'skipped'
+                        ? cursorAutofixResult
+                        : museAutofixResult));
+
+            const { observeAutofixHead } = require('./.github/scripts/autofix_metrics.js');
+            const observation = await observeAutofixHead({
+              github,
+              context,
+              core,
+              withRetry,
+              paginateWithRetry,
+              prNumber,
+              headShaBefore,
+              gateConclusionBefore,
+            });
+
+            const metrics = {
+              autofix_result: autofixResult || 'unknown',
+              head_sha_before: headShaBefore,
+              recorded_at: new Date().toISOString(),
+              ...observation,
+            };
+
+            core.setOutput('metrics_json', JSON.stringify(metrics));
+
+      - name: Record autofix completion
+        if: >-
+          always() &&
+          needs.prepare.outputs.dispatch_should_run == 'true' &&
+          steps.collect.outcome == 'success' &&
+          steps.collect.outputs.head_observed == 'true' &&
+          (needs.autofix.result != 'skipped' || needs.autofix-claude.result != 'skipped' ||
+           needs.autofix-cursor.result != 'skipped' ||
+           needs.autofix-muse.result != 'skipped')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PROVIDER: ${{ needs.prepare.outputs.agent_type || 'codex' }}
           PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
           HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
-          SUMMARY: >-
-            ${{ needs.autofix.outputs.final-message-summary ||
-                needs.autofix-claude.outputs.final-message-summary ||
-                needs.autofix-cursor.outputs.final-message-summary ||
-                needs.autofix-muse.outputs.final-message-summary || '' }}
-          EXIT_CODE: >-
-            ${{ needs.autofix.outputs.exit-code ||
-                needs.autofix-claude.outputs.exit-code ||
-                needs.autofix-cursor.outputs.exit-code ||
-                needs.autofix-muse.outputs.exit-code || '' }}
-          JOB_RESULT: >-
-            ${{ needs.autofix.result != 'skipped' &&
-                needs.autofix.result ||
-                (needs.autofix-claude.result != 'skipped' &&
-                 needs.autofix-claude.result ||
-                 (needs.autofix-cursor.result != 'skipped' &&
-                  needs.autofix-cursor.result || needs.autofix-muse.result)) }}
+          METRICS_JSON: ${{ steps.collect.outputs.metrics_json }}
         run: |
           set -euo pipefail
           if [ -z "${PR_NUMBER:-}" ] || [ -z "${HEAD_SHA:-}" ]; then
             echo "Runner completion state missing PR or SHA; skipping."
             exit 0
           fi
-          if [ -z "${EXIT_CODE:-}" ]; then
-            if [ "${JOB_RESULT:-}" = "success" ]; then
-              EXIT_CODE=0
-            else
-              EXIT_CODE=1
-            fi
+          read -r OBSERVED_HEAD PRODUCED_WORK EXIT_CODE < <(
+            node .github/scripts/autofix_metrics.js
+          )
+          set --
+          if [ "$OBSERVED_HEAD" != "$HEAD_SHA" ]; then
+            set -- --observed-head-sha "$OBSERVED_HEAD"
           fi
           python -m scripts.runner_lib record-completion \
             --provider "$PROVIDER" \
             --pr-number "$PR_NUMBER" \
             --head-sha "$HEAD_SHA" \
-            --summary "$SUMMARY" \
+            "$@" \
+            --produced-work "$PRODUCED_WORK" \
+            --summary "Native autofix completed; productivity measured by the metrics job." \
             --exit-code "$EXIT_CODE" \
             --storage auto
 
