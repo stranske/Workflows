@@ -13,7 +13,7 @@ from scripts import maint52_wave_acceptance as acceptance
 from scripts import maint52_wave_verify as verify
 
 REPO = "stranske/Workflows"
-ISSUE_NUMBER = 6115
+ISSUE_NUMBER = 6231
 DEFAULT_HEAD_BRANCH = "orch/issue-6231"
 
 _TASK1_EVIDENCE_START = "<!-- maint52-task1-evidence:start -->"

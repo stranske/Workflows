@@ -123,7 +123,13 @@ def evaluate_live_wave(
     )
     pair_inspection: bool | None = None
     if pair_job_log is not None:
-        pair_inspection = acceptance.pair_job_log_meets_inspection(pair_job_log)
+        paired_outcome = outcomes.get(acceptance.PAIR_CONSUMER_JOB)
+        if paired_outcome == "success":
+            pair_inspection = acceptance.pair_job_log_meets_inspection(pair_job_log)
+        elif paired_outcome == "failure":
+            pair_inspection = False
+        else:
+            pair_inspection = None
 
     detail = (
         "Live wave satisfies Prepare, TPP sync, and paired TPP."

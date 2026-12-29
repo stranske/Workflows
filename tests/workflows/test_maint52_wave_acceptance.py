@@ -189,6 +189,27 @@ def test_runs_as_gh_run_list_json_matches_snapshot_fixture() -> None:
     assert rows == payload["runs"]
 
 
+def test_pair_job_log_ignores_echoed_matrix_repo_deferred_shell_template() -> None:
+    """Run 52060180450 job 160971577815: step header echoes deferred warning for $MATRIX_REPO."""
+    log_text = (
+        'echo "::warning::Dev-tool wave deferred for $MATRIX_REPO until its configured '
+        'producer default-branch HEAD co-resolves"\n'
+        "python scripts/sync_dev_dependencies.py ...\n"
+        "Error: Process completed with exit code 2.\n"
+    )
+    assert acceptance.classify_pair_job_log(log_text) == "unknown"
+    assert not acceptance.pair_job_log_meets_inspection(log_text)
+
+
+def test_pair_job_log_workflow_warning_with_concrete_repo_is_deferred() -> None:
+    log_text = (
+        "::warning::Dev-tool wave deferred for stranske/trip-planner until its configured "
+        "producer default-branch HEAD co-resolves"
+    )
+    assert acceptance.classify_pair_job_log(log_text) == "deferred"
+    assert acceptance.pair_job_log_meets_inspection(log_text)
+
+
 def test_post_anchor_snapshot_still_has_no_accepting_live_wave() -> None:
     """Pinned Actions list snapshot; refresh when a post-anchor live wave fully succeeds."""
     payload = json.loads(

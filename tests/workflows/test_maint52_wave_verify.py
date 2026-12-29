@@ -32,6 +32,24 @@ def test_format_task1_evidence_markdown_matches_fixture_run() -> None:
     assert "gh run list" in md.lower() or "Post-anchor live runs" in md
 
 
+def test_evaluate_live_wave_does_not_inspect_pair_log_when_paired_job_failed() -> None:
+    payload = json.loads((FIXTURES / "maint52_run_52060180450_jobs.json").read_text())
+    log_text = (
+        'echo "::warning::Dev-tool wave deferred for $MATRIX_REPO until its configured '
+        'producer default-branch HEAD co-resolves"\n'
+        "python scripts/sync_dev_dependencies.py ...\n"
+        "Error: Process completed with exit code 2.\n"
+    )
+    report = verify.evaluate_live_wave(
+        selected_run=payload["run"],
+        jobs=payload["jobs"],
+        pair_job_log=log_text,
+    )
+    assert report["live_wave_meets_acceptance"] is False
+    assert report["pair_job_log_inspection"] is not True
+    assert report["pair_job_log_inspection"] is False
+
+
 def test_evaluate_live_wave_fixture_52060180450_still_fails_acceptance() -> None:
     payload = json.loads((FIXTURES / "maint52_run_52060180450_jobs.json").read_text())
     runs = [

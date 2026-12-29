@@ -18,7 +18,7 @@ LIVE_WAVE_SCHEDULE_CRON = "0 5 * * 0"
 # Landed in #6371; run 52060180450 (pre-fix) failed ``sync_uv_age_limit`` on ``[tool.uv.pip]``-only consumers.
 UV_AGE_LIMIT_UV_PIP_FIX_SHA = "f557c44eeb2f69f7b9ffe5f6299adb66897756e3"
 # Merge time of #6371 on main (UTC); schedule/push runs before this cannot include the fix.
-UV_AGE_LIMIT_UV_PIP_FIX_ISO = "2026-12-27T22:48:32Z"
+UV_AGE_LIMIT_UV_PIP_FIX_ISO = "2026-12-27T16:48:32Z"
 
 GH_RUN_LIST_JSON_KEYS = (
     "databaseId",
@@ -44,7 +44,9 @@ _PAIR_ADVANCED_RE = re.compile(
 _PAIR_DEFERRED_RE = re.compile(r"dev-pin pairing: DEFERRED ")
 _PAIR_CO_RESOLVES_RE = re.compile(r"dev-pin pairing: .+ co-resolves; blocking=0")
 _WAVE_DEFERRED_WARNING_RE = re.compile(
-    r"Dev-tool wave deferred for .+ until its configured producer default-branch HEAD co-resolves"
+    r"Dev-tool wave deferred for "
+    r"(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+) "
+    r"until its configured producer default-branch HEAD co-resolves"
 )
 
 
@@ -165,14 +167,30 @@ def accepting_live_wave_run_after_anchor(
     return None
 
 
+def _workflow_deferred_warning_matches(log_text: str) -> bool:
+    """Workflow ``::warning::`` deferred line with a concrete consumer slug (not a shell template)."""
+    for match in _WAVE_DEFERRED_WARNING_RE.finditer(log_text):
+        repo = match.group("repo")
+        if "$" in repo or repo.startswith("echo"):
+            continue
+        start = match.start()
+        prefix = log_text[max(0, start - 12) : start]
+        if 'echo "' in prefix or "echo '" in prefix:
+            continue
+        return True
+    return False
+
+
 def classify_pair_job_log(log_text: str) -> str:
     """Classify ``pair_dev_pin_wave.py`` output embedded in a Maint 52 paired job log."""
-    if _PAIR_DEFERRED_RE.search(log_text) or _WAVE_DEFERRED_WARNING_RE.search(log_text):
-        return "deferred"
     if _PAIR_ADVANCED_RE.search(log_text):
         return "advanced"
     if _PAIR_CO_RESOLVES_RE.search(log_text):
         return "co_resolves"
+    if _PAIR_DEFERRED_RE.search(log_text):
+        return "deferred"
+    if _workflow_deferred_warning_matches(log_text):
+        return "deferred"
     return "unknown"
 
 
