@@ -1731,12 +1731,26 @@ def test_every_schema_format_is_enforced() -> None:
             checked += 1
     assert checked > 0
 
+    envelope = json.loads((FIXTURES / "valid_run.json").read_text(encoding="utf-8"))
+    envelope["recorded_at"] = "next tuesday"
+    report = mod.validate_envelope(
+        envelope=envelope,
+        manifest=json.loads((FIXTURES / "valid_manifest.json").read_text(encoding="utf-8")),
+        schema_dir=SCHEMA_DIR,
+        registry=_registry(),
+        repo=PRODUCER_REPO,
+    )
+    assert not report.conformant
+    assert any(v.path == "recorded_at" and "date-time" in v.message for v in report.violations)
+
 
 @pytest.mark.parametrize(
     "path",
     sorted(
         {
             *FIXTURES.glob("valid_*.json"),
+            FIXTURES.parent / "closer-operation" / "v1" / "minimal-operation.json",
+            FIXTURES.parent / "langsmith_fleet" / "valid.ndjson",
             *(
                 path
                 for pattern in ("run.json", "manifest.json", "facts*.json")
@@ -1751,11 +1765,14 @@ def test_every_schema_format_is_enforced() -> None:
     ids=lambda path: path.relative_to(FIXTURES.parent).as_posix(),
 )
 def test_contract_examples_pass_format_aware_validation(path: Path) -> None:
-    record = json.loads(path.read_text(encoding="utf-8"))
-    schema_name = f"{record['schema_version'].replace('/', '-')}.schema.json"
-    validator = _import_validator()._validator_for_schema(SCHEMA_DIR, schema_name)
-
-    validator.validate(record)
+    mod = _import_validator()
+    contents = path.read_text(encoding="utf-8")
+    records = contents.splitlines() if path.suffix == ".ndjson" else [contents]
+    for serialized in records:
+        record = json.loads(serialized)
+        version = record["schema_version"] if "schema_version" in record else record["contract"]
+        schema_name = f"{version.replace('/', '-')}.schema.json"
+        mod._validator_for_schema(SCHEMA_DIR, schema_name).validate(record)
 
 
 def test_validator_discovers_nested_format_in_new_schema(tmp_path: Path) -> None:
