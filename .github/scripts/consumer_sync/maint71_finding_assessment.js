@@ -30,7 +30,9 @@ const ATTEMPT_RE = /<!-- maint71-finding-assessment-attempt:v1 ([\s\S]*?) -->/g;
 // 3: the prompt asks for a test that the fix commit alone makes pass (the
 // fix-point bracket); 2 of PAEM#2569's 3 assessments named a test whose current
 // version also needs later changes, which the bracket rightly rejects.
-const ASSESSMENT_HARNESS = 3;
+// 4: test names no longer hold the path of the tree they ran in, so a Node test can be a
+// negative control again (PAEM#2682 was handed off by harness 3 with 2 matching failures).
+const ASSESSMENT_HARNESS = 4;
 const DISPATCH_MARKER = 'maint90-maint71-dispatch:v1';
 const DISPATCH_RE = /<!-- maint90-maint71-dispatch:v1 ([\s\S]*?) -->/g;
 // Exit code every allowlisted runner uses for "tests ran and failed" (pytest,

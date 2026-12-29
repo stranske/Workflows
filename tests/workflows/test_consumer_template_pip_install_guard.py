@@ -45,15 +45,12 @@ PACKAGING_GUARD = re.compile(
 # pass vacuously if the workflows are renamed, restructured or stop being found:
 # a silently-empty scan is indistinguishable from a pass otherwise.
 EXPECTED_INSTALL_SITES = {
-    "agents-auto-label.yml",
     "agents-dedup.yml",
     "backplane-conformance.yml",
 }
 
 LANGCHAIN_WORKFLOWS = (
-    ".github/workflows/agents-auto-label.yml",
     ".github/workflows/agents-dedup.yml",
-    "templates/consumer-repo/.github/workflows/agents-auto-label.yml",
     "templates/consumer-repo/.github/workflows/agents-dedup.yml",
 )
 

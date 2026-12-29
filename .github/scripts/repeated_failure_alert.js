@@ -26,6 +26,14 @@ function formatUtc(iso) {
   return d.toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC');
 }
 
+function effectiveRunTimeMs(run) {
+  const candidates = [run.run_started_at, run.updated_at, run.created_at]
+    .map((value) => (value ? new Date(value).getTime() : Number.NaN))
+    .filter((value) => !Number.isNaN(value));
+  if (!candidates.length) return 0;
+  return Math.max(...candidates);
+}
+
 function isCountableConclusion(conclusion) {
   return conclusion === 'failure' || conclusion === 'success';
 }
@@ -185,9 +193,11 @@ async function listMainCompletedRuns(octokit, owner, repo, workflowFile) {
       conclusion: run.conclusion,
       head_branch: run.head_branch,
       created_at: run.created_at,
+      run_started_at: run.run_started_at,
+      updated_at: run.updated_at,
       html_url: run.html_url,
     }))
-    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+    .sort((a, b) => effectiveRunTimeMs(b) - effectiveRunTimeMs(a));
 }
 
 /**
@@ -227,7 +237,7 @@ function replayAlertOpens(runsChronological) {
     const slice = runsChronological
       .slice(0, i + 1)
       .slice()
-      .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+      .sort((a, b) => effectiveRunTimeMs(b) - effectiveRunTimeMs(a));
     const { streak } = countFailureStreak(slice);
     const latestCountable = slice.find((run) => {
       if (run.head_branch && run.head_branch !== 'main') return false;

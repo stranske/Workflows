@@ -86,8 +86,8 @@ process.stdout.write(mod.issueTitle({json.dumps(workflow_name)}));
     ).strip()
 
 
-def _validate_issue_format(body: str) -> None:
-    body_path = REPO / ".tmp-issue-body.md"
+def _validate_issue_format(body: str, tmp_path: Path) -> None:
+    body_path = tmp_path / ".tmp-issue-body.md"
     body_path.write_text(body, encoding="utf-8")
     subprocess.run(
         ["python3", str(ISSUE_FORMAT), str(body_path)],
@@ -97,13 +97,20 @@ def _validate_issue_format(body: str) -> None:
 
 
 @pytest.mark.parametrize("workflow_name", WATCHED)
-def test_created_alert_issue_matches_agent_format(workflow_name: str) -> None:
+def test_created_alert_issue_matches_agent_format(workflow_name: str, tmp_path: Path) -> None:
     body = _compose_body(workflow_name)
     title = _issue_title(workflow_name)
     assert not title.startswith("Sync")
     for heading in ("## Why", "## Tasks", "## Acceptance Criteria", "## Non-Goals"):
         assert heading in body
-    _validate_issue_format(body)
+    _validate_issue_format(body, tmp_path)
+
+
+def test_validate_issue_format_does_not_write_repo_root(tmp_path: Path) -> None:
+    root_artifact = REPO / ".tmp-issue-body.md"
+    assert not root_artifact.exists()
+    _validate_issue_format(_compose_body(WATCHED[0]), tmp_path)
+    assert not root_artifact.exists()
 
 
 def test_create_issue_labels_are_priority_high_only() -> None:
