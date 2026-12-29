@@ -81,8 +81,8 @@ _FIX_REPLY_RE = re.compile(
 
 _WORD_RE = re.compile(r"\b\w[\w']*\b")
 
-_MACHINE_MARKER_RE = re.compile(
-    r"<!--\s*[a-zA-Z0-9][a-zA-Z0-9._-]*(?:[-_:][a-zA-Z0-9._-]+)+(?:\s+[^>]*)?\s*-->"
+_MACHINE_MARKER_TOKEN_RE = re.compile(
+    r"^[a-zA-Z0-9][a-zA-Z0-9.]*[-_:][a-zA-Z0-9._-]+(?::[a-zA-Z0-9._-]+)*(?:$|\s)"
 )
 
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
@@ -416,7 +416,24 @@ def _is_reviewed_pr(
 
 
 def _is_machine_reply(body: str) -> bool:
-    return _MACHINE_MARKER_RE.search(body) is not None
+    pos = 0
+    end = -1
+    while True:
+        start = body.find("<!--", pos)
+        if start == -1:
+            return False
+        if end < start + 4:
+            end = body.find("-->", start + 4)
+            if end == -1:
+                return False
+        gt_idx = body.find(">", start + 4, end)
+        if gt_idx != -1:
+            pos = gt_idx + 1
+            continue
+        inner = body[start + 4 : end].strip()
+        if _MACHINE_MARKER_TOKEN_RE.match(inner) is not None:
+            return True
+        pos = end + 3
 
 
 def _classify_reply(reply: str) -> str:

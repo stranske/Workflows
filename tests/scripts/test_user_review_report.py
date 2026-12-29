@@ -1629,3 +1629,15 @@ def test_build_user_review_report_cmd_tracks_cli_fleet_support(tmp_path: Path) -
     fleet_cmd = coordinator.build_user_review_report_cmd(fleet_root, out_path)
     assert "--fleet" in fleet_cmd
     assert fleet_cmd[-4:] == ["--fleet", "--json", "--output", str(out_path)]
+
+
+def test_machine_marker_detection_avoids_backtracking_and_handles_edge_cases() -> None:
+    """Machine marker detection stays linear on repeated hyphens and ignores plain comments."""
+    assert user_review_report._is_machine_reply("<!-- test-reversal-notice:v1 head=abc1234 -->")
+    assert user_review_report._is_machine_reply("<!-- meta:issue:6503 -->")
+    assert user_review_report._is_machine_reply("<!-- keepalive_marker -->")
+    assert user_review_report._is_machine_reply("<!-- foo > <!-- test-reversal-notice:v1 -->")
+    assert not user_review_report._is_machine_reply("<!-- note -->")
+    assert not user_review_report._is_machine_reply("<!-- hello world -->")
+    assert not user_review_report._is_machine_reply("<!--0-" + "--" * 500)
+    assert user_review_report._is_machine_reply("<!--0-" + "--" * 500 + "-->")
