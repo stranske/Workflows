@@ -454,7 +454,7 @@ def evaluate_trackers(repo: str, token: str | None = None) -> list[dict[str, Any
                     "workflow": workflow,
                     "issue": issue,
                     "healthy": None,
-                    "reason": f"not read: {exc}",
+                    "reason": "not read",
                     "error": str(exc),
                 }
             )
