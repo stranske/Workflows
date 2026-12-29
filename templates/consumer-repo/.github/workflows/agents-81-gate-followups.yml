@@ -2143,6 +2143,7 @@ jobs:
       head_sha: ${{ steps.evaluate.outputs.head_sha }}
       appendix: ${{ steps.evaluate.outputs.appendix }}
       stop_reason: ${{ steps.evaluate.outputs.stop_reason }}
+      formatter_first_waited_ms: ${{ steps.evaluate.outputs.formatter_first_waited_ms }}
       attempts: ${{ steps.evaluate.outputs.attempts }}
       max_attempts: ${{ steps.evaluate.outputs.max_attempts }}
       trigger_reason: ${{ steps.evaluate.outputs.trigger_reason }}
@@ -2277,6 +2278,7 @@ jobs:
               agent_type: '',
               has_high_privilege: 'false',
               stop_reason: '',
+              formatter_first_waited_ms: '',
               attempts: '0',
               max_attempts: '3',
               trigger_reason: 'unknown',
@@ -2615,6 +2617,7 @@ jobs:
                 } catch (e) { core.warning(`Formatter-first Gate check failed: ${e.message}`); }
               }
               const ffWaitedMs = Date.now() - ffStarted;
+              outputs.formatter_first_waited_ms = String(ffWaitedMs);
               if (ffHit) {
                 const line = `formatter_first: waited ${ffWaitedMs}ms; head moved ${headSha} -> ${ffHead}; Gate exists for new head; agent not started.`;
                 core.info(line);
@@ -2646,6 +2649,14 @@ jobs:
                 core.warning(`Formatter-first eligibility recheck failed: ${e.message}`);
                 return stop('could not revalidate pull request eligibility after formatter wait', 'eligibility_recheck_failed');
               }
+              // Countable counterpart to the formatter_first hit line above:
+              // the effect criterion (<=2 of 10 lint-only red Gates starting
+              // an agent) is measured by counting these two summary lines.
+              const ffMissLine = `formatter_first: waited ${ffWaitedMs}ms; agent started.`;
+              try {
+                if (process.env.GITHUB_STEP_SUMMARY) { fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, ffMissLine + '\n'); }
+                else if (core.summary && typeof core.summary.addRaw === 'function') { await core.summary.addRaw(ffMissLine + '\n').addEOL().write(); }
+              } catch (e) { core.warning(`Formatter-first summary write failed: ${e.message}`); }
             }
 
             // Auto-escalation: only after confirming real failed/timed-out Gate jobs.

@@ -85,6 +85,7 @@ for (const lane of LANES) {
     assert.equal(r.outputs.stop_reason, 'formatter_first');
     assert.match(r.summary, /formatter_first/);
     assert.match(r.summary, /waited \d+ms/);
+    assert.match(r.outputs.formatter_first_waited_ms, /^\d+$/);
     assert.equal(r.calls.filter((c) => c === 'addLabels').length, 0);
   });
   test(`${lane.name}: formatter_first + waited written to GITHUB_STEP_SUMMARY file`, async () => {
@@ -95,10 +96,14 @@ for (const lane of LANES) {
   test(`${lane.name}: layout only, head moves, no Gate -> agent starts`, async () => {
     const r = await runLane(lane, { jobs: LINT_RUFF, moveAtPoll: 1, gateForNewHead: false });
     assert.equal(r.outputs.should_run, 'true');
+    // Countable miss marker for the 10-event effect criterion.
+    assert.match(r.summary, /formatter_first: waited \d+ms; agent started\./);
+    assert.match(r.outputs.formatter_first_waited_ms, /^\d+$/);
   });
   test(`${lane.name}: layout only, head stays -> agent starts after wait`, async () => {
     const r = await runLane(lane, { jobs: LINT, moveAtPoll: 0, gateForNewHead: false });
     assert.equal(r.outputs.should_run, 'true');
+    assert.match(r.summary, /formatter_first: waited \d+ms; agent started\./);
     assert.ok(r.elapsed >= 100, `expected wait, got ${r.elapsed}ms`);
     assert.ok(r.pullCalls > 2, `expected polling, got ${r.pullCalls} pulls.get`);
   });
