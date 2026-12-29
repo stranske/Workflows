@@ -47,6 +47,15 @@ jobs:
               return;
             }
 
+            const latestStatuses = await github.paginate(
+              github.rest.repos.listCommitStatusesForRef,
+              { owner, repo, ref: sha, per_page: 100 },
+            );
+            if (latestStatuses.some((status) => status?.context === GATE_CONTEXT)) {
+              core.info(`${GATE_CONTEXT} appeared before placeholder write on ${sha}; leaving unchanged.`);
+              return;
+            }
+
             await github.rest.repos.createCommitStatus({
               owner,
               repo,
