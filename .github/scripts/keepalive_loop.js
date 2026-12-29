@@ -4371,7 +4371,7 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
         action = 'stop';
         reason = 'tasks-complete';
       }
-    } else if (shouldStopForDispatchRefusal) {
+    } else if (shouldStopForDispatchRefusal && !forceRetry) {
       action = 'stop';
       reason = 'dispatch-refused';
       if (core) {
@@ -4393,21 +4393,6 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     } else if (tasksRemaining) {
       action = 'run';
       reason = 'ready';
-    }
-
-    if (
-      shouldStopForDispatchRefusal &&
-      ['run', 'fix'].includes(action) &&
-      !forceRetry
-    ) {
-      action = 'stop';
-      reason = 'dispatch-refused';
-      if (core) {
-        core.warning(
-          `Dispatcher refused ${dispatchRefusalStop.count} consecutive agent starts on this head — stopping until ` +
-          'a new head, a different agent, or 24 hours since the last refusal.',
-        );
-      }
     }
 
     // Another hosted round would repeat work GitHub already refused for this exact head, whether it
@@ -4501,6 +4486,23 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       }
     }
     const resolvedAgentType = isVerificationReason ? verifierAgentType : agentType;
+
+    // Refusals are recorded against the agent that was dispatched, which for an independent
+    // verification round is the verifier, so check the pause against that same agent.
+    const executionRefusalStop = evaluateDispatchRefusalStop(state, {
+      headSha: pr.head.sha,
+      agentType: resolvedAgentType,
+    });
+    if (executionRefusalStop.stopped && ['run', 'fix'].includes(action) && !forceRetry) {
+      action = 'stop';
+      reason = 'dispatch-refused';
+      if (core) {
+        core.warning(
+          `Dispatcher refused ${executionRefusalStop.count} consecutive agent starts on this head — stopping until ` +
+          'a new head, a different agent, or 24 hours since the last refusal.',
+        );
+      }
+    }
 
     // Apply the failure-threshold pause against the final chosen execution
     // action and agent (after scope enforcement, rate-limit deferral, and
@@ -5392,12 +5394,16 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       headSha: resolvedHeadSha,
       agentType,
     });
-    if (dispatchRefusalPause.headChanged || dispatchRefusalPause.agentChanged) {
+    const refusedThisRound = isDispatchRefusalRound({ action, runResult, agentExecutionStarted });
+    // Waiting rounds report the implementing agent, so only a dispatched round shows a real change
+    // of agent; otherwise one Gate wait would erase the refusals of an independent verifier.
+    const agentWasDispatched = refusedThisRound || agentExecutionStarted === true;
+    if (dispatchRefusalPause.headChanged || (dispatchRefusalPause.agentChanged && agentWasDispatched)) {
       consecutiveDispatchRefusals = 0;
       lastDispatchRefusalAt = '';
       dispatchRefusalHeadSha = '';
       dispatchRefusalAgent = '';
-    } else if (isDispatchRefusalRound({ action, runResult, agentExecutionStarted })) {
+    } else if (refusedThisRound) {
       consecutiveDispatchRefusals += 1;
       lastDispatchRefusalAt = new Date().toISOString();
       dispatchRefusalHeadSha = normalise(resolvedHeadSha);
