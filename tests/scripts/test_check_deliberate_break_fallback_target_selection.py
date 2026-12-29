@@ -62,28 +62,34 @@ def test_named_test_function_token_wins_over_with_decoy(helper) -> None:
     ), "first named-test backtick must win over a later with-clause decoy"
 
 
+_SPLIT_FILE_NAMED_TEST_BODY = """\
+## Acceptance Criteria
+
+- [ ] Named test: `test_only` with `tests/foo/test_bar.py`.
+- [ ] Deliberate-break: revert `src/widget.py`.
+"""
+
+
+def test_bare_named_test_token_pairs_separate_file_backtick(helper) -> None:
+    """``named_test_id`` must pair a leading ``test_*`` token with a later test-file backtick."""
+
+    spec = helper["parse_deliberate_break_spec"](_SPLIT_FILE_NAMED_TEST_BODY)
+    assert spec is not None
+    assert spec.test_id == "tests/foo/test_bar.py::test_only"
+    assert spec.test_file == "tests/foo/test_bar.py"
+    assert spec.break_file == "src/widget.py"
+
+
 def test_ignore_extras_deliberate_break_selects_pa_core_config(helper) -> None:
     """Regression for Portable-Alpha-Extension-Model deliberate-break parsing."""
+    extract = helper["_extract_fallback_test_name"]
+    assert extract("Named test: `custom.py::test_edge[case]`.") == "test_edge[case]"
+
     spec = helper["parse_deliberate_break_spec"](_PAEM_IGNORE_EXTRAS_BODY)
     assert spec is not None
     assert spec.break_file == "pa_core/config.py"
     assert spec.test_file == "tests/pa_core/test_config.py"
     assert spec.test_id == "tests/pa_core/test_config.py::test_model_config_ignore_extras"
-
-    extract = helper["_extract_fallback_test_name"]
-    assert extract("Named test: `custom.py::test_edge[case]`.") == "test_edge[case]"
-
-    # ``named_test_id`` must pick the bare ``test_*`` token before ``with`` backticks.
-    split_prose = (
-        "## Acceptance Criteria\n"
-        "- [ ] Named test: `test_only` with `tests/foo/test_bar.py`.\n"
-        "- [ ] Deliberate-break: revert `src/widget.py`.\n"
-    )
-    split_spec = helper["parse_deliberate_break_spec"](split_prose)
-    assert split_spec is not None
-    assert split_spec.test_id == "tests/foo/test_bar.py::test_only"
-    assert split_spec.test_file == "tests/foo/test_bar.py"
-    assert split_spec.break_file == "src/widget.py"
 
     section = helper["_acceptance_criteria"](_PAEM_IGNORE_EXTRAS_BODY)
     break_line = next(
