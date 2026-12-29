@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -808,3 +811,362 @@ def test_gate_summary_uses_named_except_tuples() -> None:
     assert "except _SUMMARY_JOB_PATH_ERRORS:" in text
     assert "except OSError, json.JSONDecodeError:" not in text
     assert "except (OSError, json.JSONDecodeError):" not in text
+
+
+def _unquote_yaml_scalar(value: str) -> str:
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        return value[1:-1]
+    return value
+
+
+def _read_yaml_block(lines: list[str], start: int, parent_indent: int) -> tuple[str, int]:
+    """Read a YAML literal/folded block scalar without external YAML dependencies."""
+    block: list[str] = []
+    idx = start
+    while idx < len(lines):
+        line = lines[idx]
+        if line.strip() == "":
+            block.append("")
+            idx += 1
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent <= parent_indent:
+            break
+        block.append(line)
+        idx += 1
+    return textwrap.dedent("\n".join(block)).rstrip("\n"), idx
+
+
+def _parse_summary_job(workflow_path: Path) -> tuple[list[str], list[dict[str, object]]]:
+    """Extract summary.needs and summary.steps from a Gate workflow using stdlib only."""
+    lines = workflow_path.read_text(encoding="utf-8").splitlines()
+    summary_start = None
+    for idx, line in enumerate(lines):
+        if line == "  summary:":
+            summary_start = idx + 1
+            break
+    assert summary_start is not None, f"summary job not found in {workflow_path}"
+
+    summary_end = len(lines)
+    for idx in range(summary_start, len(lines)):
+        line = lines[idx]
+        if line and not line.startswith(" ") and not line.startswith("#"):
+            summary_end = idx
+            break
+        if (
+            len(line) >= 3
+            and line.startswith("  ")
+            and not line.startswith("   ")
+            and not line.lstrip().startswith("#")
+        ):
+            summary_end = idx
+            break
+
+    summary_lines = lines[summary_start:summary_end]
+    needs: list[str] = []
+    steps: list[dict[str, object]] = []
+
+    idx = 0
+    while idx < len(summary_lines):
+        line = summary_lines[idx]
+        if line == "    needs:":
+            idx += 1
+            while idx < len(summary_lines):
+                item = summary_lines[idx]
+                if item.startswith("      - "):
+                    needs.append(_unquote_yaml_scalar(item[len("      - ") :].strip()))
+                    idx += 1
+                elif item.strip() == "" or item.lstrip().startswith("#"):
+                    idx += 1
+                else:
+                    break
+            continue
+        if line.startswith("    needs: ["):
+            raw = line.split(":", 1)[1].strip().strip("[]")
+            needs.extend(
+                _unquote_yaml_scalar(part.strip()) for part in raw.split(",") if part.strip()
+            )
+            idx += 1
+            continue
+        if line == "    steps:":
+            idx += 1
+            step_starts: list[int] = []
+            while idx < len(summary_lines):
+                entry = summary_lines[idx]
+                if entry.startswith("      - "):
+                    step_starts.append(idx)
+                elif (
+                    entry and not entry.startswith("      ") and not entry.lstrip().startswith("#")
+                ):
+                    break
+                idx += 1
+            step_bounds = list(zip(step_starts, [*step_starts[1:], idx], strict=True))
+            for start, end in step_bounds:
+                chunk = summary_lines[start:end]
+                step: dict[str, object] = {}
+                normalized = ["        " + chunk[0][len("      - ") :], *chunk[1:]]
+                pos = 0
+                while pos < len(normalized):
+                    sline = normalized[pos]
+                    if sline.startswith("        ") and not sline.startswith("         "):
+                        stripped = sline.strip()
+                        if not stripped or stripped.startswith("#"):
+                            pos += 1
+                            continue
+                        key, sep, rest = stripped.partition(":")
+                        if not sep:
+                            pos += 1
+                            continue
+                        val = rest.strip()
+                        if key == "env":
+                            env_map: dict[str, str] = {}
+                            pos += 1
+                            while pos < len(normalized):
+                                eline = normalized[pos]
+                                if eline.strip() == "" or eline.lstrip().startswith("#"):
+                                    pos += 1
+                                    continue
+                                eindent = len(eline) - len(eline.lstrip(" "))
+                                if eindent < 10:
+                                    break
+                                if eindent == 10:
+                                    ekey, esep, erest = eline.strip().partition(":")
+                                    if esep:
+                                        eval_str = erest.strip()
+                                        if eval_str in ("|", "|-", ">", ">-"):
+                                            block, pos = _read_yaml_block(normalized, pos + 1, 10)
+                                            env_map[ekey] = (
+                                                " ".join(block.split())
+                                                if eval_str.startswith(">")
+                                                else block
+                                            )
+                                            continue
+                                        env_map[ekey] = _unquote_yaml_scalar(eval_str)
+                                pos += 1
+                            step["env"] = env_map
+                            continue
+                        if val in ("|", "|-", ">", ">-"):
+                            block, pos = _read_yaml_block(normalized, pos + 1, 8)
+                            step[key] = " ".join(block.split()) if val.startswith(">") else block
+                            continue
+                        step[key] = _unquote_yaml_scalar(val)
+                    pos += 1
+                steps.append(step)
+            continue
+        idx += 1
+
+    return needs, steps
+
+
+def _parse_github_output(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    lines = iter(path.read_text(encoding="utf-8").splitlines())
+    for line in lines:
+        if "<<" in line:
+            key, delimiter = line.split("<<", 1)
+            data = []
+            for part in lines:
+                if part == delimiter:
+                    break
+                data.append(part)
+            values[key] = "\n".join(data)
+        elif "=" in line:
+            key, value = line.split("=", 1)
+            values[key] = value
+    return values
+
+
+def _run_needs_verdict_step(
+    step: dict[str, object],
+    needs_payload: dict[str, dict[str, str]],
+    tmp_path: Path,
+) -> dict[str, str]:
+    output_file = tmp_path / "needs_verdict.out"
+    output_file.write_text("", encoding="utf-8")
+    env = {
+        **os.environ,
+        "NEEDS_JSON": json.dumps(needs_payload),
+        "GITHUB_OUTPUT": str(output_file),
+    }
+    completed = subprocess.run(
+        ["bash", "-e", "-c", str(step["run"])],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    return _parse_github_output(output_file)
+
+
+@pytest.mark.parametrize(
+    "workflow_relpath",
+    [
+        ".github/workflows/pr-00-gate.yml",
+        "templates/consumer-repo/.github/workflows/pr-00-gate.yml",
+    ],
+)
+def test_any_failed_job_makes_gate_fail(
+    workflow_relpath: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo_root = SCRIPT_DIR.parents[1]
+    workflow_path = repo_root / workflow_relpath
+    needs_jobs, steps = _parse_summary_job(workflow_path)
+    assert needs_jobs, f"No needs jobs parsed from {workflow_relpath}"
+
+    verdict_matches = [
+        (idx, step) for idx, step in enumerate(steps) if step.get("id") == "needs_verdict"
+    ]
+    assert verdict_matches, f"summary job in {workflow_relpath} must define a needs_verdict step"
+    verdict_idx, verdict_step = verdict_matches[0]
+    verdict_env = verdict_step.get("env")
+    assert isinstance(verdict_env, dict)
+    assert verdict_env.get("NEEDS_JSON") == "${{ toJSON(needs) }}"
+
+    docs_only_idx = next(idx for idx, step in enumerate(steps) if step.get("id") == "docs_only")
+    summarize_idx = next(idx for idx, step in enumerate(steps) if step.get("id") == "summarize")
+    assert verdict_idx < docs_only_idx < summarize_idx
+
+    docs_only_step = steps[docs_only_idx]
+    docs_only_env = docs_only_step.get("env")
+    assert isinstance(docs_only_env, dict)
+    assert "steps.needs_verdict.outputs.state" in docs_only_env.get("NEEDS_VERDICT_STATE", "")
+
+    status_step = next(step for step in steps if step.get("name") == "Report Gate commit status")
+    status_env = status_step.get("env")
+    assert isinstance(status_env, dict)
+    assert "steps.needs_verdict.outputs.state == 'failure'" in status_env.get("STATE", "")
+    assert "steps.needs_verdict.outputs.description" in status_env.get("DESCRIPTION", "")
+
+    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
+    for failed_job in needs_jobs:
+        needs_payload = {
+            job: {
+                "result": (
+                    "failure" if job == failed_job else ("skipped" if idx % 2 == 0 else "success")
+                )
+            }
+            for idx, job in enumerate(needs_jobs)
+        }
+        verdict_outputs = _run_needs_verdict_step(verdict_step, needs_payload, tmp_path)
+        assert verdict_outputs["state"] == "failure", (
+            workflow_relpath,
+            failed_job,
+            verdict_outputs,
+        )
+        assert failed_job in verdict_outputs["failed_jobs"].split(",")
+        assert failed_job in verdict_outputs["description"]
+
+        summary_out = tmp_path / f"summary-{failed_job}.out"
+        summary_md = tmp_path / f"summary-{failed_job}.md"
+        for key, value in {
+            "DOC_ONLY": "true",
+            "RUN_CORE": "false",
+            "REASON": "docs_only",
+            "PYTHON_RESULT": "skipped",
+            "DOCS_GUARD_RESULT": "success",
+            "DOCKER_RESULT": "skipped",
+            "TEST_QUALITY_RESULT": "skipped",
+            "DOCKER_CHANGED": "false",
+            "DELIVERY_SEAL_RESULT": "success",
+            "NEEDS_VERDICT_STATE": verdict_outputs["state"],
+            "NEEDS_VERDICT_DESCRIPTION": verdict_outputs["description"],
+            "NEEDS_FAILED_JOBS": verdict_outputs["failed_jobs"],
+            "NEEDS_CANCELLED_JOBS": verdict_outputs["cancelled_jobs"],
+            "GATE_ARTIFACTS_ROOT": str(tmp_path / "artifacts"),
+            "GITHUB_OUTPUT": str(summary_out),
+            "GITHUB_STEP_SUMMARY": str(summary_md),
+        }.items():
+            monkeypatch.setenv(key, value)
+        assert gate_summary.main() == 0
+        summary_outputs = _parse_github_output(summary_out)
+        assert summary_outputs["state"] == "failure", (workflow_relpath, failed_job)
+        assert failed_job in summary_outputs["description"]
+
+    # Skipped jobs count as passed.
+    skipped_payload = {
+        job: {"result": "skipped" if idx % 2 == 0 else "success"}
+        for idx, job in enumerate(needs_jobs)
+    }
+    skipped_outputs = _run_needs_verdict_step(verdict_step, skipped_payload, tmp_path)
+    assert skipped_outputs["state"] == "success"
+    assert skipped_outputs["failed_jobs"] == ""
+
+    # Cancelled jobs yield pending, and any failure takes precedence over cancellation.
+    cancelled_job = needs_jobs[-1]
+    cancelled_payload = {
+        job: {"result": "cancelled" if job == cancelled_job else "success"} for job in needs_jobs
+    }
+    cancelled_outputs = _run_needs_verdict_step(verdict_step, cancelled_payload, tmp_path)
+    assert cancelled_outputs["state"] == "pending"
+    assert cancelled_job in cancelled_outputs["description"]
+
+    mixed_payload = {
+        job: {
+            "result": (
+                "failure"
+                if job == "github-scripts-tests"
+                else ("cancelled" if job == cancelled_job else "success")
+            )
+        }
+        for job in needs_jobs
+    }
+    mixed_outputs = _run_needs_verdict_step(verdict_step, mixed_payload, tmp_path)
+    assert mixed_outputs["state"] == "failure"
+    assert "github-scripts-tests" in mixed_outputs["description"]
+
+
+def test_documents_shortcut_does_not_hide_a_failed_job(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    security_gate_summary,
+) -> None:
+    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
+    for var in (
+        "NEEDS_VERDICT_STATE",
+        "NEEDS_VERDICT_DESCRIPTION",
+        "NEEDS_FAILED_JOBS",
+        "NEEDS_CANCELLED_JOBS",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    for name, value in {
+        "DOC_ONLY": "false",
+        "RUN_CORE": "false",
+        "REASON": "non_core_change",
+        "DOCS_GUARD_RESULT": "success",
+        "PYTHON_REQUIRED": "false",
+        "PYTHON_RESULT": "skipped",
+        "DOCKER_CHANGED": "false",
+        "DOCKER_RESULT": "skipped",
+        "TEST_QUALITY_RESULT": "failure",
+        "DELIVERY_SEAL_RESULT": "success",
+        "GATE_ARTIFACTS_ROOT": str(tmp_path / "artifacts"),
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_STEP_SUMMARY": str(summary),
+    }.items():
+        monkeypatch.setenv(name, value)
+
+    assert security_gate_summary.main() == 0
+    parsed = _parse_github_output(output)
+    assert parsed["state"] == "failure"
+    assert "Test-quality" in parsed["description"]
+    assert "Gate fast-pass" not in parsed["description"]
+    assert "| test-quality | failure |" in summary.read_text(encoding="utf-8")
+
+    # Cancelled test-quality yields pending; skipped still passes.
+    output_pending = tmp_path / "output_pending"
+    monkeypatch.setenv("TEST_QUALITY_RESULT", "cancelled")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output_pending))
+    assert security_gate_summary.main() == 0
+    assert _parse_github_output(output_pending)["state"] == "pending"
+
+    output_pass = tmp_path / "output_pass"
+    monkeypatch.setenv("TEST_QUALITY_RESULT", "skipped")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output_pass))
+    assert security_gate_summary.main() == 0
+    assert _parse_github_output(output_pass)["state"] == "success"
