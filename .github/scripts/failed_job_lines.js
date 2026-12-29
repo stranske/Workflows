@@ -28,6 +28,19 @@ function isScriptEcho(line) {
   return stripLine(line).trimStart().startsWith('GATE_PR_JSON:');
 }
 
+function isRuffDiagnosticLine(line) {
+  return /:\d+:\d+: [A-Z]\d{3,4}\b/.test(lineTrimmed(line));
+}
+
+function isMypySummaryLine(line) {
+  const trimmed = lineTrimmed(line);
+  return /^Found \d+ error(?:s)? in \d+ file/.test(trimmed);
+}
+
+function isRuffSummaryLine(line) {
+  return /^Found \d+ errors?\.$/.test(lineTrimmed(line));
+}
+
 function isDeliberateBreakJson(line) {
   const trimmed = line.trim();
   if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) {
@@ -82,6 +95,15 @@ function isPrimaryLine(line) {
     return true;
   }
   if (/:\d+(?::\d+)?: error:/.test(stripped)) {
+    return true;
+  }
+  if (isRuffDiagnosticLine(line)) {
+    return true;
+  }
+  if (isMypySummaryLine(line)) {
+    return true;
+  }
+  if (isRuffSummaryLine(line)) {
     return true;
   }
   if (/^error:/i.test(lineTrimmed(line))) {

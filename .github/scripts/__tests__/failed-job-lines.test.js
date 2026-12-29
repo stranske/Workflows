@@ -58,6 +58,20 @@ test('format check log names the reformatted file', () => {
   assertWithinLimits(excerpt);
 });
 
+test('mypy log names the file and error summary', () => {
+  const excerpt = extractFailedJobLines(readFixture('mypy-red.log'));
+  assert.match(excerpt, /scripts\/ci_history\.py:152: error:/);
+  assert.match(excerpt, /Found 1 error in 1 file/);
+  assertWithinLimits(excerpt);
+});
+
+test('ruff log names the file and rule code', () => {
+  const excerpt = extractFailedJobLines(readFixture('ruff-red.log'));
+  assert.match(excerpt, /scripts\/sync_test_dependencies\.py:489:5: N806/);
+  assert.match(excerpt, /Found 3 errors\./);
+  assertWithinLimits(excerpt);
+});
+
 test('deliberate-break log keeps the JSON verdict line', () => {
   const excerpt = extractFailedJobLines(readFixture('deliberate-break.log'));
   assert.match(excerpt, /"verdict":"FAIL_BROKEN"/);
