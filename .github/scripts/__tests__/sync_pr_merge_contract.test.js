@@ -2808,7 +2808,7 @@ test('manifest source resolution maps files inside root-owned and template-owned
 workflows:
   - source: .github/workflows/pr-00-gate.yml
 scripts:
-  - source: overrides/pr46-legacy
+  - source: overrides/sample-pilot
     source_tree: template
     target: .github/workflows
     is_directory: true

@@ -253,7 +253,27 @@ The four historical removals cover [Maint 63](https://github.com/stranske/Workfl
 The successor register tracks these additional files separately from the November 19 counts.
 
 - [.github/workflows/maint-90-sync-finding-assessment.yml](../../.github/workflows/maint-90-sync-finding-assessment.yml) · New hosted finding-assessment producer for sync PRs. Its first manual run saw one sync PR, zero outstanding findings and zero eligible. Await a genuine assessment or documented owner escalation.
-- [templates/consumer-repo/overrides/pr46-legacy/pr-46-dependency-repair-contract.yml](../../templates/consumer-repo/overrides/pr46-legacy/pr-46-dependency-repair-contract.yml) · Retain the prior PR 46 workflow for receivers outside the LMS pilot. The manifest delivers this file to the existing workflow path and the generator reserves only that file for Renovate. The legacy copy is eligible for removal once those receivers adopt the verified canonical version.
 - [.github/workflows/maint-94-interop-refresh-pins.yml](../../.github/workflows/maint-94-interop-refresh-pins.yml) · Root manifest-owned source for scheduled or manual interop fixture refresh and one compatibility PR per reader. Native Workflows ID 440146946 is active with zero runs observed. The real CLI rejects --ready on PR creation and editing. PR #5697 corrects both calls and currently conflicts with main. A changed receiving refresh remains unverified.
 - [templates/consumer-repo/.github/workflows/maint-94-interop-refresh-pins.yml](../../templates/consumer-repo/.github/workflows/maint-94-interop-refresh-pins.yml) · Exact template limited to Manager-Mosaic and Deliverable-Render. Shares the root workflow blob to avoid separate schedule and publication changes. Both reader defaults contain inputs and lack the workflow at readback.
-- [templates/consumer-repo/overrides/pr46-legacy/agents-guard.yml](../../templates/consumer-repo/overrides/pr46-legacy/agents-guard.yml) · Keep the fifteen peer Guards at their installed bytes through the manifest-owned override. This is the same Git blob as the pre-pilot template. Remove the override after authorized fleet adoption has reached the receiving defaults.
+
+## One version of the two receiver checks (29 December 2026)
+
+The LMS trial of the agents guard and the PR 46 dependency check has ended (#6559). All receivers now get the version that the other 16 kept during the trial. The files in `overrides/pr46-legacy` became the template, with the template's current action pins, and the override is gone.
+
+Measured on 29 December in the last 100 runs of each file, and on the last 60 pull requests of each repository:
+
+| Measure | LMS (trial version) | trip-planner (kept version) | Manager-Database (kept version) |
+|---|---|---|---|
+| Runs that failed to start, guard and PR 46 | 0 and 0 | 0 and 0 | 0 and 0 |
+| Dependency pull requests with a PR 46 result on them | 0 of 7 | 12 of 12 | 6 of 6 |
+| Pull requests with no guard status on the last commit | 22 of 60 | 24 of 60 | 31 of 60 |
+| Guard runs that were extra wakeups | 74 of 100 | none | none |
+| PR 46 runs started by the hourly timer | 79 of 100 | none | none |
+| Job minutes per guard run, sample of 12 | 0.09 | 0.20 | 0.17 |
+| Job minutes per PR 46 run, sample of 12 | 0.12 | 0.03 | 0.03 |
+
+- The trial began because GitHub refused to start `pull_request_target` runs. None of the 600 runs read here failed to start.
+- The trial PR 46 check runs after the Gate or on a timer, on the default branch, so its result does not appear on the pull request it judged.
+- The trial guard is cheaper per run only because most of its runs are wakeups with nothing to do.
+- The guard status is missing about as often in both versions, so that does not separate them.
+- The trial guard named one repository and one workflow number, so it could not be delivered to the others as it was.
