@@ -914,7 +914,12 @@ def _iter_pytest_failures(log_text: str) -> Iterable[tuple[str, str]]:
         error_lines = [lines[index]]
         index += 1
         while index < len(lines):
-            if _FAILED_PYTEST_LINE.match(lines[index]) or lines[index].startswith("= "):
+            stripped = lines[index].strip()
+            if (
+                _FAILED_PYTEST_LINE.match(lines[index])
+                or stripped.startswith("=")
+                or stripped.startswith("##[")
+            ):
                 break
             error_lines.append(lines[index])
             index += 1

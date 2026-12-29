@@ -1491,7 +1491,10 @@ def test_first_log_error_strips_ansi_and_handles_missing_matches(tmp_path: Path)
         commit_statuses=[
             {"context": "Gate / gate", "state": "failure", "description": "Real failure"}
         ],
-        check_runs=["not-a-check", {"name": "Pass", "status": "completed", "conclusion": "success"}],  # type: ignore[list-item]
+        check_runs=[
+            "not-a-check",
+            {"name": "Pass", "status": "completed", "conclusion": "success"},
+        ],  # type: ignore[list-item]
         gate_verdict={"state": "", "description": ""},
     )
     rendered = "\n".join(lines)
@@ -1620,3 +1623,28 @@ def test_blocker_section_states_the_facts(tmp_path: Path) -> None:
     assert "…" in rendered
     assert "changed" not in rendered.casefold()
     assert "test file" not in rendered.casefold()
+
+
+def test_failing_test_text_stops_at_the_pytest_summary() -> None:
+    runs: list[dict[str, object]] = [
+        {
+            "present": True,
+            "jobs": [
+                {
+                    "name": "python ci / tests",
+                    "conclusion": "failure",
+                    "status": "completed",
+                    "log_file": str(FIXTURES / "pytest-failure-summary-boundary.log"),
+                }
+            ],
+        }
+    ]
+    lines = post_ci_summary._collect_blocker_section(runs, pr_files=[], source_issue=None)
+    rendered = "\n".join(lines)
+    assert "tests/tools/test_widget.py::test_reports_expected_value" in rendered
+    assert "AssertionError: widget mismatch" in rendered
+    assert "short test summary info" not in rendered
+    assert "1 failed in 0.12s" not in rendered
+    assert "Publish test results" not in rendered
+    assert "unrelated step" not in rendered
+    assert "##[" not in rendered
