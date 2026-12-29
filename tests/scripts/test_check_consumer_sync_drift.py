@@ -1318,6 +1318,67 @@ def test_canary_delivery_watch_keeps_stuck_pr_when_content_compare_is_blocked() 
     assert watch["past_limit_with_open_thread_count"] == 1
 
 
+def test_canary_delivery_watch_preserves_none_open_review_thread_count() -> None:
+    plan_id = "sha256:" + "a" * 64
+    now = datetime(2026, 4, 26, 12, 0, tzinfo=UTC)
+    sync_pr = {
+        "repo": "owner/canary",
+        "number": 99,
+        "branch": "sync/workflows-candidate",
+        "head_repo": "owner/canary",
+        "plan_id": plan_id,
+        "created_at": (now - timedelta(hours=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "updated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "mergeStateStatus": "BLOCKED",
+        "open_review_thread_count": None,
+    }
+    watch = check_consumer_sync_drift.build_canary_delivery_watch(
+        candidate_repos={"owner/canary"},
+        remediation_states={},
+        open_sync_prs=[sync_pr],
+        sync_pr_lookup_errors=[],
+        global_errors=[],
+        expected_branch="sync/workflows-delivery",
+        current_plan_id=plan_id,
+        now=now,
+    )
+    assert watch["pull_requests"][0]["open_review_thread_count"] is None
+    assert watch["past_limit_with_open_thread_count"] == 0
+
+
+def test_canary_delivery_watch_marks_incomplete_on_canary_sync_pr_lookup_errors() -> None:
+    plan_id = "sha256:" + "a" * 64
+    now = datetime(2026, 4, 26, 12, 0, tzinfo=UTC)
+    lookup_error = "owner/canary: open sync pull request lookup failed"
+    report = check_consumer_sync_drift.build_report(
+        repos=["owner/canary"],
+        drift=set(),
+        missing=set(),
+        errors=set(),
+        obsolete=set(),
+        open_sync_prs=[],
+        sync_pr_lookup_errors=[lookup_error],
+        current_plan_id=plan_id,
+        candidate_repos={"owner/canary"},
+        now=now,
+    )
+    watch = report["sync_remediation"]["canary_delivery_watch"]
+    assert watch["complete"] is False
+    assert lookup_error in watch["lookup_errors"]
+
+
+def test_canary_delivery_watch_line_prints_zero_summary_when_pull_requests_empty() -> None:
+    line = check_consumer_sync_drift.canary_delivery_watch_line(
+        {
+            "max_age_hours": 24,
+            "pull_requests": [],
+            "past_limit_count": 0,
+            "past_limit_with_open_thread_count": 0,
+        }
+    )
+    assert line == "Canary delivery watch: 0 past the 24h limit (0 with open review thread)"
+
+
 def test_build_report_accepts_the_stable_candidate_branch_only_for_canaries() -> None:
     candidate_pr = {
         "repo": "owner/canary",
