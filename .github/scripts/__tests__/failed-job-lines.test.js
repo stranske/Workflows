@@ -99,3 +99,13 @@ test('decorate uses the masked log header', () => {
   });
   assert.ok(decorated.some((line) => line.includes(LOG_EXCERPT_HEADER)));
 });
+
+test('runner ANSI script echo lines are excluded even when they contain error tokens', () => {
+  const log = [
+    '2026-12-28T05:01:10.2000000Z \x1b[36;1mError: echoed shell command\x1b[0m',
+    '2026-12-28T05:01:10.3000000Z \x1b[36;1massert foo == bar\x1b[0m',
+    '2026-12-28T05:01:12.4000000Z \x1b[31mError: real failure message\x1b[0m',
+  ].join('\n');
+  const excerpt = extractFailedJobLines(log);
+  assert.equal(excerpt, 'Error: real failure message');
+});
