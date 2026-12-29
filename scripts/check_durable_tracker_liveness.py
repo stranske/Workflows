@@ -36,6 +36,20 @@ CONFIG_PATH = REPO_ROOT / "config" / "durable_tracker_liveness.yml"
 TRACKER_DOC = REPO_ROOT / "docs" / "ops" / "DURABLE_TRACKING_ISSUES.md"
 CONSUMER_MANIFEST_PATH = REPO_ROOT / ".github" / "workflows" / "maint-68-sync-consumer-repos.yml"
 EXECUTABLE_CONCLUSIONS = frozenset({"success", "failure", "cancelled", "timed_out"})
+UNREAD_NOTICE_MARKER = "<!-- durable-tracker-liveness-unread-notice -->"
+UNREAD_NOTICE_TITLE = "Durable tracker liveness check cannot read configured repository"
+UNREAD_NOTICE_LABELS = ["priority:low"]
+_UNREAD_NOTICE_MAX_PAGES = 20
+_HTTP_STATUS_EXPLICIT_RE = re.compile(
+    r"(?:GitHub API error|HTTP(?:/\d(?:\.\d)?)?|status(?:\s+code)?)\s*[:=]?\s*(\d{3})\b",
+    re.I,
+)
+_HTTP_STATUS_FALLBACK_RE = re.compile(r"(?:^|\s)(401|403|404|429)\b")
+_RATE_LIMIT_RE = re.compile(
+    r"\b(?:rate[\s-]*limit|secondary\s+rate|too\s+many\s+requests|"
+    r"abuse\s+detection|quota\s+exceeded)\b",
+    re.I,
+)
 
 # How many job-level-executable runs to probe across a complete lookup when a tracker
 # configures `require_step`. Bounded so a workflow that has been debouncing for weeks
@@ -104,8 +118,6 @@ def _documented_liveness_workflows() -> set[tuple[str, str]]:
 
 
 def tracker_doc_workflows() -> set[tuple[str, str]]:
-    import re
-
     text = TRACKER_DOC.read_text(encoding="utf-8")
     section_match = re.search(
         r"## Current durable trackers\n\n\| Issue.*?\n\|[-| ]+\n(.*?)(?:\n\n|\n### )",
@@ -375,79 +387,93 @@ def evaluate_trackers(repo: str, token: str | None = None) -> list[dict[str, Any
         )
         require_step = entry.get("require_step")
         require_step = str(require_step) if require_step else None
-        latest = _latest_executable_run(target_repo, workflow, auth, allowed_events)
-        if latest is None:
+        try:
+            latest = _latest_executable_run(target_repo, workflow, auth, allowed_events)
+            if latest is None:
+                result = {
+                    "repo": target_repo,
+                    "workflow": workflow,
+                    "issue": issue,
+                    "healthy": False,
+                    "reason": _no_executable_run_reason(
+                        target_repo, workflow, auth, allowed_events
+                    ),
+                }
+                result["held_zero_job_run_count"] = _held_zero_job_run_count(
+                    target_repo, workflow, auth, allowed_events
+                )
+                results.append(result)
+                continue
+            hours = _hours_since(str(latest["created_at"]))
             result = {
                 "repo": target_repo,
                 "workflow": workflow,
                 "issue": issue,
-                "healthy": False,
-                "reason": _no_executable_run_reason(target_repo, workflow, auth, allowed_events),
+                "healthy": hours <= max_age_hours,
+                "latest_conclusion": latest.get("conclusion"),
+                "latest_created_at": latest.get("created_at"),
+                "latest_event": latest.get("event"),
+                "hours_since": round(hours, 2),
+                "max_age_hours": max_age_hours,
+                "run_url": latest.get("html_url"),
             }
-            result["held_zero_job_run_count"] = _held_zero_job_run_count(
-                target_repo, workflow, auth, allowed_events
-            )
-            results.append(result)
-            continue
-        hours = _hours_since(str(latest["created_at"]))
-        result: dict[str, Any] = {
-            "repo": target_repo,
-            "workflow": workflow,
-            "issue": issue,
-            "healthy": hours <= max_age_hours,
-            "latest_conclusion": latest.get("conclusion"),
-            "latest_created_at": latest.get("created_at"),
-            "latest_event": latest.get("event"),
-            "hours_since": round(hours, 2),
-            "max_age_hours": max_age_hours,
-            "run_url": latest.get("html_url"),
-        }
-        if not result["healthy"]:
-            result["held_zero_job_run_count"] = _held_zero_job_run_count(
-                target_repo, workflow, auth, allowed_events
-            )
-
-        # THE BLOCKING QUANTITY AND THE DRAINABLE QUANTITY, SIDE BY SIDE.
-        # `hours_since` alone answers "was this workflow triggered recently", which a
-        # debounced no-op satisfies forever. `hours_since_executing_run` answers "did
-        # it DO anything recently", which is the number the tracker actually depends
-        # on. Reporting only the first is what let seven consecutive comparison-free
-        # `success` runs read as health.
-        if require_step is not None:
-            result["require_step"] = require_step
-            executed = _latest_executable_run(
-                target_repo,
-                workflow,
-                auth,
-                allowed_events,
-                require_step,
-                branch="main",
-            )
-            if executed is None:
-                # Distinguishable from "no runs at all" above: runs exist, they
-                # concluded, and not one of them ran the step. Never silently reuse
-                # `hours_since` here — that would rebuild the very defect this branch
-                # exists to detect, one level up.
-                result["latest_executing_created_at"] = None
-                result["hours_since_executing_run"] = None
-                result["healthy"] = False
-                result["reason"] = (
-                    f"no run in the {STEP_PROBE_LIMIT} newest executable runs ran step "
-                    f"{require_step!r}; every one of them concluded without doing the work, "
-                    f"so the newest run at {latest.get('created_at')} is evidence the workflow "
-                    f"was triggered, not that it executed."
+            if not result["healthy"]:
+                result["held_zero_job_run_count"] = _held_zero_job_run_count(
+                    target_repo, workflow, auth, allowed_events
                 )
-            else:
-                executing_hours = _hours_since(str(executed["created_at"]))
-                result["latest_executing_created_at"] = executed.get("created_at")
-                result["latest_executing_conclusion"] = executed.get("conclusion")
-                result["required_step_conclusion"] = executed.get("required_step_conclusion")
-                result["hours_since_executing_run"] = round(executing_hours, 2)
-                result["executing_run_url"] = executed.get("html_url")
-                # Health is decided by the EXECUTING run. The bare run age stays in the
-                # payload so a reader can see the gap between the two.
-                result["healthy"] = executing_hours <= max_age_hours
-        results.append(result)
+
+            # THE BLOCKING QUANTITY AND THE DRAINABLE QUANTITY, SIDE BY SIDE.
+            # `hours_since` alone answers "was this workflow triggered recently", which a
+            # debounced no-op satisfies forever. `hours_since_executing_run` answers "did
+            # it DO anything recently", which is the number the tracker actually depends
+            # on. Reporting only the first is what let seven consecutive comparison-free
+            # `success` runs read as health.
+            if require_step is not None:
+                result["require_step"] = require_step
+                executed = _latest_executable_run(
+                    target_repo,
+                    workflow,
+                    auth,
+                    allowed_events,
+                    require_step,
+                    branch="main",
+                )
+                if executed is None:
+                    # Distinguishable from "no runs at all" above: runs exist, they
+                    # concluded, and not one of them ran the step. Never silently reuse
+                    # `hours_since` here — that would rebuild the very defect this branch
+                    # exists to detect, one level up.
+                    result["latest_executing_created_at"] = None
+                    result["hours_since_executing_run"] = None
+                    result["healthy"] = False
+                    result["reason"] = (
+                        f"no run in the {STEP_PROBE_LIMIT} newest executable runs ran step "
+                        f"{require_step!r}; every one of them concluded without doing the work, "
+                        f"so the newest run at {latest.get('created_at')} is evidence the workflow "
+                        f"was triggered, not that it executed."
+                    )
+                else:
+                    executing_hours = _hours_since(str(executed["created_at"]))
+                    result["latest_executing_created_at"] = executed.get("created_at")
+                    result["latest_executing_conclusion"] = executed.get("conclusion")
+                    result["required_step_conclusion"] = executed.get("required_step_conclusion")
+                    result["hours_since_executing_run"] = round(executing_hours, 2)
+                    result["executing_run_url"] = executed.get("html_url")
+                    # Health is decided by the EXECUTING run. The bare run age stays in the
+                    # payload so a reader can see the gap between the two.
+                    result["healthy"] = executing_hours <= max_age_hours
+            results.append(result)
+        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+            results.append(
+                {
+                    "repo": target_repo,
+                    "workflow": workflow,
+                    "issue": issue,
+                    "healthy": None,
+                    "reason": "not read",
+                    "error": str(exc),
+                }
+            )
     return results
 
 
@@ -462,6 +488,8 @@ def _comment_on_tracker(repo: str, issue: int, body: str, token: str) -> None:
 def comment_unhealthy_trackers(unhealthy: list[dict[str, Any]], token: str) -> None:
     """Post each durable liveness alert in the repository that owns its tracker."""
     for item in unhealthy:
+        if item.get("healthy", False) is not False:
+            continue
         # Execution-only entries may omit `issue`; they still fail the exit code but
         # have no destination for Health 71 liveness comments.
         if item.get("issue") is None:
@@ -491,7 +519,174 @@ def comment_unhealthy_trackers(unhealthy: list[dict[str, Any]], token: str) -> N
             + (f"\n{item['reason']}\n" if item.get("reason") else "")
             + "\nConfirm liveness from workflow run history, not tracker comment activity."
         )
-        _comment_on_tracker(str(item["repo"]), int(item["issue"]), body, token)
+        try:
+            _comment_on_tracker(str(item["repo"]), int(item["issue"]), body, token)
+        except (subprocess.CalledProcessError, RuntimeError, OSError) as exc:
+            print(
+                f"Failed to comment on {item['repo']}#{item['issue']} "
+                f"({item['workflow']}): {exc}",
+                file=sys.stderr,
+            )
+
+
+def _extract_http_status(error_text: str) -> int | None:
+    match = _HTTP_STATUS_EXPLICIT_RE.search(error_text)
+    if match:
+        return int(match.group(1))
+    fallback = _HTTP_STATUS_FALLBACK_RE.search(error_text)
+    if fallback:
+        return int(fallback.group(1))
+    return None
+
+
+def _is_rate_limit_error(error_text: str) -> bool:
+    return _extract_http_status(error_text) == 429 or bool(_RATE_LIMIT_RE.search(error_text))
+
+
+def _is_persistent_unread_error(error_text: str) -> bool:
+    status = _extract_http_status(error_text)
+    if status in {401, 404}:
+        return True
+    if status == 403:
+        return not _is_rate_limit_error(error_text)
+    return False
+
+
+def _sanitize_markdown_inline(text: str) -> str:
+    return " ".join(text.split()).replace("`", "'")
+
+
+def _format_unread_notice_body(entries: list[dict[str, Any]]) -> str:
+    bullet_lines: list[str] = []
+    for entry in entries:
+        entry_repo = _sanitize_markdown_inline(str(entry.get("repo") or "unknown"))
+        workflow = _sanitize_markdown_inline(str(entry.get("workflow") or "unknown"))
+        issue_num = entry.get("issue")
+        issue_text = f" (issue #{issue_num})" if issue_num is not None else ""
+        error_text = _sanitize_markdown_inline(
+            str(entry.get("error") or entry.get("reason") or "unknown error")
+        )
+        bullet_lines.append(f"- `{entry_repo}` — workflow `{workflow}`{issue_text}: {error_text}")
+    unread_block = "\n".join(bullet_lines)
+    return (
+        f"{UNREAD_NOTICE_MARKER}\n"
+        "## Why\n\n"
+        "The daily Health 71 durable tracker liveness check "
+        "(`scripts/check_durable_tracker_liveness.py` in "
+        "`.github/workflows/health-71-sync-health-check.yml`) could not read one or more "
+        "configured entries from GitHub due to a persistent access or missing-resource "
+        "refusal (HTTP 401, 403 without rate limit, or 404).\n\n"
+        "Unread entries:\n"
+        f"{unread_block}\n\n"
+        "## Scope\n\n"
+        "Inspect the unreadable entries in `config/durable_tracker_liveness.yml` and "
+        "`docs/ops/DURABLE_TRACKING_ISSUES.md`, and verify whether each configured "
+        "repository and workflow still reports to its tracker.\n\n"
+        "## Tasks\n\n"
+        "- [ ] Verify each unreadable entry listed above in "
+        "`config/durable_tracker_liveness.yml` against its target repository and workflow.\n"
+        "- [ ] Remove retired or unreadable entries from "
+        "`config/durable_tracker_liveness.yml`, `docs/ops/DURABLE_TRACKING_ISSUES.md`, "
+        "and `EXPECTED_TRACKERS` in `tests/workflows/test_durable_tracker_liveness.py`, "
+        "or restore read access for the configured workflow.\n\n"
+        "## Acceptance Criteria\n\n"
+        "- [ ] `python -m pytest tests/workflows/test_durable_tracker_liveness.py` passes.\n"
+        "- [ ] `python3 scripts/check_durable_tracker_liveness.py` reads every configured "
+        "entry and prints `not read 0`.\n\n"
+        "## Non-Goals\n\n"
+        "- Do not close any durable tracking issue as part of this change.\n"
+        "- Do not remove `continue-on-error` from "
+        "`.github/workflows/health-71-sync-health-check.yml`.\n"
+    )
+
+
+def _list_open_unread_notices(repo: str, token: str) -> list[dict[str, Any]]:
+    matches: list[dict[str, Any]] = []
+    for page in range(1, _UNREAD_NOTICE_MAX_PAGES + 1):
+        batch = api_client.fetch_issues(
+            repo,
+            token,
+            labels=UNREAD_NOTICE_LABELS,
+            page=page,
+            per_page=100,
+        )
+        if not batch:
+            break
+        for issue in batch:
+            if not isinstance(issue, dict) or "pull_request" in issue:
+                continue
+            if UNREAD_NOTICE_MARKER in str(issue.get("body") or ""):
+                matches.append(issue)
+        if len(batch) < 100:
+            break
+    return matches
+
+
+def _create_unread_notice(repo: str, body: str, token: str) -> dict[str, Any]:
+    return api_client.create_issue(
+        repo,
+        token,
+        title=UNREAD_NOTICE_TITLE,
+        body=body,
+        labels=list(UNREAD_NOTICE_LABELS),
+    )
+
+
+def _close_unread_notice(repo: str, issue_number: int, token: str) -> None:
+    comment = (
+        "Every configured durable tracker liveness entry was read in the latest "
+        "Health 71 run (`not read 0`). Closing this notice as resolved."
+    )
+    api_client.create_issue_comment(repo, issue_number, token, comment)
+    api_client._request_json(
+        "PATCH",
+        f"{api_client.GITHUB_API}/repos/{repo}/issues/{issue_number}",
+        token,
+        payload={"state": "closed", "state_reason": "completed"},
+    )
+
+
+def sync_unread_notice(repo: str, not_read: list[dict[str, Any]], token: str) -> None:
+    """Open one notice issue on persistent read refusals and close it when all entries read."""
+    try:
+        if not not_read:
+            for issue in _list_open_unread_notices(repo, token):
+                number = int(issue["number"])
+                _close_unread_notice(repo, number, token)
+                print(
+                    f"Closed resolved unread-tracker notice {repo}#{number}.",
+                    file=sys.stderr,
+                )
+            return
+
+        persistent: list[dict[str, Any]] = []
+        for entry in not_read:
+            error_text = str(entry.get("error") or entry.get("reason") or "")
+            if _is_persistent_unread_error(error_text):
+                persistent.append(entry)
+            else:
+                print(
+                    f"Transient/rate-limit read error for {entry['repo']} "
+                    f"({entry['workflow']}): {error_text}",
+                    file=sys.stderr,
+                )
+
+        if not persistent:
+            return
+
+        existing = _list_open_unread_notices(repo, token)
+        if existing:
+            return
+
+        body = _format_unread_notice_body(persistent)
+        created = _create_unread_notice(repo, body, token)
+        created_number = created.get("number")
+        print(
+            f"Opened unread-tracker notice {repo}#{created_number}.",
+            file=sys.stderr,
+        )
+    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        print(f"Failed to sync unread-tracker notice in {repo}: {exc}", file=sys.stderr)
 
 
 def _normalize_workflow_file(workflow_path: str) -> str:
@@ -1471,19 +1666,47 @@ def main(argv: list[str] | None = None) -> int:
 
     token = _github_token()
     results = evaluate_trackers(args.repo, token)
-    unhealthy = [item for item in results if not item.get("healthy")]
+    healthy = [item for item in results if item.get("healthy") is True]
+    unhealthy = [item for item in results if item.get("healthy") is False]
+    not_read = [item for item in results if item.get("healthy") is None]
+    summary_line = (
+        f"Summary: healthy {len(healthy)}, unhealthy {len(unhealthy)}, not read {len(not_read)}"
+    )
 
     if args.json:
-        print(json.dumps({"results": results, "unhealthy_count": len(unhealthy)}, indent=2))
+        print(
+            json.dumps(
+                {
+                    "results": results,
+                    "healthy_count": len(healthy),
+                    "unhealthy_count": len(unhealthy),
+                    "not_read_count": len(not_read),
+                    "summary": summary_line,
+                },
+                indent=2,
+            )
+        )
     else:
         for item in results:
-            status = "healthy" if item.get("healthy") else "UNHEALTHY"
+            if item.get("healthy") is True:
+                status = "healthy"
+            elif item.get("healthy") is None:
+                status = "not read"
+            else:
+                status = "UNHEALTHY"
             print(f"{item['workflow']}\t{status}\t{item}")
+        print(summary_line)
 
-    if args.comment_on_failure and unhealthy:
-        comment_unhealthy_trackers(unhealthy, token)
+    if args.comment_on_failure:
+        if unhealthy:
+            comment_unhealthy_trackers(unhealthy, token)
+        sync_unread_notice(args.repo, not_read, token)
 
-    return 1 if unhealthy else 0
+    if unhealthy:
+        return 1
+    if not_read:
+        return 3
+    return 0
 
 
 if __name__ == "__main__":
