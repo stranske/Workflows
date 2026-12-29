@@ -1885,6 +1885,7 @@ def _check_contract_record_corpus(
             "$.blobs[1].source_refs[0].web_url",
         }
     failures = {}
+    workflow_schema_failures: dict[tuple[str, int], set[tuple[str, str]]] = {}
     checked: Counter[str] = Counter()
     rejected: Counter[str] = Counter()
     seen_workflow_records: set[str] = set()
@@ -1916,11 +1917,18 @@ def _check_contract_record_corpus(
                     continue
                 seen_workflow_records.add(serialized)
             checked[version] += 1
-            # Some fixtures and documentation snippets deliberately omit fields.
-            paths = set(_format_error_paths(validators[version].iter_errors(record)))
+            location = (path.relative_to(directory).as_posix(), index)
+            errors = list(validators[version].iter_errors(record))
+            paths = set(_format_error_paths(iter(errors)))
             if paths:
                 rejected[version] += 1
-                failures[path.relative_to(directory).as_posix(), index] = paths
+                failures[location] = paths
+            # Examples may be partial. Workflow records must conform to the full
+            # schema so a missing or mis-typed field cannot bypass its format check.
+            if minimum_per_type is not None and errors:
+                workflow_schema_failures[location] = {
+                    (error.json_path, error.validator) for error in errors
+                }
 
     for version in sorted(validators):
         print(
@@ -1930,6 +1938,7 @@ def _check_contract_record_corpus(
     assert checked, f"No contract records found in {directory}"
     assert failures == expected_failures
     if minimum_per_type is not None:
+        assert not workflow_schema_failures, f"Invalid workflow records: {workflow_schema_failures}"
         _assert_workflow_record_counts(checked, emitted_types, set(validators), minimum_per_type)
 
 
@@ -1960,6 +1969,21 @@ def test_workflow_record_audit_counts_distinct_payloads(tmp_path: Path) -> None:
         record["run_id"] += "-second-run"
     duplicate_bundle.write_text(json.dumps(records, indent=2), encoding="utf-8")
     _check_contract_record_corpus(tmp_path, minimum_per_type=2, emitted_types=emitted_types)
+
+
+def test_workflow_record_audit_rejects_records_with_non_string_timestamps(tmp_path: Path) -> None:
+    envelope = json.loads((FIXTURES / "valid_run.json").read_text(encoding="utf-8"))
+    envelope["recorded_at"] = 123
+    (tmp_path / "run.json").write_text(json.dumps(envelope), encoding="utf-8")
+    manifest = (FIXTURES / "valid_manifest.json").read_text(encoding="utf-8")
+    (tmp_path / "manifest.json").write_text(manifest, encoding="utf-8")
+
+    with pytest.raises(AssertionError, match=r"run\.json.*\$\.recorded_at.*type"):
+        _check_contract_record_corpus(
+            tmp_path,
+            minimum_per_type=1,
+            emitted_types={"run-contract/v1", "artifact-manifest/v1"},
+        )
 
 
 def test_validator_discovers_nested_format_in_new_schema(tmp_path: Path) -> None:
