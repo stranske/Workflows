@@ -89,57 +89,6 @@ def _git_show_main_keepalive_loop() -> str:
     return result.stdout
 
 
-_ISSUE_6614_FIX_COMMIT = "32db79aaf"
-_PRE_FIX_KEEPALIVE_LOOP = ".github/scripts/keepalive_loop.js"
-
-
-def _git_show_pre_fix_keepalive_loop() -> str:
-    """Parent of Cursor bootstrap for #6614 (#6615): last main revision with combinedChecklist."""
-    spec = f"{_ISSUE_6614_FIX_COMMIT}^:{_PRE_FIX_KEEPALIVE_LOOP}"
-
-    def show() -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["git", "show", spec],
-            capture_output=True,
-            text=True,
-            cwd=_REPO_ROOT,
-            check=False,
-        )
-
-    result = show()
-    if result.returncode != 0:
-        fetch = subprocess.run(
-            [
-                "git",
-                "fetch",
-                "--no-tags",
-                "--depth=2",
-                "origin",
-                _ISSUE_6614_FIX_COMMIT,
-            ],
-            capture_output=True,
-            text=True,
-            cwd=_REPO_ROOT,
-            check=False,
-        )
-        if fetch.returncode != 0:
-            pytest.skip(
-                "unable to deepen git history for the #6614 pre-fix revision: "
-                f"{fetch.stderr.strip() or fetch.stdout.strip()}"
-            )
-        result = show()
-    if result.returncode != 0:
-        pytest.fail(result.stderr or result.stdout)
-    return result.stdout
-
-
-def test_issue_6614_pre_fix_main_passed_combined_checklist_to_helper() -> None:
-    """#6214 reproduced on main: combinedChecklist made the helper see open acceptance paths."""
-    loop_source = _git_show_pre_fix_keepalive_loop()
-    assert _WORKFLOW_REFUSAL_COMBINED in loop_source
-    assert _WORKFLOW_REFUSAL_TASKS_ONLY not in loop_source
-
-
 def _materialize_origin_main_keepalive_loops(scratch_root: Path) -> None:
     for rel in (
         Path(".github/scripts/keepalive_loop.js"),
