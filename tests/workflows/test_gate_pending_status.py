@@ -32,13 +32,27 @@ RUNNER_JS = textwrap.dedent(r"""
       const input = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
       const src = fs.readFileSync(process.argv[3], 'utf8');
       const writes = [];
+      let listCall = 0;
+
+      const currentStatuses = () => {
+        if (input.status_sequence && input.status_sequence.length > 0) {
+          const index = Math.min(listCall, input.status_sequence.length - 1);
+          listCall += 1;
+          return input.status_sequence[index];
+        }
+        return input.statuses;
+      };
 
       const githubStub = {
         rest: {
           repos: {
-            listCommitStatusesForRef: async () => ({ data: input.statuses }),
+            listCommitStatusesForRef: async () => ({ data: currentStatuses() }),
             createCommitStatus: async (payload) => {
               writes.push(payload);
+              if (input.race_terminal_after_pending_write) {
+                input.statuses = [input.race_terminal_after_pending_write];
+                listCall = input.status_sequence ? input.status_sequence.length : 0;
+              }
               return { data: payload };
             },
           },
@@ -87,7 +101,13 @@ def _extract_step_script(workflow: Path, step_name: str) -> str:
     raise AssertionError(f"{workflow} no longer defines a {step_name!r} step")
 
 
-def _run_pending_script(head_sha: str, statuses: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _run_pending_script(
+    head_sha: str,
+    statuses: list[dict[str, Any]],
+    *,
+    status_sequence: list[list[dict[str, Any]]] | None = None,
+    race_terminal_after_pending_write: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     node = shutil.which("node")
     if node is None:
         if os.environ.get("CI"):
@@ -103,10 +123,12 @@ def _run_pending_script(head_sha: str, statuses: list[dict[str, Any]]) -> list[d
     input_path = workdir / "input.json"
     script_path.write_text(script, encoding="utf-8")
     runner_path.write_text(RUNNER_JS, encoding="utf-8")
-    input_path.write_text(
-        json.dumps({"head_sha": head_sha, "statuses": statuses}),
-        encoding="utf-8",
-    )
+    payload: dict[str, Any] = {"head_sha": head_sha, "statuses": statuses}
+    if status_sequence is not None:
+        payload["status_sequence"] = status_sequence
+    if race_terminal_after_pending_write is not None:
+        payload["race_terminal_after_pending_write"] = race_terminal_after_pending_write
+    input_path.write_text(json.dumps(payload), encoding="utf-8")
 
     completed = subprocess.run(
         [node, str(runner_path), str(input_path), str(script_path)],
@@ -149,3 +171,30 @@ def test_a_head_without_a_gate_run_shows_a_pending_gate() -> None:
 
 def test_gate_and_pending_status_use_one_context() -> None:
     assert _gate_context_from_pending_script() == _gate_context_from_gate_template()
+
+
+def test_placeholder_reconciles_terminal_gate_status_after_write_race() -> None:
+    terminal = {
+        "context": "Gate / gate",
+        "state": "success",
+        "description": "Gate passed",
+        "created_at": "2026-01-01T00:00:00Z",
+        "target_url": "https://example.com/gate",
+    }
+    placeholder = {
+        "context": "Gate / gate",
+        "state": "pending",
+        "description": "Gate has not reported yet",
+        "created_at": "2026-01-01T00:00:01Z",
+    }
+    writes = _run_pending_script(
+        "c" * 40,
+        [],
+        status_sequence=[[], [], [placeholder, terminal]],
+        race_terminal_after_pending_write=terminal,
+    )
+    assert len(writes) == 2
+    assert writes[0]["state"] == "pending"
+    assert writes[1]["state"] == "success"
+    assert writes[1]["description"] == "Gate passed"
+    assert writes[1]["target_url"] == "https://example.com/gate"
