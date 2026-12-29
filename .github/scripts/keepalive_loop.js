@@ -4428,7 +4428,7 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       ['run', 'fix'].includes(action) &&
       !forceRetry &&
       tasksRemaining &&
-      workflowRefusalBlocksHead(completion, pr.head.sha, combinedChecklist)
+      workflowRefusalBlocksHead(completion, pr.head.sha, normalisedSections?.tasks)
     ) {
       core?.info?.(
         `Head ${pr.head.sha} already had its workflow-file changes refused and every open ` +

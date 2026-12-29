@@ -10647,6 +10647,16 @@ for (const loopPath of ['../keepalive_loop.js',
       workflowRefusalBlocksHead({ ...refusal(), completion: { reason: 'progressed' } }, 'bbb', tasks), false);
   });
 
+  test(`workflow refusal blocking ignores acceptance criteria in the checklist text (${loopPath})`, () => {
+    const { workflowRefusalBlocksHead } = require(loopPath);
+    const tasks = '- [ ] Pin ruff in `.github/workflows/autofix-versions.env`';
+    const acceptance = '- [ ] Verify with `tests/scripts/test_keepalive_loop.py`';
+    const combinedChecklist = [tasks, acceptance].filter(Boolean).join('\n');
+    assert.equal(workflowRefusalBlocksHead(refusal(), 'bbb', tasks), true);
+    assert.equal(workflowRefusalBlocksHead(refusal(), 'bbb', combinedChecklist), false,
+      'helper treats acceptance paths as open work; callers must pass tasks only');
+  });
+
   test(`refusal matching is exact for qualified paths and unambiguous for basenames (${loopPath})`, () => {
     const { workflowRefusalBlocksHead } = require(loopPath);
     const blocks = (tasks, files = ['.github/workflows/ci.yml']) => workflowRefusalBlocksHead(
@@ -10702,11 +10712,15 @@ for (const loopPath of ['../keepalive_loop.js',
 
   test(`a failed Gate does not redispatch work only the refused files can satisfy (${loopPath})`, async () => {
     const { evaluateKeepaliveLoop } = require(loopPath);
+    const acceptanceOpen =
+      '- [ ] Run `tests/scripts/test_keepalive_loop.py` and record the result in the PR body';
     const pr = (head) => ({ number: 6138, head: { ref: 'feature/refused', sha: head },
       labels: [{ name: 'agent:codex' }],
-      body: `## Tasks\n- [ ] Pin ruff in ${refusedFile}\n## Acceptance Criteria\n- [x] a` });
+      body: `## Tasks\n- [ ] Pin ruff in ${refusedFile}\n## Acceptance Criteria\n${acceptanceOpen}` });
     const run = async ({ head, consecutiveFixRounds = 0, forceRetry = false, tasks }) => {
-      const body = tasks ? `## Tasks\n${tasks}\n## Acceptance Criteria\n- [x] a` : pr(head).body;
+      const body = tasks
+        ? `## Tasks\n${tasks}\n## Acceptance Criteria\n${acceptanceOpen}`
+        : pr(head).body;
       const comments = refusalComments({ prNumber: 6138, refusedHead: 'sha-delivered', files: [refusedFile], productive: true });
       if (consecutiveFixRounds) {
         comments.push({ id: 33, body: formatStateComment({ trace: '', iteration: 3,
