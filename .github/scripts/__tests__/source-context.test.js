@@ -1428,3 +1428,36 @@ test('negated closing titles preserve metadata without masking a later affirmati
     }
   }
 });
+
+test('closing keyword extraction does not bridge across newlines in changelog sections', () => {
+  const changelog = [
+    '### Bug Fixes',
+    '',
+    '* **#6533:** correct agent:retry docs and stop test writing repo root ([#6608](https://github.com/stranske/Workflows/issues/6608))',
+  ].join('\n');
+  for (const implementation of [
+    require('../source_context.js'),
+    require('../../../templates/consumer-repo/.github/scripts/source_context.js'),
+  ]) {
+    assert.deepEqual(
+      [...implementation.extractClosingIssueNumbersFromText(changelog, { repository: 'stranske/Workflows' })],
+      [],
+    );
+    assert.deepEqual(
+      [...implementation.extractClosingIssueNumbersFromText('### Bug Fixes\n#6533')],
+      [],
+    );
+    assert.deepEqual(
+      [...implementation.extractClosingIssueNumbersFromText('### Bug Fixes\n\nFixes #6533')],
+      [6533],
+    );
+    assert.deepEqual(
+      [...implementation.extractClosingIssueNumbersFromText('**Fixes** #6533')],
+      [6533],
+    );
+    assert.deepEqual(
+      [...implementation.extractClosingIssueNumbersFromText('Closes stranske/Workflows#6533', { repository: 'stranske/Workflows' })],
+      [6533],
+    );
+  }
+});
