@@ -30,12 +30,23 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-DEFAULT_API_URL = "https://api.github.com"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from scripts import api_client  # noqa: E402
+
+DEFAULT_API_URL = api_client.GITHUB_API
 DEFAULT_TIMEOUT_SECONDS = 15.0
+DEFAULT_RETRY_ATTEMPTS = 2
+DEFAULT_RETRY_BACKOFF = 0.25
 MAX_FAILED_JOBS = 4
 MAX_FOLLOWING_LINES = 2
 MAX_JOB_PAGES = 10
 MAX_LINE_LENGTH = 500
+
+_REPO_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 NO_REPO_REACHED_MESSAGE = "The run stopped before any repository was reached."
 NO_REPO_FAILED_MESSAGE = "No consumer repository copy job failed."
@@ -104,7 +115,7 @@ class FailureDescription:
 
 
 class _NoCrossHostAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Strip Authorization when following a redirect to another host (e.g. Azure Blob)."""
+    """Enforce safe HTTP(S) schemes and strip Authorization on cross-host redirects."""
 
     def redirect_request(  # type: ignore[override]
         self,
@@ -115,17 +126,63 @@ class _NoCrossHostAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
         headers: Any,
         newurl: str,
     ) -> urllib.request.Request | None:
+        parsed_new = urllib.parse.urlsplit(newurl)
+        new_scheme = parsed_new.scheme.lower()
+        new_hostname = (parsed_new.hostname or "").lower()
+        if new_scheme != "https" and not (new_scheme == "http" and new_hostname in _LOOPBACK_HOSTS):
+            raise urllib.error.URLError(f"Refusing redirect to disallowed scheme: {new_scheme!r}")
         redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
         if redirected is None:
             return None
         old_host = urllib.parse.urlsplit(req.full_url).netloc.lower()
-        new_host = urllib.parse.urlsplit(newurl).netloc.lower()
+        new_host = parsed_new.netloc.lower()
         if old_host != new_host:
             for hdr_map in (redirected.headers, redirected.unredirected_hdrs):
                 for key in list(hdr_map.keys()):
                     if key.lower() == "authorization":
                         del hdr_map[key]
         return redirected
+
+
+def _validate_api_url(api_url: str) -> str:
+    """Allow only HTTPS endpoints or loopback HTTP endpoints (for local tests)."""
+    cleaned = api_url.strip()
+    parsed = urllib.parse.urlsplit(cleaned)
+    scheme = parsed.scheme.lower()
+    hostname = (parsed.hostname or "").lower()
+    if not hostname or parsed.query or parsed.fragment:
+        raise ValueError(f"Invalid GitHub API URL: {api_url!r}")
+    if scheme == "https" or (scheme == "http" and hostname in _LOOPBACK_HOSTS):
+        return cleaned.rstrip("/")
+    raise ValueError(f"Unsupported GitHub API URL scheme: {scheme!r}")
+
+
+def _validate_repo(repo: str) -> str:
+    cleaned = repo.strip()
+    if not _REPO_NAME_RE.fullmatch(cleaned):
+        raise ValueError(f"Invalid repository name: {repo!r}")
+    return cleaned
+
+
+def _validate_positive_int(value: int | str, label: str) -> int:
+    text = str(value).strip()
+    if not text.isdigit():
+        raise ValueError(f"{label} must be a positive integer")
+    parsed = int(text)
+    if parsed <= 0:
+        raise ValueError(f"{label} must be a positive integer")
+    return parsed
+
+
+def _build_http_opener() -> urllib.request.OpenerDirector:
+    """Build a stdlib HTTP(S)-only opener without FileHandler or FTPHandler."""
+    opener = urllib.request.OpenerDirector()
+    opener.add_handler(urllib.request.HTTPHandler())
+    opener.add_handler(urllib.request.HTTPSHandler())
+    opener.add_handler(_NoCrossHostAuthRedirectHandler())
+    opener.add_handler(urllib.request.HTTPDefaultErrorHandler())
+    opener.add_handler(urllib.request.HTTPErrorProcessor())
+    return opener
 
 
 def _github_headers(token: str, *, accept: str = "application/vnd.github+json") -> dict[str, str]:
@@ -149,21 +206,33 @@ def fetch_attempt_jobs(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> list[dict[str, Any]]:
     """Fetch all jobs for ``run_id`` / ``run_attempt`` via the GitHub Actions REST API."""
-    if not repo or not run_id or not run_attempt:
-        raise ValueError("repo, run_id, and run_attempt are required")
-    base = api_url.rstrip("/")
+    validated_repo = _validate_repo(repo)
+    validated_run_id = _validate_positive_int(run_id, "run_id")
+    validated_attempt = _validate_positive_int(run_attempt, "run_attempt")
+    base = _validate_api_url(api_url)
     jobs: list[dict[str, Any]] = []
     seen_ids: set[int] = set()
     total_count: int | None = None
+    opener = None if api_client.requests is not None else _build_http_opener()
 
     for page in range(1, MAX_JOB_PAGES + 1):
         url = (
-            f"{base}/repos/{repo}/actions/runs/{run_id}/attempts/{run_attempt}/jobs"
-            f"?per_page=100&page={page}"
+            f"{base}/repos/{validated_repo}/actions/runs/{validated_run_id}"
+            f"/attempts/{validated_attempt}/jobs?per_page=100&page={page}"
         )
-        req = urllib.request.Request(url, headers=_github_headers(token))
-        with urllib.request.urlopen(req, timeout=timeout) as response:
-            payload = json.loads(response.read().decode("utf-8"))
+        if opener is None:
+            payload = api_client._request_json(
+                "GET",
+                url,
+                token,
+                payload=None,
+                max_attempts=DEFAULT_RETRY_ATTEMPTS,
+                backoff=DEFAULT_RETRY_BACKOFF,
+            )
+        else:
+            req = urllib.request.Request(url, headers=_github_headers(token))
+            with opener.open(req, timeout=timeout) as response:
+                payload = json.loads(response.read().decode("utf-8"))
         if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
             raise ValueError("Unexpected jobs response payload")
         page_jobs = payload["jobs"]
@@ -194,12 +263,22 @@ def fetch_job_log(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> str:
     """Fetch the plain-text log for a single workflow job."""
-    if not repo or not job_id:
-        raise ValueError("repo and job_id are required")
-    base = api_url.rstrip("/")
-    url = f"{base}/repos/{repo}/actions/jobs/{job_id}/logs"
+    validated_repo = _validate_repo(repo)
+    validated_job_id = _validate_positive_int(job_id, "job_id")
+    base = _validate_api_url(api_url)
+    url = f"{base}/repos/{validated_repo}/actions/jobs/{validated_job_id}/logs"
+    if api_client.requests is not None:
+        response = api_client._request_response(
+            "GET",
+            url,
+            token,
+            payload=None,
+            max_attempts=DEFAULT_RETRY_ATTEMPTS,
+            backoff=DEFAULT_RETRY_BACKOFF,
+        )
+        return response.text
     req = urllib.request.Request(url, headers=_github_headers(token))
-    opener = urllib.request.build_opener(_NoCrossHostAuthRedirectHandler())
+    opener = _build_http_opener()
     with opener.open(req, timeout=timeout) as response:
         return response.read().decode("utf-8", errors="replace")
 

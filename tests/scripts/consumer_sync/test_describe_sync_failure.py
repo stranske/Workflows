@@ -615,3 +615,76 @@ def test_cross_host_redirect_strips_authorization() -> None:
     )
     assert same_host is not None
     assert same_host.get_header("Authorization") == "Bearer secret-token"
+
+    with pytest.raises(urllib.error.URLError, match="disallowed scheme"):
+        handler.redirect_request(
+            req,
+            None,
+            302,
+            "Found",
+            email.message.Message(),
+            "file:///etc/passwd",
+        )
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "file:///etc/passwd",
+        "ftp://example.invalid",
+        "http://example.invalid",
+        "https://example.invalid/api?query=1",
+    ],
+)
+def test_rejects_disallowed_api_url_schemes(bad_url: str) -> None:
+    """Reject file:// and non-loopback http:// URLs before any network request."""
+    with pytest.raises(ValueError):
+        mod.fetch_attempt_jobs("stranske/Workflows", 1, 1, "tok", api_url=bad_url)
+    with pytest.raises(ValueError):
+        mod.fetch_job_log("stranske/Workflows", 1, "tok", api_url=bad_url)
+
+
+@pytest.mark.parametrize("use_stdlib_fallback", [False, True])
+def test_fetch_jobs_and_log_support_api_client_and_stdlib_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    use_stdlib_fallback: bool,
+) -> None:
+    """Both the shared api_client transport and stdlib HTTP opener fetch jobs and logs."""
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path.startswith("/repos/stranske/Workflows/actions/runs/42/attempts/1/jobs"):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(
+                    b'{"total_count":1,"jobs":[{"id":99,"name":"Sync stranske/Orchestrator","conclusion":"failure"}]}'
+                )
+            elif self.path == "/repos/stranske/Workflows/actions/jobs/99/logs":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.end_headers()
+                self.wfile.write(b"2026-12-27T00:00:00Z Error: synthetic failure\n")
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    if use_stdlib_fallback:
+        monkeypatch.setattr(mod.api_client, "requests", None)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        api_url = f"http://127.0.0.1:{server.server_port}"
+        jobs = mod.fetch_attempt_jobs("stranske/Workflows", 42, 1, "tok", api_url=api_url)
+        assert len(jobs) == 1
+        assert jobs[0]["id"] == 99
+        log_text = mod.fetch_job_log("stranske/Workflows", 99, "tok", api_url=api_url)
+        assert "Error: synthetic failure" in log_text
+    finally:
+        server.shutdown()
+        server.server_close()

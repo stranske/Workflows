@@ -2963,6 +2963,8 @@ jobs:
         with:
           sparse-checkout: |
             .github
+            scripts/__init__.py
+            scripts/api_client.py
             scripts/consumer_sync
           sparse-checkout-cone-mode: false
 
