@@ -1012,6 +1012,8 @@ jobs:
           CURRENT_REPO: ${{ matrix.repo }}
           DRY_RUN: ${{ inputs.dry_run }}
           FORCE: ${{ inputs.force }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           python3 << 'SYNC_SCRIPT'
           import hashlib
@@ -1207,6 +1209,10 @@ jobs:
           product_edits = []
           product_edit_unknown = []
           product_edit_checked = set()
+          upstream_issue_lookup = product_edit_tool.UpstreamIssueLookup(
+              repo=os.environ.get('GITHUB_REPOSITORY', 'stranske/Workflows'),
+          )
+          co_keep_deps = set()
 
           def record_product_edit_checked(src):
               """Record a Workflows source path decisively checked against consumer content."""
@@ -1216,8 +1222,17 @@ jobs:
               """Copy src over dst unless dst holds a product edit; return whether dst changes."""
               source_rel = src.relative_to(Path('workflows')).as_posix()
               target_rel = dst.relative_to(Path('consumer')).as_posix()
+              if target_rel in co_keep_deps and dst.exists():
+                  record_product_edit_checked(src)
+                  return False
               outcome = product_edit_tool.reconcile(
-                  Path('workflows'), source_rel, src, dst, dry_run=dry_run
+                  Path('workflows'),
+                  source_rel,
+                  src,
+                  dst,
+                  dry_run=dry_run,
+                  consumer_repo=current_repo,
+                  upstream_issue_lookup=upstream_issue_lookup,
               )
               if outcome.detection == product_edit_tool.UNKNOWN:
                   print(f"  ? cannot tell whether {target_rel} holds a product edit "
@@ -1229,7 +1244,7 @@ jobs:
                   product_edit_checked.add(source_rel)
                   if outcome.detection == product_edit_tool.EDITED:
                       print(f"  ! product edit in {target_rel}: {outcome.action} ({outcome.reason})")
-                      product_edits.append({
+                      entry = {
                           'source': source_rel,
                           'target': target_rel,
                           'action': outcome.action,
@@ -1239,9 +1254,26 @@ jobs:
                               Path('consumer'), target_rel
                           ),
                           'upstream_diff': outcome.upstream_diff,
-                      })
+                      }
+                      if outcome.extra.get('upstream_issue'):
+                          entry['upstream_issue'] = outcome.extra['upstream_issue']
+                      product_edits.append(entry)
+                      if (
+                          outcome.action == product_edit_tool.ACTION_KEPT
+                          and product_edit_tool.is_program_sync_path(source_rel)
+                      ):
+                          try:
+                              kept_text = dst.read_text(encoding='utf-8')
+                          except OSError:
+                              kept_text = ''
+                          for dep in product_edit_tool.program_local_dependencies(
+                              target_rel, kept_text
+                          ):
+                              co_keep_deps.add(dep)
               return outcome.action in (
-                  product_edit_tool.ACTION_COPIED, product_edit_tool.ACTION_MERGED
+                  product_edit_tool.ACTION_COPIED,
+                  product_edit_tool.ACTION_MERGED,
+                  product_edit_tool.ACTION_REPLACED,
               )
 
           def sync_file(source_path, target_path, description, skip_condition=None, item=None):
@@ -1563,14 +1595,41 @@ jobs:
                   f.write("\n### Files Skipped\n")
                   for s in skipped:
                       f.write(f"- {s}\n")
-              if product_edits:
-                  f.write("\n### Product edits kept or merged\n")
-                  f.write("These files hold edits Workflows never carried. Merged files keep the "
-                          "edit and take the new source text; kept files were left as the "
-                          "product has them.\n\n")
+              kept_edits = [
+                  edit for edit in product_edits
+                  if edit['action'] == product_edit_tool.ACTION_KEPT
+              ]
+              replaced_edits = [
+                  edit for edit in product_edits
+                  if edit['action'] == product_edit_tool.ACTION_REPLACED
+              ]
+              other_edits = [
+                  edit for edit in product_edits
+                  if edit['action'] not in (
+                      product_edit_tool.ACTION_KEPT,
+                      product_edit_tool.ACTION_REPLACED,
+                  )
+              ]
+              if kept_edits:
+                  f.write("\n### Product edits kept\n\n")
+                  for edit in kept_edits:
+                      f.write(
+                          f"- `{edit['target']}`: {edit.get('reason') or 'kept'}\n"
+                      )
+              if replaced_edits:
+                  f.write("\n### Product edits replaced (recorded upstream issue)\n\n")
+                  for edit in replaced_edits:
+                      issue = edit.get('upstream_issue') or 'unknown'
+                      f.write(f"- `{edit['target']}`: issue #{issue}\n")
+              if other_edits:
+                  f.write("\n### Product edits merged\n")
+                  f.write(
+                      "These files hold edits Workflows never carried. Merged files keep the "
+                      "edit and take the new source text.\n\n"
+                  )
                   f.write("| Product | File | Action | Last product commit |\n")
                   f.write("| --- | --- | --- | --- |\n")
-                  for edit in product_edits:
+                  for edit in other_edits:
                       commit = edit['last_product_commit'] or 'unknown'
                       f.write(f"| {current_repo} | `{edit['target']}` | {edit['action']} "
                               f"| `{commit}` |\n")
@@ -1592,9 +1651,39 @@ jobs:
               encoding='utf-8',
           )
           held = sum(1 for e in product_edits if e['action'] == product_edit_tool.ACTION_KEPT)
-          print(f"Product edits: held {held}, merged "
-                f"{sum(1 for e in product_edits if e['action'] == product_edit_tool.ACTION_MERGED)}, "
-                f"cannot tell {len(product_edit_unknown)}")
+          replaced = sum(
+              1 for e in product_edits if e['action'] == product_edit_tool.ACTION_REPLACED
+          )
+          merged = sum(1 for e in product_edits if e['action'] == product_edit_tool.ACTION_MERGED)
+          print(
+              f"Product edits: held {held}, replaced {replaced}, merged {merged}, "
+              f"cannot tell {len(product_edit_unknown)}"
+          )
+          summary_path = os.environ.get('GITHUB_STEP_SUMMARY', '')
+          if summary_path:
+              with open(summary_path, 'a', encoding='utf-8') as handle:
+                  handle.write(
+                      f"\n### Product edit counts ({current_repo})\n\n"
+                      f"- Kept: {held}\n"
+                      f"- Replaced: {replaced}\n"
+                  )
+                  if kept_edits := [
+                      e for e in product_edits
+                      if e['action'] == product_edit_tool.ACTION_KEPT
+                  ]:
+                      handle.write("\n**Kept files**\n")
+                      for edit in kept_edits:
+                          handle.write(
+                              f"- `{edit['target']}`: {edit.get('reason') or 'kept'}\n"
+                          )
+                  if replaced_edits := [
+                      e for e in product_edits
+                      if e['action'] == product_edit_tool.ACTION_REPLACED
+                  ]:
+                      handle.write("\n**Replaced files**\n")
+                      for edit in replaced_edits:
+                          issue = edit.get('upstream_issue') or 'unknown'
+                          handle.write(f"- `{edit['target']}`: issue #{issue}\n")
           SYNC_SCRIPT
 
       - name: Check for required labels
@@ -2576,7 +2665,19 @@ jobs:
           if [ "$DRY_RUN" = "true" ]; then
             args+=(--dry-run)
           fi
+          set +e
           python3 "${args[@]}"
+          exit_code=$?
+          set -e
+          if [ "$exit_code" -ne 0 ]; then
+            {
+              echo ""
+              echo "### Product-edit upstream issues"
+              echo ""
+              echo "Upstream issue reconciliation failed (refused API calls: $exit_code)."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$exit_code"
 
       - name: Setup promotion health API client
         if: always()

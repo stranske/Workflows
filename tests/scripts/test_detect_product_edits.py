@@ -491,3 +491,237 @@ def test_maint_68_summary_job_wires_upstream_issues() -> None:
     assert "--results-dir artifacts/consumer-sync-results" in step["run"]
     assert "--dry-run" in step["run"]
     assert step["env"]["DRY_RUN"] == "${{ inputs.dry_run || 'false' }}"
+    assert 'exit "$exit_code"' in step["run"]
+    assert "Upstream issue reconciliation failed" in step["run"]
+
+
+def _issue_for_conflict(source: str, consumer: str, diff: str, *, number: int = 42) -> dict:
+    body = dpe.render_issue_body(
+        source,
+        [
+            {
+                "repo": consumer,
+                "target": source,
+                "action": dpe.ACTION_KEPT,
+                "last_product_commit": "abc",
+                "upstream_diff": diff,
+            }
+        ],
+    )
+    return {"number": number, "title": dpe.ISSUE_TITLE_PREFIX + source, "body": body}
+
+
+def test_python_except_bracket_style_difference_is_copied(tmp_path: Path) -> None:
+    source = "scripts/pef/handler.py"
+    repo = _workflows_repo(tmp_path, source)
+    base = "def run():\n    try:\n        return 1\n    except (ValueError, TypeError):\n        return 0\n"
+    styled = "def run():\n    try:\n        return 1\n    except(ValueError, TypeError):\n        return 0\n"
+    (repo / source).write_text(base + "\n# shipped\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "v3")
+    target = tmp_path / "consumer" / source
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(styled + "\n# shipped\n", encoding="utf-8")
+
+    assert dpe.detect(repo, source, target).status == dpe.NOT_EDITED
+    outcome = dpe.reconcile(repo, source, repo / source, target)
+    assert outcome.action == dpe.ACTION_COPIED
+    assert "# shipped" in target.read_text(encoding="utf-8")
+
+
+def _program_conflict_repo(tmp_path: Path, source: str) -> tuple[Path, str, str]:
+    """Return (workflows repo, product text, current workflows text) with a merge conflict."""
+    repo = tmp_path / "workflows"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.invalid")
+    _git(repo, "config", "user.name", "test")
+    path = repo / source
+    path.parent.mkdir(parents=True, exist_ok=True)
+    v1 = "const value = 'base';\nconst tail = 'same';\n"
+    product_text = v1.replace("value = 'base'", "value = 'product'")
+    workflows_text = v1.replace("value = 'base'", "value = 'workflows'")
+    workflows_text += "// " + ("wf-" * 200) + "\n"
+    path.write_text(v1, encoding="utf-8")
+    _git(repo, "add", source)
+    _git(repo, "commit", "-q", "-m", "v1")
+    path.write_text(workflows_text, encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "v2")
+    return repo, product_text, workflows_text
+
+
+def test_program_conflict_with_recorded_issue_is_replaced(tmp_path: Path) -> None:
+    source = ".github/scripts/x.js"
+    repo, product_text, _workflows_text = _program_conflict_repo(tmp_path, source)
+
+    target = tmp_path / "consumer" / source
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(product_text, encoding="utf-8")
+
+    detection = dpe.detect(repo, source, target)
+    assert detection.status == dpe.EDITED
+    diff = dpe.upstream_diff(detection.base_text or "", product_text, source)
+    issue = _issue_for_conflict(source, "stranske/Example", diff)
+    lookup = dpe.UpstreamIssueLookup(entries=[issue])
+
+    outcome = dpe.reconcile(
+        repo,
+        source,
+        repo / source,
+        target,
+        consumer_repo="stranske/Example",
+        upstream_issue_lookup=lookup,
+    )
+    assert outcome.action == dpe.ACTION_REPLACED
+    assert target.read_text(encoding="utf-8") == (repo / source).read_text(encoding="utf-8")
+    assert outcome.extra["upstream_issue"] == "42"
+
+
+def test_program_conflict_with_refused_issue_lookup_is_kept(tmp_path: Path) -> None:
+    source = ".github/scripts/x.js"
+    repo, product_text, _workflows_text = _program_conflict_repo(tmp_path, source)
+    target = tmp_path / "consumer" / source
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(product_text, encoding="utf-8")
+
+    lookup = dpe.UpstreamIssueLookup(refused=True)
+    outcome = dpe.reconcile(
+        repo,
+        source,
+        repo / source,
+        target,
+        consumer_repo="stranske/Example",
+        upstream_issue_lookup=lookup,
+    )
+    assert outcome.action == dpe.ACTION_KEPT
+    assert target.read_text(encoding="utf-8") == product_text
+    assert "refused" in outcome.reason
+
+
+def test_markdown_conflict_is_kept(tmp_path: Path) -> None:
+    source = "docs/x.md"
+    repo = _workflows_repo(tmp_path, source)
+    product_text = V1.replace(
+        "Artifacts ship in the manifest.\n",
+        "Artifacts ship in the product bundle.\n",
+    )
+    target = tmp_path / "consumer" / source
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(product_text, encoding="utf-8")
+    detection = dpe.detect(repo, source, target)
+    diff = dpe.upstream_diff(detection.base_text or "", product_text, source)
+    issue = _issue_for_conflict(source, "stranske/Example", diff)
+    lookup = dpe.UpstreamIssueLookup(entries=[issue])
+    outcome = dpe.reconcile(
+        repo,
+        source,
+        repo / source,
+        target,
+        consumer_repo="stranske/Example",
+        upstream_issue_lookup=lookup,
+    )
+    assert outcome.action == dpe.ACTION_KEPT
+    assert target.read_text(encoding="utf-8") == product_text
+
+
+def test_upstream_issue_with_replaced_file_is_not_closed() -> None:
+    edit = {
+        "source": SOURCE,
+        "target": SOURCE,
+        "action": dpe.ACTION_REPLACED,
+        "last_product_commit": "abc123",
+        "upstream_diff": "",
+    }
+    held = [{"repo": "stranske/A", "product_edits": [edit], "product_edit_checked": [SOURCE]}]
+    issue = _issue_for_conflict(SOURCE, "stranske/A", "+ line\n", number=5)
+    plan = dpe.plan_upstream_issues(held, [issue])
+    assert plan["close"] == []
+    assert plan["upsert"] and plan["upsert"][0]["number"] == 5
+
+
+def test_upstream_issue_create_uses_priority_normal_and_refusal_exits_nonzero(
+    tmp_path: Path, monkeypatch
+) -> None:
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    edit = {"source": SOURCE, "target": SOURCE, "action": dpe.ACTION_KEPT}
+    (results_dir / "a.json").write_text(
+        json.dumps({"repo": "stranske/A", "product_edits": [edit]}), encoding="utf-8"
+    )
+    calls: list[tuple[str, ...]] = []
+
+    def fake_gh(*args: str, input_text: str | None = None) -> str:
+        calls.append(args)
+        if args[:2] == ("issue", "list"):
+            return "[]"
+        raise subprocess.CalledProcessError(1, "gh", stderr="rate limit")
+
+    monkeypatch.setattr(dpe, "_gh", fake_gh)
+    assert dpe.run_upstream_issues(results_dir, "stranske/Workflows", False, "") == 1
+    assert ("issue", "create") in [call[:2] for call in calls]
+
+    def fake_gh_ok(*args: str, input_text: str | None = None) -> str:
+        calls.append(args)
+        return "[]" if args[:2] == ("issue", "list") else ""
+
+    calls.clear()
+    monkeypatch.setattr(dpe, "_gh", fake_gh_ok)
+    assert dpe.run_upstream_issues(results_dir, "stranske/Workflows", False, "") == 0
+    create = next(call for call in calls if call[:2] == ("issue", "create"))
+    assert "priority:normal" in create
+
+
+def test_maint_68_kept_program_file_keeps_local_parser(tmp_path: Path) -> None:
+    loop_src = ".github/scripts/keepalive_loop.js"
+    parser_src = ".github/scripts/issue_scope_parser.js"
+    repo = _workflows_repo(tmp_path, loop_src)
+    (repo / parser_src).parent.mkdir(parents=True, exist_ok=True)
+    workflows_loop = (
+        "const { stripCollapsibleDetails } = require('./issue_scope_parser.js');\n"
+        "module.exports = { run() { return stripCollapsibleDetails('x'); } };\n"
+    )
+    workflows_parser = "exports.stripCollapsibleDetails = (text) => text;\n"
+    (repo / loop_src).write_text(workflows_loop, encoding="utf-8")
+    _git(repo, "add", loop_src)
+    _git(repo, "commit", "-q", "-m", "loop")
+    (repo / parser_src).write_text(workflows_parser, encoding="utf-8")
+    _git(repo, "add", parser_src)
+    _git(repo, "commit", "-q", "-am", "parser")
+
+    consumer = tmp_path / "consumer"
+    consumer.mkdir()
+    _git(consumer, "init", "-q", "-b", "main")
+    _git(consumer, "config", "user.email", "test@example.invalid")
+    _git(consumer, "config", "user.name", "test")
+    product_loop = (
+        "const { stripCollapsibleDetails } = require('./issue_scope_parser.js');\n"
+        "module.exports = { run() { return stripCollapsibleDetails('local'); } };\n"
+    )
+    product_parser = "exports.stripCollapsibleDetails = (text) => text.toUpperCase();\n"
+    (consumer / loop_src).parent.mkdir(parents=True, exist_ok=True)
+    (consumer / loop_src).write_text(
+        product_loop.replace("return stripCollapsibleDetails('local')", "return 'conflict';"),
+        encoding="utf-8",
+    )
+    (consumer / parser_src).write_text(product_parser, encoding="utf-8")
+    _git(consumer, "add", loop_src, parser_src)
+    _git(consumer, "commit", "-q", "-m", "consumer")
+
+    _seed_maint68_workflows(repo)
+    manifest = {
+        "version": 1,
+        "scripts": [
+            {"source": loop_src, "description": "loop"},
+            {"source": parser_src, "description": "parser"},
+        ],
+    }
+    manifest_path = repo / ".github/sync-manifest.yml"
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    _git(repo, "add", ".github/sync-manifest.yml")
+    _git(repo, "commit", "-q", "-m", "manifest")
+    plan = compile_manifest(manifest_path).to_plan()
+    parser_path = tmp_path / "consumer" / parser_src
+    before = parser_path.read_text(encoding="utf-8")
+    _run_maint68_copy(tmp_path, plan)
+    assert parser_path.read_text(encoding="utf-8") == before
+    assert "toUpperCase" in before

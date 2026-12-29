@@ -29,7 +29,9 @@ Workflows carries the edit or the product drops it; there is no stored hold.
 from __future__ import annotations
 
 import argparse
+import ast
 import difflib
+import io
 import json
 import os
 import re
@@ -37,6 +39,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tokenize
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -50,6 +53,11 @@ ACTION_COPIED = "copied"
 ACTION_MERGED = "merged"
 ACTION_KEPT = "kept"
 ACTION_UNCHANGED = "unchanged"
+ACTION_REPLACED = "replaced"
+
+_PROGRAM_ROOTS = (".github/", "scripts/", "tools/")
+_JS_REQUIRE_RE = re.compile(r"""(?:require|import)\s*\(\s*['"](\.[^'"]+)['"]\s*\)""")
+_PY_REL_IMPORT_RE = re.compile(r"^\s*from\s+(\.+)([\w.]*)\s+import\b", re.MULTILINE)
 
 _TODO_LINE = re.compile(r"^\W*(TODO|FIXME|TBD)\b", re.IGNORECASE)
 
@@ -99,6 +107,88 @@ def _only_todo_changes(base: str, target: str) -> bool:
             changed.extend(matcher.a[i1:i2])
             changed.extend(matcher.b[j1:j2])
     return bool(changed) and all(_TODO_LINE.match(line) for line in changed)
+
+
+def _python_comment_tokens(text: str) -> tuple[str, ...]:
+    tokens: list[str] = []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type == tokenize.COMMENT:
+                tokens.append(tok.string)
+    except tokenize.TokenError:
+        return ()
+    return tuple(tokens)
+
+
+def _python_ast_dump(text: str) -> str | None:
+    try:
+        return ast.dump(ast.parse(text), annotate_fields=False)
+    except SyntaxError:
+        return None
+
+
+def _python_semantic_signature(text: str) -> tuple[str, tuple[str, ...]] | None:
+    dumped = _python_ast_dump(text)
+    if dumped is None:
+        return None
+    return dumped, _python_comment_tokens(text)
+
+
+def _under_program_root(relative_path: str) -> bool:
+    normalized = relative_path.replace("\\", "/")
+    return any(normalized.startswith(root) for root in _PROGRAM_ROOTS)
+
+
+def is_program_sync_path(relative_path: str) -> bool:
+    """Return True for program files Maint 68 may replace after a recorded conflict."""
+    normalized = relative_path.replace("\\", "/")
+    if not _under_program_root(normalized):
+        return False
+    if normalized.endswith(".py"):
+        return True
+    if normalized.endswith((".js", ".sh")):
+        return True
+    return normalized.endswith((".yml", ".yaml"))
+
+
+def _resolve_relative_module(base_file: Path, dots: str, tail: str) -> str | None:
+    parts = list(base_file.parent.parts)
+    climb = len(dots) - 1
+    if climb > len(parts):
+        return None
+    base = Path(*parts[: len(parts) - climb]) if climb else base_file.parent
+    module_path = base / tail.replace(".", "/")
+    if module_path.is_file():
+        return module_path.as_posix()
+    py_path = module_path.with_suffix(".py")
+    if py_path.is_file():
+        return py_path.as_posix()
+    init_path = module_path / "__init__.py"
+    if init_path.is_file():
+        return init_path.as_posix()
+    return None
+
+
+def program_local_dependencies(relative_path: str, text: str) -> list[str]:
+    """Relative consumer paths loaded by a kept program file."""
+    normalized = relative_path.replace("\\", "/")
+    base = Path(normalized)
+    deps: list[str] = []
+    seen: set[str] = set()
+
+    if normalized.endswith(".js"):
+        for match in _JS_REQUIRE_RE.finditer(text):
+            target = (base.parent / match.group(1)).as_posix()
+            if target not in seen and Path(target).suffix in {".js", ".mjs", ".cjs"}:
+                seen.add(target)
+                deps.append(target)
+    elif normalized.endswith(".py"):
+        for match in _PY_REL_IMPORT_RE.finditer(text):
+            target = _resolve_relative_module(base, match.group(1), match.group(2))
+            if target and target not in seen:
+                seen.add(target)
+                deps.append(target)
+    return deps
 
 
 def _git(root: Path, *args: str, binary: bool = False) -> subprocess.CompletedProcess:
@@ -183,6 +273,7 @@ def detect(workflows_root: Path, source_path: str, target_file: Path) -> Detecti
 
     target_norm = normalize(target_text)
     target_lines = _significant_lines(target_text)
+    target_py_sig = _python_semantic_signature(target_text) if source_path.endswith(".py") else None
     best: tuple[float, str, str] | None = None
     checked = 0
     for blob in blobs:
@@ -190,6 +281,16 @@ def detect(workflows_root: Path, source_path: str, target_file: Path) -> Detecti
         if text is None:
             continue
         checked += 1
+        if target_py_sig is not None:
+            other_sig = _python_semantic_signature(text)
+            if other_sig is not None and other_sig == target_py_sig:
+                return Detection(
+                    NOT_EDITED,
+                    "matches a Workflows version (python semantics)",
+                    None,
+                    blob,
+                    checked,
+                )
         if normalize(text) == target_norm:
             return Detection(NOT_EDITED, "matches a Workflows version", None, blob, checked)
         ratio = difflib.SequenceMatcher(
@@ -236,6 +337,83 @@ def upstream_diff(base: str, target: str, source_path: str) -> str:
     )
 
 
+def build_upstream_issue_index(open_issues: Iterable[dict]) -> dict[str, dict]:
+    """Map a source path to its open upstream issue (with parsed ``meta``)."""
+    indexed: dict[str, dict] = {}
+    for issue in open_issues:
+        meta = _issue_meta(issue)
+        if not meta:
+            continue
+        source = meta.get("source")
+        if isinstance(source, str) and source not in indexed:
+            indexed[source] = {**issue, "meta": meta}
+    return indexed
+
+
+class UpstreamIssueLookup:
+    """Lazy upstream-issue listing with an injectable backend (tests use ``entries``)."""
+
+    def __init__(
+        self,
+        *,
+        repo: str = "",
+        entries: Iterable[dict] | None = None,
+        refused: bool = False,
+    ) -> None:
+        self.repo = repo
+        self._entries = list(entries) if entries is not None else None
+        self._refused = refused
+        self._loaded = entries is not None
+        self._index: dict[str, dict] | None = None
+        self.refused = refused
+
+    def index(self) -> dict[str, dict] | None:
+        if self._refused:
+            return None
+        if self._index is not None:
+            return self._index
+        if not self._loaded:
+            if not self.repo:
+                self._refused = True
+                self.refused = True
+                return None
+            try:
+                self._entries = list_open_upstream_issues(self.repo)
+            except subprocess.CalledProcessError:
+                self._refused = True
+                self.refused = True
+                return None
+            self._loaded = True
+        self._index = build_upstream_issue_index(self._entries or [])
+        return self._index
+
+
+def _recorded_issue_for_conflict(
+    lookup: UpstreamIssueLookup | None,
+    source_path: str,
+    consumer_repo: str,
+    upstream_diff_text: str,
+) -> tuple[dict | None, str]:
+    if lookup is None:
+        return None, "upstream issue lookup unavailable"
+    if lookup.refused:
+        return None, "upstream issue lookup refused"
+    index = lookup.index()
+    if index is None:
+        return None, "upstream issue lookup refused"
+    issue = index.get(source_path)
+    if not issue:
+        return None, "no open upstream issue for source"
+    meta = issue.get("meta") or {}
+    products = {str(product) for product in meta.get("products") or []}
+    if consumer_repo not in products:
+        return None, "open upstream issue does not name this consumer"
+    recorded = _recorded_diff(issue.get("body") or "", consumer_repo)
+    if recorded.strip() != upstream_diff_text.strip():
+        return None, "open upstream issue does not record this difference"
+    return issue, ""
+
+
 def reconcile(
     workflows_root: Path,
     source_path: str,
@@ -243,6 +421,8 @@ def reconcile(
     dst_file: Path,
     *,
     dry_run: bool = False,
+    consumer_repo: str = "",
+    upstream_issue_lookup: UpstreamIssueLookup | None = None,
 ) -> Reconciliation:
     """Copy ``src_file`` to ``dst_file`` unless that would overwrite a product edit."""
     if not dst_file.exists():
@@ -265,6 +445,28 @@ def reconcile(
     diff = upstream_diff(detection.base_text, product_text, source_path)
     merged, clean = merge_three_way(product_text, detection.base_text, source_text)
     if not clean:
+        if is_program_sync_path(source_path):
+            issue, reason = _recorded_issue_for_conflict(
+                upstream_issue_lookup, source_path, consumer_repo, diff
+            )
+            if issue:
+                if not dry_run:
+                    dst_file.write_text(source_text, encoding="utf-8")
+                    shutil.copymode(src_file, dst_file)
+                return Reconciliation(
+                    ACTION_REPLACED,
+                    EDITED,
+                    "merge conflict; Workflows version written (recorded upstream issue)",
+                    detection.base_blob,
+                    diff,
+                    extra={"upstream_issue": str(issue.get("number", ""))},
+                )
+            kept_reason = "merge conflict; product version kept"
+            if upstream_issue_lookup is not None and upstream_issue_lookup.refused:
+                kept_reason = "merge conflict; product version kept (upstream issue lookup refused)"
+            elif reason:
+                kept_reason = f"merge conflict; product version kept ({reason})"
+            return Reconciliation(ACTION_KEPT, EDITED, kept_reason, detection.base_blob, diff)
         return Reconciliation(
             ACTION_KEPT, EDITED, "merge conflict; product version kept", detection.base_blob, diff
         )
@@ -327,7 +529,12 @@ def plan_upstream_issues(
         for source in result.get("product_edit_checked") or []:
             checked.setdefault(str(source), set()).add(repo)
         for edit in result.get("product_edits") or []:
-            if edit.get("action") in (ACTION_KEPT, ACTION_MERGED, ACTION_UNCHANGED):
+            if edit.get("action") in (
+                ACTION_KEPT,
+                ACTION_MERGED,
+                ACTION_UNCHANGED,
+                ACTION_REPLACED,
+            ):
                 edits_by_source.setdefault(str(edit["source"]), []).append({**edit, "repo": repo})
 
     existing: dict[str, dict] = {}
@@ -354,6 +561,9 @@ def plan_upstream_issues(
             continue
         products = set(issue["meta"].get("products") or [])
         if not products:
+            continue
+        if any(edit.get("action") == ACTION_REPLACED for edit in current):
+            upsert.append(_upsert(source, issue, current + carried))
             continue
         if not carried:
             close.append({"source": source, "number": issue["number"]})
@@ -484,6 +694,38 @@ def _gh(*args: str, input_text: str | None = None) -> str:
     return result.stdout
 
 
+def list_open_upstream_issues(repo: str) -> list[dict]:
+    listed = json.loads(
+        _gh(
+            "issue",
+            "list",
+            "--repo",
+            repo,
+            "--state",
+            "open",
+            "--limit",
+            "2000",
+            "--json",
+            "number,title,body,labels",
+        )
+        or "[]"
+    )
+    return [issue for issue in listed if str(issue.get("title", "")).startswith(ISSUE_TITLE_PREFIX)]
+
+
+def _issue_labels(issue: dict) -> set[str]:
+    labels = issue.get("labels") or []
+    if labels and isinstance(labels[0], dict):
+        return {str(item.get("name", "")) for item in labels}
+    return {str(item) for item in labels}
+
+
+def _ensure_priority_label(repo: str, number: int, issue: dict | None) -> None:
+    if issue and "priority:normal" in _issue_labels(issue):
+        return
+    _gh("issue", "edit", str(number), "--repo", repo, "--add-label", "priority:normal")
+
+
 def _load_results(results_dir: Path) -> list[dict]:
     results = []
     for path in sorted(results_dir.glob("*.json")) if results_dir.is_dir() else []:
@@ -497,24 +739,11 @@ def _load_results(results_dir: Path) -> list[dict]:
 def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_path: str) -> int:
     results = _load_results(results_dir)
     # A plain listing, not search: the search index lags and would open duplicates.
-    listed = json.loads(
-        _gh(
-            "issue",
-            "list",
-            "--repo",
-            repo,
-            "--state",
-            "open",
-            "--limit",
-            "2000",
-            "--json",
-            "number,title,body",
-        )
-        or "[]"
-    )
-    candidates = [
-        issue for issue in listed if str(issue.get("title", "")).startswith(ISSUE_TITLE_PREFIX)
-    ]
+    try:
+        candidates = list_open_upstream_issues(repo)
+    except subprocess.CalledProcessError as exc:
+        print(f"::error::Could not list upstream issues: {exc.stderr}")
+        return 1
     plan = plan_upstream_issues(results, candidates)
 
     closing = {item["source"] for item in plan["close"]}
@@ -530,6 +759,14 @@ def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_pat
             print(f"[dry-run] would upsert upstream issue for {item['source']}")
             continue
         try:
+            existing = next(
+                (
+                    issue
+                    for issue in candidates
+                    if issue.get("number") == item["number"] and item["number"]
+                ),
+                None,
+            )
             if item["number"]:
                 _gh(
                     "issue",
@@ -541,6 +778,7 @@ def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_pat
                     "-",
                     input_text=item["body"],
                 )
+                _ensure_priority_label(repo, int(item["number"]), existing)
             else:
                 _gh(
                     "issue",
@@ -549,6 +787,8 @@ def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_pat
                     repo,
                     "--title",
                     item["title"],
+                    "--label",
+                    "priority:normal",
                     "--body-file",
                     "-",
                     input_text=item["body"],
@@ -595,7 +835,7 @@ def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_pat
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as handle:
             handle.write(text + "\n")
-    return 0
+    return 1 if failures else 0
 
 
 def main(argv: list[str] | None = None) -> int:
