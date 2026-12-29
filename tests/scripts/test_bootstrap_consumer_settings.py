@@ -9,6 +9,15 @@ import pytest
 from scripts import bootstrap_consumer_settings as bcs
 
 
+@pytest.fixture(autouse=True)
+def _default_pull_request_target_policy_ok(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        bcs,
+        "_pull_request_target_policy_findings",
+        lambda repo: (True, []),
+    )
+
+
 @pytest.mark.parametrize(
     ("repo", "expected"),
     [
@@ -88,6 +97,7 @@ def test_plan_has_settings_then_priority_labels_in_order() -> None:
         "var_use_consolidated_workflows",
         "var_allowed_keepalive_logins",
         "bot_collaborator",
+        "pull_request_target_policy",
         "label_high",
         "label_normal",
         "label_low",
@@ -194,10 +204,14 @@ def test_main_dry_run_does_not_call_subprocess(capsys: pytest.CaptureFixture[str
 
 
 def test_main_execute_runs_settings_then_applies_priority_labels() -> None:
-    """--execute preserves the four settings operations before label reconciliation."""
+    """--execute preserves the settings operations before label reconciliation."""
     with (
         patch("sys.argv", ["bcs", "--repo", "stranske/Foo", "--execute"]),
         patch("subprocess.run") as mock_run,
+        patch(
+            "scripts.bootstrap_consumer_settings.resolve_pull_request_target_policy_operation",
+            return_value=None,
+        ),
         patch("scripts.bootstrap_consumer_settings.apply_priority_labels") as mock_labels,
     ):
         rc = bcs.main()
@@ -211,6 +225,10 @@ def test_main_execute_workflow_permissions_command() -> None:
     with (
         patch("sys.argv", ["bcs", "--repo", "stranske/Foo", "--execute"]),
         patch("subprocess.run") as mock_run,
+        patch(
+            "scripts.bootstrap_consumer_settings.resolve_pull_request_target_policy_operation",
+            return_value=None,
+        ),
         patch("scripts.bootstrap_consumer_settings.apply_priority_labels"),
     ):
         bcs.main()
@@ -287,6 +305,10 @@ def test_main_execute_sets_use_consolidated_workflows() -> None:
     with (
         patch("sys.argv", ["bcs", "--repo", "stranske/Foo", "--execute"]),
         patch("subprocess.run") as mock_run,
+        patch(
+            "scripts.bootstrap_consumer_settings.resolve_pull_request_target_policy_operation",
+            return_value=None,
+        ),
         patch("scripts.bootstrap_consumer_settings.apply_priority_labels"),
     ):
         bcs.main()
@@ -300,6 +322,10 @@ def test_main_execute_sets_allowed_keepalive_logins() -> None:
     with (
         patch("sys.argv", ["bcs", "--repo", "stranske/Foo", "--execute"]),
         patch("subprocess.run") as mock_run,
+        patch(
+            "scripts.bootstrap_consumer_settings.resolve_pull_request_target_policy_operation",
+            return_value=None,
+        ),
         patch("scripts.bootstrap_consumer_settings.apply_priority_labels"),
     ):
         bcs.main()
@@ -316,6 +342,10 @@ def test_main_execute_keepalive_logins_override() -> None:
             ["bcs", "--repo", "stranske/Foo", "--execute", "--keepalive-logins", "alice,bob"],
         ),
         patch("subprocess.run") as mock_run,
+        patch(
+            "scripts.bootstrap_consumer_settings.resolve_pull_request_target_policy_operation",
+            return_value=None,
+        ),
         patch("scripts.bootstrap_consumer_settings.apply_priority_labels"),
     ):
         bcs.main()
@@ -328,6 +358,10 @@ def test_main_execute_sends_bot_collaborator_invite() -> None:
     with (
         patch("sys.argv", ["bcs", "--repo", "stranske/Foo", "--execute"]),
         patch("subprocess.run") as mock_run,
+        patch(
+            "scripts.bootstrap_consumer_settings.resolve_pull_request_target_policy_operation",
+            return_value=None,
+        ),
         patch("scripts.bootstrap_consumer_settings.apply_priority_labels"),
     ):
         bcs.main()
@@ -341,6 +375,10 @@ def test_main_execute_bot_override() -> None:
     with (
         patch("sys.argv", ["bcs", "--repo", "stranske/Foo", "--execute", "--bot", "other-bot"]),
         patch("subprocess.run") as mock_run,
+        patch(
+            "scripts.bootstrap_consumer_settings.resolve_pull_request_target_policy_operation",
+            return_value=None,
+        ),
         patch("scripts.bootstrap_consumer_settings.apply_priority_labels"),
     ):
         bcs.main()
@@ -450,6 +488,7 @@ def test_verify_all_settings_ok() -> None:
     with patch("subprocess.run", side_effect=_all_ok_side_effect):
         result = bcs.verify_bootstrap_settings("stranske/Foo")
     assert result == {
+        "pull_request_target_policy": True,
         "workflow_permissions": True,
         "var_use_consolidated_workflows": True,
         "var_allowed_keepalive_logins": True,
@@ -538,6 +577,7 @@ def test_verify_missing_variables_from_successful_list() -> None:
     with patch("subprocess.run", side_effect=side_effect) as mock_run:
         result = bcs.verify_bootstrap_settings("stranske/Foo")
     assert result == {
+        "pull_request_target_policy": True,
         "workflow_permissions": True,
         "var_use_consolidated_workflows": False,
         "var_allowed_keepalive_logins": False,
@@ -826,6 +866,84 @@ def test_check_consumer_health_all_ok_and_render_details() -> None:
     )
     assert "excluded=pull_request:2" in rendered
     assert "error=partial failure" in rendered
+
+
+def test_public_plan_pull_request_target_policy_matches_template_files() -> None:
+    expected = bcs._discover_template_pull_request_target_workflow_paths()
+    assert len(expected) >= 1
+    plan = bcs.build_bootstrap_plan("stranske/Foo")
+    policy_op = next(op for op in plan if op["id"] == "pull_request_target_policy")
+    payload = json.loads(str(policy_op["stdin"]))
+    assert payload["name"] == bcs.PULL_REQUEST_TARGET_POLICY_NAME
+    assert sorted(payload["conditions"]["workflow_path"]["include"]) == sorted(expected)
+    rule = payload["rules"][0]
+    assert rule["type"] == "restrict_action_events"
+    assert "pull_request_target" in rule["parameters"]["allowed_events"]
+
+
+def test_deliberate_break_omitting_pull_request_target_path_fails_plan_match() -> None:
+    """Acceptance deliberate-break: one omitted include path fails the public-plan check."""
+    expected = bcs._discover_template_pull_request_target_workflow_paths()
+    assert len(expected) >= 2
+    with patch.object(
+        bcs,
+        "_discover_template_pull_request_target_workflow_paths",
+        return_value=expected[:-1],
+    ):
+        plan = bcs.build_bootstrap_plan("stranske/Foo")
+        policy_op = next(op for op in plan if op["id"] == "pull_request_target_policy")
+        payload = json.loads(str(policy_op["stdin"]))
+        assert payload["conditions"]["workflow_path"]["include"] != expected
+
+
+def test_private_plan_omits_pull_request_target_policy() -> None:
+    plan = bcs.build_bootstrap_plan("stranske/Foo", is_private=True)
+    assert all(op["id"] != "pull_request_target_policy" for op in plan)
+
+
+def test_verify_pull_request_target_policy_fails_when_path_missing() -> None:
+    expected = bcs._discover_template_pull_request_target_workflow_paths()
+    assert expected
+    partial = expected[1:]
+
+    def fake_findings(repo: str) -> tuple[bool, list[str]]:
+        del repo
+        missing = sorted(set(expected) - set(partial))
+        return (False, missing)
+
+    with patch.object(bcs, "_pull_request_target_policy_findings", fake_findings):
+        result = bcs.verify_bootstrap_settings("stranske/Foo")
+    assert result["pull_request_target_policy"] is False
+
+
+def test_main_verify_reports_missing_pull_request_target_paths(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    expected = bcs._discover_template_pull_request_target_workflow_paths()
+
+    def fake_findings(repo: str) -> tuple[bool, list[str]]:
+        del repo
+        return (False, expected[:1])
+
+    with (
+        patch("sys.argv", ["bcs", "--repo", "stranske/Foo", "--verify"]),
+        patch.object(bcs, "_pull_request_target_policy_findings", fake_findings),
+        patch(
+            "scripts.bootstrap_consumer_settings.verify_bootstrap_settings",
+            return_value={
+                "pull_request_target_policy": False,
+                "workflow_permissions": True,
+                "var_use_consolidated_workflows": True,
+                "var_allowed_keepalive_logins": True,
+                "bot_collaborator": True,
+            },
+        ),
+    ):
+        rc = bcs.main()
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "[FAIL] pull_request_target_policy" in out
+    assert expected[0] in out
 
 
 def test_main_health_check_rejects_repo_and_missing_manifest(tmp_path: Path) -> None:

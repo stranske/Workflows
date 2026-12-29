@@ -238,9 +238,10 @@ gh label create "verify:create-new-pr" --color "5319E7" --description "Creates f
 
 > **Critical**: Keepalive automation will fail silently without these secrets.
 
-> **Automation shortcut**: The GitHub settings toggles in sections 3.1, 3.3, and 3.3.1
-> (bot collaborator, `USE_CONSOLIDATED_WORKFLOWS` / `ALLOWED_KEEPALIVE_LOGINS`
-> variables, and `default_workflow_permissions=write`) can be applied in one shot
+> **Automation shortcut**: The GitHub settings toggles in sections 3.1, 3.3, 3.3.1,
+> and 3.3.2 (bot collaborator, `USE_CONSOLIDATED_WORKFLOWS` /
+> `ALLOWED_KEEPALIVE_LOGINS` variables, `default_workflow_permissions=write`, and the
+> public-repo `pull_request_target` Actions policy) can be applied in one shot
 > from the canonical Workflows repo by running the **Maint 83 Bootstrap Consumer**
 > workflow (`scripts/bootstrap_consumer_settings.py`) against this repo. Secrets in
 > section 3.2 still require manual setup. The collaborator invite still has to be
@@ -488,6 +489,48 @@ their `actions/permissions/workflow` settings.
 
 - [ ] `default_workflow_permissions=write` on this repo
 - [ ] `can_approve_pull_request_reviews=true` on this repo
+
+### 3.3.2 Allow `pull_request_target` for named agent workflows (public repos)
+
+> **Critical**: On **public** repositories GitHub blocks the `pull_request_target` event
+> until an Actions policy explicitly allows it. Workflows that listen only on plain
+> `pull_request` are unaffected, but agent hubs, guard, verifier, verify follow-ups,
+> and autofix all use `pull_request_target` and will show `startup_failure` with zero
+> jobs until this policy exists.
+
+**Symptom if skipped:** Runs of workflows such as `agents-verifier.yml` or
+`autofix.yml` end in `startup_failure` before any job starts. The run page annotation
+names GitHub’s default event policy and says an Actions policy must allow
+`pull_request_target`. Plain `pull_request` workflows (for example Gate / Python CI)
+still start.
+
+**One-shot fix via Maint 83 bootstrap** (from a `stranske/Workflows` checkout):
+
+```bash
+python scripts/bootstrap_consumer_settings.py --repo stranske/<your-repo> --execute
+```
+
+That creates or updates the repository policy named
+`Allow pull_request_target for named agent workflows`, allowing the event only for
+the workflow files in the consumer template that listen on `pull_request_target`
+(not for every workflow in the repo). Private repositories skip this step.
+
+**Verify:**
+
+```bash
+python scripts/bootstrap_consumer_settings.py --repo stranske/<your-repo> --verify
+# Expect: [OK] pull_request_target_policy
+```
+
+When verification fails, `--verify` prints any missing `.github/workflows/...` paths
+that the template expects but the policy does not yet include.
+
+Discovered during `stranske/Manager-Diagnostics` bootstrap (2026-12).
+
+**Checklist (public repos only):**
+
+- [ ] `pull_request_target_policy` passes `--verify`
+- [ ] A labeled PR can queue at least one `pull_request_target` workflow without `startup_failure`
 
 ### 3.4 Install GitHub Apps on Repository
 
