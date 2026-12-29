@@ -1,10 +1,24 @@
 """Fallback proof metadata must select an implementation file, not an empty token."""
 
 import runpy
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+_MAIN_SCRIPT = REPO / "scripts/check_deliberate_break.py"
+_TEMPLATE_SCRIPT = REPO / "templates/consumer-repo/scripts/check_deliberate_break.py"
+_ISSUE_6521_MERGE_BASE_PARENT = (
+    "eaffa41287b95855f85d0311a4727cbb413ae7b5:scripts/check_deliberate_break.py"
+)
+_AC2_BREAK_NAMED_TESTS = (
+    "tests/scripts/test_check_deliberate_break_fallback_target_selection.py::"
+    "test_ignore_extras_deliberate_break_selects_pa_core_config",
+    "tests/scripts/test_check_deliberate_break_fallback_target_selection.py::"
+    "test_root_and_template_parse_ignore_extras_fixture_consistently",
+)
 
 
 @pytest.fixture(params=["", "templates/consumer-repo/"], ids=["root", "template"])
@@ -208,3 +222,51 @@ def test_root_and_template_parse_ignore_extras_fixture_consistently() -> None:
     split_template = template_helper["parse_deliberate_break_spec"](_SPLIT_FILE_NAMED_TEST_BODY)
     assert split_main is not None and split_template is not None
     assert split_main.test_id == split_template.test_id == "tests/foo/test_bar.py::test_only"
+
+
+@pytest.mark.xdist_group("issue-6521-deliberate-break")
+def test_issue_6521_named_test_id_revert_fails_ac2_named_tests() -> None:
+    """Pre-#6521 parser must fail the AC2 named tests that guard named_test_id pairing."""
+
+    probe = subprocess.run(
+        ["git", "cat-file", "-e", _ISSUE_6521_MERGE_BASE_PARENT],
+        cwd=REPO,
+        capture_output=True,
+        check=False,
+    )
+    if probe.returncode != 0:
+        pytest.skip(
+            f"{_ISSUE_6521_MERGE_BASE_PARENT} is not reachable in this checkout "
+            "(squashed or shallow history)"
+        )
+
+    head_main = _MAIN_SCRIPT.read_text(encoding="utf-8")
+    head_template = _TEMPLATE_SCRIPT.read_text(encoding="utf-8")
+    pre_change = subprocess.check_output(
+        ["git", "show", _ISSUE_6521_MERGE_BASE_PARENT],
+        cwd=REPO,
+        text=True,
+    )
+    _MAIN_SCRIPT.write_text(pre_change, encoding="utf-8")
+    _TEMPLATE_SCRIPT.write_text(pre_change, encoding="utf-8")
+    try:
+        for node_id in _AC2_BREAK_NAMED_TESTS:
+            result = subprocess.run(
+                [sys.executable, "-m", "pytest", node_id, "-q"],
+                cwd=REPO,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert result.returncode != 0, result.stdout + result.stderr
+    finally:
+        _MAIN_SCRIPT.write_text(head_main, encoding="utf-8")
+        _TEMPLATE_SCRIPT.write_text(head_template, encoding="utf-8")
+
+    for node_id in _AC2_BREAK_NAMED_TESTS:
+        ok = subprocess.run(
+            [sys.executable, "-m", "pytest", node_id, "-q"],
+            cwd=REPO,
+            check=False,
+        )
+        assert ok.returncode == 0
