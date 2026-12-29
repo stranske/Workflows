@@ -3958,6 +3958,7 @@ test('artifact capture ledger binds authenticated run, archive and incomplete me
   const [expired, capture] = result.diagnostics.archive_inventory;
   assert.equal(expired.artifact_id, 1);
   assert.equal(expired.reason, 'expired');
+  assert.equal(expired.status, 'unavailable');
   assert.equal(expired.members, null);
   assert.equal(capture.repository, 'owner/repo');
   assert.equal(capture.run_id, 1);
@@ -4968,9 +4969,12 @@ test('negated historical diagnostics do not join a complete positive evidence un
       const evidence = await implementation({github, owner: 'octo', repo: 'workflows', pullNumber: 7,
         pullRequestBody: body, associatedCommitShas: [sha]});
       const selected = /124(?: and|,) \/actions\/runs\/999 are not/.test(diagnostic) ? [123] : diagnostic.includes('/125') ? [123, 124, 125] : diagnostic.includes('/124') ? [123, 124] : [123];
-      const expected = body ? selected : selected.filter(id => id !== 123);
+      const quoted = diagnostic.split('\n').some(line => line.startsWith('>'));
+      const explicitIds = (quoted ? [123] : selected).filter(id => body || id !== 123);
+      const expected = quoted && !body ? [124] : explicitIds;
+      assert.deepEqual(evidence.diagnostics.references.explicit_run_ids, explicitIds, diagnostic);
       assert.deepEqual(requested, expected, diagnostic);
-      assert.equal(associated, expected.length ? 0 : 1);
+      assert.equal(associated, explicitIds.length ? 0 : 1);
       assert.equal(evidence.artifacts.complete, true);
       assert.equal(evidence.artifacts.status, 'absent');
       assert.ok(evidence.comments.records.some(record => record.body === diagnostic));
@@ -6595,6 +6599,7 @@ test('a cited failing run on an earlier commit does not withhold the verdict', a
       assert.ok(!evidence.artifacts.records.some(record => record.runId === failingRunId));
     });
     await t.test(`${label}: historical-only cite discovers current proof without withholding artifacts`, async () => {
+      const incidentalRunId = 99146;
       const evidence = await fetchEvidence({
         github: buildGithubStub({
           prDetails: { head: { sha: prHead }, merge_commit_sha: mergeSha },
@@ -6617,9 +6622,13 @@ test('a cited failing run on an earlier commit does not withhold the verdict', a
               repository: { full_name: 'octo/workflows' },
             },
           },
-          runsForRepo: { [prHead]: [{ id: passingRunId, head_sha: prHead }] },
+          runsForRepo: { [prHead]: [
+            { id: passingRunId, head_sha: prHead },
+            { id: incidentalRunId, head_sha: prHead },
+          ] },
           artifactsByRun: {
             [passingRunId]: [{ id: 103, name: 'validation', size_in_bytes: 10, expired: false }],
+            [incidentalRunId]: [{ id: 105, name: 'old-output', size_in_bytes: 10, expired: true }],
           },
           artifactDownloads: { 103: Buffer.from('zip') },
         }),
@@ -6632,12 +6641,66 @@ test('a cited failing run on an earlier commit does not withhold the verdict', a
         extractArtifactText: () => ({ text: 'GREEN', truncated: false }),
       });
       assert.equal(evidence.artifacts.complete, true);
+      const expired = evidence.diagnostics.archive_inventory.find(record => record.artifact_id === 105);
+      assert.equal(expired.status, 'omitted');
+      assert.equal(expired.reason, 'expired');
       assert.ok(evidence.artifacts.records.some(record => record.runId === passingRunId));
       assert.ok(evidence.diagnostics.references.historical_pr_evidence.some(
         row => row.run_id === failingRunId));
       assert.ok(!evidence.artifacts.records.some(record => record.runId === failingRunId));
       const failingLookup = evidence.diagnostics.references.run_lookups.find(row => row.run_id === failingRunId);
       assert.equal(failingLookup.evidence_role, 'historical-pr-evidence');
+    });
+    await t.test(`${label}: a historical baseline does not suppress current proof discovery`, async () => {
+      const baselineRunId = 99145;
+      const baselinePullNumber = 699;
+      const baselineHead = 'd'.repeat(40);
+      const repository = { full_name: 'octo/workflows' };
+      const baselinePull = {
+        number: baselinePullNumber,
+        merged: true,
+        base: { repo: repository },
+        head: { sha: baselineHead },
+        merge_commit_sha: 'e'.repeat(40),
+      };
+      const github = buildGithubStub({
+        prDetails: { head: { sha: prHead }, merge_commit_sha: mergeSha },
+        prsForSha: [baselinePull],
+        workflowRunsById: {
+          [failingRunId]: {
+            id: failingRunId, head_sha: earlierHead, status: 'completed',
+            conclusion: 'failure', run_attempt: 1, repository,
+            pull_requests: [{ number: pullNumber }],
+          },
+          [baselineRunId]: {
+            id: baselineRunId, head_sha: baselineHead, status: 'completed',
+            event: 'pull_request', conclusion: 'success', run_attempt: 1, repository,
+          },
+        },
+        runsForRepo: { [prHead]: [{ id: passingRunId, head_sha: prHead }] },
+        artifactsByRun: {
+          [passingRunId]: [{ id: 104, name: 'validation', size_in_bytes: 10, expired: false }],
+        },
+        artifactDownloads: { 104: Buffer.from('zip') },
+      });
+      const getPull = github.rest.pulls.get;
+      github.rest.pulls.get = async params => params.pull_number === baselinePullNumber
+        ? { data: baselinePull }
+        : getPull(params);
+      const evidence = await fetchEvidence({
+        github, core: buildCore(), owner: 'octo', repo: 'workflows', pullNumber,
+        pullRequestBody: [
+          `Red then green: ${failingUrl}`,
+          `Evidence: https://github.com/octo/workflows/actions/runs/${baselineRunId} is a historical baseline.`,
+          `Merged PR: https://github.com/octo/workflows/pull/${baselinePullNumber}`,
+        ].join('\n'),
+        associatedCommitShas: [prHead, mergeSha],
+        extractArtifactText: () => ({ text: 'GREEN', truncated: false }),
+      });
+      const baseline = evidence.diagnostics.references.run_lookups.find(row => row.run_id === baselineRunId);
+      assert.equal(baseline.evidence_role, 'historical-baseline');
+      assert.equal(evidence.artifacts.complete, true);
+      assert.ok(evidence.artifacts.records.some(record => record.runId === passingRunId));
     });
     await t.test(`${label}: foreign head explicit proof still fails provenance`, async () => {
       const foreignRunId = 99142;
@@ -6706,7 +6769,17 @@ test('a cited failing run on an earlier commit does not withhold the verdict', a
         owner: 'octo',
         repo: 'workflows',
         pullNumber,
-        pullRequestBody: `Evidence: ${passingUrl}\n\n> Historical example only — Evidence: ${quotedUrl}`,
+        pullRequestBody: [
+          '> Evidence:',
+          `> ${quotedUrl}`,
+          '',
+          'Evidence:',
+          passingUrl,
+          '',
+          '~~~markdown',
+          `Evidence: ${quotedUrl}`,
+          '~~~',
+        ].join('\n'),
         associatedCommitShas: [prHead, mergeSha],
         extractArtifactText: () => ({ text: 'GREEN', truncated: false }),
       });

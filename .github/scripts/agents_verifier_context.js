@@ -754,22 +754,15 @@ function positiveEvidenceLines(text) {
       continue;
     }
     if (fence) { section = false; continue; }
-    if (/^\s*>/.test(line)) {
-      if (!section) {
-        const blockquoted = line.replace(/^\s*(?:>\s*)+/, '').replace(/^#{1,6}\s+/, '').replace(/[`*_]/g, '').trim();
-        if (label.test(blockquoted)) { section = true; continue; }
-        continue;
-      }
-    }
+    if (/^\s*>/.test(line)) { section = false; continue; }
     if (line.length > EVIDENCE_CLAUSE_MAX_LEN) { section = false; continue; }
-    const normalized = line.trim().replace(/^(?:>\s*)*/, '').replace(/^#{1,6}\s+/, '').replace(/[`*_]/g, '').trim();
+    const normalized = line.trim().replace(/^#{1,6}\s+/, '').replace(/[`*_]/g, '').trim();
     if (label.test(normalized)) { section = true; continue; }
     if (!normalized) continue;
     if (/^\s*\|[^\n]+\|[^|\n]+\|\s*\[View run\]\([^\n)]+\)\s*\|\s*$/i.test(line)) { section = false; continue; }
     // Strip complete Markdown links first, then bare/angle/code run URLs.
     // Remaining prose is never granted evidence scope by a preceding header.
-    const remainder = line
-      .replace(/^\s*(?:>\s*)*/, '')
+    const remainder = line.trimStart()
       .replace(/^(?:(?:[-+*]|\d+[.)])\s+)?(?:\[[ xX]\]\s+)?/, '')
       .replace(/\[[^\]\n]*\]\((?:https?:\/\/[^\s)]+)?\/actions\/runs\/\d+(?:[/?#][^\s)]*)?\)/g, '')
       .replace(/<?(?:https?:\/\/[^\s<>`]+)?\/actions\/runs\/\d+(?:[/?#][^\s<>`]+)?>?/g, '')
@@ -1854,7 +1847,10 @@ async function fetchVerifierEvidence({
   // associated-run discovery and retain the existing fail-closed behavior.
   const accountedExplicitRunIds = [...explicitEvidenceRunIds].filter(runId =>
     runIds.includes(runId) || historicalExplicitRunIds.has(runId));
-  const hasEligibleCurrentProof = runIds.some(runId => !historicalExplicitRunIds.has(runId));
+  const hasEligibleCurrentProof = runIds.some(runId =>
+    !historicalExplicitRunIds.has(runId)
+    && !historicalBaselineBindings.has(runId)
+    && !pendingManualBindings.has(runId));
   const completeExplicitReferences = (
     hasEligibleCurrentProof
     && accountedExplicitRunIds.length > 0
