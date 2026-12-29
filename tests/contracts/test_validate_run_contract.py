@@ -1860,9 +1860,11 @@ def test_workflow_record_audit_requires_each_emitted_type(sample_size: int) -> N
         _assert_workflow_record_counts(counts, emitted_types, emitted_types, 20)
 
 
-@pytest.mark.parametrize(("directory", "minimum_per_type"), _FORMAT_AUDIT_CORPORA)
-def test_contract_record_corpora_for_format_regressions(
-    directory: Path, minimum_per_type: int | None
+def _check_contract_record_corpus(
+    directory: Path,
+    *,
+    minimum_per_type: int | None,
+    emitted_types: set[str],
 ) -> None:
     mod = _import_validator()
     discriminators = set()
@@ -1885,6 +1887,7 @@ def test_contract_record_corpora_for_format_regressions(
     failures = {}
     checked: Counter[str] = Counter()
     rejected: Counter[str] = Counter()
+    seen_workflow_records: set[str] = set()
     for path in sorted(directory.rglob("*")):
         if path.suffix not in {".json", ".jsonl", ".ndjson", ".md"} or path.is_relative_to(
             SCHEMA_DIR
@@ -1905,6 +1908,13 @@ def test_contract_record_corpora_for_format_regressions(
             for record in _contract_records(json.loads(document), discriminators)
         )
         for index, (version, record) in enumerate(records, start=1):
+            if minimum_per_type is not None:
+                # The same record can appear in several artifact bundles or in
+                # both a standalone file and an embedded record.
+                serialized = json.dumps(record, sort_keys=True)
+                if serialized in seen_workflow_records:
+                    continue
+                seen_workflow_records.add(serialized)
             checked[version] += 1
             # Some fixtures and documentation snippets deliberately omit fields.
             paths = set(_format_error_paths(validators[version].iter_errors(record)))
@@ -1920,8 +1930,36 @@ def test_contract_record_corpora_for_format_regressions(
     assert checked, f"No contract records found in {directory}"
     assert failures == expected_failures
     if minimum_per_type is not None:
-        emitted_types = set(os.environ.get("BACKPLANE_WORKFLOW_RECORD_TYPES", "").split())
         _assert_workflow_record_counts(checked, emitted_types, set(validators), minimum_per_type)
+
+
+@pytest.mark.parametrize(("directory", "minimum_per_type"), _FORMAT_AUDIT_CORPORA)
+def test_contract_record_corpora_for_format_regressions(
+    directory: Path, minimum_per_type: int | None
+) -> None:
+    _check_contract_record_corpus(
+        directory,
+        minimum_per_type=minimum_per_type,
+        emitted_types=set(os.environ.get("BACKPLANE_WORKFLOW_RECORD_TYPES", "").split()),
+    )
+
+
+def test_workflow_record_audit_counts_distinct_payloads(tmp_path: Path) -> None:
+    filenames = ("valid_run.json", "valid_manifest.json")
+    records = [json.loads((FIXTURES / name).read_text(encoding="utf-8")) for name in filenames]
+    emitted_types = {record["schema_version"] for record in records}
+    duplicate_bundle = tmp_path / "bundle.json"
+    for name, record in zip(filenames, records, strict=True):
+        (tmp_path / name).write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+    duplicate_bundle.write_text(json.dumps(records, indent=2), encoding="utf-8")
+
+    with pytest.raises(AssertionError, match=r"Fewer than 2 records: .*'run-contract/v1': 1"):
+        _check_contract_record_corpus(tmp_path, minimum_per_type=2, emitted_types=emitted_types)
+
+    for record in records:
+        record["run_id"] += "-second-run"
+    duplicate_bundle.write_text(json.dumps(records, indent=2), encoding="utf-8")
+    _check_contract_record_corpus(tmp_path, minimum_per_type=2, emitted_types=emitted_types)
 
 
 def test_validator_discovers_nested_format_in_new_schema(tmp_path: Path) -> None:
