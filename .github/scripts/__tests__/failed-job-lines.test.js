@@ -11,6 +11,10 @@ const {
   LOG_EXCERPT_HEADER,
   decorateFailingJobDetail,
   extractFailedJobLines,
+  isSummaryJobName,
+  logFetchPriority,
+  sortFailedJobsForLogProcessing,
+  sortFailingJobDetailsForAppendix,
 } = require('../failed_job_lines.js');
 
 const FIXTURES = path.join(__dirname, 'fixtures', 'failed-job-lines');
@@ -112,6 +116,34 @@ test('decorate uses the masked log header', () => {
     logText: readFixture('format-check.log'),
   });
   assert.ok(decorated.some((line) => line.includes(LOG_EXCERPT_HEADER)));
+});
+
+test('sortFailedJobsForLogProcessing prioritizes diagnostic jobs over summary', () => {
+  const jobs = [
+    { name: 'summary', steps: [{ name: 'Enforce explicit Gate success', conclusion: 'failure' }] },
+    {
+      name: 'python ci / python 3.13',
+      steps: [{ name: 'Run pytest shard', conclusion: 'failure' }],
+    },
+    {
+      name: 'python ci / python 3.14',
+      steps: [{ name: 'Finalize check results', conclusion: 'failure' }],
+    },
+  ];
+  const ordered = sortFailedJobsForLogProcessing(jobs);
+  assert.equal(ordered[0].name, 'python ci / python 3.13');
+  assert.equal(ordered[ordered.length - 1].name, 'summary');
+  assert.ok(logFetchPriority(ordered[0]) < logFetchPriority(ordered[ordered.length - 1]));
+  assert.ok(isSummaryJobName('summary'));
+});
+
+test('sortFailingJobDetailsForAppendix lists excerpted jobs first', () => {
+  const withExcerpt = decorateFailingJobDetail(['- lint (failure)'], {
+    logText: readFixture('format-check.log'),
+  }).join('\n');
+  const withoutExcerpt = '- summary (failure)\n  - steps: Enforce explicit Gate success (failure)';
+  const ordered = sortFailingJobDetailsForAppendix([withoutExcerpt, withExcerpt]);
+  assert.ok(ordered[0].includes(LOG_EXCERPT_HEADER));
 });
 
 test('runner ANSI script echo lines are excluded even when they contain error tokens', () => {

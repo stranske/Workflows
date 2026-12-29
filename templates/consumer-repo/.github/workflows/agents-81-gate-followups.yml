@@ -2506,25 +2506,27 @@ jobs:
               APPENDIX_LOG_DATA_NOTE,
               decodeJobLogBuffer,
               decorateFailingJobDetail,
+              isFailingJobStep,
+              isSummaryJobName,
+              sortFailedJobsForLogProcessing,
+              sortFailingJobDetailsForAppendix,
             } = require('./.github/scripts/failed_job_lines.js');
 
             const failingJobs = [];
             let triggerJob = null;
             let triggerStep = null;
             let nonSummaryLogJobsFetched = 0;
-            for (const job of jobs) {
-              const conclusion = (job.conclusion || job.status || '').toLowerCase();
-              if (!isFailure(conclusion)) {
-                continue;
-              }
+            const failedJobsForAppendix = sortFailedJobsForLogProcessing(
+              jobs.filter((job) =>
+                isFailure((job.conclusion || job.status || '').toLowerCase())
+              )
+            );
+            for (const job of failedJobsForAppendix) {
 
               const failingSteps =
                 Array.isArray(job.steps)
                   ? job.steps
-                      .filter((step) => {
-                        const stepConclusion = (step.conclusion || step.status || '').toLowerCase();
-                        return isFailure(stepConclusion);
-                      })
+                      .filter((step) => isFailingJobStep(step))
                         .map((step) =>
                           `${step.name} (${step.conclusion || step.status || 'unknown'})`
                         )
@@ -2535,8 +2537,7 @@ jobs:
                 detailLines.push(`  - steps: ${failingSteps.join('; ')}`);
               }
 
-              const isSummaryJob = String(job.name || '').toLowerCase() === 'summary';
-              if (!isSummaryJob && nonSummaryLogJobsFetched < 3) {
+              if (!isSummaryJobName(job.name) && nonSummaryLogJobsFetched < 3) {
                 nonSummaryLogJobsFetched += 1;
                 if (!job.id) {
                   detailLines = decorateFailingJobDetail(detailLines, {
@@ -2565,17 +2566,24 @@ jobs:
 
               failingJobs.push(detailLines.join('\n'));
 
-              if (!triggerJob) {
+              if (!triggerJob && !isSummaryJobName(job.name)) {
                 triggerJob = job;
                 const failingStep = Array.isArray(job.steps)
-                  ? job.steps.find((step) => {
-                      const stepConclusion = (step.conclusion || step.status || '').toLowerCase();
-                      return isFailure(stepConclusion);
-                    })
+                  ? job.steps.find((step) => isFailingJobStep(step))
                   : null;
                 triggerStep = failingStep || null;
               }
             }
+
+            if (!triggerJob && failedJobsForAppendix.length > 0) {
+              triggerJob = failedJobsForAppendix[0];
+              const failingStep = Array.isArray(triggerJob.steps)
+                ? triggerJob.steps.find((step) => isFailingJobStep(step))
+                : null;
+              triggerStep = failingStep || null;
+            }
+
+            const orderedFailingJobs = sortFailingJobDetailsForAppendix(failingJobs);
 
             const inferTriggerReason = (job, step) => {
               const text = [job?.name, step?.name]
@@ -2610,15 +2618,15 @@ jobs:
               'Fix scope: src/, tests/, tools/, scripts/, agents/, templates/, .github/',
             ];
 
-            if (failingJobs.length > 0) {
-              appendixLines.push(APPENDIX_LOG_DATA_NOTE, 'Failing jobs:', ...failingJobs);
+            if (orderedFailingJobs.length > 0) {
+              appendixLines.push(APPENDIX_LOG_DATA_NOTE, 'Failing jobs:', ...orderedFailingJobs);
             } else {
               appendixLines.push('Failing jobs: none reported.');
             }
 
             outputs.appendix = appendixLines.join('\n');
 
-            if (failingJobs.length === 0) {
+            if (orderedFailingJobs.length === 0) {
               return stop('Gate has no failing jobs', 'no_failing_jobs');
             }
 

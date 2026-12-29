@@ -204,6 +204,59 @@ function decodeJobLogBuffer(data) {
   return buffer.toString('utf8');
 }
 
+function isSummaryJobName(jobName) {
+  return String(jobName || '').toLowerCase() === 'summary';
+}
+
+function isFailingJobStep(step) {
+  const conclusion = String(step?.conclusion || step?.status || '').toLowerCase();
+  return conclusion === 'failure' || conclusion === 'timed_out';
+}
+
+function logFetchPriority(job) {
+  const name = String(job?.name || '').toLowerCase();
+  if (isSummaryJobName(name)) {
+    return 1000;
+  }
+  const steps = Array.isArray(job?.steps) ? job.steps : [];
+  const failingStepNames = steps
+    .filter(isFailingJobStep)
+    .map((step) => String(step?.name || '').toLowerCase());
+  const haystack = `${name} ${failingStepNames.join(' ')}`;
+  if (/(pytest|mypy|ruff|black|flake8|lint|format|node --test|deliberate)/.test(haystack)) {
+    return 0;
+  }
+  if (/finalize check results|enforce explicit gate success/.test(haystack)) {
+    return 500;
+  }
+  return 100;
+}
+
+function sortFailedJobsForLogProcessing(jobs) {
+  return [...jobs].sort((left, right) => {
+    const delta = logFetchPriority(left) - logFetchPriority(right);
+    if (delta !== 0) {
+      return delta;
+    }
+    return String(left?.name || '').localeCompare(String(right?.name || ''));
+  });
+}
+
+function failingJobDetailHasLogExcerpt(detailText) {
+  return String(detailText || '').includes(LOG_EXCERPT_HEADER);
+}
+
+function sortFailingJobDetailsForAppendix(entries) {
+  return [...entries].sort((left, right) => {
+    const leftHas = failingJobDetailHasLogExcerpt(left);
+    const rightHas = failingJobDetailHasLogExcerpt(right);
+    if (leftHas === rightHas) {
+      return 0;
+    }
+    return leftHas ? -1 : 1;
+  });
+}
+
 function decorateFailingJobDetail(detailLines, { logText = null, logError = null } = {}) {
   const result = Array.isArray(detailLines) ? [...detailLines] : [];
   if (logError) {
@@ -232,4 +285,10 @@ module.exports = {
   decodeJobLogBuffer,
   decorateFailingJobDetail,
   extractFailedJobLines,
+  failingJobDetailHasLogExcerpt,
+  isFailingJobStep,
+  isSummaryJobName,
+  logFetchPriority,
+  sortFailedJobsForLogProcessing,
+  sortFailingJobDetailsForAppendix,
 };
