@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.67.1](https://github.com/stranske/Workflows/compare/v1.67.0...v1.67.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* finish stranske/Workflows[#6353](https://github.com/stranske/Workflows/issues/6353) (closer repair) ([#6569](https://github.com/stranske/Workflows/issues/6569)) ([cf29e2c](https://github.com/stranske/Workflows/commit/cf29e2c29987ca08cb347366264c5914cfcf40ff))
+* **health-44:** stop scanning repository artifacts ([#6548](https://github.com/stranske/Workflows/issues/6548)) ([21be4c8](https://github.com/stranske/Workflows/commit/21be4c896213ffc7ed0bc56a0ef2412ffd6e2ef2))
+* **keepalive:** check dispatch refusals against the dispatched agent and honour forced retries ([#6574](https://github.com/stranske/Workflows/issues/6574)) ([0fb202f](https://github.com/stranske/Workflows/commit/0fb202f5b8de10f359dc1d4a453d08028ab9680d))
+* **keepalive:** remove consumer gate-followups test-job placeholder ([#6434](https://github.com/stranske/Workflows/issues/6434)) ([#6570](https://github.com/stranske/Workflows/issues/6570)) ([31b75c5](https://github.com/stranske/Workflows/commit/31b75c568c4781de44908de5d92e4e43ad27f655))
+
 ## [1.67.0](https://github.com/stranske/Workflows/compare/v1.66.1...v1.67.0) (2026-12-28)
 
 
