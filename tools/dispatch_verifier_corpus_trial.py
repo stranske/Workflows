@@ -7,12 +7,16 @@ Session adjudication still happens outside this command; see docs/ops/VERIFIER_S
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
@@ -20,7 +24,94 @@ if str(_REPO_ROOT) not in sys.path:
 
 WORKFLOW_FILE = "maint-89-verifier-shadow-report.yml"
 WORKFLOW_TITLE = "Maint 89 Verifier Shadow Report"
+_GITHUB_API = "https://api.github.com"
 _CANDIDATE = re.compile(r"^[a-z0-9-]+:[a-z0-9][a-z0-9._-]*$")
+
+
+def github_api_token() -> str:
+    """Token for workflow dispatch (GH_TOKEN or GITHUB_TOKEN)."""
+    for key in ("GH_TOKEN", "GITHUB_TOKEN"):
+        value = (os.environ.get(key) or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def default_github_repository() -> str:
+    return (os.environ.get("GITHUB_REPOSITORY") or "").strip()
+
+
+def workflow_dispatch_inputs(
+    *,
+    candidates: str,
+    corpus_fresh: bool,
+    adjudicator: str,
+) -> dict[str, str]:
+    return {
+        "corpus": "true",
+        "corpus_candidates": candidates.strip(),
+        "corpus_adjudicator": adjudicator,
+        "corpus_fresh": "true" if corpus_fresh else "false",
+    }
+
+
+def build_api_dispatch_request(
+    *,
+    repo: str,
+    ref: str,
+    inputs: dict[str, str],
+    token: str,
+) -> Request:
+    if not repo or "/" not in repo:
+        raise ValueError("repo must be owner/name")
+    if not ref.strip():
+        raise ValueError("ref must be non-empty")
+    if not token.strip():
+        raise ValueError("token must be non-empty")
+    url = f"{_GITHUB_API}/repos/{repo}/actions/workflows/{WORKFLOW_FILE}/dispatches"
+    body = json.dumps({"ref": ref.strip(), "inputs": inputs}).encode("utf-8")
+    return Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token.strip()}",
+            "Content-Type": "application/json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+
+
+def dispatch_via_github_api(
+    *,
+    repo: str,
+    ref: str,
+    inputs: dict[str, str],
+    token: str,
+    dry_run: bool,
+) -> int:
+    try:
+        request = build_api_dispatch_request(repo=repo, ref=ref, inputs=inputs, token=token)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if dry_run:
+        print(f"POST {request.full_url} ref={ref!r} inputs={inputs!r}")
+        return 0
+    try:
+        with urlopen(request, timeout=60) as response:  # noqa: S310
+            if response.status not in (200, 204):
+                print(f"unexpected HTTP {response.status}", file=sys.stderr)
+                return 1
+    except HTTPError as exc:
+        detail = (exc.read() or b"").decode("utf-8", errors="replace")[:500]
+        print(f"workflow dispatch failed: HTTP {exc.code} {detail}", file=sys.stderr)
+        return 1
+    except URLError as exc:
+        print(f"workflow dispatch failed: {exc.reason}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def validate_corpus_dispatch(candidates: str) -> None:
@@ -113,8 +204,9 @@ def operator_runbook_lines(
     return [
         "Verifier corpus trial operator runbook",
         "",
-        "1. Dispatch Maint 89 on the PR branch (gh auth required):",
+        "1. Dispatch Maint 89 on the PR branch (gh auth or GITHUB_TOKEN with --via-api):",
         f"   {helper}",
+        f"   {helper} --via-api   # GitHub Actions / CI without gh login",
         f"   (equivalent: {dispatch_cmd})",
         "",
         "2. Record the workflow run id:",
@@ -190,10 +282,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Print dispatch through registry promotion steps and exit 0",
     )
+    parser.add_argument(
+        "--via-api",
+        action="store_true",
+        help="POST workflow_dispatch via GitHub REST API (uses GH_TOKEN or GITHUB_TOKEN)",
+    )
+    parser.add_argument(
+        "--repo",
+        default="",
+        help="owner/repo for --via-api (default: GITHUB_REPOSITORY)",
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
-    if shutil.which("gh") is None and not args.dry_run and not args.print_runbook:
-        print("gh CLI not found on PATH", file=sys.stderr)
+    corpus_fresh = not args.no_fresh
+    token = github_api_token()
+    use_api = args.via_api or (shutil.which("gh") is None and bool(token))
+    if not args.dry_run and not args.print_runbook and not use_api and shutil.which("gh") is None:
+        print(
+            "gh CLI not found on PATH; set GITHUB_TOKEN and pass --via-api",
+            file=sys.stderr,
+        )
         return 2
 
     try:
@@ -202,7 +310,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         cmd = build_gh_argv(
             ref=args.ref,
             candidates=args.candidates,
-            corpus_fresh=not args.no_fresh,
+            corpus_fresh=corpus_fresh,
+            adjudicator=args.adjudicator,
+        )
+        api_inputs = workflow_dispatch_inputs(
+            candidates=args.candidates,
+            corpus_fresh=corpus_fresh,
             adjudicator=args.adjudicator,
         )
     except ValueError as exc:
@@ -214,10 +327,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             ref=args.ref,
             candidates=args.candidates,
             adjudicator=args.adjudicator,
-            corpus_fresh=not args.no_fresh,
+            corpus_fresh=corpus_fresh,
         ):
             print(line)
         return 0
+
+    if use_api:
+        repo = (args.repo or default_github_repository()).strip()
+        if not token:
+            print("GH_TOKEN or GITHUB_TOKEN required for --via-api", file=sys.stderr)
+            return 2
+        return dispatch_via_github_api(
+            repo=repo,
+            ref=args.ref,
+            inputs=api_inputs,
+            token=token,
+            dry_run=args.dry_run,
+        )
 
     return dispatch(cmd, dry_run=args.dry_run)
 

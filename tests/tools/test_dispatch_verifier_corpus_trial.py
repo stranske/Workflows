@@ -77,11 +77,68 @@ def test_main_dry_run(capsys):
 
 
 def test_main_missing_gh(monkeypatch):
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     monkeypatch.setattr(dispatch.shutil, "which", lambda _name: None)
     rc = dispatch.main(
         ["--ref", "main", "--candidates", "anthropic:claude-sonnet-5-6"],
     )
     assert rc == 2
+
+
+def test_workflow_dispatch_inputs():
+    inputs = dispatch.workflow_dispatch_inputs(
+        candidates="anthropic:claude-sonnet-5-6",
+        corpus_fresh=True,
+        adjudicator="session",
+    )
+    assert inputs == {
+        "corpus": "true",
+        "corpus_candidates": "anthropic:claude-sonnet-5-6",
+        "corpus_adjudicator": "session",
+        "corpus_fresh": "true",
+    }
+
+
+def test_dispatch_via_api_dry_run(capsys):
+    rc = dispatch.dispatch_via_github_api(
+        repo="stranske/Workflows",
+        ref="orch/issue-6490",
+        inputs=dispatch.workflow_dispatch_inputs(
+            candidates="anthropic:claude-sonnet-5-6",
+            corpus_fresh=True,
+            adjudicator="session",
+        ),
+        token="test-token",
+        dry_run=True,
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "POST" in out and "orch/issue-6490" in out
+
+
+def test_main_via_api_when_gh_missing(monkeypatch):
+    monkeypatch.setattr(dispatch.shutil, "which", lambda _name: None)
+    monkeypatch.setenv("GITHUB_TOKEN", "tok")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "stranske/Workflows")
+    calls: list[dict[str, object]] = []
+
+    def fake_api(**kwargs):
+        calls.append(kwargs)
+        return 0
+
+    monkeypatch.setattr(dispatch, "dispatch_via_github_api", fake_api)
+    rc = dispatch.main(
+        [
+            "--ref",
+            "orch/issue-6490",
+            "--candidates",
+            "anthropic:claude-sonnet-5-6",
+        ]
+    )
+    assert rc == 0
+    assert calls[0]["repo"] == "stranske/Workflows"
+    assert calls[0]["ref"] == "orch/issue-6490"
 
 
 def test_validate_corpus_dispatch_rejects_production_overlap(monkeypatch):
