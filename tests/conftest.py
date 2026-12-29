@@ -29,29 +29,15 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
 
 @pytest.fixture(scope="session", autouse=True)
 def _guard_python_subprocesses() -> None:
-    original_run = subprocess.run
     original_popen = subprocess.Popen
-
-    def guarded_run(*args, **kwargs):
-        return network_guard.guarded_subprocess_run(original_run, *args, **kwargs)
 
     class GuardedPopen(original_popen):
         def __init__(self, *args, **kwargs):
-            cmd = args[0] if args else kwargs.get("args")
-            if isinstance(cmd, (list, tuple)):
-                kwargs = dict(kwargs)
-                kwargs["env"] = dict(network_guard.apply_to_env(kwargs.get("env")))
-                new_cmd = network_guard._rewrite_python_command(cmd)
-                if args:
-                    args = (new_cmd, *args[1:])
-                else:
-                    kwargs["args"] = new_cmd
-            super().__init__(*args, **kwargs)
+            new_args, new_kwargs = network_guard.prepare_guarded_subprocess_call(args, kwargs)
+            super().__init__(*new_args, **new_kwargs)
 
-    subprocess.run = guarded_run  # type: ignore[assignment]
     subprocess.Popen = GuardedPopen  # type: ignore[misc,assignment]
     yield
-    subprocess.run = original_run  # type: ignore[assignment]
     subprocess.Popen = original_popen  # type: ignore[assignment]
 
 

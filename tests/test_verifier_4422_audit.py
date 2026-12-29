@@ -29,13 +29,17 @@ _PINNED_WORKFLOW_SHA = "021ec67ef580c83a88402a1574e27ea34db14dde"
 
 def _require_git_object(rev: str) -> None:
     probe = subprocess.run(
-        ["git", "cat-file", "-e", f"{rev}^{{commit}}"],
+        ["git", "cat-file", "-e", rev],
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
     )
-    if probe.returncode != 0:
+    if probe.returncode == 1:
         pytest.skip(f"{rev} not available (shallow clone or missing ref)")
+    if probe.returncode != 0:
+        raise AssertionError(
+            f"git cat-file -e {rev} failed with exit code {probe.returncode}: {probe.stderr.strip()}"
+        )
 
 
 def _run_audit_cli(command: str, *, cwd: Path = REPO_ROOT) -> subprocess.CompletedProcess[str]:
@@ -715,3 +719,28 @@ def test_report_is_truncation_concerns_requires_both_markers() -> None:
     assert not audit.report_is_truncation_concerns(
         "## Provider Comparison Report\n| openai | gpt | CONCERNS | 80% | real defect |\n"
     )
+
+
+def test_require_git_object_skips_missing_and_fails_on_git_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded: list[list[str]] = []
+
+    def fake_run(returncode: int, stderr: str = ""):
+        def _runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            recorded.append(cmd)
+            return subprocess.CompletedProcess(cmd, returncode, "", stderr)
+
+        return _runner
+
+    monkeypatch.setattr(subprocess, "run", fake_run(0))
+    _require_git_object(_PINNED_WORKFLOW_SHA)
+    assert recorded[-1] == ["git", "cat-file", "-e", _PINNED_WORKFLOW_SHA]
+
+    monkeypatch.setattr(subprocess, "run", fake_run(1))
+    with pytest.raises(pytest.skip.Exception, match=_PINNED_WORKFLOW_SHA):
+        _require_git_object(_PINNED_WORKFLOW_SHA)
+
+    monkeypatch.setattr(subprocess, "run", fake_run(128, "fatal: not a git repository"))
+    with pytest.raises(AssertionError, match="exit code 128"):
+        _require_git_object(_PINNED_WORKFLOW_SHA)

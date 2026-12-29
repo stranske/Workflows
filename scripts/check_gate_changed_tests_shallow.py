@@ -4,19 +4,28 @@
 from __future__ import annotations
 
 import argparse
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-from check_gate_diff_quality import _changed_files, is_test_file
+try:
+    from scripts.check_gate_diff_quality import _changed_files
+except ModuleNotFoundError:
+    from check_gate_diff_quality import _changed_files
 
 DEFAULT_MARKERS = "not quarantine and not slow and not requires_network"
+_PY_TEST_FILE_RE = re.compile(r"(^|/)(test_[^/]+\.py|[^/]+_test\.py)$")
+
+
+def is_python_test_file(path: str) -> bool:
+    return bool(_PY_TEST_FILE_RE.search(path))
 
 
 def _test_files(base: str, head: str) -> list[str]:
-    return [path for path in _changed_files(base, head) if is_test_file(path)]
+    return [path for path in _changed_files(base, head) if is_python_test_file(path)]
 
 
 def _shallow_checkout(head: str, destination: Path) -> None:
@@ -29,8 +38,20 @@ def _shallow_checkout(head: str, destination: Path) -> None:
         text=True,
     )
     if head not in {"HEAD", "head"}:
+        resolved = subprocess.run(
+            ["git", "rev-parse", "--verify", f"{head}^{{commit}}"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
         subprocess.run(
-            ["git", "-C", str(destination), "checkout", "--force", head],
+            ["git", "-C", str(destination), "fetch", "--depth", "1", "origin", resolved],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(destination), "checkout", "--force", resolved],
             check=True,
             capture_output=True,
             text=True,

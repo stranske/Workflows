@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -16,7 +17,10 @@ _OUTSIDE_PORT = 80
 
 
 @pytest.fixture(autouse=True)
-def _reset_guard_state() -> None:
+def _reset_guard_state(request: pytest.FixtureRequest) -> None:
+    if request.node.get_closest_marker("requires_network"):
+        yield
+        return
     network_guard.uninstall()
     network_guard.install(active=True)
     yield
@@ -71,3 +75,139 @@ def test_guarded_c_child_refuses_outside_connection() -> None:
     combined = completed.stdout + completed.stderr
     assert _OUTSIDE_HOST in combined
     assert "test network guard refused connection" in combined
+
+
+def _assert_child_leaves_guard_inactive() -> None:
+    child_code = (
+        "import os, socket\n"
+        "assert os.environ.get('WORKFLOWS_TEST_NETWORK_GUARD') == '0', "
+        "os.environ.get('WORKFLOWS_TEST_NETWORK_GUARD')\n"
+        "sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n"
+        "try:\n"
+        "    if hasattr(sock, '_check'):\n"
+        f"        sock._check(({_OUTSIDE_HOST!r}, {_OUTSIDE_PORT}))\n"
+        "finally:\n"
+        "    sock.close()\n"
+        "print('guard-inactive')\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", child_code],
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "guard-inactive" in completed.stdout
+
+
+@pytest.mark.requires_network
+def test_requires_network_child_python_leaves_guard_inactive() -> None:
+    _assert_child_leaves_guard_inactive()
+
+
+def test_uninstalled_guard_child_python_leaves_guard_inactive() -> None:
+    network_guard.uninstall()
+    _assert_child_leaves_guard_inactive()
+
+
+def test_guarded_socket_blocks_connect_ex_and_allows_local() -> None:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        with pytest.raises(OSError, match=_OUTSIDE_HOST):
+            sock.connect_ex((_OUTSIDE_HOST, _OUTSIDE_PORT))
+    finally:
+        sock.close()
+
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        port = server.getsockname()[1]
+        assert client.connect_ex(("127.0.0.1", port)) == 0
+    finally:
+        client.close()
+        server.close()
+
+
+def test_guarded_socket_blocks_sendto_and_allows_local() -> None:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        with pytest.raises(OSError, match=_OUTSIDE_HOST):
+            sock.sendto(b"ping", (_OUTSIDE_HOST, _OUTSIDE_PORT))
+        with pytest.raises(OSError, match=_OUTSIDE_HOST):
+            sock.sendto(b"ping", 0, (_OUTSIDE_HOST, _OUTSIDE_PORT))
+    finally:
+        sock.close()
+
+    receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        receiver.bind(("127.0.0.1", 0))
+        port = receiver.getsockname()[1]
+        assert sender.sendto(b"ping", ("127.0.0.1", port)) == 4
+        data, _addr = receiver.recvfrom(16)
+        assert data == b"ping"
+    finally:
+        sender.close()
+        receiver.close()
+
+
+def test_guarded_path_command_and_relative_cwd_script(tmp_path: Path) -> None:
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    (sub / "helper.py").write_text("VALUE = 'from-sibling'\n", encoding="utf-8")
+    (sub / "child.py").write_text(
+        "import helper, socket\n"
+        "print(helper.VALUE)\n"
+        f"socket.create_connection(({_OUTSIDE_HOST!r}, {_OUTSIDE_PORT}), timeout=1)\n",
+        encoding="utf-8",
+    )
+    completed = subprocess.run(
+        [Path(sys.executable), Path("sub/child.py")],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode != 0
+    assert "from-sibling" in completed.stdout
+    combined = completed.stdout + completed.stderr
+    assert _OUTSIDE_HOST in combined
+    assert "test network guard refused connection" in combined
+
+
+def test_guarded_subprocess_handles_args_keyword() -> None:
+    child_code = (
+        "import socket\n"
+        f"socket.create_connection(({_OUTSIDE_HOST!r}, {_OUTSIDE_PORT}), timeout=1)\n"
+    )
+    completed = network_guard.guarded_subprocess_run(
+        subprocess.run,
+        args=[sys.executable, "-c", child_code],
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode != 0
+    combined = completed.stdout + completed.stderr
+    assert _OUTSIDE_HOST in combined
+    assert "test network guard refused connection" in combined
+
+    proc = network_guard.guarded_subprocess_popen(
+        subprocess.Popen,
+        args=[sys.executable, "-c", child_code],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    stdout, stderr = proc.communicate(timeout=30)
+    assert proc.returncode != 0
+    assert _OUTSIDE_HOST in stdout + stderr
+    assert "test network guard refused connection" in stdout + stderr
+
+
+def test_rewrite_python_command_matches_versioned_python_executables() -> None:
+    for exe in ("python", "python3", "/usr/bin/python3.14", "/opt/homebrew/bin/python3.15"):
+        rewritten = network_guard._rewrite_python_command([exe, "-c", "print(1)"])
+        assert rewritten[0] == exe
+        assert "network_guard" in rewritten[2]
+    assert network_guard._rewrite_python_command(["pytest", "-q"]) == ["pytest", "-q"]
