@@ -594,7 +594,7 @@ jobs:
       - name: Install app-baseline-kit
         run: |
           python -m venv "$RUNNER_TEMP/app-baseline-kit"
-          "$RUNNER_TEMP/app-baseline-kit/bin/python" -m pip install .
+          "$RUNNER_TEMP/app-baseline-kit/bin/python" -m pip install ".[golden]"
       - name: Run app-baseline-kit test suite
         run: |-
           "$RUNNER_TEMP/app-baseline-kit/bin/python" -I -m pytest -c pyproject.toml --import-mode=importlib -v tests

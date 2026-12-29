@@ -30,8 +30,9 @@ here:
 
 ## api-snapshot modality
 
-`golden.check_metrics` golden-masters a **flat** `dict[str, float|int]` and uses
-the `num_regression` fixture (which pulls in numpy/pandas). API responses are
+`golden.check_metrics` golden-masters a **flat** `dict[str, float|int]` via the
+`num_regression` fixture; install `app-baseline-kit[golden]` for numpy/pandas.
+API responses are
 **nested** JSON, so `snapshot.check_snapshot` uses pytest-regressions'
 `data_regression` fixture instead — it snapshots arbitrary YAML-able data and
 needs **no** numpy/pandas, which keeps it cheap for lightweight services (e.g. a
