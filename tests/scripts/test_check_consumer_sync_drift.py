@@ -1250,6 +1250,74 @@ def test_build_report_marks_current_sync_pr_as_covered() -> None:
     assert report["sync_remediation"]["repo_states"]["owner/repo"]["state"] == "covered"
 
 
+def test_canary_delivery_is_stuck_after_a_day() -> None:
+    plan_id = "sha256:" + "a" * 64
+    now = datetime(2026, 4, 26, 12, 0, tzinfo=UTC)
+
+    def repo_state(repo: str, *, hours: float, is_canary: bool) -> str:
+        branch = "sync/workflows-candidate" if is_canary else "sync/workflows-delivery"
+        sync_pr = {
+            "repo": repo,
+            "number": 99 if is_canary else 100,
+            "branch": branch,
+            "head_repo": repo,
+            "plan_id": plan_id,
+            "created_at": (now - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "updated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        report = check_consumer_sync_drift.build_report(
+            repos=["owner/canary", "owner/regular"],
+            drift={
+                "owner/canary: .github/workflows/a.yml",
+                "owner/regular: .github/workflows/a.yml",
+            },
+            missing=set(),
+            errors=set(),
+            obsolete=set(),
+            open_sync_prs=[sync_pr],
+            current_plan_id=plan_id,
+            candidate_repos={"owner/canary"},
+            now=now,
+        )
+        return report["sync_remediation"]["repo_states"][repo]["state"]
+
+    assert repo_state("owner/canary", hours=23, is_canary=True) == "covered"
+    assert repo_state("owner/canary", hours=25, is_canary=True) == "stuck"
+    assert repo_state("owner/regular", hours=25, is_canary=False) == "covered"
+
+
+def test_canary_delivery_watch_keeps_stuck_pr_when_content_compare_is_blocked() -> None:
+    plan_id = "sha256:" + "a" * 64
+    now = datetime(2026, 4, 26, 12, 0, tzinfo=UTC)
+    sync_pr = {
+        "repo": "owner/canary",
+        "number": 99,
+        "branch": "sync/workflows-candidate",
+        "head_repo": "owner/canary",
+        "plan_id": plan_id,
+        "created_at": (now - timedelta(hours=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "updated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "mergeStateStatus": "BLOCKED",
+        "open_review_thread_count": 2,
+    }
+    report = check_consumer_sync_drift.build_report(
+        repos=["owner/canary"],
+        drift={"owner/canary: .github/workflows/a.yml"},
+        missing=set(),
+        errors={"owner/canary: compare .github/workflows/a.yml (HTTP 500)"},
+        obsolete=set(),
+        open_sync_prs=[sync_pr],
+        current_plan_id=plan_id,
+        candidate_repos={"owner/canary"},
+        now=now,
+    )
+    state = report["sync_remediation"]["repo_states"]["owner/canary"]["state"]
+    watch = report["sync_remediation"]["canary_delivery_watch"]
+    assert state == "blocked"
+    assert watch["past_limit_count"] == 1
+    assert watch["past_limit_with_open_thread_count"] == 1
+
+
 def test_build_report_accepts_the_stable_candidate_branch_only_for_canaries() -> None:
     candidate_pr = {
         "repo": "owner/canary",
