@@ -133,27 +133,31 @@ for (const modulePath of [
       doc.generated_at = new Date().toISOString();
       await completeHeldRound('after the publisher refreshes the snapshot with the hold intact');
 
-      t.mock.timers.tick(60_000);
-      doc.generated_at = new Date().toISOString();
-      doc.capacity[verifier] = {
-        state: 'ok',
-        pacing: { state: 'shed', period_end: Math.floor(Date.now() / 1000) + 60 },
-      };
-      const readsBeforeRelease = fetchWeights.mock.callCount();
-      assert.deepEqual([...heldAgentsFromRouteWeights(doc)], [implementingAgent]);
-      const resumed = await evaluateKeepaliveLoop({ github, context, core });
-      assert.equal(resumed.action, 'run', 'the aggregate release permits verification while pacing forecasts shed');
-      assert.equal(resumed.reason, pendingReason);
-      assert.equal(resumed.agentType, verifier);
-      assert.deepEqual(resumed.state.verification, verification);
-      assert.equal(fetchWeights.mock.callCount(), readsBeforeRelease + 1);
-      assert.equal(warnings.some((message) => /capacity holds unreadable/.test(message)), false,
-        'the fresh publisher release must be read successfully');
+      for (const releaseState of ['ok', 'warn']) {
+        t.mock.timers.tick(60_000);
+        doc.generated_at = new Date().toISOString();
+        doc.capacity[verifier] = {
+          state: releaseState,
+          pacing: { state: 'shed', period_end: Math.floor(Date.now() / 1000) + 60 },
+        };
+        const readsBeforeRelease = fetchWeights.mock.callCount();
+        assert.deepEqual([...heldAgentsFromRouteWeights(doc)], [implementingAgent]);
+        const resumed = await evaluateKeepaliveLoop({ github, context, core });
+        assert.deepEqual(
+          [resumed.action, resumed.reason, resumed.agentType],
+          ['run', pendingReason, verifier],
+          `publisher state ${releaseState} permits verification while pacing forecasts shed`,
+        );
+        assert.deepEqual(resumed.state.verification, verification);
+        assert.equal(fetchWeights.mock.callCount(), readsBeforeRelease + 1);
+        assert.equal(warnings.some((message) => /capacity holds unreadable/.test(message)), false,
+          'the fresh publisher release must be read successfully');
 
-      t.mock.timers.tick(60_000);
-      doc.generated_at = new Date().toISOString();
-      doc.capacity[verifier] = { state: 'shed', pacing: { state: 'ok', period_end: pacingReset } };
-      await completeHeldRound('after the publisher reapplies the hold on the same head');
+        t.mock.timers.tick(60_000);
+        doc.generated_at = new Date().toISOString();
+        doc.capacity[verifier] = { state: 'shed', pacing: { state: 'ok', period_end: pacingReset } };
+        await completeHeldRound(`after the publisher changes ${releaseState} back to shed on the same head`);
+      }
 
       doc.capacity[verifier].state = 'exhausted';
       doc.generated_at = new Date(Date.now() - 15 * 86_400_000).toISOString();
