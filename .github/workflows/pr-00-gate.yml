@@ -1009,6 +1009,8 @@ jobs:
             .github/scripts
             .github/config
             tools
+            scripts/__init__.py
+            scripts/api_client.py
             scripts/check_unreadable_workflows.py
             scripts/workflow_startup_failure_diagnostic.py
           sparse-checkout-cone-mode: false
@@ -1865,6 +1867,7 @@ jobs:
             }
 
       - name: Reject unreadable changed workflows
+        if: ${{ needs.resolve-pr.result == 'success' && needs.resolve-pr.outputs.pull_request != 'null' }}
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
         run: |
