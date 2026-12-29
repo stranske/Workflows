@@ -734,13 +734,13 @@ jobs:
             echo "bubblewrap not found; installing ..."
             sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
           fi
-          bwrap_probe() { bwrap --ro-bind / / --dev /dev --unshare-user true 2>/dev/null; }
+          bwrap_probe() { bwrap --ro-bind / / --dev /dev --unshare-user --unshare-net true 2>/dev/null; }
           if ! bwrap_probe; then
-            echo "::notice::bwrap cannot create a user namespace; relaxing the AppArmor restriction"
+            echo "::notice::bwrap cannot create a user namespace or separate network; relaxing the AppArmor restriction"
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true
           fi
           if ! bwrap_probe; then
-            echo "::error::Muse sandbox cannot start: bubblewrap failed to create a user namespace on this runner."
+            echo "::error::Muse sandbox cannot start: bubblewrap failed to create a user namespace or separate network on this runner."
             echo "sandbox-ok=false" >> "$GITHUB_OUTPUT"
             exit 1
           fi

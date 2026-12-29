@@ -263,6 +263,7 @@ async function findOrCreateTracker({
   labels = [],
   createIfMissing = true,
   durable = true,
+  includeAutomatedLabel = true,
   core = console,
   withRetry = null,
 } = {}) {
@@ -272,7 +273,7 @@ async function findOrCreateTracker({
   const tracker = await findTracker({ github, owner, repo, label, titlePattern, markerPattern, core, withRetry });
   const managedLabels = [
     ...(durable ? [DURABLE_TRACKER_LABEL] : []),
-    AUTOMATED_LABEL,
+    ...(includeAutomatedLabel ? [AUTOMATED_LABEL] : []),
     label,
     ...labels,
   ];

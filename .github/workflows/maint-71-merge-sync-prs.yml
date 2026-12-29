@@ -742,9 +742,14 @@ jobs:
             .split(',')
             .map((value) => value.trim())
             .filter((value) => value && value !== 'stranske/Collab-Admin');
+          const canaryConfig = JSON.parse(fs.readFileSync('config/consumer_sync_canaries.json', 'utf8'));
+          const expectedCanaries = (canaryConfig.canaries || [])
+            .map((entry) => String(entry.repo || '').trim())
+            .filter((repo) => repo && repo !== 'stranske/Collab-Admin');
           const authorization = buildCampaignCommitAuthorization({
             report,
             expectedRepositories,
+            expectedCanaries,
             planId: process.env.EXPECTED_PLAN_ID,
             sourceCommit: process.env.EXPECTED_SOURCE_COMMIT,
           });
