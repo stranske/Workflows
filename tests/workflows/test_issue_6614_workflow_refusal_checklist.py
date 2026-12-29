@@ -18,9 +18,7 @@ _KEEPALIVE_LOOP_JS = (
     _REPO_ROOT / "templates/consumer-repo/.github/scripts/keepalive_loop.js",
 )
 
-_HELPER_REGRESSION = (
-    "Test workflowRefusalBlocksHead with unchecked acceptance criterion alongside refused workflow task"
-)
+_HELPER_REGRESSION = "Test workflowRefusalBlocksHead with unchecked acceptance criterion alongside refused workflow task"
 _INTEGRATION_REGRESSION = (
     "a failed Gate does not redispatch work only the refused files can satisfy"
 )
