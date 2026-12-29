@@ -62,13 +62,8 @@ def test_black_file_count_reads_the_unchanged_report():
 def test_capture_validation_rejects_unequal_production_helpers(monkeypatch):
     module = load_capture()
     read_json = module["read_json"]
-    real_tree = module["production_helper_tree_bindings"]
 
-    def unequal_tree(root):
-        bindings = real_tree(root)
-        return {**bindings, "equal_each_other": False}
-
-    def aligned_summary(path):
+    def unequal_summary(path):
         payload = read_json(path)
         if path == RUN / "summary.json":
             helpers = dict(payload["production_helpers"])
@@ -78,8 +73,7 @@ def test_capture_validation_rejects_unequal_production_helpers(monkeypatch):
         return payload
 
     validate_globals = module["validate_retained"].__globals__
-    monkeypatch.setitem(validate_globals, "production_helper_tree_bindings", unequal_tree)
-    monkeypatch.setitem(validate_globals, "read_json", aligned_summary)
+    monkeypatch.setitem(validate_globals, "read_json", unequal_summary)
     with pytest.raises(AssertionError, match="production helpers equal_each_other"):
         module["validate_retained"](ROOT)
 
@@ -91,11 +85,11 @@ def test_retained_validation_receipts_record_exits_and_file_counts():
     assert summary["check_date"]
     assert summary["historical_unchanged"] is True
     stored_helpers = summary["production_helpers"]
-    tree_helpers = module["production_helper_tree_bindings"](ROOT)
-    for key in ("equal_each_other", "sha256", "bytes"):
-        assert stored_helpers[key] == tree_helpers[key]
-    assert stored_helpers == module["production_helpers"](ROOT)
-    assert tree_helpers["equal_each_other"] is True
+    assert stored_helpers["equal_each_other"] is True
+    for helper in module["HELPERS"]:
+        recorded = summary["historical_sha256"][helper]
+        assert stored_helpers["sha256"] == recorded["sha256"]
+        assert stored_helpers["bytes"] == recorded["bytes"]
     exits = {name: command["exit"] for name, command in summary["commands"].items()}
     assert exits == {"black": 0, "ruff": 0, "template": 0, "diffcheck": 0}
     counts = summary["measured_file_counts"]

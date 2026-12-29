@@ -1,0 +1,9 @@
+{
+  "name": "workflows-repeated-failure-alert-octokit",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Locked @octokit/rest runtime for health-86 repeated failure alert.",
+  "dependencies": {
+    "@octokit/rest": "20.1.2"
+  }
+}

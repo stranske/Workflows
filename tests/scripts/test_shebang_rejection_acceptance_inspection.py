@@ -145,11 +145,6 @@ def test_frozen_receipts_validate_offline_from_a_relocated_checkout(tmp_path, mo
     evidence_rel = EVIDENCE.relative_to(ROOT)
     shutil.copytree(EVIDENCE, relocated / evidence_rel)
     capture = runpy.run_path(str(relocated / evidence_rel / "capture_acceptance_run.py"))
-    for relative in capture["HISTORICAL"]:
-        target = relocated / relative
-        if not target.exists():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / relative, target)
     assert not (relocated / ".git").exists()
 
     def forbidden(*args, **kwargs):

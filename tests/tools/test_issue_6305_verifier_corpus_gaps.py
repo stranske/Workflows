@@ -376,3 +376,71 @@ def test_main_comment_settles_verdict_and_strips_stale_markers(tmp_path, monkeyp
     assert decision["verdict"] == "PASS"
     assert decision["provider_verdicts"] == ["PASS"]
     assert decision["result_admission"]["mode"] == "evaluate"
+
+
+def test_main_comment_prints_reason_beside_headline_when_verdict_differs(tmp_path, monkeypatch):
+    from tests.workflows.test_verifier_evaluation_transport import _payload, _run
+
+    _run(tmp_path, raw=_payload())
+    monkeypatch.chdir(tmp_path)
+    for key, value in RECEIPT_ENV.items():
+        monkeypatch.setenv(key, value)
+
+    # Case 1: refusal (exception during manifest admission) prints refusal beside headline.
+    (tmp_path / "verification-event-manifest.json").write_text("{broken", encoding="utf-8")
+    comment = tmp_path / "evaluation-comment.md"
+    comment.write_text("**Verdict:** PASS\n\nBody.\n", encoding="utf-8")
+    vce.main(
+        [
+            "--evaluation",
+            str(tmp_path / "evaluation.json"),
+            "--execution-receipt",
+            str(tmp_path / "evaluation-execution.json"),
+            "--comment",
+            str(comment),
+        ]
+    )
+    refusal_text = comment.read_text(encoding="utf-8")
+    assert refusal_text.splitlines()[0] == (
+        "**Verdict:** UNVERIFIABLE_INPUT (result_or_event_admission_failed/JSONDecodeError)"
+    )
+    assert "Result admission refused: `result_or_event_admission_failed/JSONDecodeError`" in (
+        refusal_text
+    )
+
+    # Case 2: CI failure hard gate overrides judge PASS and prints the reason beside headline.
+    (tmp_path / "verification-event-manifest.json").unlink()
+    monkeypatch.setenv("CI_FAILED", "true")
+    comment.write_text("## Report\n\nBody.\n", encoding="utf-8")
+    vce.main(
+        [
+            "--evaluation",
+            str(tmp_path / "evaluation.json"),
+            "--execution-receipt",
+            str(tmp_path / "evaluation-execution.json"),
+            "--comment",
+            str(comment),
+        ]
+    )
+    ci_text = comment.read_text(encoding="utf-8")
+    assert ci_text.splitlines()[0] == "**Verdict:** CONCERNS (CI failure hard gate)"
+
+    # Case 3: non-exception admission refusal when receipt verdict was PASS.
+    monkeypatch.setenv("CI_FAILED", "false")
+    with (tmp_path / "evaluation.json").open("a", encoding="utf-8") as handle:
+        handle.write(" ")
+    comment.write_text("**Verdict:** PASS\n\nBody.\n", encoding="utf-8")
+    vce.main(
+        [
+            "--evaluation",
+            str(tmp_path / "evaluation.json"),
+            "--execution-receipt",
+            str(tmp_path / "evaluation-execution.json"),
+            "--comment",
+            str(comment),
+        ]
+    )
+    mismatch_text = comment.read_text(encoding="utf-8")
+    assert mismatch_text.splitlines()[0] == (
+        "**Verdict:** UNVERIFIABLE_INPUT (result admission refused)"
+    )

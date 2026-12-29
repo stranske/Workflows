@@ -99,6 +99,42 @@ test('rotating stock cheers do not count as an answer (Portable-Alpha-Extension-
   assert.equal(select(AFTER_WINDOW, nodes).selected.length, 1);
 });
 
+// The reply of 2026-12-28 as posted: listed cheer, new ending. It counted as an
+// answer, so the thread could never reach an assessment.
+const PAEM_2682_RECEIPT = [
+  '<!-- codex-review-receipt:v1 -->', '',
+  "Codex Review: Didn't find any major issues. Chef's kiss.", '',
+  '**Reviewed commit:** `892c7680c8`', '',
+  '<details> <summary>ℹ️ About Codex in GitHub</summary>', '<br/>', '',
+  'Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you',
+  '- Open a pull request for review', '- Mark a draft as ready', '- Comment "@codex review".', '',
+  'If Codex has suggestions, it will comment; otherwise it will react with 👍.', '', '', '</details>',
+].join('\n');
+
+test('the second stock ending does not count as an answer (Portable-Alpha-Extension-Model#2682)', () => {
+  const codex = policy.reviewers.find((item) => item.id === 'codex');
+  assert.equal(isStockFindingReceipt(PAEM_2682_RECEIPT, codex), true);
+  const nodes = structuredClone(timeline);
+  nodes[2].body = PAEM_2682_RECEIPT;
+  assert.equal(select(AFTER_WINDOW, nodes).selected.length, 1);
+});
+
+test('an unlisted ending holds the thread and is named, not silent', () => {
+  const codex = policy.reviewers.find((item) => item.id === 'codex');
+  const changed = PAEM_2682_RECEIPT.replace('- Mark a draft as ready', 'The second list still lacks the file.');
+  assert.equal(isStockFindingReceipt(changed, codex), false);
+  const nodes = structuredClone(timeline);
+  nodes[2].body = changed;
+  const { selected, skipped } = select(AFTER_WINDOW, nodes);
+  assert.equal(selected.length, 0);
+  assert.deepEqual(skipped[0], { thread_id: THREAD, reason: 'unknown_stock_summary',
+    summary: "Codex Review: Didn't find any major issues. Chef's kiss. (unlisted ending)" });
+  // Text after the ending is not receipt-shaped: it stays a plain answer.
+  nodes[2].body = `${PAEM_2682_RECEIPT}\nREJECT: the second list still lacks the file.`;
+  assert.deepEqual(select(AFTER_WINDOW, nodes).skipped[0],
+    { thread_id: THREAD, reason: 'originating_reviewer_answered' });
+});
+
 test('an unlisted cheer is named even when the reviewer replied more than once', () => {
   const nodes = structuredClone(timeline);
   const cheer = nodes[2].body.replace('Hooray!', 'Still broken.');
@@ -444,7 +480,7 @@ test('the assessment asks for a test the fix commit alone makes pass (PAEM#2569,
   assert.match(prompt, /git diff <fix> HEAD -- <path>/);
   assert.doesNotMatch(prompt, /run it with the fix commit/);
   // The prompt change is a new harness, so findings the previous one handed off are assessed again.
-  assert.equal(A.ASSESSMENT_HARNESS, 3);
+  assert.ok(A.ASSESSMENT_HARNESS >= 3);
 });
 
 test('an attempt made by an older assessment harness does not end retries on that head (PAEM#2569)', async () => {
@@ -466,6 +502,11 @@ test('an attempt made by an older assessment harness does not end retries on tha
   const reopened = await sweep([oldAttempt]);
   assert.equal(reopened.result.matrix.length, 1);
   assert.match(reopened.notice, /handed to owner 0/);
+  // Harness 3 could not match a Node test between its two trees (PAEM#2682): assessed once more.
+  const harness3 = await sweep([{ ...oldAttempt,
+    body: `Maint 90 could not verify it.\n<!-- maint71-finding-assessment-attempt:v1 ${A.markerJson({ ...legacy, harness: 3 })} -->` }]);
+  assert.equal(harness3.result.matrix.length, 1);
+  assert.match(harness3.notice, /handed to owner 0/);
   // The same attempt from the current harness still ends retries on that head.
   const current = { ...legacy, harness: A.ASSESSMENT_HARNESS };
   const held = await sweep([{ ...oldAttempt,

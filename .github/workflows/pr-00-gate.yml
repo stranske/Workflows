@@ -1009,6 +1009,10 @@ jobs:
             .github/scripts
             .github/config
             tools
+            scripts/__init__.py
+            scripts/api_client.py
+            scripts/check_unreadable_workflows.py
+            scripts/workflow_startup_failure_diagnostic.py
           sparse-checkout-cone-mode: false
       - name: Setup API client
         uses: ./.github/actions/setup-api-client
@@ -1858,6 +1862,15 @@ jobs:
               }
             }
 
+      - name: Reject unreadable changed workflows
+        if: ${{ needs.resolve-pr.result == 'success' && needs.resolve-pr.outputs.pull_request != 'null' }}
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
+          GATE_PR_JSON: ${{ needs.resolve-pr.outputs.pull_request }}
+        run: |
+          pr_number=$(jq -r '.number' <<< "$GATE_PR_JSON")
+          head_sha=$(jq -r '.head.sha' <<< "$GATE_PR_JSON")
+          python scripts/check_unreadable_workflows.py --repo "$GITHUB_REPOSITORY" --pr-number "$pr_number" --head-sha "$head_sha"
       - name: Enforce explicit Gate success
         if: ${{ (steps.summarize.outputs.state || steps.docs_only.outputs.state) != 'success' }}
         env:

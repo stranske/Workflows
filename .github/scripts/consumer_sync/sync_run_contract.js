@@ -143,6 +143,45 @@ function keptProductEditsInSyncBody(body) {
   return kept;
 }
 
+const DELIVERED_REPOSITORY_STATUSES = new Set([
+  'no_changes',
+  'dry_run_changes',
+  'existing_pr',
+  'refreshed_pr',
+  'created_pr',
+  'no_committed_changes',
+  'product_edit_hold',
+]);
+
+function classifyRepositoryOutcomes(results = [], missingResults = []) {
+  const delivered = [];
+  const failed = [];
+  const seenFailed = new Set();
+  const noteFailed = (repo) => {
+    const key = normalizeRepoName(repo);
+    if (!key || seenFailed.has(key)) return;
+    seenFailed.add(key);
+    failed.push(repo);
+  };
+  for (const result of results || []) {
+    const repo = String(result?.repo || '').trim();
+    if (!repo) continue;
+    const status = result.status || 'error';
+    if (DELIVERED_REPOSITORY_STATUSES.has(status)) {
+      delivered.push(repo);
+    } else {
+      noteFailed(repo);
+    }
+  }
+  for (const repo of missingResults || []) {
+    noteFailed(repo);
+  }
+  return {
+    delivered_repositories: delivered,
+    failed_repositories: failed,
+  };
+}
+
 function summarizeResults(results) {
   const counts = {
     no_changes: 0,
@@ -201,6 +240,8 @@ function buildSyncRunReport({
   run = {},
   generatedAt = new Date().toISOString(),
 } = {}) {
+  const missingResults = resultsExpected ? findMissingResults(results, targetRepos) : [];
+  const outcomes = classifyRepositoryOutcomes(results, missingResults);
   return {
     schema: REPORT_SCHEMA,
     generated_at: generatedAt,
@@ -215,7 +256,10 @@ function buildSyncRunReport({
     },
     summary: summarizeResults(results),
     // When the sync job was skipped on purpose, no results were ever due.
-    missing_results: resultsExpected ? findMissingResults(results, targetRepos) : [],
+    missing_results: missingResults,
+    delivered_repositories: outcomes.delivered_repositories,
+    failed_repositories: outcomes.failed_repositories,
+    has_delivered_repositories: outcomes.delivered_repositories.length > 0,
     results,
   };
 }
@@ -248,6 +292,20 @@ function buildMarkdownSummary(report) {
       lines.push(`- ${repo}`);
     }
   }
+  const failed = Array.isArray(report.failed_repositories) ? report.failed_repositories : [];
+  if (failed.length) {
+    lines.push('', `### Failed repositories (${failed.length})`, '');
+    for (const repo of failed) {
+      lines.push(`- ${repo}`);
+    }
+  }
+  const delivered = Array.isArray(report.delivered_repositories) ? report.delivered_repositories : [];
+  if (delivered.length) {
+    lines.push('', `### Delivered repositories (${delivered.length})`, '');
+    for (const repo of delivered) {
+      lines.push(`- ${repo}`);
+    }
+  }
   lines.push('', 'Artifact: `consumer-sync-run-report`');
   return `${lines.join('\n')}\n`;
 }
@@ -259,6 +317,8 @@ module.exports = {
   CANARY_EVIDENCE_SCHEMA,
   buildNoChangeCanaryEvidence,
   keptProductEditsInSyncBody,
+  DELIVERED_REPOSITORY_STATUSES,
+  classifyRepositoryOutcomes,
   summarizeResults,
   findMissingResults,
   buildSyncRunReport,

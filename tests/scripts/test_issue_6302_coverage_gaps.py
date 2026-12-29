@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import sys
 import types
 from argparse import Namespace
@@ -157,6 +158,7 @@ def test_query_latest_trace_skips_non_dict_items(monkeypatch) -> None:
             [{"name": "workflows-agents", "id": "proj"}],
             {
                 "items": [
+                    "not-a-dict",
                     {"id": "ignored", "start_time": "bad"},
                     {"id": "winner", "start_time": NOW.isoformat()},
                 ],
@@ -351,7 +353,9 @@ def test_parse_runner_output_uses_nested_error_dict_text() -> None:
 
 
 def test_json_lines_iterator_yields_only_dict_events() -> None:
-    raw = "\n".join(["not-json", '{"type":"turn_context","payload":{"model":"m1"}}', "[1,2]"])
+    raw = "\n".join(
+        ["not-json", "{bad-json", '{"type":"turn_context","payload":{"model":"m1"}}', "[1,2]"]
+    )
     events = list(runner_core._json_lines(raw))
     assert events == [{"type": "turn_context", "payload": {"model": "m1"}}]
 
@@ -451,6 +455,22 @@ def test_write_completion_immutable_respects_newer_reservation_identity() -> Non
         "reservation_id": "keep-me",
         "status": "completed",
     }
+    existing_completion = runner_core._build_marker(
+        3,
+        "codex",
+        {
+            "schema": "runner-completion-receipt/v1",
+            "provider": "codex",
+            "reservation_id": "keep-me",
+            "record": {
+                "provider": "codex",
+                "pr_number": 3,
+                "reservation_id": "keep-me",
+                "status": "error",
+            },
+        },
+        marker_prefix=runner_core.COMPLETION_MARKER_PREFIX,
+    )
     reservation_new = runner_core._build_marker(
         3,
         "codex",
@@ -461,15 +481,48 @@ def test_write_completion_immutable_respects_newer_reservation_identity() -> Non
         [
             {
                 "fullDatabaseId": 1,
+                "body": existing_completion,
+                "author": {"login": "github-actions", "__typename": "Bot"},
+                "authorAssociation": "NONE",
+            },
+            {
+                "fullDatabaseId": 2,
                 "body": reservation_new,
                 "author": {"login": "github-actions", "__typename": "Bot"},
                 "authorAssociation": "NONE",
-            }
+            },
         ]
     )
     storage = runner_core.PrCommentRunnerStorage(api)  # type: ignore[arg-type]
-    assert storage.write_completion(3, "codex", record, immutable=True) is True
-    assert ("POST", "/repos/owner/repo/issues/3/comments") in api.calls
+    assert storage.write_completion(3, "codex", record, immutable=True) is False
+    assert ("POST", "/repos/owner/repo/issues/3/comments") not in api.calls
+    assert not any(method == "PATCH" for method, _ in api.calls)
+
+    reservation_same = runner_core._build_marker(
+        3,
+        "codex",
+        {"provider": "codex", "pr_number": 3, "status": "pending", "reservation_id": "keep-me"},
+        marker_prefix=runner_core.RESERVATION_MARKER_PREFIX,
+    )
+    api_same = _CommentPageApi(
+        [
+            {
+                "fullDatabaseId": 1,
+                "body": existing_completion,
+                "author": {"login": "github-actions", "__typename": "Bot"},
+                "authorAssociation": "NONE",
+            },
+            {
+                "fullDatabaseId": 2,
+                "body": reservation_same,
+                "author": {"login": "github-actions", "__typename": "Bot"},
+                "authorAssociation": "NONE",
+            },
+        ]
+    )
+    storage_same = runner_core.PrCommentRunnerStorage(api_same)  # type: ignore[arg-type]
+    assert storage_same.write_completion(3, "codex", record, immutable=True) is True
+    assert ("POST", "/repos/owner/repo/issues/3/comments") in api_same.calls
 
 
 # --- scripts/repo_review_body_writer.py ----------------------------------------
@@ -666,7 +719,39 @@ def test_build_prompt_collects_invalid_converged_json(tmp_path: Path, monkeypatc
         output_dir=output_dir,
         repo_path=tmp_path,
     )
-    assert "stranske/Example" in prompt
+    tooling_root = Path(body_writer.__file__).resolve().parent.parent
+    expected = (
+        "You are running the body-writer pass for **stranske/Example**.\n\n"
+        "Variables:\n"
+        "- `<REPO>` = `stranske/Example`\n"
+        "- `<REPO_SAFE>` = `stranske__Example`\n"
+        f"- `<LOCAL_REPO_PATH>` = `{tmp_path}`\n"
+        f"- `<TOOLING_ROOT>` = `{tooling_root}`\n\n"
+        f"- Converged.json: `{converged}`\n\n"
+        "The local repo has been synced to origin head before this pass; cite "
+        "files and line numbers from the current checkout. If a candidate's "
+        "structured `design_refs` / `implementation_refs` cite files that no "
+        "longer exist in current main (gap was shipped in an unpulled PR), "
+        'record `body: "INSUFFICIENT_EVIDENCE: <reason>"` rather than '
+        "fabricating. INSUFFICIENT_EVIDENCE is a legitimate outcome.\n\n"
+        "After writing, validate:\n\n"
+        f"  python {shlex.quote(str(tooling_root / 'scripts/repo_review_round2_schema.py'))} "
+        f"--converged {shlex.quote(str(converged))} "
+        f"--expected-repo {shlex.quote('stranske/Example')}\n\n"
+        "Then run the stricter body/path validator. Do not report success unless it "
+        "exits zero:\n\n"
+        f"  python {shlex.quote(str(tooling_root / 'scripts/repo_review_body_writer.py'))} "
+        f"--repo {shlex.quote('stranske/Example')} "
+        f"--output-dir {shlex.quote(str(output_dir))} --registry "
+        f"{shlex.quote(str(Path('config/repo_review_registry.json')))} "
+        "--validate-only --skip-sync-check\n\n"
+        "Return a SHORT (<200 words) report: titles + char counts of new or "
+        "repaired bodies, any INSUFFICIENT_EVIDENCE markings, validation result.\n\n"
+        "---\n\n"
+        "TEMPLATE {{repo}}\n"
+    )
+    assert prompt == expected
+    assert "BODY REPAIR REQUIRED" not in prompt
 
 
 def test_build_prompt_lists_body_quality_errors(tmp_path: Path, monkeypatch) -> None:

@@ -2278,7 +2278,7 @@ async function fetchReviewThreads(github, owner, repo, number, core, withRetry =
   return threads;
 }
 
-const CAMPAIGN_HEAD_PATTERN = /^(sync\/workflows-|dependabot\/)/;
+const CAMPAIGN_HEAD_PATTERN = /^(sync\/workflows-|dependabot\/|renovate\/)/;
 
 // Same predicate isConsumerOpenPr applies: a consumer-owned head branch (not a
 // fork) whose name marks a sync or dependency PR.

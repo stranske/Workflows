@@ -27,6 +27,7 @@ import sys
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 USER_REVIEW_MARKER = "<!-- user-review:v1 -->"
@@ -402,7 +403,28 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Print machine-readable JSON instead of the text summary.",
     )
+    parser.add_argument(
+        "--output",
+        default=None,
+        help="Write the report to PATH instead of stdout.",
+    )
     return parser.parse_args(argv)
+
+
+def _write_output(rendered: str, output_path: str | None) -> None:
+    """Write ``rendered`` to ``output_path`` atomically, or print it to stdout."""
+    if not output_path:
+        print(rendered)
+        return
+    target = Path(output_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    try:
+        tmp_path.write_text(rendered + "\n", encoding="utf-8")
+        tmp_path.replace(target)
+    except OSError:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def main(
@@ -422,10 +444,16 @@ def main(
         return 1
 
     stats = collect_review_stats(pr_nodes, limit=args.limit)
-    if args.json:
-        print(json.dumps({**asdict(stats), "status": stats.status}, indent=2))
-    else:
-        print(format_report(stats))
+    rendered = (
+        json.dumps({**asdict(stats), "status": stats.status}, indent=2)
+        if args.json
+        else format_report(stats)
+    )
+    try:
+        _write_output(rendered, args.output)
+    except OSError as exc:
+        print(f"error: failed to write {args.output}: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 

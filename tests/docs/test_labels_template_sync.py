@@ -52,6 +52,9 @@ WORKFLOWS_ONLY_LABELS = {
     "reminder",
     "risk:low",
     "runtime-ac:reopened",
+    "sync",
+    "sync:delivery-ready",
+    "sync:delivery-staging",
     "testgen",
     "tracker:durable",
 }
