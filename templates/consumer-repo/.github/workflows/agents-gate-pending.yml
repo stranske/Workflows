@@ -1,5 +1,11 @@
 name: Agents Gate Pending
 
+# Intentionally not part of agents-81-gate-followups.yml: followups keeps one
+# concurrency group per pull request (cancel-in-progress: false queues then
+# drops waiting runs) and does not subscribe to pull_request_target opened.
+# This workflow posts the pending Gate / gate placeholder from default-branch
+# code without checkout so a held pr-00-gate.yml change cannot block it.
+
 on:
   # zizmor: ignore[dangerous-triggers] trusted default-branch code only; no PR checkout
   pull_request_target:

@@ -21,6 +21,15 @@ PENDING_WORKFLOW = (
 GATE_TEMPLATE = (
     REPO_ROOT / "templates" / "consumer-repo" / ".github" / "workflows" / "pr-00-gate.yml"
 )
+FOLLOWUPS_WORKFLOW = (
+    REPO_ROOT
+    / "templates"
+    / "consumer-repo"
+    / ".github"
+    / "workflows"
+    / "agents-81-gate-followups.yml"
+)
+MAINT68 = REPO_ROOT / ".github" / "workflows" / "maint-68-sync-consumer-repos.yml"
 STEP_NAME = "Ensure pending Gate / gate when absent"
 GATE_STATUS_STEP = "Report Gate commit status"
 
@@ -153,6 +162,82 @@ def _gate_context_from_gate_template() -> str:
     match = re.search(r"context:\s*'([^']+)'", script)
     assert match, "Gate template must publish a commit-status context"
     return match.group(1)
+
+
+def _pull_request_target_types(workflow: Path) -> set[str]:
+    document = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    triggers = document.get("on", document.get(True))
+    pr_target = triggers.get("pull_request_target") or {}
+    if not isinstance(pr_target, dict):
+        return set()
+    return set(pr_target.get("types") or [])
+
+
+def _job_step_names(workflow: Path, step_substring: str) -> list[str]:
+    document = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    names: list[str] = []
+    for job in document.get("jobs", {}).values():
+        for step in job.get("steps") or []:
+            if step_substring in str(step.get("name", "")):
+                names.append(str(step["name"]))
+    return names
+
+
+def test_gate_pending_placeholder_is_a_separate_workflow_from_gate_followups() -> None:
+    """Pending placeholder must not live in agents-81 gate followups (#6573)."""
+    assert PENDING_WORKFLOW.name == "agents-gate-pending.yml"
+    assert PENDING_WORKFLOW != FOLLOWUPS_WORKFLOW
+
+    pending_types = _pull_request_target_types(PENDING_WORKFLOW)
+    assert {"opened", "reopened", "synchronize"}.issubset(pending_types)
+
+    followups_types = _pull_request_target_types(FOLLOWUPS_WORKFLOW)
+    assert "opened" not in followups_types
+    assert "labeled" in followups_types
+
+    pending = yaml.safe_load(PENDING_WORKFLOW.read_text(encoding="utf-8"))
+    followups = yaml.safe_load(FOLLOWUPS_WORKFLOW.read_text(encoding="utf-8"))
+    pending_group = str(pending["concurrency"]["group"])
+    followups_group = str(followups["concurrency"]["group"])
+    assert "head.sha" in pending_group
+    assert "pull_request.number" in followups_group
+    assert pending["concurrency"]["cancel-in-progress"] is False
+    assert followups["concurrency"]["cancel-in-progress"] is False
+    assert pending["permissions"] == {"statuses": "write"}
+
+    for job in pending["jobs"].values():
+        for step in job.get("steps") or []:
+            uses = str(step.get("uses", "")).lower()
+            assert "checkout" not in uses
+            assert uses.startswith("actions/github-script")
+
+    followups_text = FOLLOWUPS_WORKFLOW.read_text(encoding="utf-8")
+    assert "Gate has not reported yet" not in followups_text
+    assert "agents-gate-pending.yml" not in followups_text
+
+
+def test_gate_commit_status_overwrites_pending_placeholder_context() -> None:
+    """Gate clears the placeholder by publishing a verdict on the same context."""
+    gate_context = _gate_context_from_gate_template()
+    assert gate_context == "Gate / gate"
+
+    status_names = _job_step_names(GATE_TEMPLATE, "Report Gate commit status")
+    assert status_names == [GATE_STATUS_STEP]
+
+    script = _extract_step_script(GATE_TEMPLATE, GATE_STATUS_STEP)
+    assert "github.rest.repos.createCommitStatus" in script
+    assert f"context: '{gate_context}'" in script
+
+
+def test_registered_consumer_gate_template_reports_commit_status() -> None:
+    """Fleet Gate copies inherit the step that overwrites Gate / gate (#6573)."""
+    from scripts.list_registered_consumer_repos import extract_repos
+
+    repos = extract_repos(MAINT68)
+    assert len(repos) >= 10
+
+    status_names = _job_step_names(GATE_TEMPLATE, GATE_STATUS_STEP)
+    assert status_names == [GATE_STATUS_STEP]
 
 
 def test_a_head_without_a_gate_run_shows_a_pending_gate() -> None:
