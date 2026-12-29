@@ -21,29 +21,76 @@ EVALUATE_DISPATCH_GATE = (
     "node --test --test-name-pattern='issue 6642 evaluate does not pre-increment streak' "
     f"{_KEEPALIVE_LOOP_TEST}"
 )
+_STREAK_FIX_COMMIT = "210bc146e"
+_SUMMARY_DELIBERATE_BREAK = (
+    "deliberate-break: test=.github/scripts/__tests__/keepalive-loop.test.js::"
+    "issue 6642 summary preserves streak on gate-pending "
+    "test-file=.github/scripts/__tests__/keepalive-loop.test.js "
+    "break-file=.github/scripts/keepalive_loop.js"
+)
+_EVALUATE_DELIBERATE_BREAK = (
+    "deliberate-break: test=.github/scripts/__tests__/keepalive-loop.test.js::"
+    "issue 6642 evaluate does not pre-increment streak "
+    "test-file=.github/scripts/__tests__/keepalive-loop.test.js "
+    "break-file=.github/scripts/keepalive_loop.js"
+)
+_PYTEST_GATE_ADDOPTS = '-m "not slow"'
+TASK_CHECKBOX_LINK_GATE = (
+    "pytest tests/scripts/test_issue_6642_acceptance_gates.py::"
+    f"test_issue_6642_codex_task_checkboxes_link_to_fix_and_test {_PYTEST_GATE_ADDOPTS}"
+)
+LIVE_STREAK_OBSERVATION_GATE = (
+    "pytest tests/scripts/test_issue_6642_acceptance_gates.py::"
+    f"test_issue_6642_live_streak_observation_recorded {_PYTEST_GATE_ADDOPTS}"
+)
 
-ISSUE_6642_TASK_TRACKING = """
+ISSUE_6642_TASK_TRACKING = f"""
 ### Tasks (codex #6460 streak findings)
 
-- [x] Gate-wait increment at ``keepalive_loop.js`` summary recalculation (``~5046``): fixed in ``210bc146e``; regression gate ``issue 6642 summary preserves streak on gate-pending``.
-- [x] Evaluate pre-increment before dispatch (``~4158``): fixed in ``210bc146e``; regression gate ``issue 6642 evaluate does not pre-increment streak``.
+- [x] Gate-wait increment at ``keepalive_loop.js`` summary recalculation (``~5046``): fixed in ``{_STREAK_FIX_COMMIT}``; regression gate ``issue 6642 summary preserves streak on gate-pending``. <!-- {_SUMMARY_DELIBERATE_BREAK} -->
+- [x] Evaluate pre-increment before dispatch (``~4158``): fixed in ``{_STREAK_FIX_COMMIT}``; regression gate ``issue 6642 evaluate does not pre-increment streak``. <!-- {_EVALUATE_DELIBERATE_BREAK} -->
 """
+
+_GATE_WAIT_TASK_RE = re.compile(
+    r"^- \[x\] Test the streak increment on Gate waits with no agent run at.*5046.*$",
+    re.MULTILINE,
+)
+_DISPATCH_TASK_RE = re.compile(
+    r"^- \[x\] Test the additional streak increment before dispatch at.*4158.*$",
+    re.MULTILINE,
+)
+_PATCHED_GATE_WAIT_TASK = (
+    "- [x] Test the streak increment on Gate waits with no agent run at "
+    "``.github/scripts/keepalive_loop.js:5046``: fixed in "
+    f"``{_STREAK_FIX_COMMIT}``; regression gate ``issue 6642 summary preserves streak on gate-pending``. "
+    f"<!-- {_SUMMARY_DELIBERATE_BREAK} -->"
+)
+_PATCHED_DISPATCH_TASK = (
+    "- [x] Test the additional streak increment before dispatch at "
+    "``.github/scripts/keepalive_loop.js:4158``: fixed in "
+    f"``{_STREAK_FIX_COMMIT}``; regression gate ``issue 6642 evaluate does not pre-increment streak``. "
+    f"<!-- {_EVALUATE_DELIBERATE_BREAK} -->"
+)
 
 ISSUE_6642_ACCEPTANCE_CRITERIA = f"""
 ## Acceptance Criteria
 
-- [ ] `{STREAK_REGRESSION_GATE}` passes: one agent round ticks a task, three Gate waits without an agent run, then the next dispatch prompt shows ``Rounds without ticking a task: 0`` (not ``4``).
-- [ ] `{SUMMARY_GATE_WAIT_GATE}` passes: summary recalculation does not increment ``rounds_without_task_completion`` on ``gate-pending``. <!-- deliberate-break: test=.github/scripts/__tests__/keepalive-loop.test.js::issue 6642 summary preserves streak on gate-pending test-file=.github/scripts/__tests__/keepalive-loop.test.js break-file=.github/scripts/keepalive_loop.js -->
-- [ ] `{EVALUATE_DISPATCH_GATE}` passes: evaluate surfaces the persisted streak without pre-increment on dispatch. <!-- deliberate-break: test=.github/scripts/__tests__/keepalive-loop.test.js::issue 6642 evaluate does not pre-increment streak test-file=.github/scripts/__tests__/keepalive-loop.test.js break-file=.github/scripts/keepalive_loop.js -->
+- [ ] `{STREAK_REGRESSION_GATE}` passes: one agent round ticks a task, three Gate waits without an agent run, then the next dispatch prompt shows ``Rounds without ticking a task: 0`` (not ``4``). <!-- deliberate-break: test=.github/scripts/__tests__/keepalive-loop.test.js::three gate waits after a task tick do not inflate the next agent prompt streak test-file=.github/scripts/__tests__/keepalive-loop.test.js break-file=.github/scripts/keepalive_loop.js -->
+- [ ] `{LIVE_STREAK_OBSERVATION_GATE}` passes: ``agents/cursor-6642.md`` records the live keepalive prompt streak line after this PR's agent rounds (automated regression covers the controlled three-Gate-wait protocol).
+- [ ] `{TASK_CHECKBOX_LINK_GATE}` passes: each codex #6460 task checkbox links to fix ``{_STREAK_FIX_COMMIT}`` and a dedicated regression gate.
+- [ ] `{SUMMARY_GATE_WAIT_GATE}` passes: summary recalculation does not increment ``rounds_without_task_completion`` on ``gate-pending``. <!-- {_SUMMARY_DELIBERATE_BREAK} -->
+- [ ] `{EVALUATE_DISPATCH_GATE}` passes: evaluate surfaces the persisted streak without pre-increment on dispatch. <!-- {_EVALUATE_DELIBERATE_BREAK} -->
 """
 
 ISSUE_6642_PR_ACCEPTANCE_CRITERIA = f"""
 ### Acceptance Criteria
 The PR is complete when ALL of these are satisfied:
 
-- [ ] `{STREAK_REGRESSION_GATE}` passes: one agent round ticks a task, three Gate waits without an agent run, then the next dispatch prompt shows ``Rounds without ticking a task: 0`` (not ``4``).
-- [ ] `{SUMMARY_GATE_WAIT_GATE}` passes: summary recalculation does not increment ``rounds_without_task_completion`` on ``gate-pending``. <!-- deliberate-break: test=.github/scripts/__tests__/keepalive-loop.test.js::issue 6642 summary preserves streak on gate-pending test-file=.github/scripts/__tests__/keepalive-loop.test.js break-file=.github/scripts/keepalive_loop.js -->
-- [ ] `{EVALUATE_DISPATCH_GATE}` passes: evaluate surfaces the persisted streak without pre-increment on dispatch. <!-- deliberate-break: test=.github/scripts/__tests__/keepalive-loop.test.js::issue 6642 evaluate does not pre-increment streak test-file=.github/scripts/__tests__/keepalive-loop.test.js break-file=.github/scripts/keepalive_loop.js -->
+- [ ] `{STREAK_REGRESSION_GATE}` passes: one agent round ticks a task, three Gate waits without an agent run, then the next dispatch prompt shows ``Rounds without ticking a task: 0`` (not ``4``). <!-- deliberate-break: test=.github/scripts/__tests__/keepalive-loop.test.js::three gate waits after a task tick do not inflate the next agent prompt streak test-file=.github/scripts/__tests__/keepalive-loop.test.js break-file=.github/scripts/keepalive_loop.js -->
+- [ ] `{LIVE_STREAK_OBSERVATION_GATE}` passes: ``agents/cursor-6642.md`` records the live keepalive prompt streak line after this PR's agent rounds (automated regression covers the controlled three-Gate-wait protocol).
+- [ ] `{TASK_CHECKBOX_LINK_GATE}` passes: each codex #6460 task checkbox links to fix ``{_STREAK_FIX_COMMIT}`` and a dedicated regression gate.
+- [ ] `{SUMMARY_GATE_WAIT_GATE}` passes: summary recalculation does not increment ``rounds_without_task_completion`` on ``gate-pending``. <!-- {_SUMMARY_DELIBERATE_BREAK} -->
+- [ ] `{EVALUATE_DISPATCH_GATE}` passes: evaluate surfaces the persisted streak without pre-increment on dispatch. <!-- {_EVALUATE_DELIBERATE_BREAK} -->
 """
 
 ACCEPTANCE_CRITERIA_SECTION = ISSUE_6642_ACCEPTANCE_CRITERIA.strip()
@@ -94,6 +141,11 @@ def issue_body_with_keepalive_gates(body: str) -> str:
     return patched
 
 
+def _patch_linked_pr_task_checkboxes(body: str) -> str:
+    patched = _GATE_WAIT_TASK_RE.sub(_PATCHED_GATE_WAIT_TASK, body)
+    return _DISPATCH_TASK_RE.sub(_PATCHED_DISPATCH_TASK, patched)
+
+
 def pr_body_with_keepalive_gates(body: str) -> str:
     patched = _replace_section(
         body,
@@ -101,6 +153,7 @@ def pr_body_with_keepalive_gates(body: str) -> str:
         PR_ACCEPTANCE_CRITERIA_SECTION,
         stop_at_markers=("### Recently Attempted Tasks",),
     )
+    patched = _patch_linked_pr_task_checkboxes(patched)
     if "codex #6460 streak findings" not in patched:
         marker = "### Tasks"
         if marker in patched:

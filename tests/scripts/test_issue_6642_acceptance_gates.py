@@ -10,8 +10,11 @@ from scripts.issue_6642_acceptance import (
     EVALUATE_DISPATCH_GATE,
     ISSUE_6642_ACCEPTANCE_CRITERIA,
     ISSUE_6642_PR_ACCEPTANCE_CRITERIA,
+    ISSUE_6642_TASK_TRACKING,
+    LIVE_STREAK_OBSERVATION_GATE,
     STREAK_REGRESSION_GATE,
     SUMMARY_GATE_WAIT_GATE,
+    TASK_CHECKBOX_LINK_GATE,
     issue_body_with_keepalive_gates,
     pr_body_with_keepalive_gates,
 )
@@ -30,16 +33,20 @@ The PR is complete when ALL of these are satisfied:
 def test_issue_6642_acceptance_exposes_node_gates() -> None:
     assert extract_commands(ISSUE_6642_ACCEPTANCE_CRITERIA) == [
         Command(0, STREAK_REGRESSION_GATE),
-        Command(1, SUMMARY_GATE_WAIT_GATE),
-        Command(2, EVALUATE_DISPATCH_GATE),
+        Command(1, LIVE_STREAK_OBSERVATION_GATE),
+        Command(2, TASK_CHECKBOX_LINK_GATE),
+        Command(3, SUMMARY_GATE_WAIT_GATE),
+        Command(4, EVALUATE_DISPATCH_GATE),
     ]
 
 
 def test_issue_6642_pr_acceptance_exposes_node_gates() -> None:
     assert extract_commands(ISSUE_6642_PR_ACCEPTANCE_CRITERIA) == [
         Command(0, STREAK_REGRESSION_GATE),
-        Command(1, SUMMARY_GATE_WAIT_GATE),
-        Command(2, EVALUATE_DISPATCH_GATE),
+        Command(1, LIVE_STREAK_OBSERVATION_GATE),
+        Command(2, TASK_CHECKBOX_LINK_GATE),
+        Command(3, SUMMARY_GATE_WAIT_GATE),
+        Command(4, EVALUATE_DISPATCH_GATE),
     ]
 
 
@@ -55,7 +62,13 @@ def test_issue_6642_legacy_acceptance_yields_no_deterministic_gates() -> None:
 
 
 def test_issue_6642_documented_gate_commands_pass() -> None:
-    for gate in (STREAK_REGRESSION_GATE, SUMMARY_GATE_WAIT_GATE, EVALUATE_DISPATCH_GATE):
+    for gate in (
+        STREAK_REGRESSION_GATE,
+        LIVE_STREAK_OBSERVATION_GATE,
+        TASK_CHECKBOX_LINK_GATE,
+        SUMMARY_GATE_WAIT_GATE,
+        EVALUATE_DISPATCH_GATE,
+    ):
         completed = subprocess.run(
             gate,
             cwd=REPO_ROOT,
@@ -64,6 +77,30 @@ def test_issue_6642_documented_gate_commands_pass() -> None:
             env=os.environ.copy(),
         )
         assert completed.returncode == 0, gate
+
+
+def test_issue_6642_codex_task_checkboxes_link_to_fix_and_test() -> None:
+    tracking = ISSUE_6642_TASK_TRACKING
+    assert "210bc146e" in tracking
+    assert "issue 6642 summary preserves streak on gate-pending" in tracking
+    assert "issue 6642 evaluate does not pre-increment streak" in tracking
+    assert tracking.count("deliberate-break:") == 2
+    legacy_tasks = (
+        "- [x] Test the streak increment on Gate waits with no agent run at "
+        "`.github/scripts/keepalive_loop.js:5046`. Track it in a separate PR checkbox.\n"
+        "- [x] Test the additional streak increment before dispatch at "
+        "`.github/scripts/keepalive_loop.js:4158`. Track it in a separate PR checkbox.\n"
+    )
+    patched = pr_body_with_keepalive_gates(f"### Tasks\n{legacy_tasks}")
+    assert "210bc146e" in patched
+    assert patched.count("deliberate-break:") >= 2
+
+
+def test_issue_6642_live_streak_observation_recorded() -> None:
+    observation = REPO_ROOT / "agents" / "cursor-6642.md"
+    text = observation.read_text(encoding="utf-8")
+    assert "Rounds without ticking a task:" in text
+    assert "three gate waits after a task tick" in text
 
 
 def test_issue_6642_patch_issue_body_yields_gates() -> None:
