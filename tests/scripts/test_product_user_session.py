@@ -1801,3 +1801,25 @@ def test_wrong_commit_from_the_agent_is_refused(
     assert wrong_commit in attempt["detail"]
     assert head_commit in attempt["detail"]
     assert attempt["queue_file"] is None
+
+
+def test_direct_cli_ignores_foreign_scripts_package_on_pythonpath(tmp_path: Path) -> None:
+    """#6633: a ``scripts/`` dir on PYTHONPATH must not shadow this repo's scripts."""
+    import os
+    import subprocess
+    import sys
+
+    foreign = tmp_path / "foreign"
+    (foreign / "scripts").mkdir(parents=True)
+    script = Path(__file__).resolve().parents[2] / "scripts" / "product_user_session.py"
+    env = {**os.environ, "PYTHONPATH": str(foreign)}
+    result = subprocess.run(
+        [sys.executable, str(script), "--help"],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert "ImportError" not in result.stderr
+    assert result.returncode == 0, result.stderr
