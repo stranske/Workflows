@@ -7,6 +7,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('node:crypto');
 const { execFile } = require('node:child_process');
+const { getAgentEntries } = require('../agent_registry.js');
 
 const {
   countCheckboxes,
@@ -10878,34 +10879,70 @@ for (const loopPath of ['../keepalive_loop.js',
   });
 }
 
-test('classifyCompletion covers provider quota, HTTP 429, failure and clean success', () => {
-  const { classifyCompletion } = require('../keepalive_loop.js');
-  assert.equal(classifyCompletion("You've hit your usage limit. Try again at 9:01 PM", 1), 'rate_limited');
-  assert.equal(classifyCompletion('Cursor request failed: HTTP 429 Too Many Requests', 1), 'rate_limited');
-  assert.equal(classifyCompletion('provider quota exceeded', 0), 'rate_limited');
-  assert.equal(classifyCompletion('Rate limit exceeded', 1), 'rate_limited');
-  assert.equal(classifyCompletion('', 429), 'rate_limited');
-  assert.equal(classifyCompletion('Unexpected crash', 1), 'failed');
-  assert.equal(classifyCompletion('Finished implementing the task', 0), 'progressed');
-  assert.equal(classifyCompletion('', 0), 'no_progress');
-  assert.equal(classifyCompletion('Implemented quota reporting', 0, true), 'progressed');
-  assert.equal(classifyCompletion('Documented rate limit behavior', 0), 'progressed');
-  assert.equal(classifyCompletion('rate limits exceeded', 1), 'rate_limited');
-  // Muse's spent subscription window (Trend_Model_Project#6304, 2026-12-10), as the runner now summarises it.
-  assert.equal(classifyCompletion('agent loop failed: model failed: API error 429 [request_id=910f617a-9310-48c3-a32c-e6d15574a6d8]: Subscription quota exhausted. Your usage window resets at 2026-12-14T00:00:00Z. (rate_limit_error)', 1), 'rate_limited');
-  assert.equal(classifyCompletion('Subscription quota exhausted.', 1), 'rate_limited');
-  assert.equal(classifyCompletion('usage limits exceeded', 1), 'rate_limited');
-  assert.equal(classifyCompletion('quota exceeded', 1, true), 'progressed');
-});
-
-for (const loopPath of [
+const keepaliveLoopPaths = [
   '../keepalive_loop.js',
   '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js',
-]) {
+];
+
+test('classifyCompletion covers every hosted agent limit message', () => {
+  const limitMessages = {
+    codex: ["You've hit your usage limit. Try again at 9:01 PM"],
+    claude: [
+      "You've hit your session limit",
+      'You’ve hit your session limit',
+      "You've hit your weekly limit",
+      'You’ve hit your weekly limit',
+    ],
+    cursor: ['Cursor request failed: HTTP 429 Too Many Requests'],
+    gemini: ['Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 6m25s.'],
+    // Muse's spent subscription window (Trend_Model_Project#6304, 2026-12-10).
+    muse: ['agent loop failed: model failed: API error 429 [request_id=910f617a-9310-48c3-a32c-e6d15574a6d8]: Subscription quota exhausted. Your usage window resets at 2026-12-14T00:00:00Z. (rate_limit_error)'],
+  };
+  const registryPath = path.resolve(__dirname, '../../agents/registry.yml');
+  for (const { key, config } of getAgentEntries({ registryPath })) {
+    if (config.enabled !== false) {
+      assert.ok(Object.hasOwn(limitMessages, key) && limitMessages[key].length > 0,
+        `Missing limit message for enabled agent: ${key}`);
+    }
+  }
+
+  for (const loopPath of keepaliveLoopPaths) {
+    const { classifyCompletion } = require(loopPath);
+    for (const [agent, outputs] of Object.entries(limitMessages)) {
+      for (const output of outputs) {
+        assert.equal(classifyCompletion(output, 1), 'rate_limited', `${loopPath} (${agent}): ${output}`);
+      }
+    }
+  }
+});
+
+test('classifyCompletion covers provider quota, HTTP 429, failure and clean success', () => {
+  for (const loopPath of keepaliveLoopPaths) {
+    const { classifyCompletion } = require(loopPath);
+    assert.equal(classifyCompletion('provider quota exceeded', 0), 'rate_limited');
+    assert.equal(classifyCompletion('Rate limit exceeded', 1), 'rate_limited');
+    assert.equal(classifyCompletion('', 429), 'rate_limited');
+    assert.equal(classifyCompletion('Unexpected crash', 1), 'failed');
+    assert.equal(classifyCompletion('Finished implementing the task', 0), 'progressed');
+    assert.equal(classifyCompletion('', 0), 'no_progress');
+    assert.equal(classifyCompletion('Implemented quota reporting', 0, true), 'progressed');
+    assert.equal(classifyCompletion('Documented what happens when the quota reached its limit', 0), 'progressed');
+    assert.equal(classifyCompletion('Documented rate limit behavior', 0), 'progressed');
+    assert.equal(classifyCompletion('Documented the RESOURCE_EXHAUSTED response', 0), 'progressed');
+    assert.equal(classifyCompletion('rate limits exceeded', 1), 'rate_limited');
+    assert.equal(classifyCompletion('Subscription quota exhausted.', 1), 'rate_limited');
+    assert.equal(classifyCompletion('usage limits exceeded', 1), 'rate_limited');
+    assert.equal(classifyCompletion('quota exceeded', 1, true), 'progressed');
+  }
+});
+
+for (const loopPath of keepaliveLoopPaths) {
   test(`exit-zero quota classification yields to actual productivity (${loopPath})`, () => {
     const { classifyCompletion } = require(loopPath);
     for (const output of [
       "You've hit your usage limit. Try again at 9:01 PM",
+      "You've hit your session limit",
+      'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 6m25s.',
       'Cursor request failed: HTTP 429 Too Many Requests',
       'Implemented regressions for "provider quota exceeded" and "HTTP 429" responses.',
     ]) {
@@ -12121,7 +12158,7 @@ test('a task that names a folder is not ticked by a file of the same name elsewh
   const configTaskWithFolder = resultWithFolder.matches.find(m =>
     m.task.includes('src/config.md')
   );
-  assert.strictEqual(configTaskWithFolder, undefined, 
+  assert.strictEqual(configTaskWithFolder, undefined,
     'Task naming src/config.md should NOT match change in docs/config.md');
 
   // Task with bare filename SHOULD match docs/config.md

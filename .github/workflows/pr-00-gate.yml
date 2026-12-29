@@ -1004,30 +1004,50 @@ jobs:
         id: needs_verdict
         if: ${{ always() && needs.resolve-pr.result == 'success' }}
         env:
-          NEEDS_JSON: ${{ toJSON(needs) }}
+          NEEDS_RESULTS: |
+            resolve-pr=${{ needs.resolve-pr.result }}
+            detect=${{ needs.detect.result }}
+            environment-gate=${{ needs.environment-gate.result }}
+            python-ci=${{ needs.python-ci.result }}
+            python-ci-grammar=${{ needs.python-ci-grammar.result }}
+            docs-guard=${{ needs.docs-guard.result }}
+            docker-smoke=${{ needs.docker-smoke.result }}
+            github-scripts-tests=${{ needs.github-scripts-tests.result }}
+            packages-pdf-extract=${{ needs.packages-pdf-extract.result }}
+            packages-app-baseline-kit=${{ needs.packages-app-baseline-kit.result }}
+            issue-consistency=${{ needs.issue-consistency.result }}
+            test-quality=${{ needs.test-quality.result }}
+            acceptance-criteria-label=${{ needs.acceptance-criteria-label.result }}
+            ledger-validation=${{ needs.ledger-validation.result }}
+            generated-delivery-seal=${{ needs.generated-delivery-seal.result }}
         run: |
           python3 - <<'PY'
-          import json
           import os
           from pathlib import Path
 
-          raw = os.environ.get("NEEDS_JSON") or "{}"
-          needs = json.loads(raw)
-          if not isinstance(needs, dict):
-              raise SystemExit("NEEDS_JSON must decode to a JSON object")
-
+          raw = os.environ.get("NEEDS_RESULTS") or ""
           failed_jobs: list[str] = []
           cancelled_jobs: list[str] = []
-          for job_name, payload in needs.items():
-              result = ""
-              if isinstance(payload, dict):
-                  result = str(payload.get("result") or "").strip().lower()
-              if result in ("success", "skipped"):
+          seen_jobs = 0
+          for line in raw.splitlines():
+              stripped = line.strip()
+              if not stripped:
                   continue
-              if result == "cancelled":
-                  cancelled_jobs.append(str(job_name))
+              job_name, sep, result = stripped.partition("=")
+              job_name = job_name.strip()
+              if not sep or not job_name:
+                  raise SystemExit(f"Invalid NEEDS_RESULTS entry: {line!r}")
+              seen_jobs += 1
+              normalized = result.strip().lower()
+              if normalized in ("success", "skipped"):
+                  continue
+              if normalized == "cancelled":
+                  cancelled_jobs.append(job_name)
               else:
-                  failed_jobs.append(str(job_name))
+                  failed_jobs.append(job_name)
+
+          if seen_jobs == 0:
+              raise SystemExit("NEEDS_RESULTS must contain at least one job result")
 
           if failed_jobs:
               state = "failure"
