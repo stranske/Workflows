@@ -2385,6 +2385,89 @@ test('evaluateKeepaliveLoop falls back to default budget for invalid max iterati
   }
 });
 
+test('three gate waits after a task tick do not inflate the next agent prompt streak', async () => {
+  const headSha = 'cc12'.repeat(10);
+  const pr = {
+    number: 6642,
+    head: { ref: 'feature/streak-regression', sha: headSha },
+    labels: [{ name: 'agent:codex' }],
+    body: '## Tasks\n- [x] one\n- [ ] two\n## Acceptance Criteria\n- [ ] a',
+  };
+  const comments = [{
+    id: 6642,
+    body: formatStateComment({
+      trace: 'trace-6642-streak',
+      iteration: 2,
+      max_iterations: 12,
+      rounds_without_task_completion: 0,
+      tasks: { total: 3, unchecked: 2 },
+      last_files_changed: 1,
+    }),
+    user: { login: 'agents-workflows-bot[bot]', type: 'Bot' },
+    html_url: 'https://example.com/6642',
+  }];
+  const syncStateComment = (github) => {
+    const update = github.actions.find((action) => action.type === 'update' && action.body.includes('keepalive-state'));
+    if (update) {
+      comments[0].body = update.body;
+    }
+  };
+  const pendingGate = [{ id: 66421, head_sha: headSha, conclusion: null }];
+  const greenGate = [{ id: 66422, head_sha: headSha, conclusion: 'success' }];
+
+  for (let waitRound = 1; waitRound <= 3; waitRound += 1) {
+    const github = buildGithubStub({ pr, comments, workflowRuns: pendingGate });
+    const evaluated = await evaluateKeepaliveLoop({
+      github,
+      context: buildContext(pr.number),
+      core: buildCore(),
+    });
+    assert.equal(evaluated.action, 'wait');
+    assert.equal(evaluated.reason, 'gate-pending');
+    assert.equal(
+      evaluated.roundsWithoutTaskCompletion,
+      0,
+      `evaluate must not increment on gate wait ${waitRound}`,
+    );
+    await updateKeepaliveLoopSummary({
+      github,
+      context: buildContext(pr.number),
+      core: buildCore(),
+      inputs: {
+        prNumber: pr.number,
+        action: evaluated.action,
+        reason: evaluated.reason,
+        gateConclusion: '',
+        tasksTotal: evaluated.checkboxCounts.total,
+        tasksUnchecked: evaluated.checkboxCounts.unchecked,
+        iteration: evaluated.iteration,
+        maxIterations: evaluated.maxIterations,
+        rounds_without_task_completion: evaluated.roundsWithoutTaskCompletion,
+        keepaliveEnabled: true,
+        trace: 'trace-6642-streak',
+      },
+    });
+    syncStateComment(github);
+    const persisted = parseStateComment(comments[0].body).data;
+    assert.equal(
+      persisted.rounds_without_task_completion,
+      0,
+      `summary must not increment on gate wait ${waitRound}`,
+    );
+  }
+
+  const dispatchGithub = buildGithubStub({ pr, comments, workflowRuns: greenGate });
+  const dispatch = await evaluateKeepaliveLoop({
+    github: dispatchGithub,
+    context: buildContext(pr.number),
+    core: buildCore(),
+  });
+  assert.equal(dispatch.action, 'run');
+  assert.equal(dispatch.roundsWithoutTaskCompletion, 0);
+  assert.match(dispatch.taskAppendix, /Rounds without ticking a task: 0/);
+  assert.doesNotMatch(dispatch.taskAppendix, /Rounds without ticking a task: 4/);
+});
+
 test('rounds without a ticked task lead to an agent round', async (t) => {
   for (const rounds of [4, 9]) {
     await t.test(`${rounds} consecutive rounds`, async () => {
@@ -2417,7 +2500,7 @@ test('rounds without a ticked task lead to an agent round', async (t) => {
       assert.equal(result.reason, 'ready');
       assert.match(
         result.taskAppendix,
-        new RegExp(`Rounds without ticking a task: ${rounds}`),
+        new RegExp(`Rounds without ticking a task: ${rounds - 1}`),
       );
     });
   }

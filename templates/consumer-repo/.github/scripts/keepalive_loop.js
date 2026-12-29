@@ -4139,11 +4139,14 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     // When forceRetry is active (user added agent:retry), reset the counter — the
     // human explicitly judged the agent productive enough to continue.
     const prevRoundsWithoutCompletion = toNumber(state.rounds_without_task_completion, 0);
+    // Surface the persisted streak in the agent prompt. Increment only in
+    // updateKeepaliveLoopSummary after a hosted agent round finishes; do not
+    // pre-increment here (that over-counted the next dispatch after Gate waits).
     const roundsWithoutTaskCompletion = forceRetry
       ? 0
       : tasksCompletedSinceLastRound > 0
         ? 0
-        : prevRoundsWithoutCompletion + (iteration > 0 ? 1 : 0);
+        : prevRoundsWithoutCompletion;
 
     // Track consecutive zero-activity rounds (no files + no tasks completed).
     // Treat the persisted state as the source of truth; updateKeepaliveLoopSummary
@@ -5031,9 +5034,15 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       const liveTasksCompletedSinceLastRound =
         liveCompletionDelta > 0 ? liveCompletionDelta : 0;
       const prevRounds = toNumber(previousState?.rounds_without_task_completion, 0);
+      const agentRoundFinished =
+        AGENT_EXECUTION_ACTIONS.has(action) &&
+        runResult &&
+        !['skipped', 'cancelled'].includes(runResult);
       const recalculated = liveTasksCompletedSinceLastRound > 0
         ? 0
-        : prevRounds + (toNumber(previousState?.iteration ?? iteration, 0) > 0 ? 1 : 0);
+        : agentRoundFinished
+          ? prevRounds + (toNumber(previousState?.iteration ?? iteration, 0) > 0 ? 1 : 0)
+          : prevRounds;
       if (recalculated !== roundsWithoutTaskCompletion) {
         core?.info?.(
           `[summary] Recalculated rounds_without_task_completion from live counts: ` +
