@@ -1688,6 +1688,123 @@ def candidate_for_resolution(
     return cand
 
 
+_EXTEND_ONLY_FIELDS = (
+    "product_contract",
+    "closest_code",
+    "searches",
+    "live_check",
+    "strongest_objection",
+)
+_EXTEND_COPY_TEXT_FIELDS = ("title", "required_change", "gap")
+_EXTEND_COPY_LIST_FIELDS = ("tasks", "acceptance_criteria")
+_EXTEND_SUBSTRING_MIN_CHARS = 15
+
+
+def _normalize_extend_text(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return re.sub(r"\s+", " ", value).strip().lower().rstrip(".,;:!?").strip()
+
+
+def _has_nonempty_extend_field(proposal: dict[str, Any]) -> bool:
+    for field_name in _EXTEND_ONLY_FIELDS:
+        value = proposal.get(field_name)
+        if isinstance(value, str):
+            if value.strip():
+                return True
+        elif isinstance(value, (list, dict)):
+            if value:
+                return True
+        elif value:
+            return True
+    return False
+
+
+def _text_copies_extend_field(
+    proposal_text: str,
+    extend_text: str,
+    base_text: str,
+) -> bool:
+    if not proposal_text or not extend_text:
+        return False
+    if proposal_text == extend_text and extend_text != base_text:
+        return True
+    return (
+        len(extend_text) >= _EXTEND_SUBSTRING_MIN_CHARS
+        and extend_text in proposal_text
+        and extend_text not in base_text
+    )
+
+
+def _list_copies_extend_field(
+    proposal_value: Any,
+    extend_value: Any,
+    base_value: Any,
+) -> bool:
+    if not isinstance(proposal_value, list) or not isinstance(extend_value, list):
+        return False
+    norm_proposal = [item for item in (_normalize_extend_text(v) for v in proposal_value) if item]
+    norm_extend = [item for item in (_normalize_extend_text(v) for v in extend_value) if item]
+    if not norm_proposal or not norm_extend:
+        return False
+    norm_base = (
+        [item for item in (_normalize_extend_text(v) for v in base_value) if item]
+        if isinstance(base_value, list)
+        else []
+    )
+    return norm_proposal == norm_extend and norm_extend != norm_base
+
+
+def _ref_points_to_extend(
+    ref_agent: Any,
+    ref_idx: Any,
+    round1_index: dict[CandidateKey, dict[str, Any]],
+) -> bool:
+    if ref_agent is None or ref_idx is None or isinstance(ref_idx, bool):
+        return False
+    try:
+        ref = round1_index.get(CandidateKey(str(ref_agent), int(ref_idx)))
+    except (ValueError, TypeError):
+        # Invalid candidate_index (e.g., "C1") - cannot resolve, treat as no match
+        return False
+    return bool(ref and _normalize_extend_text(ref.get("scope")) == "extend")
+
+
+def _proposal_references_extend(
+    proposal: dict[str, Any],
+    round1_index: dict[CandidateKey, dict[str, Any]],
+) -> bool:
+    ref_pairs: list[tuple[Any, Any]] = [
+        (proposal.get("source_agent"), proposal.get("candidate_index")),
+        (proposal.get("source_agent"), proposal.get("round1_index")),
+        (proposal.get("agent"), proposal.get("candidate_index")),
+        (proposal.get("agent"), proposal.get("round1_index")),
+    ]
+    source = proposal.get("source")
+    if isinstance(source, dict):
+        agent = source.get("source_agent") or source.get("agent")
+        ref_pairs.extend(
+            [
+                (agent, source.get("candidate_index")),
+                (agent, source.get("round1_index")),
+            ]
+        )
+    merged_from = proposal.get("merged_from")
+    if isinstance(merged_from, list):
+        for entry in merged_from:
+            if isinstance(entry, dict):
+                agent = entry.get("source_agent") or entry.get("agent")
+                ref_pairs.extend(
+                    [
+                        (agent, entry.get("candidate_index")),
+                        (agent, entry.get("round1_index")),
+                    ]
+                )
+    return any(
+        _ref_points_to_extend(ref_agent, ref_idx, round1_index) for ref_agent, ref_idx in ref_pairs
+    )
+
+
 def _resolution_without_extend_merge(
     resolution: CandidateResolution,
     round1_index: dict[CandidateKey, dict[str, Any]],
@@ -1695,45 +1812,51 @@ def _resolution_without_extend_merge(
     """Drop extend-shaped merges; keep the regular round-1 candidate as agree-keep.
 
     Marks can merge a monthly ``extend`` proposal into a fix candidate without carrying
-    ``scope: extend`` or source refs; match those copies by title/required_change so they
-    still route through ``extend_candidates`` and ``--extend-pick`` upload (see #6358).
+    ``scope: extend`` or source refs; normalize and match copied fields or extend-only
+    metadata so monthly extensions still route through ``extend_candidates`` and
+    ``--extend-pick`` upload (see #6358, #6756).
     """
     if resolution.status != "converged-merge" or not resolution.merge_proposal:
         return resolution
     proposal = resolution.merge_proposal
-    # Merge marks can copy a monthly proposal without its scope or source reference.
-    title = proposal.get("title")
-    required_change = proposal.get("required_change")
-    copies_extend = (
-        title
-        and required_change
-        and any(
-            candidate.get("scope") == "extend"
-            and candidate.get("title") == title
-            and candidate.get("required_change") == required_change
-            for candidate in round1_index.values()
+    base_candidate = round1_index.get(resolution.key) or {}
+    extend_candidates = [
+        candidate
+        for candidate in round1_index.values()
+        if _normalize_extend_text(candidate.get("scope")) == "extend"
+    ]
+    # Merge marks can copy a monthly proposal with whitespace/casing edits or without
+    # its scope or source reference.
+    copies_extend = any(
+        any(
+            _text_copies_extend_field(
+                _normalize_extend_text(proposal.get(field_name)),
+                _normalize_extend_text(candidate.get(field_name)),
+                _normalize_extend_text(base_candidate.get(field_name)),
+            )
+            for field_name in _EXTEND_COPY_TEXT_FIELDS
         )
+        or any(
+            _list_copies_extend_field(
+                proposal.get(field_name),
+                candidate.get(field_name),
+                base_candidate.get(field_name),
+            )
+            for field_name in _EXTEND_COPY_LIST_FIELDS
+        )
+        for candidate in extend_candidates
     )
-    if proposal.get("scope") == "extend" or copies_extend:
+    if (
+        _normalize_extend_text(proposal.get("scope")) == "extend"
+        or _has_nonempty_extend_field(proposal)
+        or copies_extend
+        or _proposal_references_extend(proposal, round1_index)
+    ):
         return CandidateResolution(
             key=resolution.key,
             status="converged-keep",
             marks_history=resolution.marks_history,
         )
-    ref_agent = proposal.get("source_agent")
-    ref_idx = proposal.get("candidate_index")
-    if ref_agent is not None and ref_idx is not None:
-        try:
-            ref = round1_index.get(CandidateKey(str(ref_agent), int(ref_idx)))
-        except (ValueError, TypeError):
-            # Invalid candidate_index (e.g., "C1") - cannot resolve, treat as no match
-            ref = None
-        if ref and ref.get("scope") == "extend":
-            return CandidateResolution(
-                key=resolution.key,
-                status="converged-keep",
-                marks_history=resolution.marks_history,
-            )
     return resolution
 
 
