@@ -162,20 +162,15 @@ response = client.invoke(prompt, config=config)
 
 #### Trace IDs in Metrics
 
-The autopilot metrics collector accepts trace IDs via CLI or environment:
+Auto-Pilot and its `autopilot_metrics_collector.py` entry point were retired in
+[#5379](https://github.com/stranske/Workflows/pull/5379). The historical NDJSON
+shape still documents optional trace fields in
+[Auto-Pilot Metrics Schema](ci/AUTOPILOT_METRICS_SCHEMA.md). When tracing was
+enabled, collectors accepted trace IDs via CLI or environment variables such as
+`LANGSMITH_TRACE_ID` / `LANGSMITH_TRACE_URL`. When only a trace ID was provided,
+the URL was auto-derived as `https://smith.langchain.com/r/<trace_id>`.
 
-```bash
-python scripts/autopilot_metrics_collector.py \
-  --metric-type step \
-  --langsmith-trace-id "$TRACE_ID" \
-  ...
-```
-
-Or set `LANGSMITH_TRACE_ID` / `LANGSMITH_TRACE_URL` in the environment.
-When only a trace ID is provided, the URL is auto-derived as
-`https://smith.langchain.com/r/<trace_id>`.
-
-Metrics records may include:
+Historical metrics records may include:
 
 - `langsmith_trace_id` — the LangSmith trace identifier.
 - `langsmith_trace_url` — a direct, clickable link to the trace in the

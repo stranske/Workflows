@@ -3,6 +3,7 @@
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 from scripts.consumer_sync.check_consumer_sync_drift import SYNC_COVERAGE_MAX_AGE
 
@@ -19,9 +20,8 @@ _LEASE_HOURS = re.compile(
 )
 
 
-def test_core_labels_are_documented() -> None:
+def _core_labels_missing_from_doc(label_guide: str) -> list[str]:
     core_labels = yaml.safe_load((ROOT / ".github/labels-core.yml").read_text(encoding="utf-8"))
-    label_guide = (ROOT / "docs/LABELS.md").read_text(encoding="utf-8")
     # Label definitions appear in heading text and in the first column of tables.
     entries = re.findall(r"^#{2,6}\s+(.+)$|^\|\s*([^|\n]+)\|", label_guide, re.MULTILINE)
     documented = {
@@ -29,8 +29,22 @@ def test_core_labels_are_documented() -> None:
         for heading, table_cell in entries
         for label in re.findall(r"`([^`]+)`", heading or table_cell)
     }
-    missing = sorted({entry["name"] for entry in core_labels} - documented)
+    return sorted({entry["name"] for entry in core_labels} - documented)
+
+
+def test_core_labels_are_documented() -> None:
+    label_guide = (ROOT / "docs/LABELS.md").read_text(encoding="utf-8")
+    missing = _core_labels_missing_from_doc(label_guide)
     assert missing == [], f"Core labels missing an entry in docs/LABELS.md: {missing}"
+
+
+@pytest.mark.parametrize("label", ["sync:delivery-staging", "sync:delivery-ready"])
+def test_missing_sync_delivery_label_is_reported(label: str) -> None:
+    label_guide = (ROOT / "docs/LABELS.md").read_text(encoding="utf-8")
+    broken, removed = re.subn(rf"^\| `{re.escape(label)}` \|[^\n]*\n", "", label_guide, flags=re.M)
+
+    assert removed == 1
+    assert _core_labels_missing_from_doc(broken) == [label]
 
 
 def test_coverage_hours_match_code() -> None:

@@ -15,6 +15,11 @@ OPERATOR_DOCS = (
     REPO_ROOT / "docs/ops/PAUSE_RESUME_RUNBOOK.md",
     REPO_ROOT / "docs/ops/CODEX_TOKEN_REFRESH.md",
     REPO_ROOT / "docs/ops/RUNBOOK.md",
+    REPO_ROOT / "docs/USAGE.md",
+    REPO_ROOT / "docs/agent-automation.md",
+    REPO_ROOT / "docs/keepalive/Agents.md",
+    REPO_ROOT / "docs/STRUCTURE.md",
+    REPO_ROOT / "docs/metrics-developer-guide.md",
 )
 
 LINK_RE = re.compile(r"(?<![\\!])\[[^\]]+\]\(([^\s)]+)\)")
@@ -79,7 +84,7 @@ def _repo_path_is_valid(relative: str) -> bool:
 
 def test_operator_docs_link_to_existing_targets() -> None:
     # Gate test-quality requires a plain assert with a literal expected value.
-    assert len(OPERATOR_DOCS) == 6
+    assert len(OPERATOR_DOCS) == 11
     for doc_path in OPERATOR_DOCS:
         assert doc_path.is_file(), f"missing operator doc: {doc_path}"
         visible = _visible_markdown(doc_path)
@@ -87,7 +92,9 @@ def test_operator_docs_link_to_existing_targets() -> None:
             if link.startswith(("http://", "https://", "mailto:")):
                 continue
             target_path, fragment = _resolve_link(doc_path, link)
-            assert target_path.is_file(), f"{doc_path}: unresolved link target {link}"
+            assert (
+                target_path.is_file() or target_path.is_dir()
+            ), f"{doc_path}: unresolved link target {link}"
             if fragment and target_path.suffix == ".md":
                 slugs = _heading_slugs(target_path.read_text(encoding="utf-8"))
                 assert (

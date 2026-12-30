@@ -148,7 +148,17 @@ def _repository_root() -> Path:
 _CANONICAL_ACCEPTANCE_TEST_MODULES: dict[int, str] = {
     6358: "tests.scripts.test_issue_6358_acceptance_gates",
     6614: "tests.scripts.test_issue_6614_acceptance_gates",
+    6671: "tests.scripts.test_issue_6671_acceptance_gates",
 }
+
+_ISSUE_6671_REGISTRATION_GATE = "test_registration_table_lists_maint68_scoped_receipt"
+
+
+def _issue_6671_partial_legacy_gates(commands: list[Command]) -> bool:
+    """True when prose names pytest gates but omits the Maint 68 registration gate."""
+    if not commands:
+        return False
+    return not any(_ISSUE_6671_REGISTRATION_GATE in command.command for command in commands)
 
 
 def load_canonical_acceptance_markdown(issue_number: int) -> str | None:
@@ -193,7 +203,14 @@ def replace_acceptance_criteria_section(body: str, replacement: str) -> str:
 
 def resolve_acceptance_markdown(body: str, issue_number: int | None) -> str:
     """Use repository acceptance-gate modules when issue prose has no runnable gates."""
-    if issue_number is None or extract_commands(body):
+    if issue_number is None:
+        return body
+    commands = extract_commands(body)
+    if commands:
+        if issue_number == 6671 and _issue_6671_partial_legacy_gates(commands):
+            canonical = load_canonical_acceptance_markdown(issue_number)
+            if canonical is not None:
+                return replace_acceptance_criteria_section(body, canonical)
         return body
     root = str(_repository_root())
     if root not in sys.path:
