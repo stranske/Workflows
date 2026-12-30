@@ -1811,6 +1811,38 @@ test('buildVerifierContext keeps cited artifact retrieval and archive failures u
   }
 });
 
+test('buildVerifierContext generic evidence uses comment proof during uncited artifact outage', async () => {
+  const genericBody = [
+    '# Summary', 'Generic evidence exercise.', '', '## Acceptance Criteria',
+    '- [ ] Provide evidence of the fix.',
+  ].join('\n');
+  const { core, result } = await buildEvidenceContext({
+    prBody: genericBody,
+    comments: [{ id: 1, body: 'Generic proof supplied in this comment.', user: { login: 'reviewer' }, html_url: 'https://github.com/o/r/pull/1#issuecomment-1' }],
+    listWorkflowRunsForRepoError: new Error('secondary rate limit'),
+  });
+  assert.equal(core.outputs.evidence_status, 'present');
+  assert.match(result.markdown, /Referenced workflow artifacts: \*\*omitted\*\*/);
+});
+
+test('buildVerifierContext artifact limit keeps artifact-only citation beyond record limit unavailable', async () => {
+  await withEnv('VERIFIER_EVIDENCE_ARTIFACT_LIMIT', '1', async () => {
+    const { core, result } = await buildEvidenceContext({
+      prBody: artifactOnlyAcceptancePrBody + '\n\nEvidence: https://github.com/octo/workflows/actions/runs/321/artifacts/999',
+      runsForRepo: { ['b'.repeat(40)]: [{ id: 321, head_sha: 'b'.repeat(40) }] },
+      artifactsByRun: { 321: [
+        { id: 17, name: 'first-proof', size_in_bytes: 120, expired: false },
+        { id: 999, name: 'cited-proof', size_in_bytes: 120, expired: false },
+      ] },
+      artifactDownloads: { 17: Buffer.from('zip bytes'), 999: Buffer.from('zip bytes') },
+    }, { extractArtifactText() { return { text: 'proof', entryCount: 1, truncated: false }; } });
+    try {
+      assert.equal(core.outputs.evidence_status, 'unavailable');
+      assert.match(result.markdown, /Referenced workflow artifacts: \*\*unavailable\*\*/);
+    } finally { removeVerifierDiffArtifacts(result); }
+  });
+});
+
 test('buildVerifierContext collector retains selected artifact retrieval and integrity failures when only comments are required', async () => {
   const headSha = 'b'.repeat(40);
   const artifact = { id: 17, name: 'selected-proof', size_in_bytes: 120, expired: false };

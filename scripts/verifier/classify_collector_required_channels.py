@@ -14,22 +14,28 @@ if str(_REPO_ROOT) not in sys.path:
 from scripts.verifier.evidence_channel_grammar import _required_evidence_channels  # noqa: E402
 
 
-def collector_required_channels(acceptance: str) -> list[str]:
+def collector_required_channels(acceptance: str | list[str]) -> list[str]:
+    sections = acceptance if isinstance(acceptance, list) else [acceptance]
     channels: set[str] = set()
-    for section in acceptance.split("\n\n"):
-        section = section.strip()
-        if not section:
+    for section in sections:
+        if not isinstance(section, str) or not section.strip():
             continue
         for channel in _required_evidence_channels(section):
-            if channel == "overall":
-                channels.add("artifacts")
-            elif channel in ("comments", "artifacts", "body"):
+            if channel in ("overall", "comments", "artifacts", "body"):
                 channels.add(channel)
     return sorted(channels)
 
 
 def main() -> None:
-    print(json.dumps(collector_required_channels(sys.stdin.read())))
+    raw = sys.stdin.read()
+    try:
+        parsed = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        parsed = raw
+    if isinstance(parsed, list) and all(isinstance(item, str) for item in parsed):
+        print(json.dumps(collector_required_channels(parsed)))
+    else:
+        print(json.dumps(collector_required_channels(raw)))
 
 
 if __name__ == "__main__":

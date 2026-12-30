@@ -206,8 +206,9 @@ const WORKFLOWS_REPO_ROOT = path.resolve(__dirname, '..', '..');
 const PR_HISTORICAL_FAILURE_CONCLUSIONS = new Set(
   ['failure', 'timed_out', 'cancelled', 'startup_failure', 'stale', 'action_required']);
 function resolveRequiredEvidenceChannels(acceptanceTexts, core) {
-  const acceptance = (acceptanceTexts || []).filter(text => String(text || '').trim()).join('\n\n');
-  if (!acceptance) return new Set(['comments', 'artifacts']);
+  const sections = (acceptanceTexts || []).filter(text => String(text || '').trim());
+  if (!sections.length) return new Set(['comments', 'artifacts']);
+  const acceptance = JSON.stringify(sections);
   const classifierScript = path.join(
     WORKFLOWS_REPO_ROOT, 'scripts/verifier/classify_collector_required_channels.py');
   const classifierCmd = (process.env.VERIFIER_EVIDENCE_CLASSIFIER || '')
@@ -1620,6 +1621,14 @@ async function fetchVerifierEvidence({
   const materialSelectors = require('./verifier_gzip_assets').validatedSelectors(process.env.VERIFICATION_MATERIAL);
   const artifactSelectors = materialSelectors.filter(row => row.kind === 'artifact_member');
   const prEvidenceLines = [...typedEvidenceTexts, ...labelledEvidenceLines];
+  const citedArtifactIds = new Set();
+  for (const text of prEvidenceLines) {
+    for (const match of String(text || '').matchAll(/\/artifacts\/(\d+)(?!\d)/g)) {
+      const artifactId = Number(match[1]);
+      if (Number.isSafeInteger(artifactId) && artifactId > 0) citedArtifactIds.add(artifactId);
+    }
+  }
+  const unresolvedCitedArtifactIds = new Set(citedArtifactIds);
   const citedRunIds = new Set(extractReferencedRunIds(prEvidenceLines));
   const explicitEvidenceRunIds = new Set(citedRunIds);
   const explicitReferenceTexts = explicitEvidenceRunIds.size || artifactSelectors.length
@@ -2012,7 +2021,8 @@ async function fetchVerifierEvidence({
     let manualBindingValidated=false;
     if (inspectedArtifacts >= artifactLimit && !selectedRunIds.has(runId)) {
       artifactIncomplete = true;
-      failRunArtifact('artifact_record', 'global artifact record bound');
+      failRunArtifact('artifact_record', 'global artifact record bound', undefined,
+        citedRun || unresolvedCitedArtifactIds.size > 0);
       continue;
     }
     try {
@@ -2058,12 +2068,16 @@ async function fetchVerifierEvidence({
       if (listing.failure) {
         artifactIncomplete = true;
         artifacts.reason = `artifact discovery for run ${runId} exceeded the bounded result limit${listing.detail ? `: ${listing.detail}` : ""}`;
-        failRunArtifact(`artifact_${listing.failure}`, artifacts.reason);
+        for (const artifact of listedArtifacts) unresolvedCitedArtifactIds.delete(artifact.id);
+        failRunArtifact(`artifact_${listing.failure}`, artifacts.reason, undefined,
+          citedRun || unresolvedCitedArtifactIds.size > 0);
       }
       for (const artifact of listedArtifacts) {
         const isSelected=selectedArtifactIds.has(artifact.id);
         if ((!artifactSelectors.length || !isSelected) && inspectedArtifacts >= artifactLimit) {
           artifactIncomplete = true;
+          failRunArtifact('artifact_record', 'global artifact record bound', artifact.id,
+            citedRun || unresolvedCitedArtifactIds.has(artifact.id));
           if (!artifactSelectors.length) break;
           continue;
         }
@@ -2111,6 +2125,7 @@ async function fetchVerifierEvidence({
         const artifactReference = validArtifactId
           ? new RegExp('/artifacts/' + artifact.id + '(?!\\d)') : null;
         const citedArtifact = artifactReference && prEvidenceLines.some(text => artifactReference.test(String(text || '')));
+        unresolvedCitedArtifactIds.delete(artifact.id);
         activeArtifactId = artifact.id;
         activeArtifactRequired = citedRun || isSelected || Boolean(citedArtifact);
         const failArtifact = (kind, detail, required = activeArtifactRequired) =>
@@ -2230,7 +2245,8 @@ async function fetchVerifierEvidence({
     } catch (error) {
       artifactIncomplete = true;
       artifacts.reason = `artifact retrieval failed for run ${runId}: ${error.message}`;
-      failRunArtifact(evidenceFailureKind(error), artifacts.reason, activeArtifactId, activeArtifactRequired);
+      failRunArtifact(evidenceFailureKind(error), artifacts.reason, activeArtifactId,
+        activeArtifactRequired || unresolvedCitedArtifactIds.size > 0);
       core?.warning?.(`Verifier workflow-artifact evidence unavailable: ${error.message}`);
     }
     if (manualBinding && !diagnostics.manual_target_bindings.some(item=>item.run_id===runId)) {

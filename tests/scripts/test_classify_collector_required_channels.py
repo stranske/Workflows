@@ -72,3 +72,20 @@ def test_grammar_module_is_stdlib_only_and_reexported_by_pr_verifier() -> None:
     for name in REQUIRED_REEXPORTS:
         assert hasattr(pr_verifier, name), f"pr_verifier missing {name}"
         assert getattr(pr_verifier, name) is getattr(evidence_channel_grammar, name)
+
+
+def test_classifier_json_array_preserves_nested_optional_heading_scope() -> None:
+    section = (
+        "## Acceptance Criteria\n\n### Optional evidence\n\n"
+        "- [ ] Evidence must be uploaded as a workflow artifact.\n\n"
+        "## Required duties\n\n- [ ] Evidence must be posted in a PR comment."
+    )
+    completed = subprocess.run(
+        [sys.executable, str(CLASSIFIER)], input=json.dumps([section]),
+        cwd=ROOT, check=True, capture_output=True, text=True,
+    )
+    assert json.loads(completed.stdout.strip()) == ["comments"]
+
+
+def test_classifier_preserves_generic_overall_without_mandatory_channel() -> None:
+    assert _classify("- [ ] Provide evidence of the fix.") == ["overall"]
