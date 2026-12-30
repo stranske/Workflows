@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import ast
 import difflib
+import hashlib
 import io
 import json
 import os
@@ -40,7 +41,7 @@ import subprocess
 import sys
 import tempfile
 import tokenize
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -172,11 +173,68 @@ def _normalize_consumer_relative(path: Path) -> str:
     return "/".join(parts)
 
 
-def _append_existing_py_dep(deps: list[str], seen: set[str], root: Path, candidate: Path) -> None:
+def _append_existing_py_dep(
+    deps: list[str],
+    seen: set[str],
+    root: Path,
+    candidate: Path,
+    *,
+    self_rel: str = "",
+) -> bool:
     rel = _normalize_consumer_relative(candidate)
-    if (root / rel).is_file() and rel not in seen:
+    if not rel or rel == self_rel:
+        return False
+    full = root / rel
+    if not full.is_file():
+        return False
+    try:
+        full.resolve().relative_to(root.resolve())
+    except (OSError, ValueError):
+        return False
+    if rel not in seen:
         seen.add(rel)
         deps.append(rel)
+    return True
+
+
+def _python_search_roots(base_file: Path) -> list[Path]:
+    roots: list[Path] = []
+    seen_roots: set[str] = set()
+    for parent in (base_file.parent, *base_file.parent.parents):
+        key = parent.as_posix()
+        if key not in seen_roots:
+            seen_roots.add(key)
+            roots.append(parent)
+        if key == ".":
+            break
+    if "." not in seen_roots:
+        roots.append(Path("."))
+    return roots
+
+
+def _append_module_chain(
+    deps: list[str],
+    seen: set[str],
+    root: Path,
+    search_base: Path,
+    module: str,
+    *,
+    self_rel: str,
+) -> bool:
+    matched = False
+    parts = [part for part in module.split(".") if part]
+    if not parts:
+        return False
+    for idx in range(1, len(parts)):
+        pkg_init = search_base / Path(*parts[:idx]) / "__init__.py"
+        if _append_existing_py_dep(deps, seen, root, pkg_init, self_rel=self_rel):
+            matched = True
+    pkg_path = search_base / Path(*parts)
+    if _append_existing_py_dep(deps, seen, root, pkg_path / "__init__.py", self_rel=self_rel):
+        matched = True
+    if _append_existing_py_dep(deps, seen, root, pkg_path.with_suffix(".py"), self_rel=self_rel):
+        matched = True
+    return matched
 
 
 def _python_relative_import_deps(
@@ -187,33 +245,82 @@ def _python_relative_import_deps(
     except SyntaxError:
         return []
     root = consumer_root or Path(".")
+    self_rel = _normalize_consumer_relative(base_file)
+    search_roots = _python_search_roots(base_file)
     deps: list[str] = []
     seen: set[str] = set()
     for node in ast.walk(tree):
-        if not isinstance(node, ast.ImportFrom) or node.level < 1:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                module = alias.name or ""
+                if not module:
+                    continue
+                for search_base in search_roots:
+                    if _append_module_chain(
+                        deps, seen, root, search_base, module, self_rel=self_rel
+                    ):
+                        break
+            continue
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        module = node.module or ""
+        if node.level < 1:
+            if not module:
+                continue
+            for search_base in search_roots:
+                matched = _append_module_chain(
+                    deps, seen, root, search_base, module, self_rel=self_rel
+                )
+                pkg_path = search_base / module.replace(".", "/")
+                for alias in node.names:
+                    if alias.name == "*":
+                        continue
+                    if _append_existing_py_dep(
+                        deps, seen, root, pkg_path / f"{alias.name}.py", self_rel=self_rel
+                    ):
+                        matched = True
+                    if _append_existing_py_dep(
+                        deps,
+                        seen,
+                        root,
+                        pkg_path / alias.name / "__init__.py",
+                        self_rel=self_rel,
+                    ):
+                        matched = True
+                if matched:
+                    break
             continue
         parts = list(base_file.parent.parts)
         climb = node.level - 1
         if climb > len(parts):
             continue
         base = Path(*parts[: len(parts) - climb]) if climb else base_file.parent
-        module = node.module or ""
         if module:
             pkg_path = base / module.replace(".", "/")
-            _append_existing_py_dep(deps, seen, root, pkg_path / "__init__.py")
-            _append_existing_py_dep(deps, seen, root, pkg_path.with_suffix(".py"))
+            _append_existing_py_dep(deps, seen, root, pkg_path / "__init__.py", self_rel=self_rel)
+            _append_existing_py_dep(
+                deps, seen, root, pkg_path.with_suffix(".py"), self_rel=self_rel
+            )
             for alias in node.names:
                 if alias.name == "*":
                     continue
-                _append_existing_py_dep(deps, seen, root, pkg_path / f"{alias.name}.py")
-                _append_existing_py_dep(deps, seen, root, pkg_path / alias.name / "__init__.py")
+                _append_existing_py_dep(
+                    deps, seen, root, pkg_path / f"{alias.name}.py", self_rel=self_rel
+                )
+                _append_existing_py_dep(
+                    deps, seen, root, pkg_path / alias.name / "__init__.py", self_rel=self_rel
+                )
         else:
-            _append_existing_py_dep(deps, seen, root, base / "__init__.py")
+            _append_existing_py_dep(deps, seen, root, base / "__init__.py", self_rel=self_rel)
             for alias in node.names:
                 if alias.name == "*":
                     continue
-                _append_existing_py_dep(deps, seen, root, base / f"{alias.name}.py")
-                _append_existing_py_dep(deps, seen, root, base / alias.name / "__init__.py")
+                _append_existing_py_dep(
+                    deps, seen, root, base / f"{alias.name}.py", self_rel=self_rel
+                )
+                _append_existing_py_dep(
+                    deps, seen, root, base / alias.name / "__init__.py", self_rel=self_rel
+                )
     return deps
 
 
@@ -223,12 +330,20 @@ def _resolve_js_module(base_file: Path, spec: str, consumer_root: Path) -> str |
     if raw.suffix in _JS_MODULE_SUFFIXES:
         candidates.append(raw)
     else:
+        if raw.suffix:
+            candidates.append(raw)
         candidates.extend(raw.with_suffix(suffix) for suffix in _JS_MODULE_SUFFIXES)
         candidates.extend(raw / f"index{suffix}" for suffix in _JS_MODULE_SUFFIXES)
     for candidate in candidates:
         rel = _normalize_consumer_relative(candidate)
-        if (consumer_root / rel).is_file():
-            return rel
+        full = consumer_root / rel
+        if not full.is_file():
+            continue
+        try:
+            full.resolve().relative_to(consumer_root.resolve())
+        except (OSError, ValueError):
+            continue
+        return rel
     return None
 
 
@@ -259,13 +374,37 @@ def program_local_dependencies(
     return deps
 
 
+def collect_local_dependencies(consumer_root: Path, relative_path: str) -> set[str]:
+    """Return transitive consumer-local dependencies loaded by ``relative_path``."""
+    collected: set[str] = set()
+    queue: list[str] = [relative_path.replace("\\", "/")]
+    visited: set[str] = set()
+    while queue:
+        current = queue.pop(0)
+        if current in visited:
+            continue
+        visited.add(current)
+        current_path = consumer_root / current
+        if not current_path.is_file():
+            continue
+        try:
+            text = current_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for dep in program_local_dependencies(current, text, consumer_root):
+            if dep not in collected:
+                collected.add(dep)
+                queue.append(dep)
+    return collected
+
+
 def classify_co_kept_dependency(
     workflows_root: Path,
     source_rel: str,
     dst: Path,
 ) -> Reconciliation | None:
     """Classify a skipped co-kept dependency without overwriting consumer bytes."""
-    if not dst.exists() or not is_program_sync_path(source_rel):
+    if not dst.exists():
         return None
     detection = detect(workflows_root, source_rel, dst)
     if detection.status == UNKNOWN:
@@ -441,6 +580,81 @@ def upstream_diff(base: str, target: str, source_path: str) -> str:
     )
 
 
+def _gh_error_detail(exc: subprocess.CalledProcessError) -> str:
+    return ((exc.stderr or "") or (exc.stdout or "") or str(exc)).strip()
+
+
+def _diff_sha256(diff_text: str) -> str:
+    return hashlib.sha256(diff_text.strip().encode("utf-8")).hexdigest()
+
+
+def render_replacement_ack_comment(source: str, consumer_repo: str, upstream_diff_text: str) -> str:
+    digest = _diff_sha256(upstream_diff_text)
+    meta = json.dumps(
+        {
+            "consumer": consumer_repo,
+            "diff_sha256": digest,
+            "source": source,
+        },
+        sort_keys=True,
+    )
+    return (
+        f"Maint 68 acknowledged replacement of `{source}` in `{consumer_repo}` "
+        f"(diff `{digest[:12]}`). This issue stays open until the recorded product edit "
+        "is carried upstream or closed with a reason.\n\n"
+        f"<!-- {REPLACEMENT_ACK_MARKER} {meta} -->\n"
+    )
+
+
+def _issue_replacement_acks(issue: dict) -> list[dict]:
+    texts: list[str] = []
+    body = issue.get("body")
+    if isinstance(body, str) and body:
+        texts.append(body)
+    for comment in issue.get("comments") or []:
+        if isinstance(comment, dict):
+            comment_body = comment.get("body")
+            if isinstance(comment_body, str) and comment_body:
+                texts.append(comment_body)
+        elif isinstance(comment, str) and comment:
+            texts.append(comment)
+    acks: list[dict] = []
+    for text in texts:
+        for match in _REPLACEMENT_ACK_RE.finditer(text):
+            try:
+                parsed = json.loads(match.group(1))
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict):
+                acks.append(parsed)
+    return acks
+
+
+def _has_replacement_ack(issue: dict, source: str, consumer_repo: str, diff_text: str) -> bool:
+    if not source or not consumer_repo or not diff_text.strip():
+        return False
+    digest = _diff_sha256(diff_text)
+    for ack in _issue_replacement_acks(issue):
+        if (
+            ack.get("source") == source
+            and ack.get("consumer") == consumer_repo
+            and ack.get("diff_sha256") == digest
+        ):
+            return True
+    meta = issue.get("meta") if isinstance(issue.get("meta"), dict) else _issue_meta(issue)
+    if meta and meta.get("source") == source:
+        for entry in meta.get("entries") or []:
+            if (
+                isinstance(entry, dict)
+                and entry.get("repo") == consumer_repo
+                and entry.get("action") == ACTION_REPLACED
+                and _recorded_diff(issue.get("body") or "", consumer_repo).strip()
+                == diff_text.strip()
+            ):
+                return True
+    return False
+
+
 def build_upstream_issue_index(open_issues: Iterable[dict]) -> dict[str, dict]:
     """Map a source path to its open upstream issue (with parsed ``meta``)."""
     indexed: dict[str, dict] = {}
@@ -450,7 +664,7 @@ def build_upstream_issue_index(open_issues: Iterable[dict]) -> dict[str, dict]:
             continue
         source = meta.get("source")
         if isinstance(source, str) and source not in indexed:
-            indexed[source] = {**issue, "meta": meta}
+            indexed[source] = {**issue, "meta": meta, "_raw": issue}
     return indexed
 
 
@@ -463,12 +677,17 @@ class UpstreamIssueLookup:
         repo: str = "",
         entries: Iterable[dict] | None = None,
         refused: bool = False,
+        write_refused: bool = False,
+        ack_writer: Callable[[dict, str], None] | None = None,
     ) -> None:
         self.repo = repo
         self._entries = list(entries) if entries is not None else None
         self._refused = refused
+        self._write_refused = write_refused
+        self._ack_writer = ack_writer
         self._loaded = entries is not None
         self._index: dict[str, dict] | None = None
+        self._ack_results: dict[tuple[int, str, str, str], tuple[bool, str]] = {}
         self.refused = refused
 
     def index(self) -> dict[str, dict] | None:
@@ -490,6 +709,103 @@ class UpstreamIssueLookup:
             self._loaded = True
         self._index = build_upstream_issue_index(self._entries or [])
         return self._index
+
+    def acknowledge_replacement(
+        self,
+        issue: dict,
+        source_path: str,
+        consumer_repo: str,
+        upstream_diff_text: str,
+    ) -> tuple[bool, str]:
+        """Persist an idempotent per-consumer replacement ack on the open upstream issue."""
+        number = issue.get("number")
+        if not number:
+            return False, "upstream issue update refused: missing issue number"
+        cache_key = (
+            int(number),
+            source_path,
+            consumer_repo,
+            _diff_sha256(upstream_diff_text),
+        )
+        cached = self._ack_results.get(cache_key)
+        if cached is not None:
+            return cached
+        if _has_replacement_ack(issue, source_path, consumer_repo, upstream_diff_text):
+            result = (True, "")
+            self._ack_results[cache_key] = result
+            return result
+        raw_issue = issue.get("_raw") if isinstance(issue.get("_raw"), dict) else None
+        if "comments" not in issue and self.repo:
+            try:
+                loaded_comments = list_issue_comments(self.repo, int(number))
+            except subprocess.CalledProcessError as exc:
+                detail = _gh_error_detail(exc)
+                reason = (
+                    f"upstream issue update refused: {detail}"
+                    if detail
+                    else "upstream issue update refused"
+                )
+                result = (False, reason)
+                self._ack_results[cache_key] = result
+                return result
+            issue["comments"] = loaded_comments
+            if raw_issue is not None:
+                raw_issue["comments"] = loaded_comments
+            if _has_replacement_ack(issue, source_path, consumer_repo, upstream_diff_text):
+                result = (True, "")
+                self._ack_results[cache_key] = result
+                return result
+        if self._write_refused:
+            result = (False, "upstream issue update refused")
+            self._ack_results[cache_key] = result
+            return result
+        comment_body = render_replacement_ack_comment(
+            source_path, consumer_repo, upstream_diff_text
+        )
+        if self._ack_writer is not None:
+            try:
+                self._ack_writer(raw_issue or issue, comment_body)
+            except subprocess.CalledProcessError as exc:
+                detail = _gh_error_detail(exc)
+                reason = (
+                    f"upstream issue update refused: {detail}"
+                    if detail
+                    else "upstream issue update refused"
+                )
+                result = (False, reason)
+                self._ack_results[cache_key] = result
+                return result
+            except (RuntimeError, OSError) as exc:
+                detail = str(exc).strip()
+                reason = (
+                    f"upstream issue update refused: {detail}"
+                    if detail
+                    else "upstream issue update refused"
+                )
+                result = (False, reason)
+                self._ack_results[cache_key] = result
+                return result
+        elif self.repo:
+            try:
+                post_issue_comment(self.repo, int(number), comment_body)
+            except subprocess.CalledProcessError as exc:
+                detail = _gh_error_detail(exc)
+                reason = (
+                    f"upstream issue update refused: {detail}"
+                    if detail
+                    else "upstream issue update refused"
+                )
+                result = (False, reason)
+                self._ack_results[cache_key] = result
+                return result
+        comment_entry = {"body": comment_body}
+        comments = issue.setdefault("comments", [])
+        comments.append(comment_entry)
+        if raw_issue is not None and raw_issue.get("comments") is not comments:
+            raw_issue.setdefault("comments", []).append(comment_entry)
+        result = (True, "")
+        self._ack_results[cache_key] = result
+        return result
 
 
 def _recorded_issue_for_conflict(
@@ -555,6 +871,20 @@ def reconcile(
             )
             if issue:
                 if not dry_run:
+                    assert upstream_issue_lookup is not None
+                    ack_ok, ack_reason = upstream_issue_lookup.acknowledge_replacement(
+                        issue, source_path, consumer_repo, diff
+                    )
+                    if not ack_ok:
+                        kept_reason = (
+                            f"merge conflict; product version kept ({ack_reason})"
+                            if ack_reason
+                            else "merge conflict; product version kept "
+                            "(upstream issue update refused)"
+                        )
+                        return Reconciliation(
+                            ACTION_KEPT, EDITED, kept_reason, detection.base_blob, diff
+                        )
                     dst_file.write_text(source_text, encoding="utf-8")
                     shutil.copymode(src_file, dst_file)
                 return Reconciliation(
@@ -597,6 +927,7 @@ def discover_co_keep_dependencies(
     *,
     consumer_repo: str = "",
     upstream_issue_lookup: UpstreamIssueLookup | None = None,
+    pre_acknowledge: bool = False,
 ) -> set[str]:
     """Dry-run reconciliation to find local deps of program files that would be kept."""
     co_keep: set[str] = set()
@@ -622,7 +953,24 @@ def discover_co_keep_dependencies(
             consumer_repo=consumer_repo,
             upstream_issue_lookup=upstream_issue_lookup,
         )
-        if outcome.action != ACTION_KEPT:
+        action = outcome.action
+        diff_text = outcome.upstream_diff or ""
+        if (
+            action == ACTION_REPLACED
+            and pre_acknowledge
+            and upstream_issue_lookup is not None
+            and diff_text.strip()
+        ):
+            issue, _reason = _recorded_issue_for_conflict(
+                upstream_issue_lookup, source_rel, consumer_repo, diff_text
+            )
+            if issue:
+                ack_ok, _ack_reason = upstream_issue_lookup.acknowledge_replacement(
+                    issue, source_rel, consumer_repo, diff_text
+                )
+                if not ack_ok:
+                    action = ACTION_KEPT
+        if action != ACTION_KEPT:
             continue
         try:
             kept_text = dst.read_text(encoding="utf-8")
@@ -660,6 +1008,8 @@ def last_commit(repo_root: Path, path: str) -> str:
 ISSUE_MARKER = "product-edit-upstream:v1"
 ISSUE_TITLE_PREFIX = "Carry product edit upstream: "
 _MARKER_RE = re.compile(r"<!-- " + re.escape(ISSUE_MARKER) + r" (\{.*?\}) -->")
+REPLACEMENT_ACK_MARKER = "product-edit-replacement-ack:v1"
+_REPLACEMENT_ACK_RE = re.compile(r"<!-- " + re.escape(REPLACEMENT_ACK_MARKER) + r" (\{.*?\}) -->")
 _DIFF_LIMIT = 20000
 
 
@@ -691,6 +1041,8 @@ def plan_upstream_issues(
         for source in result.get("product_edit_checked") or []:
             checked.setdefault(str(source), set()).add(repo)
         for edit in result.get("product_edits") or []:
+            if edit.get("detection") == NOT_EDITED:
+                continue
             if edit.get("action") in (
                 ACTION_KEPT,
                 ACTION_MERGED,
@@ -768,20 +1120,24 @@ def _carried_entries(
         if isinstance(entry, dict) and entry.get("repo")
     }
     carried = []
+    source = str(meta.get("source") or "")
+    body = issue.get("body") or ""
     for repo in sorted(str(product) for product in meta.get("products") or []):
         entry = recorded.get(repo, {})
         if repo in current_repos:
             continue
-        if repo in checked_repos and entry.get("action") != ACTION_REPLACED:
+        recorded_diff = _recorded_diff(body, repo)
+        acknowledged = _has_replacement_ack(issue, source, repo, recorded_diff)
+        if repo in checked_repos and entry.get("action") != ACTION_REPLACED and not acknowledged:
             continue
         carried.append(
             {
                 "repo": repo,
                 "source": meta.get("source"),
                 "target": entry.get("target") or meta.get("source"),
-                "action": entry.get("action") or "unknown",
+                "action": ACTION_REPLACED if acknowledged else (entry.get("action") or "unknown"),
                 "last_product_commit": entry.get("last_product_commit") or "",
-                "upstream_diff": _recorded_diff(issue.get("body") or "", repo),
+                "upstream_diff": recorded_diff,
             }
         )
     return carried
@@ -887,6 +1243,17 @@ def list_open_upstream_issues(repo: str) -> list[dict]:
     return [issue for issue in listed if str(issue.get("title", "")).startswith(ISSUE_TITLE_PREFIX)]
 
 
+def list_issue_comments(repo: str, number: int) -> list[dict]:
+    raw = _gh("issue", "view", str(number), "--repo", repo, "--json", "comments")
+    parsed = json.loads(raw or "{}")
+    comments = parsed.get("comments") if isinstance(parsed, dict) else []
+    return comments if isinstance(comments, list) else []
+
+
+def post_issue_comment(repo: str, number: int, body: str) -> None:
+    _gh("issue", "comment", str(number), "--repo", repo, "--body-file", "-", input_text=body)
+
+
 def _issue_labels(issue: dict) -> set[str]:
     labels = issue.get("labels") or []
     if labels and isinstance(labels[0], dict):
@@ -964,20 +1331,116 @@ def _drop_pending_upsert(pending: list[dict], source: str) -> list[dict]:
     return [entry for entry in pending if entry.get("source") != source]
 
 
+def _append_summary(summary_path: str, text: str) -> None:
+    if summary_path:
+        with open(summary_path, "a", encoding="utf-8") as handle:
+            handle.write(text + "\n")
+
+
+def _hydrate_candidate_comments(
+    results: list[dict],
+    candidates: list[dict],
+    repo: str,
+) -> tuple[set[str], list[str]]:
+    """Fetch comments for open issues whose products appear cleared without a body replaced entry."""
+    checked_by_source: dict[str, set[str]] = {}
+    current_by_source: dict[str, set[str]] = {}
+    for result in results:
+        repo_name = str(result.get("repo", ""))
+        for source in result.get("product_edit_checked") or []:
+            checked_by_source.setdefault(str(source), set()).add(repo_name)
+        for edit in result.get("product_edits") or []:
+            if edit.get("detection") == NOT_EDITED:
+                continue
+            if edit.get("action") in (
+                ACTION_KEPT,
+                ACTION_MERGED,
+                ACTION_UNCHANGED,
+                ACTION_REPLACED,
+            ):
+                current_by_source.setdefault(str(edit["source"]), set()).add(repo_name)
+
+    unreadable_sources: set[str] = set()
+    failure_messages: list[str] = []
+    for issue in candidates:
+        if "comments" in issue:
+            continue
+        meta = _issue_meta(issue)
+        if not meta:
+            continue
+        source = meta.get("source")
+        number = issue.get("number")
+        if not isinstance(source, str) or not number:
+            continue
+        checked_repos = checked_by_source.get(source, set())
+        if not checked_repos:
+            continue
+        current_repos = current_by_source.get(source, set())
+        recorded_entries = {
+            str(entry.get("repo")): entry
+            for entry in meta.get("entries") or []
+            if isinstance(entry, dict) and entry.get("repo")
+        }
+        needs_comments = any(
+            str(product) in checked_repos
+            and str(product) not in current_repos
+            and recorded_entries.get(str(product), {}).get("action") != ACTION_REPLACED
+            for product in meta.get("products") or []
+        )
+        if not needs_comments:
+            continue
+        try:
+            issue["comments"] = list_issue_comments(repo, int(number))
+        except subprocess.CalledProcessError as exc:
+            detail = _gh_error_detail(exc)
+            message = f"Could not read comments for upstream issue #{number}: {detail}"
+            failure_messages.append(message)
+            unreadable_sources.add(source)
+            print(f"::warning::{message}")
+    return unreadable_sources, failure_messages
+
+
 def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_path: str) -> int:
     try:
         pending_upserts = _load_pending_upserts(results_dir)
     except (OSError, ValueError) as exc:
-        print(f"::error::Could not load {_PENDING_UPSTREAM_UPSERTS}: {exc}")
+        message = f"Could not load {_PENDING_UPSTREAM_UPSERTS}: {exc}"
+        print(f"::error::{message}")
+        _append_summary(
+            summary_path,
+            f"## Product edits\n\n- Upstream issue reconciliation error: {message}\n",
+        )
         return 1
     results = _load_results(results_dir)
     # A plain listing, not search: the search index lags and would open duplicates.
     try:
         candidates = list_open_upstream_issues(repo)
     except subprocess.CalledProcessError as exc:
-        print(f"::error::Could not list upstream issues: {exc.stderr}")
+        detail = _gh_error_detail(exc)
+        message = f"Could not list upstream issues: {detail}"
+        print(f"::error::{message}")
+        _append_summary(
+            summary_path,
+            f"## Product edits\n\n- Upstream issue reconciliation error: {message}\n",
+        )
         return 1
-    plan = plan_upstream_issues(results, candidates)
+    unreadable_sources, comment_failures = _hydrate_candidate_comments(results, candidates, repo)
+    plan_results = (
+        [
+            {
+                **result,
+                "product_edit_checked": [
+                    src
+                    for src in result.get("product_edit_checked") or []
+                    if str(src) not in unreadable_sources
+                ],
+            }
+            for result in results
+        ]
+        if unreadable_sources
+        else results
+    )
+    plan = plan_upstream_issues(plan_results, candidates)
     _merge_pending_into_plan(plan, pending_upserts)
 
     closing = {item["source"] for item in plan["close"]}
@@ -986,21 +1449,14 @@ def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_pat
         for meta in (_issue_meta(issue) for issue in candidates)
         if meta and isinstance(meta.get("source"), str) and meta["source"] not in closing
     }
-    failures = 0
+    failure_messages: list[str] = list(comment_failures)
+    failures = len(comment_failures)
     upserted = 0
     for item in plan["upsert"]:
         if dry_run:
             print(f"[dry-run] would upsert upstream issue for {item['source']}")
             continue
         try:
-            existing = next(
-                (
-                    issue
-                    for issue in candidates
-                    if issue.get("number") == item["number"] and item["number"]
-                ),
-                None,
-            )
             if item["number"]:
                 _gh(
                     "issue",
@@ -1012,7 +1468,6 @@ def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_pat
                     "-",
                     input_text=item["body"],
                 )
-                _ensure_priority_label(repo, int(item["number"]), existing)
             else:
                 _gh(
                     "issue",
@@ -1032,8 +1487,12 @@ def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_pat
             pending_upserts = _drop_pending_upsert(pending_upserts, item["source"])
         except subprocess.CalledProcessError as exc:
             failures += 1
+            detail = _gh_error_detail(exc)
+            message = f"Could not upsert upstream issue for {item['source']}: {detail}"
+            failure_messages.append(message)
             pending_upserts = _record_pending_upsert(pending_upserts, item)
-            print(f"::warning::Could not upsert upstream issue for {item['source']}: {exc.stderr}")
+            print(f"::warning::{message}")
+    label_attempted: set[int] = set()
     for issue in candidates:
         meta = _issue_meta(issue)
         if not meta:
@@ -1044,13 +1503,20 @@ def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_pat
         number = issue.get("number")
         if not number:
             continue
+        issue_number = int(number)
+        if issue_number in label_attempted:
+            continue
+        label_attempted.add(issue_number)
         if dry_run:
             continue
         try:
-            _ensure_priority_label(repo, int(number), issue)
+            _ensure_priority_label(repo, issue_number, issue)
         except subprocess.CalledProcessError as exc:
             failures += 1
-            print(f"::warning::Could not label upstream issue #{number}: {exc.stderr}")
+            detail = _gh_error_detail(exc)
+            message = f"Could not label upstream issue #{issue_number}: {detail}"
+            failure_messages.append(message)
+            print(f"::warning::{message}")
     closed = 0
     for item in plan["close"]:
         if dry_run:
@@ -1070,7 +1536,10 @@ def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_pat
             closed += 1
         except subprocess.CalledProcessError as exc:
             failures += 1
-            print(f"::warning::Could not close upstream issue #{item['number']}: {exc.stderr}")
+            detail = _gh_error_detail(exc)
+            message = f"Could not close upstream issue #{item['number']}: {detail}"
+            failure_messages.append(message)
+            print(f"::warning::{message}")
 
     counts = held_summary(results, open_sources)
     replaced_items = [
@@ -1098,11 +1567,15 @@ def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_pat
             target_path = edit.get("target") or edit.get("source") or ""
             lines.append(f"- `{repo_name}` `{target_path}`: replaced (issue #{issue_ref})")
         lines.append("")
+    if failure_messages:
+        lines.append("### Upstream issue failures")
+        lines.append("")
+        for msg in failure_messages:
+            lines.append(f"- {msg}")
+        lines.append("")
     text = "\n".join(lines)
     print(text)
-    if summary_path:
-        with open(summary_path, "a", encoding="utf-8") as handle:
-            handle.write(text + "\n")
+    _append_summary(summary_path, text)
     if not dry_run:
         _save_pending_upserts(results_dir, pending_upserts)
     return 1 if failures else 0
