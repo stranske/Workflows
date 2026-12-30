@@ -803,6 +803,7 @@ jobs:
         id: run_muse
         if: always() && steps.capability_evidence.outcome != 'failure'
         env:
+          WORKFLOWS_TOKEN: ''
           # The CLI creates its own commits; override its default identity for attribution.
           GIT_AUTHOR_NAME: muse
           GIT_AUTHOR_EMAIL: muse@users.noreply.github.com

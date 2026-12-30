@@ -343,6 +343,14 @@ def test_coordinator_requests_extend_only_when_due(tmp_path, monkeypatch):
         return coordinator.StepResult(name, False, 0), 1, []
 
     monkeypatch.setattr(coordinator, "run_subprocess_with_repairs", capture_round_one)
+    # main() also runs the user-review report, which reads GitHub, and starts the due product
+    # user sessions, which run real agents.
+    monkeypatch.setattr(
+        coordinator,
+        "run_subprocess",
+        lambda _command, *, name, **_kwargs: coordinator.StepResult(name, True, 0),
+    )
+    monkeypatch.setattr(coordinator, "run_product_user_sessions", lambda _args: None)
     monkeypatch.setattr(
         coordinator,
         "load_registry",

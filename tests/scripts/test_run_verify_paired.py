@@ -603,6 +603,7 @@ def test_real_sdk_http_transport_bounded_and_no_redirect_fallback(
             "/v1/messages/count_tokens",
             "/v1/messages",
             "/v1/models/claude-sonnet-5-5",
+            "/v1/models/claude-sonnet-5-6",
         }
         metadata = request.method == "GET"
         count = request.url.path.endswith(("input_tokens", "count_tokens"))
@@ -793,7 +794,7 @@ def test_real_representative_packets_actual_native_payloads(enabled, native, mon
         if kind != "generation":
             continue
         assert payload.get("max_output_tokens", payload.get("max_tokens")) == 128000
-        assert payload["model"] == ("gpt-6.1-terra" if provider == "openai" else "claude-opus-5-5")
+        assert payload["model"] == ("gpt-6.1-terra" if provider == "openai" else "claude-opus-5-6")
         assert "effort" not in payload and "output_config" not in payload
         text = payload["input"] if provider == "openai" else payload["messages"]
         # The full frozen prompt is present in the actual SDK request, not a legacy truncation.
