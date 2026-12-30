@@ -81,7 +81,11 @@ def _maint68_sync_script() -> str:
 def _seed_maint68_workflows(repo: Path) -> None:
     """Add manifest compiler inputs the inlined Maint 68 step expects."""
     root = Path(__file__).resolve().parents[2]
-    for rel in ("scripts/sync_status_file_ignores.py", "templates/consumer-repo/.gitignore"):
+    for rel in (
+        "scripts/__init__.py",
+        "scripts/sync_status_file_ignores.py",
+        "templates/consumer-repo/.gitignore",
+    ):
         dest = repo / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text((root / rel).read_text(encoding="utf-8"), encoding="utf-8")
@@ -96,6 +100,7 @@ def _run_maint68_copy(tmp_path: Path, plan: dict, *, repo: str = "stranske/Examp
     if not tools_checkout.is_symlink():
         tools_checkout.symlink_to(root, target_is_directory=True)
     output = tmp_path / "github_output"
+    output.write_text("", encoding="utf-8")
     completed = subprocess.run(
         [sys.executable, "-B", "-c", _maint68_sync_script()],
         cwd=tmp_path,
@@ -613,23 +618,33 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
 
     artifact_script = tmp_path / "write-sync-result.sh"
     artifact_script.write_text(_maint68_step_script("Write sync result artifact"), encoding="utf-8")
-    artifact = subprocess.run(
-        ["bash", "-e", str(artifact_script)],
-        cwd=tmp_path,
-        env={
-            "PATH": os.environ["PATH"],
-            "REPO": consumer,
-            "SYNC_OUTCOME": "success",
-            "HAS_CHANGES": "true",
-            "CREATE_PR_STATUS": "created_pr",
-        },
-        capture_output=True,
-        text=True,
-    )
-    assert artifact.returncode == 0, artifact.stdout + artifact.stderr
     results_dir = tmp_path / "artifacts/consumer-sync-results"
     artifact_file = results_dir / "stranske-Portable-Alpha-Extension-Model.json"
-    sync_result = json.loads(artifact_file.read_text(encoding="utf-8"))
+    source_commit = _git(repo, "rev-parse", "HEAD").strip()
+
+    def write_result(*, create_pr_status: str = "") -> dict:
+        output = (tmp_path / "github_output").read_text(encoding="utf-8")
+        sync_outputs = dict(line.split("=", 1) for line in output.splitlines())
+        artifact = subprocess.run(
+            ["bash", "-e", str(artifact_script)],
+            cwd=tmp_path,
+            env={
+                "PATH": os.environ["PATH"],
+                "REPO": consumer,
+                "SOURCE_COMMIT": source_commit,
+                "CONSUMER_HEAD_SHA": _git(consumer_root, "rev-parse", "HEAD").strip(),
+                "SYNC_OUTCOME": "success",
+                "HAS_CHANGES": sync_outputs["has_changes"],
+                "CHANGES_COUNT": sync_outputs["changes_count"],
+                "CREATE_PR_STATUS": create_pr_status,
+            },
+            capture_output=True,
+            text=True,
+        )
+        assert artifact.returncode == 0, artifact.stdout + artifact.stderr
+        return json.loads(artifact_file.read_text(encoding="utf-8"))
+
+    sync_result = write_result(create_pr_status="created_pr")
     assert sync_result["repo"] == consumer
     assert sync_result["product_edit_checked"] == [source]
     assert sync_result["product_edits"] == [edit]
@@ -661,7 +676,7 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
 
     # Replay against the published consumer file and the persisted upstream issue.
     old_blob = _git(consumer_root, "rev-parse", f"HEAD:{source}").strip()
-    _git(consumer_root, "add", source)
+    _git(consumer_root, "add", "--", source, ".gitignore")
     _git(consumer_root, "commit", "-qm", "sync replacement")
     delivered_blob = _git(consumer_root, "rev-parse", f"HEAD:{source}").strip()
     assert delivered_blob != old_blob
@@ -691,11 +706,14 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
 
     _run_maint68_copy(tmp_path, delivery_plan, repo=consumer)
 
-    replay_record = json.loads(record_file.read_text(encoding="utf-8"))
-    assert replay_record["product_edit_checked"] == [source]
-    assert replay_record["product_edits"] == []
-    assert _git(consumer_root, "diff", "HEAD", "--", source) == ""
-    replay_plan = dpe.plan_upstream_issues([{"repo": consumer, **replay_record}], [persisted_issue])
+    replay_result = write_result()
+    assert replay_result["repo"] == consumer
+    assert replay_result["source_commit"] == source_commit
+    assert replay_result["consumer_head_sha"] == _git(consumer_root, "rev-parse", "HEAD").strip()
+    assert replay_result["status"] == "no_changes"
+    assert replay_result["product_edit_checked"] == [source]
+    assert replay_result["product_edits"] == []
+    replay_plan = dpe.plan_upstream_issues([replay_result], [persisted_issue])
     assert replay_plan == {"upsert": [], "close": []}
 
 
