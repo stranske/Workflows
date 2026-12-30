@@ -10161,6 +10161,312 @@ test('autoReconcileTasks skips when no high-confidence matches', async () => {
   assert.deepEqual(result.sources, { llm: 0, commit: 0 }, 'Should report zero sources');
 });
 
+async function runAutoReconcile(initialBody, llmCompletedTasks) {
+  let body = initialBody;
+  const github = {
+    rest: {
+      pulls: {
+        async get() {
+          return { data: { number: 1, body, head: { sha: 'h' }, base: { sha: 'b' } } };
+        },
+        async update({ body: next }) {
+          body = next;
+          return { data: {} };
+        },
+      },
+    },
+  };
+  const result = await autoReconcileTasks({
+    github,
+    context: { repo: { owner: 'o', repo: 'r' } },
+    prNumber: 1,
+    llmCompletedTasks,
+    core: buildCore(),
+  });
+  return { result, body };
+}
+
+test('autoReconcileTasks checks matching unchecked task', async () => {
+  const body = [
+    '### Tasks',
+    '- [ ] Add widget.js',
+    '- [ ] Document widget.js',
+    '',
+    '### Acceptance Criteria',
+    '- [ ] All tests pass',
+  ].join('\n');
+  const outcome = await runAutoReconcile(body, ['Add widget.js']);
+  assert.equal(outcome.result.updated, true);
+  const lines = outcome.body.split('\n');
+  assert.equal(lines[1], '- [x] Add widget.js');
+  assert.equal(lines[2], '- [ ] Document widget.js');
+  assert.equal(lines[5], '- [ ] All tests pass');
+});
+
+test('autoReconcileTasks preserves CRLF line endings', async () => {
+  const body = [
+    '### Tasks',
+    '- [ ] Add widget.js',
+    '- [ ] Document widget.js',
+    '',
+    '### Acceptance Criteria',
+    '- [ ] All tests pass',
+  ].join('\r\n');
+  const outcome = await runAutoReconcile(body, ['Add widget.js']);
+  assert.equal(outcome.result.updated, true);
+  const resultBody = outcome.body;
+  const lfCount = (resultBody.match(/\n/g) || []).length;
+  const crCount = (resultBody.match(/\r/g) || []).length;
+  const crlfCount = (resultBody.match(/\r\n/g) || []).length;
+  assert.equal(lfCount, crlfCount, 'Every LF must be part of a CRLF pair');
+  assert.equal(crCount, crlfCount, 'Every CR must be part of a CRLF pair');
+  const parts = resultBody.split('\r\n');
+  assert.equal(parts[1], '- [x] Add widget.js');
+  assert.equal(parts[2], '- [ ] Document widget.js');
+  assert.equal(parts[5], '- [ ] All tests pass');
+});
+
+test('autoReconcileTasks escapes regex metacharacters', async () => {
+  const body = [
+    '### Tasks',
+    '- [x] Add widget.js',
+    '- [ ] Add widgetXjs',
+    '',
+    '### Acceptance Criteria',
+    '- [ ] All tests pass',
+  ].join('\n');
+  const outcome = await runAutoReconcile(body, ['Add widget.js']);
+  assert.equal(outcome.result.updated, false);
+  assert.equal(outcome.body.split('\n')[2], '- [ ] Add widgetXjs');
+});
+
+for (const [newlineId, newline] of [['lf', '\n'], ['crlf', '\r\n']]) {
+  test(`autoReconcileTasks does not prefix-match a longer task (${newlineId})`, async () => {
+    const task = 'Add widget.js';
+    const body = [
+      '### Tasks',
+      `- [x] ${task}`,
+      `- [ ] ${task} tests`,
+      '',
+      '### Acceptance Criteria',
+      '- [ ] All tests pass',
+    ].join(newline);
+    const outcome = await runAutoReconcile(body, [task]);
+    const lines = outcome.body.split(newline);
+    assert.equal(outcome.result.updated, false);
+    assert.equal(outcome.result.tasksChecked, 0);
+    assert.equal(lines[1], `- [x] ${task}`);
+    assert.equal(lines[2], `- [ ] ${task} tests`, 'a longer task is not a prefix match');
+  });
+}
+
+for (const [headingId, heading] of [
+  ['h3_ac', '### Acceptance Criteria'],
+  ['h4_summary_ac', '#### Acceptance criteria'],
+  ['h3_dod', '### Definition of Done'],
+]) {
+  for (const [newlineId, newline] of [['lf', '\n'], ['crlf', '\r\n']]) {
+    test(`autoReconcileTasks never checks acceptance criteria (${headingId}, ${newlineId})`, async () => {
+      const task = 'Add widget.js';
+      const body = [
+        '### Tasks',
+        `- [x] ${task}`,
+        '',
+        heading,
+        `- [ ] ${task} without regressions`,
+        `- [ ] ${task}`,
+      ].join(newline);
+      const outcome = await runAutoReconcile(body, [task]);
+      const lines = outcome.body.split(newline);
+      assert.equal(outcome.result.updated, false);
+      assert.equal(outcome.result.tasksChecked, 0);
+      assert.equal(lines[4], `- [ ] ${task} without regressions`, 'acceptance stays unchecked');
+      assert.equal(lines[5], `- [ ] ${task}`, 'same-text acceptance stays unchecked');
+    });
+  }
+}
+
+test('autoReconcileTasks checks every task copy but never an acceptance criterion', async () => {
+  const task = 'Add widget.js';
+
+  const bodyAlreadyChecked = [
+    '### Tasks',
+    `- [x] ${task}`,
+    `- [ ] ${task} tests`,
+    '',
+    '### Acceptance Criteria',
+    `- [ ] ${task} without regressions`,
+    `- [ ] ${task}`,
+  ].join('\n');
+  const resChecked = await runAutoReconcile(bodyAlreadyChecked, [task]);
+  const checkedLines = resChecked.body.split('\n');
+
+  const bodyNoUncheckedTask = [
+    '### Tasks',
+    `- [x] ${task}`,
+    '',
+    '### Acceptance Criteria',
+    `- [ ] ${task} without regressions`,
+    `- [ ] ${task}`,
+  ].join('\n');
+  const resAcOnly = await runAutoReconcile(bodyNoUncheckedTask, [task]);
+  const acLines = resAcOnly.body.split('\n');
+
+  const bodyWithEcho = [
+    '### Tasks',
+    `- [ ] ${task}`,
+    `- [ ] ${task} tests`,
+    '',
+    '### Acceptance Criteria',
+    `- [ ] ${task} without regressions`,
+    `- [ ] ${task}`,
+    '',
+    '## Notes',
+    `- [ ] ${task}`,
+  ].join('\n');
+  const resEcho = await runAutoReconcile(bodyWithEcho, [task]);
+  const echoLines = resEcho.body.split('\n');
+
+  assert.equal(resChecked.result.updated, false);
+  assert.equal(checkedLines[2], `- [ ] ${task} tests`, 'a longer task is not a prefix match');
+  assert.equal(checkedLines[5], `- [ ] ${task} without regressions`, 'acceptance stays unchecked');
+  assert.equal(checkedLines[6], `- [ ] ${task}`, 'same-text acceptance stays unchecked');
+
+  assert.equal(resAcOnly.result.updated, false);
+  assert.equal(acLines[4], `- [ ] ${task} without regressions`, 'acceptance stays unchecked');
+  assert.equal(acLines[5], `- [ ] ${task}`, 'same-text acceptance stays unchecked');
+
+  assert.equal(resEcho.result.updated, true);
+  assert.equal(echoLines[1], `- [x] ${task}`);
+  assert.equal(echoLines[2], `- [ ] ${task} tests`, 'a longer task is not a prefix match');
+  assert.equal(echoLines[5], `- [ ] ${task} without regressions`, 'acceptance stays unchecked');
+  assert.equal(echoLines[6], `- [ ] ${task}`, 'an acceptance line with the same text stays unchecked');
+  assert.equal(echoLines[9], `- [x] ${task}`, 'an echoed copy outside acceptance is checked');
+});
+
+test('autoReconcileTasks keeps acceptance protection across nested subheadings', async () => {
+  const task = 'Add widget.js';
+  const body = [
+    '### Acceptance Criteria',
+    '#### Functional checks',
+    `- [ ] ${task}`,
+    '',
+    '### Tasks',
+    `- [ ] ${task}`,
+    '',
+    '## Notes',
+    `- [ ] ${task}`,
+  ].join('\n');
+  const outcome = await runAutoReconcile(body, [task]);
+  const lines = outcome.body.split('\n');
+  assert.equal(outcome.result.updated, true);
+  assert.equal(lines[2], `- [ ] ${task}`, 'acceptance nested subheading stays unchecked');
+  assert.equal(lines[5], `- [x] ${task}`, 'Tasks copy is checked');
+  assert.equal(lines[8], `- [x] ${task}`, 'Notes copy outside acceptance is checked');
+});
+
+test('autoReconcileTasks longer code fence does not close on shorter fence', async () => {
+  const task = 'Add widget.js';
+  const body = [
+    '### Tasks',
+    `- [ ] ${task}`,
+    '',
+    '````',
+    '```',
+    `- [ ] ${task}`,
+    '```',
+    '~~~example',
+    `- [ ] ${task}`,
+    '````',
+  ].join('\n');
+  const outcome = await runAutoReconcile(body, [task]);
+  const lines = outcome.body.split('\n');
+  assert.equal(outcome.result.updated, true);
+  assert.equal(lines[1], `- [x] ${task}`, 'Tasks copy is checked');
+  assert.equal(lines[5], `- [ ] ${task}`, 'checkbox inside 4-backtick block stays unchecked');
+  assert.equal(lines[8], `- [ ] ${task}`, 'second checkbox inside block stays unchecked');
+});
+
+for (const [newlineId, newline] of [['lf', '\n'], ['crlf', '\r\n']]) {
+  test(`autoReconcileTasks commented heading keeps acceptance protection (${newlineId})`, async () => {
+    const task = 'Add widget.js';
+    const body = [
+      '### Tasks',
+      `- [ ] ${task}`,
+      '',
+      '### Acceptance Criteria',
+      '<!--',
+      '### Notes',
+      '-->',
+      `- [ ] ${task}`,
+      `<!-- - [ ] ${task} -->`,
+      '<!-- ## Notes --> trailing',
+      `- [ ] ${task}`,
+    ].join(newline);
+    const outcome = await runAutoReconcile(body, [task]);
+    const lines = outcome.body.split(newline);
+    assert.equal(outcome.result.updated, true);
+    assert.equal(lines[1], `- [x] ${task}`, 'Tasks copy is checked');
+    assert.equal(lines[7], `- [ ] ${task}`, 'commented heading does not clear acceptance protection');
+    assert.equal(lines[10], `- [ ] ${task}`, 'inline-commented heading does not clear protection');
+  });
+}
+
+test('autoReconcileTasks never checks a commented checkbox', async () => {
+  const task = 'Add widget.js';
+  const body = [
+    '### Tasks',
+    `- [ ] ${task} <!-- note -->`,
+    '<!--',
+    `- [ ] ${task}`,
+    '-->',
+    `<!-- - [ ] ${task} -->`,
+  ].join('\n');
+  const outcome = await runAutoReconcile(body, [task]);
+  const lines = outcome.body.split('\n');
+  assert.equal(outcome.result.updated, true);
+  assert.equal(lines[1], `- [x] ${task} <!-- note -->`, 'visible checkbox is checked, comment kept');
+  assert.equal(lines[3], `- [ ] ${task}`, 'multi-line commented checkbox stays unchecked');
+  assert.equal(lines[5], `<!-- - [ ] ${task} -->`, 'inline commented checkbox stays unchecked');
+});
+
+for (const [formId, acceptance, peer, nested] of [
+  ['h3_acceptance', '### Acceptance', '### Tasks', '#### Functional checks'],
+  ['bold_ac', '**Acceptance Criteria**', '**Tasks**', '### Subchecks'],
+  ['underline_acceptance', '__Acceptance__', '__Tasks__', '**Functional checks**'],
+  ['colon_ac', 'Acceptance Criteria:', 'Tasks:', '#### Functional checks'],
+  ['colon_acc', 'Acceptance:', 'Tasks:', '**Functional checks**'],
+  ['colon_dod', 'Definition of Done:', 'Tasks:', '### Subchecks'],
+]) {
+  for (const [newlineId, newline] of [['lf', '\n'], ['crlf', '\r\n']]) {
+    test(`autoReconcileTasks recognizes scope parser acceptance heading forms (${formId}, ${newlineId})`, async () => {
+      const task = 'Add widget.js';
+      const body = [
+        acceptance,
+        `- [ ] ${task}`,
+        nested,
+        `- [ ] ${task}`,
+        '',
+        peer,
+        `- [ ] ${task}`,
+      ].join(newline);
+      const outcome = await runAutoReconcile(body, [task]);
+      const lines = outcome.body.split(newline);
+      assert.equal(outcome.result.updated, true);
+      assert.equal(lines[1], `- [ ] ${task}`, 'acceptance copy stays unchecked');
+      assert.equal(lines[3], `- [ ] ${task}`, 'nested acceptance copy stays unchecked');
+      assert.equal(lines[6], `- [x] ${task}`, 'Tasks copy is checked');
+    });
+  }
+}
+
+test('autoReconcileTasks treats Acceptance notes heading as non-acceptance', async () => {
+  const task = 'Add widget.js';
+  const body = ['### Acceptance notes', `- [ ] ${task}`].join('\n');
+  const outcome = await runAutoReconcile(body, [task]);
+  assert.equal(outcome.body.split('\n')[1], `- [x] ${task}`);
+});
+
 // ========================================================
 // normaliseChecklistSection tests - Simple checkbox conversion
 // ========================================================
