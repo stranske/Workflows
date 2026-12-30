@@ -146,7 +146,7 @@ def test_sound_passes(tmp_path, monkeypatch) -> None:
 
 @pytest.mark.parametrize("skip_phase", ["head", "base"])
 @pytest.mark.parametrize("quiet_flag", [None, "-q", "-qq"], ids=["default", "quiet", "very-quiet"])
-def test_skipped_on_this_runner(tmp_path, skip_phase, quiet_flag) -> None:
+def test_skipped_on_this_runner(tmp_path, monkeypatch, capsys, skip_phase, quiet_flag) -> None:
     _init_repo(tmp_path)
     _write_app(tmp_path, 0)
     base = _commit(tmp_path, "base behavior")
@@ -170,16 +170,26 @@ def test_skipped_on_this_runner(tmp_path, skip_phase, quiet_flag) -> None:
     if quiet_flag:
         test_id += "[False]"
         command = f' command="python -m pytest {quiet_flag} {test_id}"'
-    spec = parse_deliberate_break_spec(
-        f"deliberate-break: test={test_id} test-file=test_app.py break-file=app.py{command}"
-    )
-    assert spec is not None
+    body = f"deliberate-break: test={test_id} test-file=test_app.py break-file=app.py{command}"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PR_BODY", body)
+    _capture_outputs(tmp_path, monkeypatch)
 
-    result = verify_spec(spec, base=base, cwd=tmp_path, enforce_tamper=False)
+    assert deliberate_break.main(["--base", base, "--no-tamper-check"]) == 1
 
+    output = capsys.readouterr()
+    result = json.loads(output.out)
     assert result["reason"] == "test-skipped-on-this-runner"
     assert result["verdict"] == VERDICT_BROKEN
     assert result["phase"] == skip_phase
+    assert result["marker_hint"] in output.err.splitlines()
+    marker_spec = parse_deliberate_break_spec(result["marker_hint"])
+    assert marker_spec is not None
+    assert (marker_spec.test_id, marker_spec.test_file, marker_spec.break_file) == (
+        test_id,
+        "test_app.py",
+        "app.py",
+    )
 
 
 def test_new_test_file_absent_on_base_skips_base_archive_rerun(tmp_path, monkeypatch) -> None:
@@ -2723,6 +2733,26 @@ def test_invalid_marker_failure_prints_the_required_fields(tmp_path, monkeypatch
     result = json.loads(captured.out)
     assert result["verdict"] == VERDICT_BROKEN
     assert result["reason"] == "invalid-marker"
+    assert result["marker_hint"] == "deliberate-break: test=... test-file=... break-file=..."
+    assert result["marker_hint"] in captured.err.splitlines()
+    assert out.read_text(encoding="utf-8") == f"verdict={VERDICT_BROKEN}\n"
+
+
+@pytest.mark.parametrize("body_bytes", [None, b"\xff"], ids=["missing", "invalid-utf8"])
+def test_unreadable_pr_body_failure_prints_the_required_fields(
+    tmp_path, monkeypatch, capsys, body_bytes
+):
+    out = _capture_outputs(tmp_path, monkeypatch)
+    body_file = tmp_path / "pr-body.md"
+    if body_bytes is not None:
+        body_file.write_bytes(body_bytes)
+
+    assert deliberate_break.main(["--pr-body-file", str(body_file)]) == 1
+
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
+    assert result["verdict"] == VERDICT_BROKEN
+    assert result["reason"] == "pr-body-unreadable"
     assert result["marker_hint"] == "deliberate-break: test=... test-file=... break-file=..."
     assert result["marker_hint"] in captured.err.splitlines()
     assert out.read_text(encoding="utf-8") == f"verdict={VERDICT_BROKEN}\n"

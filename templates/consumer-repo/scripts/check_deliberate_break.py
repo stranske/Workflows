@@ -1844,15 +1844,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-tamper-check", action="store_true")
     args = parser.parse_args(argv)
 
-    body = ""
-    if args.pr_body_file:
-        body = Path(args.pr_body_file).read_text(encoding="utf-8")
-    else:
-        body = os.environ.get(args.pr_body_env, "")
-
     spec = None
     try:
+        if args.pr_body_file:
+            body = Path(args.pr_body_file).read_text(encoding="utf-8")
+        else:
+            body = os.environ.get(args.pr_body_env, "")
         spec = parse_deliberate_break_spec(body)
+    except (OSError, UnicodeError) as exc:
+        result = _json_result(VERDICT_BROKEN, reason="pr-body-unreadable", detail=str(exc))
     except ValueError:
         result = _json_result(VERDICT_BROKEN, reason="invalid-marker")
     else:
@@ -1882,7 +1882,8 @@ def main(argv: list[str] | None = None) -> int:
                 marker_hint = marker
         result["marker_hint"] = marker_hint
         print(
-            "Set the intended test and source file explicitly in the PR description.",
+            "Add or update the explicit marker in the PR description with the intended "
+            "test and source file.",
             file=sys.stderr,
         )
         print(marker_hint, file=sys.stderr)
