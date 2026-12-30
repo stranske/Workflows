@@ -566,6 +566,7 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
         '    "issue list") cat upstream-issues.json ;;\n'
         "    \"issue view\") printf '%s\\n' '{\"comments\": []}' ;;\n"
         '    "issue comment") cat > /dev/null ;;\n'
+        '    "issue edit") [ "$3" = 42 ] && cat > edited-issue-body.md ;;\n'
         "    *) exit 1 ;;\n"
         "esac\n",
         encoding="utf-8",
@@ -600,7 +601,7 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
     assert proposed_issue["source"] == source
     assert diff.rstrip() in proposed_issue["body"]
 
-    issue = {**proposed_issue, "number": 42}
+    issue = {**proposed_issue, "number": 42, "labels": [{"name": "priority:normal"}]}
     issues_file.write_text(json.dumps([issue]), encoding="utf-8")
     _run_maint68_copy(tmp_path, delivery_plan, repo=consumer)
 
@@ -664,7 +665,7 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
             cwd=tmp_path,
             env={
                 "PATH": os.environ["PATH"],
-                "DRY_RUN": "true",
+                "DRY_RUN": "false",
                 "GITHUB_REPOSITORY": "stranske/Workflows",
                 "GITHUB_STEP_SUMMARY": str(summary_file),
             },
@@ -676,7 +677,10 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
 
     summary_file = tmp_path / "upstream-summary.md"
     summary_stdout = run_upstream_summary(summary_file)
-    assert f"[dry-run] would upsert upstream issue for {source}" in summary_stdout
+    assert "Upstream issues opened or updated: 1; closed: 0; failures: 0" in summary_stdout
+    edited_body = tmp_path / "edited-issue-body.md"
+    persisted_body = edited_body.read_text(encoding="utf-8")
+    assert persisted_body == updated_issue["body"]
     assert (
         f"- `{consumer}` `{source}`: replaced (issue #{issue['number']})"
         in summary_file.read_text(encoding="utf-8")
@@ -718,8 +722,9 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
     assert detection["status"] == dpe.NOT_EDITED
     assert detection["base_blob"] == delivered_blob
 
-    persisted_issue = {**issue, "body": updated_issue["body"]}
+    persisted_issue = {**issue, "body": persisted_body}
     issues_file.write_text(json.dumps([persisted_issue]), encoding="utf-8")
+    edited_body.unlink()
 
     _run_maint68_copy(tmp_path, delivery_plan, repo=consumer)
 
@@ -731,8 +736,8 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
     assert replay_result["product_edit_checked"] == [source]
     assert replay_result["product_edits"] == []
     replay_summary = tmp_path / "replay-summary.md"
-    replay_stdout = run_upstream_summary(replay_summary)
-    assert "[dry-run] would " not in replay_stdout
+    run_upstream_summary(replay_summary)
+    assert not edited_body.exists()
     assert (
         "Upstream issues opened or updated: 0; closed: 0; failures: 0"
         in replay_summary.read_text(encoding="utf-8")
