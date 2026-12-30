@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.70.10](https://github.com/stranske/Workflows/compare/v1.70.9...v1.70.10) (2026-12-30)
+
+
+### Bug Fixes
+
+* finish stranske/Workflows[#6453](https://github.com/stranske/Workflows/issues/6453) (closer repair) ([#6748](https://github.com/stranske/Workflows/issues/6748)) ([ed733ab](https://github.com/stranske/Workflows/commit/ed733ab6a789482c8435d29e464f48ff48202dff))
+
 ## [1.70.9](https://github.com/stranske/Workflows/compare/v1.70.8...v1.70.9) (2026-12-30)
 
 
