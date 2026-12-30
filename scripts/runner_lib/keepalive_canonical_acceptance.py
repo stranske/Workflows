@@ -13,6 +13,7 @@ from types import ModuleType
 _ISSUE_ACCEPTANCE_MODULE_NAMES: dict[int, str] = {
     6054: "scripts.issue_6054_acceptance",
     6358: "scripts.issue_6358_acceptance",
+    6672: "scripts.keepalive_cancelled_gate_rate_limit_acceptance",
 }
 
 
@@ -52,13 +53,20 @@ def _patch_body_for_extractable_gates(
     patcher_name: str,
 ) -> str:
     """Return ``body`` or a patched copy when a canonical acceptance module defines gates."""
+    mod = _import_acceptance_module(issue_number)
+    patcher: Callable[[str], str] | None = (
+        getattr(mod, patcher_name, None) if mod is not None else None
+    )
+    should_patch: Callable[[str], bool] | None = (
+        getattr(mod, "should_patch_body", None) if mod is not None else None
+    )
+    if mod is not None and callable(patcher) and callable(should_patch) and should_patch(body):
+        patched = patcher(body)
+        if extract_commands(patched):
+            return patched
     if extract_commands(body):
         return body
-    mod = _import_acceptance_module(issue_number)
-    if mod is None:
-        return body
-    patcher: Callable[[str], str] | None = getattr(mod, patcher_name, None)
-    if not callable(patcher):
+    if mod is None or not callable(patcher):
         return body
     patched = patcher(body)
     if extract_commands(patched):

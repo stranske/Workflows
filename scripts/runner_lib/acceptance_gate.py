@@ -193,7 +193,7 @@ def replace_acceptance_criteria_section(body: str, replacement: str) -> str:
 
 def resolve_acceptance_markdown(body: str, issue_number: int | None) -> str:
     """Use repository acceptance-gate modules when issue prose has no runnable gates."""
-    if issue_number is None or extract_commands(body):
+    if issue_number is None:
         return body
     root = str(_repository_root())
     if root not in sys.path:
@@ -203,8 +203,10 @@ def resolve_acceptance_markdown(body: str, issue_number: int | None) -> str:
     )
 
     patched = patch_issue_body_for_extractable_gates(issue_number, body)
-    if extract_commands(patched):
+    if patched != body and extract_commands(patched):
         return patched
+    if extract_commands(body):
+        return body
     canonical = load_canonical_acceptance_markdown(issue_number)
     if canonical is None:
         return body
