@@ -21,7 +21,8 @@ then the next dispatch appendix shows ``Rounds without ticking a task: 0`` (not 
 | 2025-12-30 (keepalive iteration 8) | 8 | **Rounds without ticking a task: 15** |
 | 2025-12-30 (keepalive iteration 9) | 9 | **Rounds without ticking a task: 16** |
 | 2025-12-30 (keepalive iteration 10) | 10 | **Rounds without ticking a task: 18** |
-| 2025-12-30 (keepalive iteration 11, this round) | 11 | **Rounds without ticking a task: 19** |
+| 2025-12-30 (keepalive iteration 11) | 11 | **Rounds without ticking a task: 19** |
+| 2025-12-30 (keepalive iteration 12, this round) | 12 | **Rounds without ticking a task: 0** |
 
 The live values are cumulative counters on this PR's keepalive history (multiple agent rounds without ticking a
 task checkbox), not a replay of the isolated three-Gate-wait protocol. They do **not** reproduce the pre-fix
@@ -55,6 +56,19 @@ Deliberate-break (reverted before commit, iteration 10): force summary recalcula
 Next-dispatch appendix in the test shows ``Rounds without ticking a task: 0`` after one task-ticking agent round and three ``gate-pending`` waits (not ``4``).
 
 Live keepalive prompt for this round: **19** (cumulative on this PR's history; does not reproduce the pre-fix **4** artifact).
+
+### Streak regression gate (2025-12-30, keepalive iteration 12)
+
+``node --test --test-name-pattern='three gate waits after a task tick' .github/scripts/__tests__/keepalive-loop.test.js`` → **pass** (exit 0).
+Next-dispatch appendix in the test shows ``Rounds without ticking a task: 0`` after one task-ticking agent round and three ``gate-pending`` waits (not ``4``).
+
+Live keepalive prompt for this round: **0** (reset after a task checkbox was ticked on the prior agent round; does not reproduce the pre-fix **4** artifact).
+
+### PR task checkbox links (keepalive iteration 12)
+
+``PYTEST_ADDOPTS=-m not slow pytest tests/scripts/test_issue_6642_acceptance_gates.py::test_issue_6642_codex_task_checkboxes_link_to_fix_and_test`` → **pass** (exit 0).
+``pr_body_with_keepalive_gates`` rewrites the two legacy task lines to cite fix ``210bc146e`` and regression gates
+``issue 6642 summary preserves streak on gate-pending`` / ``issue 6642 evaluate does not pre-increment streak`` (each with a ``deliberate-break`` marker).
 
 ### PR body reconciliation (keepalive iteration 5)
 
