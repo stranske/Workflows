@@ -2557,13 +2557,15 @@ jobs:
               }
               if (formatterWait.eligibility_stop) {
                 const reason =
-                  formatterWait.eligibility_stop === 'pr_not_open_after_wait'
-                    ? 'pull request no longer eligible after formatter wait'
-                    : formatterWait.eligibility_stop === 'local_loop'
-                      ? 'agents:local-loop owns this pull request'
-                      : formatterWait.eligibility_stop === 'agents_paused'
-                        ? 'agents:paused halts agent activity on this pull request'
-                        : 'could not revalidate pull request eligibility after formatter wait';
+                  formatterWait.eligibility_stop === 'autofix_disabled'
+                    ? 'autofix disabled for this pull request'
+                    : formatterWait.eligibility_stop === 'pr_not_open_after_wait'
+                      ? 'pull request no longer eligible after formatter wait'
+                      : formatterWait.eligibility_stop === 'local_loop'
+                        ? 'agents:local-loop owns this pull request'
+                        : formatterWait.eligibility_stop === 'agents_paused'
+                          ? 'agents:paused halts agent activity on this pull request'
+                          : 'could not revalidate pull request eligibility after formatter wait';
                 return stop(reason, formatterWait.eligibility_stop);
               }
             }

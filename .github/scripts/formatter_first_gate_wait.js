@@ -125,7 +125,6 @@ async function maybeWaitForFormatterFirst(context) {
     return { waited_ms: ffWaitedMs, hit: true, new_head: ffHead };
   }
 
-  core.info(`Formatter-first wait ended after ${ffWaitedMs}ms; starting agent.`);
   try {
     const fresh = await withRetry((client) =>
       client.rest.pulls.get({ owner, repo, pull_number: prNumber }));
@@ -134,6 +133,10 @@ async function maybeWaitForFormatterFirst(context) {
       : [];
     if (!fresh.data || fresh.data.state !== 'open' || fresh.data.draft) {
       return { waited_ms: ffWaitedMs, hit: false, eligibility_stop: 'pr_not_open_after_wait' };
+    }
+    const configMatch = String(fresh.data.body || '').match(/autofix\s*:\s*(true|false)/i);
+    if (configMatch?.[1].toLowerCase() === 'false') {
+      return { waited_ms: ffWaitedMs, hit: false, eligibility_stop: 'autofix_disabled' };
     }
     if (isLocalLoopOwned(freshLabels)) {
       return { waited_ms: ffWaitedMs, hit: false, eligibility_stop: 'local_loop' };
@@ -146,7 +149,9 @@ async function maybeWaitForFormatterFirst(context) {
     return { waited_ms: ffWaitedMs, hit: false, eligibility_stop: 'eligibility_recheck_failed' };
   }
 
-  await appendSummary(`formatter_first: waited ${ffWaitedMs}ms; agent started.`);
+  const line = `formatter_first: waited ${ffWaitedMs}ms; no formatter hit; continuing.`;
+  core.info(line);
+  await appendSummary(line);
   return { waited_ms: ffWaitedMs, hit: false };
 }
 

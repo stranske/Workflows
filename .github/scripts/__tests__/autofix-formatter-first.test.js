@@ -36,9 +36,10 @@ async function runLane(lane, scenario) {
         pullCalls += 1;
         if (scenario.failPullsAfter != null && pullCalls > scenario.failPullsAfter) throw new Error('api down');
         const sha = scenario.moveAtPoll > 0 && pullCalls > scenario.moveAtPoll ? newHead : headSha;
-        const lbls = [{ name: 'agent:codex' }];
+        const lbls = scenario.noAgentLabel ? [] : [{ name: 'agent:codex' }];
         if (scenario.pausedAfterFirst && pullCalls > 1) lbls.push({ name: 'agents:paused' });
-        return { data: { number: 12, state: 'open', draft: false, body: '', head: { sha, ref: 'codex/x', repo: { full_name: 'octo/repo' } }, labels: lbls } };
+        const body = scenario.disabledAfterFirst && pullCalls > 1 ? 'autofix: false' : '';
+        return { data: { number: 12, state: 'open', draft: false, body, head: { sha, ref: 'codex/x', repo: { full_name: 'octo/repo' } }, labels: lbls } };
       }) },
       issues: { addLabels: named('addLabels', async () => ({})), removeLabel: named('removeLabel', async () => ({})), createComment: named('createComment', async () => ({})) },
     },
@@ -59,7 +60,8 @@ async function runLane(lane, scenario) {
     if (id.endsWith('github-api-with-retry.js')) return retry;
     if (id.endsWith('agent_registry.js')) return require(path.join(ROOT, '.github/scripts/agent_registry.js'));
     if (id.endsWith('formatter_first_gate_wait.js')) {
-      return require(path.join(ROOT, '.github/scripts/formatter_first_gate_wait.js'));
+      const prefix = lane.name === 'agents-81' ? 'templates/consumer-repo' : '';
+      return require(path.join(ROOT, prefix, '.github/scripts/formatter_first_gate_wait.js'));
     }
     if (id.includes('failed_job_lines.js')) {
       return require(path.join(ROOT, '.github/scripts/failed_job_lines.js'));
@@ -102,14 +104,13 @@ for (const lane of LANES) {
   test(`${lane.name}: layout only, head moves, no Gate -> agent starts`, async () => {
     const r = await runLane(lane, { jobs: LINT_RUFF, moveAtPoll: 1, gateForNewHead: false });
     assert.equal(r.outputs.should_run, 'true');
-    // Countable miss marker for the 10-event effect criterion.
-    assert.match(r.summary, /formatter_first: waited \d+ms; agent started\./);
+    assert.match(r.summary, /formatter_first: waited \d+ms; no formatter hit; continuing\./);
     assert.match(r.outputs.formatter_first_waited_ms, /^\d+$/);
   });
   test(`${lane.name}: layout only, head stays -> agent starts after wait`, async () => {
     const r = await runLane(lane, { jobs: LINT, moveAtPoll: 0, gateForNewHead: false });
     assert.equal(r.outputs.should_run, 'true');
-    assert.match(r.summary, /formatter_first: waited \d+ms; agent started\./);
+    assert.match(r.summary, /formatter_first: waited \d+ms; no formatter hit; continuing\./);
     assert.ok(r.elapsed >= 100, `expected wait, got ${r.elapsed}ms`);
     assert.ok(r.pullCalls > 2, `expected polling, got ${r.pullCalls} pulls.get`);
   });
@@ -123,6 +124,12 @@ for (const lane of LANES) {
     const r = await runLane(lane, { jobs: LINT, moveAtPoll: 0, gateForNewHead: false, pausedAfterFirst: true });
     assert.equal(r.outputs.should_run, 'false');
     assert.equal(r.outputs.stop_reason, 'agents_paused');
+    assert.equal(r.calls.filter((c) => c === 'addLabels').length, 0);
+  });
+  test(`${lane.name}: autofix disabled during wait -> no agent, no label`, async () => {
+    const r = await runLane(lane, { jobs: LINT, noAgentLabel: true, disabledAfterFirst: true });
+    assert.equal(r.outputs.should_run, 'false');
+    assert.equal(r.outputs.stop_reason, 'autofix_disabled');
     assert.equal(r.calls.filter((c) => c === 'addLabels').length, 0);
   });
   test(`${lane.name}: eligibility recheck API failure -> no agent, no label`, async () => {
