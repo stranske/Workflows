@@ -49,14 +49,18 @@ RECOVERY_CLOSE_MARK = re.compile(r"<!-- ci-time-budget:recovery-close closed_at=
 REPORT_PATH = Path("docs/reports/ci-budget.json")
 REPORT_BRANCH = "ci-time-budget"
 SOURCE_REPO = "stranske/Workflows"
-RUN_SUMMARY_SCHEMA_LEGACY = "ci-budget-run-summary/v1"
 RUN_SUMMARY_SCHEMA = "ci-budget-run-summary/v2"
 CONTENTS_METADATA_ACCEPT = "application/vnd.github.object+json"
+# Seconds one invocation may wait on throttling. Backfill reads must leave
+# CHECKPOINT_WAIT_SECONDS of it, and CHECKPOINT_QUOTA_RESERVE requests, so the
+# summaries collected so far can still be published. A halt lasts one invocation.
 THROTTLE_RETRY_BUDGET_SECONDS = 120.0
+CHECKPOINT_WAIT_SECONDS = 60.0
+CHECKPOINT_QUOTA_RESERVE = 250
 
 
 class MeasurementStopped(RuntimeError):
-    """Measurement halted for quota; carries durable summaries collected so far."""
+    """Measurement interrupted; carries durable summaries collected so far."""
 
     def __init__(self, message: str, *, run_summaries: dict):
         super().__init__(message)
@@ -69,34 +73,34 @@ def _github_error_message(detail: Any) -> str:
     return str(detail or "")
 
 
-def _throttle_kind(status_code: int, detail: Any, headers: Any) -> str | None:
-    if status_code not in (403, 429):
+def _header_number(headers: Any, name: str) -> float | None:
+    try:
+        return float(headers.get(name))
+    except (AttributeError, TypeError, ValueError):
         return None
-    message = _github_error_message(detail).lower()
-    if status_code == 429:
-        return "primary"
-    if "secondary rate limit" in message:
-        return "secondary"
-    remaining = headers.get("X-RateLimit-Remaining") or headers.get("x-ratelimit-remaining")
-    if remaining is not None:
-        try:
-            if float(remaining) <= 0:
-                return "primary"
-        except ValueError:
-            pass
-    if "rate limit" in message:
-        return "primary"
-    return None
 
 
-def _retry_after_seconds(headers: Any, *, attempt: int) -> float:
-    raw = headers.get("Retry-After") or headers.get("retry-after")
-    if raw is not None:
-        try:
-            return max(0.0, float(raw))
-        except ValueError:
-            pass
-    return api_client.DEFAULT_RETRY_BACKOFF * (2 ** (attempt - 1))
+def _is_throttled(status_code: int, detail: Any, headers: Any) -> bool:
+    """Primary or secondary limit, as opposed to a permission 403."""
+    return status_code == 429 or (
+        status_code == 403
+        and (
+            "rate limit" in _github_error_message(detail).lower()
+            or _header_number(headers, "Retry-After") is not None
+            or _header_number(headers, "X-RateLimit-Remaining") == 0
+        )
+    )
+
+
+def _throttle_delay(headers: Any) -> float:
+    """GitHub's guidance: Retry-After, else the quota reset, else at least a minute."""
+    retry_after = _header_number(headers, "Retry-After")
+    if retry_after is not None:
+        return max(0.0, retry_after)
+    reset = _header_number(headers, "X-RateLimit-Reset")
+    if _header_number(headers, "X-RateLimit-Remaining") == 0 and reset is not None:
+        return max(0.0, reset - time.time())
+    return 60.0
 
 
 def immutable_run_identity(repo: str, run: dict) -> dict | None:
@@ -208,19 +212,15 @@ class GitHub:
             os.replace(temporary, cache)
         return jobs
 
-    def _handle_throttled_response(
-        self, method: str, path: str, status_code: int, detail: Any, headers: Any, attempt: int
-    ) -> bool:
-        """Return True when the caller should retry after honoring throttle guidance."""
-        kind = _throttle_kind(status_code, detail, headers)
-        if kind == "secondary":
-            delay = _retry_after_seconds(headers, attempt=attempt)
-            if attempt < 3 and delay <= self.throttle_retry_budget:
-                self.throttle_retry_budget -= delay
-                time.sleep(delay)
-                return True
-            return False
-        if kind == "primary" and self._blocks_backfill_reads(method, path):
+    def _wait_for_throttle(self, headers: Any, *, backfill: bool, waits: int) -> bool:
+        """Sleep as GitHub asks when the budget allows; otherwise stop backfill reads."""
+        delay = _throttle_delay(headers)
+        reserved = CHECKPOINT_WAIT_SECONDS if backfill else 0.0
+        if waits < 2 and delay <= self.throttle_retry_budget - reserved:
+            self.throttle_retry_budget -= delay
+            time.sleep(delay)
+            return True
+        if backfill:
             self.backfill_halted = True
         return False
 
@@ -266,7 +266,10 @@ class GitHub:
             headers["Authorization"] = f"Bearer {self.token}"
         transport = self._session
         request_error = api_client.requests.RequestException if api_client.requests else Exception
-        for attempt in range(1, attempts + 1):
+        backfill = self._blocks_backfill_reads(method, path)
+        attempt = 1
+        throttle_waits = 0
+        while True:
             try:
                 kwargs: dict[str, Any] = {
                     "headers": headers,
@@ -279,28 +282,31 @@ class GitHub:
                 if attempt >= attempts:
                     raise RuntimeError("GitHub API request failed.") from exc
                 api_client._sleep_with_backoff(api_client.DEFAULT_RETRY_BACKOFF, attempt)
+                attempt += 1
                 continue
             if response.status_code >= 400:
                 try:
                     detail = response.json()
                 except ValueError:
                     detail = response.text
-                if self._handle_throttled_response(
-                    method, path, response.status_code, detail, response.headers, attempt
-                ):
-                    continue
-                if (
-                    _throttle_kind(response.status_code, detail, response.headers) is None
-                    and api_client._should_retry(response.status_code, detail)
-                    and attempt < attempts
-                ):
+                if _is_throttled(response.status_code, detail, response.headers):
+                    # GitHub rejected the request unprocessed, so writes may repeat it too.
+                    if self._wait_for_throttle(
+                        response.headers, backfill=backfill, waits=throttle_waits
+                    ):
+                        throttle_waits += 1
+                        continue
+                elif api_client._should_retry(response.status_code, detail) and attempt < attempts:
                     api_client._sleep_with_backoff(api_client.DEFAULT_RETRY_BACKOFF, attempt)
+                    attempt += 1
                     continue
                 raise RuntimeError(f"GitHub API error {response.status_code}: {detail}")
+            remaining = _header_number(response.headers, "X-RateLimit-Remaining")
+            if backfill and remaining is not None and remaining <= CHECKPOINT_QUOTA_RESERVE:
+                self.backfill_halted = True
             if response.status_code == 204:
                 return None
             return response.json() if parse_json else response.text
-        raise RuntimeError("GitHub API request failed after retries.")
 
     def request(self, method: str, path: str, payload: dict | None = None) -> Any:
         return self._exchange(method, path, payload=payload)
@@ -399,13 +405,9 @@ def percentile(values: list[float], fraction: float) -> float:
 def _valid_run_summary(summary: dict, identity: dict) -> bool:
     if not isinstance(summary, dict) or summary.get("identity") != identity:
         return False
-    schema = summary.get("schema")
-    if schema == RUN_SUMMARY_SCHEMA_LEGACY:
-        return summary.get("max_minutes") is not None
-    if schema == RUN_SUMMARY_SCHEMA:
-        jobs = summary.get("jobs")
-        return isinstance(jobs, list) and bool(jobs)
-    return False
+    # v1 stored finished metrics, which cannot be recomputed when the cutoff moves.
+    jobs = summary.get("jobs")
+    return summary.get("schema") == RUN_SUMMARY_SCHEMA and isinstance(jobs, list) and bool(jobs)
 
 
 def _metrics_from_executed_jobs(
@@ -464,16 +466,6 @@ def _metrics_from_executed_jobs(
 def _materialize_run_summary(
     summary: dict, run: dict, repo: str, start: datetime, now: datetime
 ) -> dict | None:
-    schema = summary.get("schema")
-    if schema == RUN_SUMMARY_SCHEMA_LEGACY:
-        return {
-            "max_minutes": summary["max_minutes"],
-            "longest_job": summary.get("longest_job") or {},
-            "wall_clock_minutes": summary.get("wall_clock_minutes"),
-            "matched_rerun": bool(summary.get("matched_rerun")),
-        }
-    if schema != RUN_SUMMARY_SCHEMA:
-        return None
     created_at = summary.get("created_at")
     if created_at and not run.get("created_at"):
         run = {**run, "created_at": created_at}
@@ -552,11 +544,7 @@ def measure(
     longest: dict = {}
     wall_clock: list[float] = []
     matched_reruns = 0
-    backfill_interrupted = False
     for run in gate_runs(api, repo, start, now):
-        if getattr(api, "backfill_halted", False):
-            backfill_interrupted = True
-            break
         if run["conclusion"] not in {"success", "failure", "timed_out"}:
             continue
         identity = immutable_run_identity(repo, run)
@@ -577,10 +565,7 @@ def measure(
                     )
                 )
             except RuntimeError as exc:
-                if str(exc) == "GitHub API rate limit exhausted":
-                    backfill_interrupted = True
-                    break
-                raise
+                raise MeasurementStopped(str(exc), run_summaries=updated_summaries) from exc
             if identity is not None:
                 built = _compact_run_summary(repo, run, identity, jobs, start, now)
                 if built is not None:
@@ -609,11 +594,6 @@ def measure(
             longest=longest,
             wall_clock=wall_clock,
             matched_reruns=matched_reruns,
-        )
-    if backfill_interrupted:
-        raise MeasurementStopped(
-            "GitHub API rate limit exhausted",
-            run_summaries=updated_summaries,
         )
     if not samples:
         raise RuntimeError(
