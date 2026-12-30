@@ -124,8 +124,21 @@ def apply_corpus_promotion(
     if incumbent_label not in labels:
         raise ValueError(f"report labels must include incumbent key {incumbent_label!r}")
 
+    adjudicated = applied_count if applied_count is not None else row.get("adjudicated_runs")
+    try:
+        adjudicated_n = int(adjudicated)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        adjudicated_n = -1
+    if adjudicated_n <= 0:
+        raise ValueError(
+            f"candidate {provider_norm}:{to_id} has no adjudicated runs ({adjudicated!r}); "
+            "refusing registry promotion"
+        )
+
     if from_id == to_id:
-        return copy.deepcopy(registry)
+        raise ValueError(
+            f"selection already at model_id {to_id!r}; refusing no-op registry promotion"
+        )
 
     evidence_id = f"verifier-corpus-trial-{today.isoformat()}-{provider_norm}-{to_id}-run-{run_id}"
     new_registry = copy.deepcopy(registry)
@@ -155,9 +168,9 @@ def apply_corpus_promotion(
     new_selection["decided_at"] = today.isoformat()
     new_selection["review_by"] = (today + _dt.timedelta(days=REVIEW_INTERVAL_DAYS)).isoformat()
     new_selection["rationale"] = (
-        f"Owner direction 2026-12-06 (stranske/Workflows#5931): move to the current version of the "
+        f"Owner direction 2026-12-06 ({issue_ref}): move to the current version of the "
         f"line after a verifier corpus trial. maint-89 run {run_id} graded {to_id} **MEETS** against "
-        f"the incumbent {from_id} on the labelled corpus (same-tier successor at the same list price). "
+        f"the incumbent {from_id} on the labelled corpus. "
         "Trial evidence on recorded inputs, not production use; the revert is the selection_history entry."
     )
 
