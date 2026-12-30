@@ -20,7 +20,8 @@ then the next dispatch appendix shows ``Rounds without ticking a task: 0`` (not 
 | 2025-12-30 (keepalive iteration 7) | 7 | **Rounds without ticking a task: 13** |
 | 2025-12-30 (keepalive iteration 8) | 8 | **Rounds without ticking a task: 15** |
 | 2025-12-30 (keepalive iteration 9) | 9 | **Rounds without ticking a task: 16** |
-| 2025-12-30 (keepalive iteration 10, this round) | 10 | **Rounds without ticking a task: 18** |
+| 2025-12-30 (keepalive iteration 10) | 10 | **Rounds without ticking a task: 18** |
+| 2025-12-30 (keepalive iteration 11, this round) | 11 | **Rounds without ticking a task: 19** |
 
 The live values are cumulative counters on this PR's keepalive history (multiple agent rounds without ticking a
 task checkbox), not a replay of the isolated three-Gate-wait protocol. They do **not** reproduce the pre-fix
@@ -47,6 +48,13 @@ Deliberate-break (reverted before commit, iteration 7): force summary recalculat
 Deliberate-break (reverted before commit, iteration 8): same revert-and-fail check re-run on head → node test **fail** when summary increments on ``gate-pending`` (streak **4** in test appendix).
 
 Deliberate-break (reverted before commit, iteration 10): force summary recalculation to increment on every non-task-completion update → node test **fail** on gate wait 1 (persisted streak **1** after first ``gate-pending`` wait).
+
+### Streak regression gate (2025-12-30, keepalive iteration 11)
+
+``node --test --test-name-pattern='three gate waits after a task tick' .github/scripts/__tests__/keepalive-loop.test.js`` → **pass** (exit 0).
+Next-dispatch appendix in the test shows ``Rounds without ticking a task: 0`` after one task-ticking agent round and three ``gate-pending`` waits (not ``4``).
+
+Live keepalive prompt for this round: **19** (cumulative on this PR's history; does not reproduce the pre-fix **4** artifact).
 
 ### PR body reconciliation (keepalive iteration 5)
 
