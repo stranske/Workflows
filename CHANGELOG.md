@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.70.3](https://github.com/stranske/Workflows/compare/v1.70.2...v1.70.3) (2026-12-30)
+
+
+### Bug Fixes
+
+* **health-46:** do not overwrite non-alert auth-expiring issues ([#6714](https://github.com/stranske/Workflows/issues/6714)) ([#6716](https://github.com/stranske/Workflows/issues/6716)) ([4e957c0](https://github.com/stranske/Workflows/commit/4e957c004c353e38ed7f7934199c9637b42b25d4))
+
 ## [1.70.2](https://github.com/stranske/Workflows/compare/v1.70.1...v1.70.2) (2026-12-30)
 
 
