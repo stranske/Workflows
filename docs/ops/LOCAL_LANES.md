@@ -52,7 +52,7 @@ Three deterministic Python lanes run across the supported fleet, started by one 
   never parked for that. An attempt that ran gets one retry with another agent, then a park that names what each
   agent did. It offers a few issues a day to the experiment producer.
 - **Local loop** (`local_loop.py`) — drives a local start's PR (`agents:local-loop`) round by round on CI
-  results, rotates the agent after two unproductive rounds, and hands the PR to hosted keepalive if it stalls.
+  results, rotates the agent after one unproductive round (each agent may stall twice before hand-off), and hands the PR to hosted keepalive if it stalls.
 - **Closer** (`closer-core`) — drives agent PRs through merge → verify → close (and, since 2026-11-16, PRs a
   Claude Code session made that name no issue: a `claude.ai/code/session_` link in the body is adopted after 30
   minutes without a push, the Claude Code footer or `workflow-source:local_request` after 7 days; each is
