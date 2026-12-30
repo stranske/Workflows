@@ -225,6 +225,27 @@ function withinReopenWindow(closedAt, nowMs) {
   return nowMs - closedMs <= REOPEN_WINDOW_MS;
 }
 
+function workflowFileFromPath(workflowPath) {
+  const raw = String(workflowPath || '').trim();
+  const last = raw.split('/').pop() || '';
+  const atIdx = last.indexOf('@');
+  return atIdx === -1 ? last : last.slice(0, atIdx);
+}
+
+function resolveWatchedWorkflow(input) {
+  const raw = String(input || '').trim();
+  if (raw && Object.prototype.hasOwnProperty.call(WATCHED_WORKFLOWS, raw)) {
+    return { workflowName: raw, config: WATCHED_WORKFLOWS[raw] };
+  }
+  const file = workflowFileFromPath(raw);
+  for (const [name, config] of Object.entries(WATCHED_WORKFLOWS)) {
+    if (config.workflowFile === file) {
+      return { workflowName: name, config };
+    }
+  }
+  throw new Error(`Unknown watched workflow: ${raw}`);
+}
+
 /**
  * Replay alert opens over chronological runs (oldest → newest).
  * @param {Array<{ id: number, conclusion: string, head_branch?: string, created_at: string, html_url?: string }>} runsChronological
@@ -270,14 +291,24 @@ function replayAlertOpens(runsChronological) {
  * @param {import('@octokit/rest').Octokit} params.octokit
  * @param {string} params.owner
  * @param {string} params.repo
- * @param {string} params.workflowName
+ * @param {string} [params.workflowName] plain name (legacy) or workflow path
+ * @param {string} [params.workflowPath] workflow_run.path, e.g. .github/workflows/<file>[@ref]
+ * @param {string} [params.workflowFile]
  * @param {number} [params.nowMs]
  */
-async function processRepeatedFailureAlert({ octokit, owner, repo, workflowName, nowMs = Date.now() }) {
-  const config = WATCHED_WORKFLOWS[workflowName];
-  if (!config) {
-    throw new Error(`Unknown watched workflow: ${workflowName}`);
-  }
+async function processRepeatedFailureAlert({
+  octokit,
+  owner,
+  repo,
+  workflowName,
+  workflowPath,
+  workflowFile,
+  nowMs = Date.now(),
+}) {
+  const input = workflowPath || workflowFile || workflowName || '';
+  const resolved = resolveWatchedWorkflow(input);
+  const config = resolved.config;
+  workflowName = resolved.workflowName;
 
   const runs = await listMainCompletedRuns(octokit, owner, repo, config.workflowFile);
   const { streak, failuresInStreak } = countFailureStreak(runs);
@@ -363,9 +394,14 @@ async function processRepeatedFailureAlert({ octokit, owner, repo, workflowName,
 }
 
 async function main() {
-  const workflowName = process.env.TRIGGERED_WORKFLOW_NAME || process.env.WORKFLOW_NAME || '';
-  if (!workflowName) {
-    console.error('TRIGGERED_WORKFLOW_NAME or WORKFLOW_NAME is required');
+  const workflowPath =
+    process.env.TRIGGERED_WORKFLOW_PATH ||
+    process.env.TRIGGERED_WORKFLOW_NAME ||
+    process.env.WORKFLOW_PATH ||
+    process.env.WORKFLOW_NAME ||
+    '';
+  if (!workflowPath) {
+    console.error('TRIGGERED_WORKFLOW_PATH or TRIGGERED_WORKFLOW_NAME is required');
     process.exitCode = 1;
     return;
   }
@@ -385,7 +421,7 @@ async function main() {
   const { Octokit } = require('@octokit/rest');
   const octokit = new Octokit({ auth: token });
   try {
-    await processRepeatedFailureAlert({ octokit, owner, repo, workflowName });
+    await processRepeatedFailureAlert({ octokit, owner, repo, workflowPath });
   } catch (err) {
     if (err instanceof GitHubRefusalError) {
       console.error(err.message);
@@ -414,6 +450,8 @@ module.exports = {
   listMainCompletedRuns,
   processRepeatedFailureAlert,
   replaceStreakSection,
+  resolveWatchedWorkflow,
+  workflowFileFromPath,
   replayAlertOpens,
   withRefusalGuard,
 };
