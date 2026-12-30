@@ -901,6 +901,105 @@ def test_co_keep_traverses_js_module_suffixes(
     }
 
 
+def test_discover_pre_acknowledge_write_refusal_holds_dependencies_before_copy(
+    tmp_path: Path,
+) -> None:
+    dep_src = ".github/scripts/dep.js"
+    main_src = ".github/scripts/z.js"
+    repo = tmp_path / "workflows"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.invalid")
+    _git(repo, "config", "user.name", "test")
+
+    dep_base = "module.exports = { version: 'base' };\n"
+    main_base = (
+        "const dep = require('./dep.js');\n"
+        "const value = 'base';\n"
+        "module.exports = { value, dep };\n"
+    )
+    (repo / dep_src).parent.mkdir(parents=True, exist_ok=True)
+    (repo / dep_src).write_text(dep_base, encoding="utf-8")
+    (repo / main_src).write_text(main_base, encoding="utf-8")
+    _git(repo, "add", dep_src, main_src)
+    _git(repo, "commit", "-q", "-m", "base")
+
+    (repo / dep_src).write_text("module.exports = { version: 'workflows' };\n", encoding="utf-8")
+    main_wf = main_base.replace("value = 'base'", "value = 'workflows'")
+    main_wf += "// " + ("wf-" * 200) + "\n"
+    (repo / main_src).write_text(main_wf, encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "upstream")
+
+    consumer = tmp_path / "consumer"
+    consumer.mkdir()
+    product_main = main_base.replace("value = 'base'", "value = 'product'")
+    product_dep = "module.exports = { version: 'product' };\n"
+    (consumer / main_src).parent.mkdir(parents=True, exist_ok=True)
+    (consumer / main_src).write_text(product_main, encoding="utf-8")
+    (consumer / dep_src).write_text(product_dep, encoding="utf-8")
+
+    detection = dpe.detect(repo, main_src, consumer / main_src)
+    diff = dpe.upstream_diff(detection.base_text or "", product_main, main_src)
+    issue = _issue_for_conflict(main_src, "stranske/Example", diff)
+    lookup = dpe.UpstreamIssueLookup(entries=[issue], write_refused=True)
+    pairs = [(repo / dep_src, consumer / dep_src), (repo / main_src, consumer / main_src)]
+
+    without_pre_ack = dpe.discover_co_keep_dependencies(
+        repo, consumer, pairs, consumer_repo="stranske/Example", upstream_issue_lookup=lookup
+    )
+    assert dep_src not in without_pre_ack
+
+    with_pre_ack = dpe.discover_co_keep_dependencies(
+        repo,
+        consumer,
+        pairs,
+        consumer_repo="stranske/Example",
+        upstream_issue_lookup=lookup,
+        pre_acknowledge=True,
+    )
+    assert dep_src in with_pre_ack
+
+
+def test_acknowledge_replacement_caches_outcome_between_discover_and_reconcile(
+    tmp_path: Path,
+) -> None:
+    source = ".github/scripts/x.js"
+    repo, product_text, _workflows_text = _program_conflict_repo(tmp_path, source)
+    target = tmp_path / "consumer" / source
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(product_text, encoding="utf-8")
+    detection = dpe.detect(repo, source, target)
+    diff = dpe.upstream_diff(detection.base_text or "", product_text, source)
+    issue = _issue_for_conflict(source, "stranske/Example", diff)
+    calls: list[str] = []
+
+    def ack_writer(_issue: dict, body: str) -> None:
+        calls.append(body)
+
+    lookup = dpe.UpstreamIssueLookup(entries=[issue], ack_writer=ack_writer)
+    deps = dpe.discover_co_keep_dependencies(
+        repo,
+        tmp_path / "consumer",
+        [(repo / source, target)],
+        consumer_repo="stranske/Example",
+        upstream_issue_lookup=lookup,
+        pre_acknowledge=True,
+    )
+    assert deps == set()
+    assert len(calls) == 1
+
+    outcome = dpe.reconcile(
+        repo,
+        source,
+        repo / source,
+        target,
+        consumer_repo="stranske/Example",
+        upstream_issue_lookup=lookup,
+    )
+    assert outcome.action == dpe.ACTION_REPLACED
+    assert len(calls) == 1
+
+
 def test_ensure_priority_label_skips_existing_priority(tmp_path: Path, monkeypatch) -> None:
     calls: list[tuple[str, ...]] = []
 

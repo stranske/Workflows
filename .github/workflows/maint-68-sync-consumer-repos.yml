@@ -1390,6 +1390,7 @@ jobs:
                   dir_pairs,
                   consumer_repo=current_repo,
                   upstream_issue_lookup=upstream_issue_lookup,
+                  pre_acknowledge=not dry_run,
               )
 
               dir_changes = []
@@ -1482,6 +1483,7 @@ jobs:
                   script_pairs,
                   consumer_repo=current_repo,
                   upstream_issue_lookup=upstream_issue_lookup,
+                  pre_acknowledge=not dry_run,
               )
 
           # Process scripts

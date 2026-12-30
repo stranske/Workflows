@@ -687,6 +687,7 @@ class UpstreamIssueLookup:
         self._ack_writer = ack_writer
         self._loaded = entries is not None
         self._index: dict[str, dict] | None = None
+        self._ack_results: dict[tuple[int, str, str, str], tuple[bool, str]] = {}
         self.refused = refused
 
     def index(self) -> dict[str, dict] | None:
@@ -720,8 +721,19 @@ class UpstreamIssueLookup:
         number = issue.get("number")
         if not number:
             return False, "upstream issue update refused: missing issue number"
+        cache_key = (
+            int(number),
+            source_path,
+            consumer_repo,
+            _diff_sha256(upstream_diff_text),
+        )
+        cached = self._ack_results.get(cache_key)
+        if cached is not None:
+            return cached
         if _has_replacement_ack(issue, source_path, consumer_repo, upstream_diff_text):
-            return True, ""
+            result = (True, "")
+            self._ack_results[cache_key] = result
+            return result
         raw_issue = issue.get("_raw") if isinstance(issue.get("_raw"), dict) else None
         if "comments" not in issue and self.repo:
             try:
@@ -733,14 +745,20 @@ class UpstreamIssueLookup:
                     if detail
                     else "upstream issue update refused"
                 )
-                return False, reason
+                result = (False, reason)
+                self._ack_results[cache_key] = result
+                return result
             issue["comments"] = loaded_comments
             if raw_issue is not None:
                 raw_issue["comments"] = loaded_comments
             if _has_replacement_ack(issue, source_path, consumer_repo, upstream_diff_text):
-                return True, ""
+                result = (True, "")
+                self._ack_results[cache_key] = result
+                return result
         if self._write_refused:
-            return False, "upstream issue update refused"
+            result = (False, "upstream issue update refused")
+            self._ack_results[cache_key] = result
+            return result
         comment_body = render_replacement_ack_comment(
             source_path, consumer_repo, upstream_diff_text
         )
@@ -754,7 +772,9 @@ class UpstreamIssueLookup:
                     if detail
                     else "upstream issue update refused"
                 )
-                return False, reason
+                result = (False, reason)
+                self._ack_results[cache_key] = result
+                return result
             except (RuntimeError, OSError) as exc:
                 detail = str(exc).strip()
                 reason = (
@@ -762,7 +782,9 @@ class UpstreamIssueLookup:
                     if detail
                     else "upstream issue update refused"
                 )
-                return False, reason
+                result = (False, reason)
+                self._ack_results[cache_key] = result
+                return result
         elif self.repo:
             try:
                 post_issue_comment(self.repo, int(number), comment_body)
@@ -773,13 +795,17 @@ class UpstreamIssueLookup:
                     if detail
                     else "upstream issue update refused"
                 )
-                return False, reason
+                result = (False, reason)
+                self._ack_results[cache_key] = result
+                return result
         comment_entry = {"body": comment_body}
         comments = issue.setdefault("comments", [])
         comments.append(comment_entry)
         if raw_issue is not None and raw_issue.get("comments") is not comments:
             raw_issue.setdefault("comments", []).append(comment_entry)
-        return True, ""
+        result = (True, "")
+        self._ack_results[cache_key] = result
+        return result
 
 
 def _recorded_issue_for_conflict(
@@ -901,6 +927,7 @@ def discover_co_keep_dependencies(
     *,
     consumer_repo: str = "",
     upstream_issue_lookup: UpstreamIssueLookup | None = None,
+    pre_acknowledge: bool = False,
 ) -> set[str]:
     """Dry-run reconciliation to find local deps of program files that would be kept."""
     co_keep: set[str] = set()
@@ -926,7 +953,24 @@ def discover_co_keep_dependencies(
             consumer_repo=consumer_repo,
             upstream_issue_lookup=upstream_issue_lookup,
         )
-        if outcome.action != ACTION_KEPT:
+        action = outcome.action
+        diff_text = outcome.upstream_diff or ""
+        if (
+            action == ACTION_REPLACED
+            and pre_acknowledge
+            and upstream_issue_lookup is not None
+            and diff_text.strip()
+        ):
+            issue, _reason = _recorded_issue_for_conflict(
+                upstream_issue_lookup, source_rel, consumer_repo, diff_text
+            )
+            if issue:
+                ack_ok, _ack_reason = upstream_issue_lookup.acknowledge_replacement(
+                    issue, source_rel, consumer_repo, diff_text
+                )
+                if not ack_ok:
+                    action = ACTION_KEPT
+        if action != ACTION_KEPT:
             continue
         try:
             kept_text = dst.read_text(encoding="utf-8")
