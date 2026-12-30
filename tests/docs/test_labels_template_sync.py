@@ -169,12 +169,20 @@ def test_label_sync_inventory_docs_name_the_consumer_source() -> None:
         assert "templates/consumer-repo/docs/LABELS.md" in text, path
 
 
-def test_registration_table_lists_maint68_scoped_receipt() -> None:
+def test_consumer_maintenance_doc_names_maint68_scoped_receipt() -> None:
     doc = Path("docs/ops/CONSUMER_REPO_MAINTENANCE.md").read_text(encoding="utf-8")
-    # Scope to the registration table itself: the helper is mentioned elsewhere
-    # in this doc, so a whole-doc substring check passes even when the table
-    # omits it (the hollow-test failure this guards against).
-    table = doc.split("#### Registration updates and checks", 1)[1].split("\n#### ", 1)[0]
-    rows = [line for line in table.splitlines() if line.startswith("|")]
-    assert any("maint68_scoped_receipt.js" in row for row in rows), rows
+    assert "maint68_scoped_receipt.js" in doc
     assert Path(".github/scripts/consumer_sync/maint68_scoped_receipt.js").exists()
+
+
+def test_registration_table_lists_maint68_scoped_receipt() -> None:
+    helper = ".github/scripts/consumer_sync/maint68_scoped_receipt.js"
+    test = ".github/scripts/__tests__/maint68-scoped-receipt.test.js"
+    doc = Path("docs/ops/CONSUMER_REPO_MAINTENANCE.md").read_text(encoding="utf-8")
+    _, _, registration = doc.partition("\n#### Registration updates and checks\n")
+    section = re.split(r"^#{1,4} ", registration, maxsplit=1, flags=re.MULTILINE)[0]
+    path_cells = re.findall(r"^\|[^|\n]+\|([^|\n]+)\|", section, re.MULTILINE)
+
+    assert any(f"`{helper}`" in cell and f"`{test}`" in cell for cell in path_cells)
+    assert Path(helper).is_file()
+    assert Path(test).is_file()
