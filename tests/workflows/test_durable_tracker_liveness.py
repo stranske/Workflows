@@ -1659,13 +1659,16 @@ class _SavedFleetApi:
             if isinstance(self.authenticated_user, dict)
             else "stranske"
         )
+        user_payload: dict[str, object] = {"login": actor_login}
+        if isinstance(self.authenticated_user, dict) and "id" in self.authenticated_user:
+            user_payload["id"] = self.authenticated_user["id"]
         issue = {
             "number": number,
             "state": "open",
             "title": title,
             "body": body or "",
             "labels": list(labels or []),
-            "user": {"login": actor_login},
+            "user": user_payload,
             "performed_via_github_app": None,
             "created_at": now_iso,
             "updated_at": now_iso,
@@ -2666,6 +2669,132 @@ def test_manage_dead_schedules_refuses_to_close_unowned_or_forged_marker_issues(
     assert [item["number"] for item in report["closed"]] == [107]
     assert api.closed_issues == [(repo, 107)]
     assert [comment[1] for comment in api.comments] == [107]
+
+
+def test_manage_dead_schedules_refuses_unowned_closure_across_all_triggers_and_marker_variants(
+    monkeypatch,
+) -> None:
+    """Unowned issues must not close on disabled workflows, newer good runs, or bad markers."""
+    api = _SavedFleetApi()
+    api.authenticated_user = {"login": "stranske", "id": 12345}
+    repo = "stranske/Trend_Model_Project"
+
+    disabled_wf = "disabled-wf.yml"
+    recovered_wf = "recovered-wf.yml"
+    gone_wf = "gone-wf.yml"
+
+    api.add_repo(
+        repo,
+        failed_runs=[],
+        issues=[
+            # Disabled workflow, forged by external author.
+            {
+                "number": 401,
+                "title": check_durable_tracker_liveness.dead_schedule_issue_title(disabled_wf),
+                "body": f"{check_durable_tracker_liveness.dead_schedule_marker(disabled_wf)}\n",
+                "user": {"login": "external-user", "id": 99999},
+                "performed_via_github_app": None,
+                "created_at": _iso_ago(days=3),
+            },
+            # Newer good scheduled run, same login but mismatched numeric user.id.
+            {
+                "number": 402,
+                "title": check_durable_tracker_liveness.dead_schedule_issue_title(recovered_wf),
+                "body": f"{check_durable_tracker_liveness.dead_schedule_marker(recovered_wf)}\n",
+                "user": {"login": "stranske", "id": 54321},
+                "performed_via_github_app": None,
+                "created_at": _iso_ago(days=3),
+            },
+            # Newer good scheduled run, missing numeric user.id when GET /user provided id.
+            {
+                "number": 403,
+                "title": check_durable_tracker_liveness.dead_schedule_issue_title(recovered_wf),
+                "body": f"{check_durable_tracker_liveness.dead_schedule_marker(recovered_wf)}\n",
+                "user": {"login": "stranske"},
+                "performed_via_github_app": None,
+                "created_at": _iso_ago(days=3),
+            },
+            # Dot-dot / backslash / URL metacharacter / non-YAML marker payloads.
+            {
+                "number": 404,
+                "title": "Scheduled workflow `..` is failing every run",
+                "body": "<!-- health-71:dead-schedule:workflow=.. -->\n",
+                "user": {"login": "stranske", "id": 12345},
+                "performed_via_github_app": None,
+                "created_at": _iso_ago(days=3),
+            },
+            {
+                "number": 405,
+                "title": "Scheduled workflow `sub\\gone-wf.yml` is failing every run",
+                "body": "<!-- health-71:dead-schedule:workflow=sub\\gone-wf.yml -->\n",
+                "user": {"login": "stranske", "id": 12345},
+                "performed_via_github_app": None,
+                "created_at": _iso_ago(days=3),
+            },
+            {
+                "number": 406,
+                "title": "Scheduled workflow `gone-wf.yml?ref=main` is failing every run",
+                "body": "<!-- health-71:dead-schedule:workflow=gone-wf.yml?ref=main -->\n",
+                "user": {"login": "stranske", "id": 12345},
+                "performed_via_github_app": None,
+                "created_at": _iso_ago(days=3),
+            },
+            {
+                "number": 407,
+                "title": "Scheduled workflow `notes.txt` is failing every run",
+                "body": "<!-- health-71:dead-schedule:workflow=notes.txt -->\n",
+                "user": {"login": "stranske", "id": 12345},
+                "performed_via_github_app": None,
+                "created_at": _iso_ago(days=3),
+            },
+            # Verified Health 71 issues across all three closure triggers (controls).
+            {
+                "number": 408,
+                "title": check_durable_tracker_liveness.dead_schedule_issue_title(disabled_wf),
+                "body": f"{check_durable_tracker_liveness.dead_schedule_marker(disabled_wf)}\n",
+                "user": {"login": "stranske", "id": 12345},
+                "performed_via_github_app": None,
+                "created_at": _iso_ago(days=3),
+            },
+            {
+                "number": 409,
+                "title": check_durable_tracker_liveness.dead_schedule_issue_title(recovered_wf),
+                "body": f"{check_durable_tracker_liveness.dead_schedule_marker(recovered_wf)}\n",
+                "user": {"login": "stranske", "id": 12345},
+                "performed_via_github_app": None,
+                "created_at": _iso_ago(days=3),
+            },
+            {
+                "number": 410,
+                "title": check_durable_tracker_liveness.dead_schedule_issue_title(gone_wf),
+                "body": f"{check_durable_tracker_liveness.dead_schedule_marker(gone_wf)}\n",
+                "user": {"login": "stranske", "id": 12345},
+                "performed_via_github_app": None,
+                "created_at": _iso_ago(days=3),
+            },
+        ],
+    )
+    api.add_workflow(repo, disabled_wf, state="disabled_manually", exists=True)
+    api.add_workflow(
+        repo,
+        recovered_wf,
+        state="active",
+        exists=True,
+        last_good=[
+            _sched_run(950, recovered_wf, _iso_ago(hours=2), conclusion="success", repo=repo)
+        ],
+    )
+    api.add_workflow(repo, gone_wf, state="active", exists=False)
+    api.install(monkeypatch)
+
+    report = check_durable_tracker_liveness.manage_dead_schedules(
+        repos=[repo], token="test-token", now=_NOW
+    )
+
+    assert sorted(item["number"] for item in report["closed"]) == [408, 409, 410]
+    assert sorted(api.closed_issues) == [(repo, 408), (repo, 409), (repo, 410)]
+    assert report["already_open"] == []
+    assert report["workflows_looked_at"] == 3
 
 
 def test_manage_dead_schedules_forged_marker_cannot_suppress_open_or_consume_budget(
