@@ -307,6 +307,97 @@ def test_load_registry_at_ref_prefers_github_api(monkeypatch):
     assert calls[0][1] == "tok"
 
 
+def test_load_registry_at_ref_tokenless_uses_git_fetch(monkeypatch):
+    registry = json.loads(_registry_json())
+    monkeypatch.setattr(dispatch, "load_registry_at_ref", _REAL_LOAD_REGISTRY_AT_REF)
+
+    def fake_fetch(*, repo: str, ref: str):
+        assert repo == "stranske/Workflows"
+        assert ref == "main"
+        return registry
+
+    monkeypatch.setattr(dispatch, "_load_registry_after_git_fetch", fake_fetch)
+    loaded = dispatch.load_registry_at_ref("main", repo="stranske/Workflows", token="")
+    assert loaded == registry
+
+
+def test_load_registry_at_ref_without_repo_uses_git_show(monkeypatch):
+    registry = json.loads(_registry_json())
+    monkeypatch.setattr(dispatch, "load_registry_at_ref", _REAL_LOAD_REGISTRY_AT_REF)
+    monkeypatch.setattr(dispatch, "_load_registry_via_git_show", lambda ref: registry)
+    loaded = dispatch.load_registry_at_ref("orch/issue-6490", repo="", token="")
+    assert loaded == registry
+
+
+def test_load_registry_at_ref_repo_api_failure_skips_unverified_git_show(monkeypatch):
+    monkeypatch.setattr(dispatch, "load_registry_at_ref", _REAL_LOAD_REGISTRY_AT_REF)
+
+    def fail_show(_ref: str):
+        raise AssertionError("unverified local git show must not run when repo is set")
+
+    monkeypatch.setattr(dispatch, "_load_registry_via_git_show", fail_show)
+
+    def boom(*_a, **_k):
+        raise HTTPError("https://api.github.com/", 404, "missing", hdrs=None, fp=None)
+
+    monkeypatch.setattr(dispatch, "request_json_once", boom)
+    with pytest.raises(ValueError, match=r"^cannot load") as excinfo:
+        dispatch.load_registry_at_ref("main", repo="stranske/Workflows", token="tok")
+    message = str(excinfo.value)
+    assert "GitHub API" in message
+
+
+def test_load_registry_at_ref_repo_fetch_failure_raises_cannot_load(monkeypatch):
+    monkeypatch.setattr(dispatch, "load_registry_at_ref", _REAL_LOAD_REGISTRY_AT_REF)
+
+    def fail_fetch(*, repo: str, ref: str):
+        raise ValueError(f"git fetch origin {ref!r} failed: nope")
+
+    monkeypatch.setattr(dispatch, "_load_registry_after_git_fetch", fail_fetch)
+    with pytest.raises(ValueError, match=r"^cannot load") as excinfo:
+        dispatch.load_registry_at_ref("main", repo="stranske/Workflows", token="")
+    assert "git fetch origin 'main' failed: nope" in str(excinfo.value)
+
+
+def test_load_registry_at_ref_local_git_show_failure_raises_cannot_load(monkeypatch):
+    monkeypatch.setattr(dispatch, "load_registry_at_ref", _REAL_LOAD_REGISTRY_AT_REF)
+
+    def fail_show(_ref: str):
+        raise ValueError("git show failed locally")
+
+    monkeypatch.setattr(dispatch, "_load_registry_via_git_show", fail_show)
+    with pytest.raises(ValueError, match=r"^cannot load") as excinfo:
+        dispatch.load_registry_at_ref("main", repo="", token="")
+    assert "git show failed locally" in str(excinfo.value)
+
+
+def test_parse_origin_owner_repo_accepts_https_and_ssh():
+    assert dispatch._parse_origin_owner_repo("https://github.com/stranske/Workflows.git") == (
+        "github.com",
+        "stranske",
+        "workflows",
+    )
+    assert dispatch._parse_origin_owner_repo("git@github.com:stranske/Workflows.git") == (
+        "github.com",
+        "stranske",
+        "workflows",
+    )
+
+
+def test_local_origin_matches_repo_rejects_substring_collision(monkeypatch):
+    monkeypatch.setattr(
+        dispatch.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            args[0],
+            0,
+            "https://github.com/acme-mirror/Workflows-tools.git",
+            "",
+        ),
+    )
+    assert dispatch._local_origin_matches_repo("acme/Workflows") is False
+
+
 def test_load_registry_from_github_api_rejects_non_file(monkeypatch):
     monkeypatch.setattr(dispatch, "load_registry_at_ref", _REAL_LOAD_REGISTRY_AT_REF)
     monkeypatch.setattr(
@@ -358,6 +449,7 @@ def test_main_preflight_passes_dispatch_repo(monkeypatch):
 
     monkeypatch.setattr(dispatch, "validate_corpus_dispatch", capture)
     monkeypatch.setattr(dispatch.shutil, "which", lambda _name: None)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
     monkeypatch.setenv("GITHUB_TOKEN", "tok")
     monkeypatch.setenv("GITHUB_REPOSITORY", "stranske/Workflows")
     monkeypatch.setattr(dispatch, "dispatch_via_github_api", lambda **_kw: 0)

@@ -18,7 +18,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
@@ -101,12 +101,31 @@ def load_registry_from_github_api(*, repo: str, ref: str, token: str) -> dict:
     return _registry_from_github_contents(payload)
 
 
+def _parse_origin_owner_repo(url: str) -> tuple[str, str, str] | None:
+    """Return ``(host, owner, name)`` parsed from a git remote URL."""
+    raw = url.strip()
+    if not raw:
+        return None
+    if raw.startswith("git@"):
+        host_part, _, path = raw.partition(":")
+        host = host_part.removeprefix("git@").lower()
+        repo_path = path.strip().removesuffix(".git")
+        owner, slash, name = repo_path.partition("/")
+        if not slash:
+            return None
+        return host, owner.lower(), name.lower()
+    parsed = urlparse(raw)
+    host = (parsed.hostname or "").lower()
+    repo_path = parsed.path.strip("/").removesuffix(".git")
+    parts = repo_path.split("/", 1)
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        return None
+    return host, parts[0].lower(), parts[1].lower()
+
+
 def _local_origin_matches_repo(repo: str) -> bool:
     if not repo or "/" not in repo:
         return False
-    env_repo = default_github_repository()
-    if env_repo and env_repo.lower() == repo.lower():
-        return True
     try:
         proc = subprocess.run(
             ["git", "remote", "get-url", "origin"],
@@ -119,10 +138,13 @@ def _local_origin_matches_repo(repo: str) -> bool:
         return False
     if proc.returncode != 0:
         return False
-    url = proc.stdout.strip().lower()
-    owner, name = repo.lower().split("/", 1)
-    name = name.removesuffix(".git")
-    return owner in url and name in url
+    origin = _parse_origin_owner_repo(proc.stdout.strip())
+    if origin is None:
+        return False
+    _host, owner, name = origin
+    want_owner, want_name = repo.lower().split("/", 1)
+    want_name = want_name.removesuffix(".git")
+    return owner == want_owner and name == want_name
 
 
 def _load_registry_via_git_show(ref: str, *, object_ref: str | None = None) -> dict:
@@ -198,9 +220,9 @@ def load_registry_at_ref(ref: str, *, repo: str = "", token: str = "") -> dict:
         raise ValueError("ref must be non-empty")
     repo = repo.strip()
     token = token.strip()
-    errors: list[str] = []
 
     if repo and "/" in repo:
+        errors: list[str] = []
         if token:
             try:
                 return load_registry_from_github_api(repo=repo, ref=ref, token=token)
@@ -211,14 +233,13 @@ def load_registry_at_ref(ref: str, *, repo: str = "", token: str = "") -> dict:
                 return _load_registry_after_git_fetch(repo=repo, ref=ref)
             except ValueError as exc:
                 errors.append(str(exc))
+        detail = "; ".join(errors)[:500]
+        raise ValueError(f"cannot load {_REGISTRY_PATH} at ref {ref!r}: {detail}")
 
     try:
         return _load_registry_via_git_show(ref)
     except ValueError as exc:
-        errors.append(str(exc))
-
-    detail = "; ".join(errors)[:500]
-    raise ValueError(f"cannot load {_REGISTRY_PATH} at ref {ref!r}: {detail}")
+        raise ValueError(f"cannot load {_REGISTRY_PATH} at ref {ref!r}: {exc}") from exc
 
 
 def dispatch_via_github_api(

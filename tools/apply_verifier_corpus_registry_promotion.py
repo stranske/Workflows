@@ -132,14 +132,14 @@ def apply_corpus_promotion(
         if incumbent_label not in labels:
             raise ValueError(f"report labels must include incumbent key {incumbent_label!r}")
 
-    adjudicated = applied_count if applied_count is not None else row.get("adjudicated_runs")
     try:
-        adjudicated_n = int(adjudicated)  # type: ignore[arg-type]
+        adjudicated_n = int(row.get("adjudicated_runs"))  # type: ignore[arg-type]
     except (TypeError, ValueError):
         adjudicated_n = -1
     if adjudicated_n <= 0:
         raise ValueError(
-            f"candidate {provider_norm}:{to_id} has no adjudicated runs ({adjudicated!r}); "
+            f"candidate {provider_norm}:{to_id} has no adjudicated runs "
+            f"({row.get('adjudicated_runs')!r}); "
             "refusing registry promotion"
         )
 

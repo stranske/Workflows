@@ -130,6 +130,41 @@ def test_refuses_when_adjudicated_runs_is_zero():
         )
 
 
+def test_main_write_refuses_zero_report_runs_despite_applied_count(tmp_path: Path, capsys):
+    reg = tmp_path / "model_registry.json"
+    tpl = tmp_path / "template_registry.json"
+    report_path = tmp_path / "report.json"
+    reg.write_text(json.dumps(_registry()), encoding="utf-8")
+    tpl.write_text(json.dumps(_registry()), encoding="utf-8")
+    report_path.write_text(json.dumps(_meets_report(adjudicated_runs=0)), encoding="utf-8")
+    reg_before = reg.read_text(encoding="utf-8")
+    tpl_before = tpl.read_text(encoding="utf-8")
+    rc = promo.main(
+        [
+            "--report-json",
+            str(report_path),
+            "--run-id",
+            "99",
+            "--provider",
+            "anthropic",
+            "--model-id",
+            "claude-sonnet-5-6",
+            "--registry",
+            str(reg),
+            "--template-registry",
+            str(tpl),
+            "--applied-count",
+            "1",
+            "--write",
+        ]
+    )
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert "updated" not in captured.out
+    assert reg.read_text(encoding="utf-8") == reg_before
+    assert tpl.read_text(encoding="utf-8") == tpl_before
+
+
 def test_refuses_noop_when_selection_already_promoted():
     report = _meets_report()
     promoted = _registry()

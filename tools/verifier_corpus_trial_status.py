@@ -189,7 +189,13 @@ def report_candidate_status(
         return CandidateReportProbe(status, adj_int, "ok")
     finally:
         if owns_dest:
-            shutil.rmtree(target, ignore_errors=True)
+            try:
+                shutil.rmtree(target)
+            except OSError as exc:
+                print(
+                    f"warning: failed to remove temporary directory {target}: {exc}",
+                    file=sys.stderr,
+                )
 
 
 def evaluate_status(
