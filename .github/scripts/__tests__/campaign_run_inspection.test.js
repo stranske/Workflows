@@ -43,6 +43,14 @@ test('authorized canaries with an unfinished non-canary delivery satisfies accep
   assert.equal(verdict.satisfiesAcceptance, true);
 });
 
+test('an empty canary list cannot verify the canaries ready', () => {
+  const verdict = evaluateCampaignRunLog({ logText: authorizedLog, canaries: [] });
+  assert.equal(verdict.authorized, true);
+  assert.equal(verdict.canariesReady, false);
+  assert.equal(verdict.satisfiesAcceptance, false);
+  assert.match(verdict.reasons.join(', '), /no canary repositories configured/);
+});
+
 test('authorized run without a not-ready delivery does not satisfy acceptance', () => {
   const log = authorizedLog.split('\n').filter((line) => !line.startsWith('- ')).join('\n');
   const verdict = evaluateCampaignRunLog({ logText: log, canaries });

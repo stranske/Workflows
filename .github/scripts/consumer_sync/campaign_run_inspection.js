@@ -60,6 +60,10 @@ function evaluateCampaignRunLog({ logText = '', canaries = [] } = {}) {
   const reasons = [];
   if (!isCampaign) reasons.push('not a campaign-mode run (no fleet-commit preflight)');
   if (isCampaign && !authorized) reasons.push('fleet commit not authorized in this run');
+  // An empty canary list (unread or misparsed config) must not read as
+  // "every canary ready": with no canaries, every not-ready row looks
+  // non-canary and an authorized line alone would pass.
+  if (canarySet.size === 0) reasons.push('no canary repositories configured; canaries cannot be verified ready');
   // buildCampaignCommitAuthorization only authorizes when every canary is
   // prepared, merged, or verified no-change, so an Authorized line implies
   // the canaries were ready; a canary in not_ready would contradict it.
@@ -74,12 +78,13 @@ function evaluateCampaignRunLog({ logText = '', canaries = [] } = {}) {
     authorized,
     // Inferred from `authorized`, per the note above; not read from a
     // separate log field, because the workflow logs none per canary.
-    canariesReady: authorized && canariesNotReady.length === 0,
+    canariesReady: authorized && canarySet.size > 0 && canariesNotReady.length === 0,
     notReady,
     nonCanaryNotReady,
     canariesNotReady,
     satisfiesAcceptance: Boolean(
-      isCampaign && authorized && canariesNotReady.length === 0 && nonCanaryNotReady.length > 0,
+      isCampaign && authorized && canarySet.size > 0
+        && canariesNotReady.length === 0 && nonCanaryNotReady.length > 0,
     ),
     reasons,
   };
