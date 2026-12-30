@@ -2145,9 +2145,52 @@ jobs:
               --artifact-dir "${UNPUSHED_ARTIFACT_DIR:-${RUNNER_TEMP:-/tmp}/unpushed-commits}"
           }
 
+          sync_with_remote() {
+            local fatal_on_failure="${1:-false}"
+            local unpushed_merges pr_status
+            if ! git rev-parse "FETCH_HEAD" >/dev/null 2>&1; then
+              return 0
+            fi
+            if git merge-base --is-ancestor FETCH_HEAD HEAD 2>/dev/null; then
+              return 0
+            fi
+            unpushed_merges=$(git rev-list --merges -n 1 FETCH_HEAD..HEAD 2>/dev/null || true)
+            if [ -n "$unpushed_merges" ]; then
+              echo "Merging ${TARGET_BRANCH} to preserve unpushed merge commits."
+              if ! GIT_MERGE_AUTOEDIT=no git pull --no-rebase "${REMOTE_URL}" "${TARGET_BRANCH}" \
+                --allow-unrelated-histories; then
+                git merge --abort 2>/dev/null || true
+                if [ "$fatal_on_failure" = "true" ]; then
+                  pr_status=0
+                  publish verify || pr_status=$?
+                  if [ "$pr_status" -eq 78 ]; then keep_closed_delivery; fi
+                  echo "::error::Merge sync failed; refusing to push an inconsistent state."
+                  exit 1
+                fi
+              fi
+              return 0
+            fi
+            echo "Rebasing unpushed commits onto ${TARGET_BRANCH} before push."
+            if ! git rebase FETCH_HEAD; then
+              echo "::warning::Rebase failed; attempting merge strategy before push."
+              git rebase --abort 2>/dev/null || true
+              if ! GIT_MERGE_AUTOEDIT=no git pull --no-rebase "${REMOTE_URL}" "${TARGET_BRANCH}" \
+                --allow-unrelated-histories; then
+                git merge --abort 2>/dev/null || true
+                if [ "$fatal_on_failure" = "true" ]; then
+                  pr_status=0
+                  publish verify || pr_status=$?
+                  if [ "$pr_status" -eq 78 ]; then keep_closed_delivery; fi
+                  echo "::error::Merge fallback failed; refusing to push an inconsistent state."
+                  exit 1
+                fi
+              fi
+            fi
+          }
+
           push_unpushed_commits() {
             local unpushed="$1"
-            local agent_files attempt push_status pr_status
+            local agent_files attempt push_status
             if [ "$PUSH_ALLOWED" != "true" ]; then
               echo "::error::GitHub App token missing; refusing to push without app identity."
               exit 1
@@ -2161,21 +2204,7 @@ jobs:
                 git diff-tree --no-commit-id --name-only -r --root HEAD | wc -l | tr -d ' '
               )
             fi
-            if git rev-parse "FETCH_HEAD" >/dev/null 2>&1; then
-              echo "Rebasing unpushed commits onto ${TARGET_BRANCH} before push."
-              if ! git rebase FETCH_HEAD; then
-                echo "::warning::Rebase failed; attempting merge strategy before push."
-                git rebase --abort 2>/dev/null || true
-                if ! git pull --no-rebase "${REMOTE_URL}" "${TARGET_BRANCH}" \
-                  --allow-unrelated-histories; then
-                  pr_status=0
-                  publish verify || pr_status=$?
-                  if [ "$pr_status" -eq 78 ]; then keep_closed_delivery; fi
-                  echo "::error::Merge fallback failed; refusing to push an inconsistent state."
-                  exit 1
-                fi
-              fi
-            fi
+            sync_with_remote true
             for attempt in 1 2 3; do
               echo "Push attempt ${attempt}/3 (unpushed commits path)..."
               push_status=0
@@ -2193,14 +2222,7 @@ jobs:
               if [ "$attempt" -lt 3 ]; then
                 sleep $((attempt * 5))
                 git fetch "${REMOTE_URL}" "${TARGET_BRANCH}" 2>/dev/null || true
-                if git rev-parse "FETCH_HEAD" >/dev/null 2>&1; then
-                  if ! git rebase FETCH_HEAD; then
-                    echo "::warning::Rebase failed on retry; attempting merge."
-                    git rebase --abort 2>/dev/null || true
-                    git pull --no-rebase "${REMOTE_URL}" "${TARGET_BRANCH}" \
-                      --allow-unrelated-histories || true
-                  fi
-                fi
+                sync_with_remote false
               fi
             done
             echo "::error::Failed to push unpushed commits after 3 attempts."
@@ -2309,18 +2331,11 @@ jobs:
           echo "::endgroup::"
           git commit -m "$commit_message" || { echo "::error::git commit failed"; exit 1; }
 
-          # Pull and rebase before push to handle concurrent changes (e.g., Autofix)
-          # This prevents push failures when the branch has been updated while Codex ran
+          # Sync with remote before push to handle concurrent changes (e.g., Autofix)
+          # without flattening agent-created merge commits or dropping merge-only edits.
           echo "::group::Sync with remote before push"
           git fetch "${REMOTE_URL}" "${TARGET_BRANCH}" 2>/dev/null || true
-          if git rev-parse "FETCH_HEAD" >/dev/null 2>&1; then
-            if ! git rebase FETCH_HEAD; then
-              echo "::warning::Rebase failed, attempting merge strategy"
-              git rebase --abort 2>/dev/null || true
-              git pull --no-rebase "${REMOTE_URL}" "${TARGET_BRANCH}" \
-                --allow-unrelated-histories || true
-            fi
-          fi
+          sync_with_remote false
           echo "::endgroup::"
 
           push_status=0
