@@ -92,7 +92,9 @@ def test_issue_6672_named_test_passes_after_restoring_line_level_scan(tmp_path: 
         rf"^not ok [0-9]+ - {re.escape(_NAMED_TEST)}$",
         failed.stdout,
         re.MULTILINE,
-    ), failed.stdout + failed.stderr
+    ), (
+        failed.stdout + failed.stderr
+    )
     assert "true !== false" in failed.stdout + failed.stderr
 
     assert_named_node_test(_run_named_test(scratch_root), _NAMED_TEST)
