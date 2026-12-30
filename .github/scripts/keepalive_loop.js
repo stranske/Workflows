@@ -44,8 +44,9 @@ async function persistCanonicalAcceptanceBodiesIfNeeded({ pr }) {
 const ACCEPTANCE_GATE_SCRIPT = path.resolve(__dirname, '../../scripts/runner_lib/acceptance_gate.py');
 
 async function resolveAcceptanceMarkdown(markdown, issueNumber) {
-  if (!issueNumber || !markdown) return markdown;
-  const commands = await extractAcceptanceCommands(markdown);
+  if (!issueNumber) return markdown;
+  const body = markdown || '';
+  const commands = await extractAcceptanceCommands(body);
   if (commands.length > 0) return markdown;
   const stdout = await new Promise((resolve, reject) => {
     const child = execFile(process.env.PYTHON || 'python3', [
@@ -60,9 +61,9 @@ async function resolveAcceptanceMarkdown(markdown, issueNumber) {
     child.stdin.on('error', (error) => {
       reject(new Error(`Acceptance markdown resolution failed: ${error.message}`));
     });
-    child.stdin.end(markdown);
+    child.stdin.end(body);
   });
-  if (!stdout || stdout.trimEnd() === markdown.trimEnd()) {
+  if (!stdout || stdout.trimEnd() === body.trimEnd()) {
     return markdown;
   }
   return stdout.trimEnd();
@@ -288,7 +289,7 @@ function classifyCompletion(output, exitCode, producedWork = false, pushOutcome 
   // Muse words it "API error 429 ...: Subscription quota exhausted ... (rate_limit_error)"; until
   // 2026-12-10 none of these matched it, so a spent weekly window read as "failed" and was retried.
   if (Number(exitCode) === 429 ||
-      /\b(?:HTTP(?:\/\d(?:\.\d)?)?\s*[:=]?\s*429|API\s+error\s+429|you['’]ve\s+hit\s+your\s+usage\s+limits?|rate[ -]?limit(?:s|ed)?\s+exceeded|usage\s+limits?\s+exceeded|quota\s+(?:exceeded|exhausted)|insufficient_quota|rate_limit_error)\b/i.test(text)) {
+      /\b(?:HTTP(?:\/\d(?:\.\d)?)?\s*[:=]?\s*429|API\s+error\s+429|you['’]ve\s+hit\s+your\s+(?:usage\s+limits?|(?:session|weekly)\s+limit)|individual\s+quota\s+reached|rate[ -]?limit(?:s|ed)?\s+exceeded|usage\s+limits?\s+exceeded|quota\s+(?:exceeded|exhausted)|insufficient_quota|rate_limit_error)\b/i.test(text)) {
     return 'rate_limited';
   }
   if (exitCode !== undefined && exitCode !== null && exitCode !== '' && Number(exitCode) !== 0) {
@@ -4428,7 +4429,7 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       ['run', 'fix'].includes(action) &&
       !forceRetry &&
       tasksRemaining &&
-      workflowRefusalBlocksHead(completion, pr.head.sha, combinedChecklist)
+      workflowRefusalBlocksHead(completion, pr.head.sha, normalisedSections?.tasks)
     ) {
       core?.info?.(
         `Head ${pr.head.sha} already had its workflow-file changes refused and every open ` +
@@ -7168,10 +7169,18 @@ async function analyzeTaskCompletion({ github: rawGithub, context, prNumber, bas
 
     // Check for explicit file creation (high confidence if exact file was created)
     const exactFileMatch = cleanFileRefs.some(ref => {
-      const refBase = ref.split('/').pop(); // Get just filename
+      // Normalize relative path references (e.g., ./src/config.md -> src/config.md)
+      const normalizedRef = ref.replace(/^\.\//, '');
+      const refBase = normalizedRef.split('/').pop(); // Get just filename
+      const hasFolder = normalizedRef.includes('/');
       return filesChanged.some(f => {
         const fBase = f.split('/').pop().toLowerCase();
-        return fBase === refBase || f.toLowerCase().endsWith(ref);
+        // When task names a path with folder, require changed file ends with that path.
+        // Compare the bare name only when the task names no folder.
+        if (hasFolder) {
+          return f.toLowerCase().endsWith(normalizedRef);
+        }
+        return fBase === refBase || f.toLowerCase().endsWith(normalizedRef);
       });
     });
 

@@ -6,9 +6,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -27,16 +28,47 @@ if str(REPO_ROOT) not in sys.path:
 # GitHub's SECONDARY rate limit - a separate cap on rapid sequential requests,
 # invisible to /rate_limit - which this probe previously had no defence against
 # at all: one 403 aborted the whole liveness check.
+from scripts import api_client  # noqa: E402
+from scripts.list_registered_consumer_repos import extract_repos  # noqa: E402
 from scripts.workflow_startup_failure_diagnostic import _gh_api  # noqa: E402
 
 CONFIG_PATH = REPO_ROOT / "config" / "durable_tracker_liveness.yml"
 TRACKER_DOC = REPO_ROOT / "docs" / "ops" / "DURABLE_TRACKING_ISSUES.md"
+CONSUMER_MANIFEST_PATH = REPO_ROOT / ".github" / "workflows" / "maint-68-sync-consumer-repos.yml"
 EXECUTABLE_CONCLUSIONS = frozenset({"success", "failure", "cancelled", "timed_out"})
+UNREAD_NOTICE_MARKER = "<!-- durable-tracker-liveness-unread-notice -->"
+UNREAD_NOTICE_TITLE = "Durable tracker liveness check cannot read configured repository"
+UNREAD_NOTICE_LABELS = ["priority:low"]
+_UNREAD_NOTICE_MAX_PAGES = 20
+_HTTP_STATUS_EXPLICIT_RE = re.compile(
+    r"(?:GitHub API error|HTTP(?:/\d(?:\.\d)?)?|status(?:\s+code)?)\s*[:=]?\s*(\d{3})\b",
+    re.I,
+)
+_HTTP_STATUS_FALLBACK_RE = re.compile(r"(?:^|\s)(401|403|404|429)\b")
+_RATE_LIMIT_RE = re.compile(
+    r"\b(?:rate[\s-]*limit|secondary\s+rate|too\s+many\s+requests|"
+    r"abuse\s+detection|quota\s+exceeded)\b",
+    re.I,
+)
 
 # How many job-level-executable runs to probe across a complete lookup when a tracker
 # configures `require_step`. Bounded so a workflow that has been debouncing for weeks
 # costs a fixed number of jobs calls rather than one per run in its history.
 STEP_PROBE_LIMIT = 20
+
+# Fleet-wide dead scheduled workflow detection parameters.
+DEAD_SCHEDULE_LOOKBACK_DAYS = 8
+DEAD_SCHEDULE_DAILY_NO_SUCCESS_DAYS = 3
+DEAD_SCHEDULE_OTHER_NO_SUCCESS_DAYS = 8
+DEAD_SCHEDULE_DAILY_MAX_GAP_HOURS = 36.0
+DEAD_SCHEDULE_MIN_CONSECUTIVE_FAILURES = 2
+DEAD_SCHEDULE_MAX_OPEN_PER_DAY = 3
+DEAD_SCHEDULE_MAX_RUN_PAGES = 10
+DEAD_SCHEDULE_LOG_TAIL_LINES = 15
+DEAD_SCHEDULE_LABEL = "priority:normal"
+DEAD_SCHEDULE_MARKER_PREFIX = "<!-- health-71:dead-schedule:workflow="
+DEAD_SCHEDULE_MARKER_SUFFIX = " -->"
+_DEAD_SCHEDULE_MARKER_RE = re.compile(r"<!--\s*health-71:dead-schedule:workflow=([^\s>]+)\s*-->")
 
 
 def _github_token() -> str:
@@ -86,8 +118,6 @@ def _documented_liveness_workflows() -> set[tuple[str, str]]:
 
 
 def tracker_doc_workflows() -> set[tuple[str, str]]:
-    import re
-
     text = TRACKER_DOC.read_text(encoding="utf-8")
     section_match = re.search(
         r"## Current durable trackers\n\n\| Issue.*?\n\|[-| ]+\n(.*?)(?:\n\n|\n### )",
@@ -357,79 +387,93 @@ def evaluate_trackers(repo: str, token: str | None = None) -> list[dict[str, Any
         )
         require_step = entry.get("require_step")
         require_step = str(require_step) if require_step else None
-        latest = _latest_executable_run(target_repo, workflow, auth, allowed_events)
-        if latest is None:
+        try:
+            latest = _latest_executable_run(target_repo, workflow, auth, allowed_events)
+            if latest is None:
+                result = {
+                    "repo": target_repo,
+                    "workflow": workflow,
+                    "issue": issue,
+                    "healthy": False,
+                    "reason": _no_executable_run_reason(
+                        target_repo, workflow, auth, allowed_events
+                    ),
+                }
+                result["held_zero_job_run_count"] = _held_zero_job_run_count(
+                    target_repo, workflow, auth, allowed_events
+                )
+                results.append(result)
+                continue
+            hours = _hours_since(str(latest["created_at"]))
             result = {
                 "repo": target_repo,
                 "workflow": workflow,
                 "issue": issue,
-                "healthy": False,
-                "reason": _no_executable_run_reason(target_repo, workflow, auth, allowed_events),
+                "healthy": hours <= max_age_hours,
+                "latest_conclusion": latest.get("conclusion"),
+                "latest_created_at": latest.get("created_at"),
+                "latest_event": latest.get("event"),
+                "hours_since": round(hours, 2),
+                "max_age_hours": max_age_hours,
+                "run_url": latest.get("html_url"),
             }
-            result["held_zero_job_run_count"] = _held_zero_job_run_count(
-                target_repo, workflow, auth, allowed_events
-            )
-            results.append(result)
-            continue
-        hours = _hours_since(str(latest["created_at"]))
-        result: dict[str, Any] = {
-            "repo": target_repo,
-            "workflow": workflow,
-            "issue": issue,
-            "healthy": hours <= max_age_hours,
-            "latest_conclusion": latest.get("conclusion"),
-            "latest_created_at": latest.get("created_at"),
-            "latest_event": latest.get("event"),
-            "hours_since": round(hours, 2),
-            "max_age_hours": max_age_hours,
-            "run_url": latest.get("html_url"),
-        }
-        if not result["healthy"]:
-            result["held_zero_job_run_count"] = _held_zero_job_run_count(
-                target_repo, workflow, auth, allowed_events
-            )
-
-        # THE BLOCKING QUANTITY AND THE DRAINABLE QUANTITY, SIDE BY SIDE.
-        # `hours_since` alone answers "was this workflow triggered recently", which a
-        # debounced no-op satisfies forever. `hours_since_executing_run` answers "did
-        # it DO anything recently", which is the number the tracker actually depends
-        # on. Reporting only the first is what let seven consecutive comparison-free
-        # `success` runs read as health.
-        if require_step is not None:
-            result["require_step"] = require_step
-            executed = _latest_executable_run(
-                target_repo,
-                workflow,
-                auth,
-                allowed_events,
-                require_step,
-                branch="main",
-            )
-            if executed is None:
-                # Distinguishable from "no runs at all" above: runs exist, they
-                # concluded, and not one of them ran the step. Never silently reuse
-                # `hours_since` here — that would rebuild the very defect this branch
-                # exists to detect, one level up.
-                result["latest_executing_created_at"] = None
-                result["hours_since_executing_run"] = None
-                result["healthy"] = False
-                result["reason"] = (
-                    f"no run in the {STEP_PROBE_LIMIT} newest executable runs ran step "
-                    f"{require_step!r}; every one of them concluded without doing the work, "
-                    f"so the newest run at {latest.get('created_at')} is evidence the workflow "
-                    f"was triggered, not that it executed."
+            if not result["healthy"]:
+                result["held_zero_job_run_count"] = _held_zero_job_run_count(
+                    target_repo, workflow, auth, allowed_events
                 )
-            else:
-                executing_hours = _hours_since(str(executed["created_at"]))
-                result["latest_executing_created_at"] = executed.get("created_at")
-                result["latest_executing_conclusion"] = executed.get("conclusion")
-                result["required_step_conclusion"] = executed.get("required_step_conclusion")
-                result["hours_since_executing_run"] = round(executing_hours, 2)
-                result["executing_run_url"] = executed.get("html_url")
-                # Health is decided by the EXECUTING run. The bare run age stays in the
-                # payload so a reader can see the gap between the two.
-                result["healthy"] = executing_hours <= max_age_hours
-        results.append(result)
+
+            # THE BLOCKING QUANTITY AND THE DRAINABLE QUANTITY, SIDE BY SIDE.
+            # `hours_since` alone answers "was this workflow triggered recently", which a
+            # debounced no-op satisfies forever. `hours_since_executing_run` answers "did
+            # it DO anything recently", which is the number the tracker actually depends
+            # on. Reporting only the first is what let seven consecutive comparison-free
+            # `success` runs read as health.
+            if require_step is not None:
+                result["require_step"] = require_step
+                executed = _latest_executable_run(
+                    target_repo,
+                    workflow,
+                    auth,
+                    allowed_events,
+                    require_step,
+                    branch="main",
+                )
+                if executed is None:
+                    # Distinguishable from "no runs at all" above: runs exist, they
+                    # concluded, and not one of them ran the step. Never silently reuse
+                    # `hours_since` here — that would rebuild the very defect this branch
+                    # exists to detect, one level up.
+                    result["latest_executing_created_at"] = None
+                    result["hours_since_executing_run"] = None
+                    result["healthy"] = False
+                    result["reason"] = (
+                        f"no run in the {STEP_PROBE_LIMIT} newest executable runs ran step "
+                        f"{require_step!r}; every one of them concluded without doing the work, "
+                        f"so the newest run at {latest.get('created_at')} is evidence the workflow "
+                        f"was triggered, not that it executed."
+                    )
+                else:
+                    executing_hours = _hours_since(str(executed["created_at"]))
+                    result["latest_executing_created_at"] = executed.get("created_at")
+                    result["latest_executing_conclusion"] = executed.get("conclusion")
+                    result["required_step_conclusion"] = executed.get("required_step_conclusion")
+                    result["hours_since_executing_run"] = round(executing_hours, 2)
+                    result["executing_run_url"] = executed.get("html_url")
+                    # Health is decided by the EXECUTING run. The bare run age stays in the
+                    # payload so a reader can see the gap between the two.
+                    result["healthy"] = executing_hours <= max_age_hours
+            results.append(result)
+        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+            results.append(
+                {
+                    "repo": target_repo,
+                    "workflow": workflow,
+                    "issue": issue,
+                    "healthy": None,
+                    "reason": "not read",
+                    "error": str(exc),
+                }
+            )
     return results
 
 
@@ -444,6 +488,8 @@ def _comment_on_tracker(repo: str, issue: int, body: str, token: str) -> None:
 def comment_unhealthy_trackers(unhealthy: list[dict[str, Any]], token: str) -> None:
     """Post each durable liveness alert in the repository that owns its tracker."""
     for item in unhealthy:
+        if item.get("healthy", False) is not False:
+            continue
         # Execution-only entries may omit `issue`; they still fail the exit code but
         # have no destination for Health 71 liveness comments.
         if item.get("issue") is None:
@@ -473,7 +519,1097 @@ def comment_unhealthy_trackers(unhealthy: list[dict[str, Any]], token: str) -> N
             + (f"\n{item['reason']}\n" if item.get("reason") else "")
             + "\nConfirm liveness from workflow run history, not tracker comment activity."
         )
-        _comment_on_tracker(str(item["repo"]), int(item["issue"]), body, token)
+        try:
+            _comment_on_tracker(str(item["repo"]), int(item["issue"]), body, token)
+        except (subprocess.CalledProcessError, RuntimeError, OSError) as exc:
+            print(
+                f"Failed to comment on {item['repo']}#{item['issue']} "
+                f"({item['workflow']}): {exc}",
+                file=sys.stderr,
+            )
+
+
+def _extract_http_status(error_text: str) -> int | None:
+    match = _HTTP_STATUS_EXPLICIT_RE.search(error_text)
+    if match:
+        return int(match.group(1))
+    fallback = _HTTP_STATUS_FALLBACK_RE.search(error_text)
+    if fallback:
+        return int(fallback.group(1))
+    return None
+
+
+def _is_rate_limit_error(error_text: str) -> bool:
+    return _extract_http_status(error_text) == 429 or bool(_RATE_LIMIT_RE.search(error_text))
+
+
+def _is_persistent_unread_error(error_text: str) -> bool:
+    status = _extract_http_status(error_text)
+    if status in {401, 404}:
+        return True
+    if status == 403:
+        return not _is_rate_limit_error(error_text)
+    return False
+
+
+def _sanitize_markdown_inline(text: str) -> str:
+    return " ".join(text.split()).replace("`", "'")
+
+
+def _format_unread_notice_body(entries: list[dict[str, Any]]) -> str:
+    bullet_lines: list[str] = []
+    for entry in entries:
+        entry_repo = _sanitize_markdown_inline(str(entry.get("repo") or "unknown"))
+        workflow = _sanitize_markdown_inline(str(entry.get("workflow") or "unknown"))
+        issue_num = entry.get("issue")
+        issue_text = f" (issue #{issue_num})" if issue_num is not None else ""
+        error_text = _sanitize_markdown_inline(
+            str(entry.get("error") or entry.get("reason") or "unknown error")
+        )
+        bullet_lines.append(f"- `{entry_repo}` — workflow `{workflow}`{issue_text}: {error_text}")
+    unread_block = "\n".join(bullet_lines)
+    return (
+        f"{UNREAD_NOTICE_MARKER}\n"
+        "## Why\n\n"
+        "The daily Health 71 durable tracker liveness check "
+        "(`scripts/check_durable_tracker_liveness.py` in "
+        "`.github/workflows/health-71-sync-health-check.yml`) could not read one or more "
+        "configured entries from GitHub due to a persistent access or missing-resource "
+        "refusal (HTTP 401, 403 without rate limit, or 404).\n\n"
+        "Unread entries:\n"
+        f"{unread_block}\n\n"
+        "## Scope\n\n"
+        "Inspect the unreadable entries in `config/durable_tracker_liveness.yml` and "
+        "`docs/ops/DURABLE_TRACKING_ISSUES.md`, and verify whether each configured "
+        "repository and workflow still reports to its tracker.\n\n"
+        "## Tasks\n\n"
+        "- [ ] Verify each unreadable entry listed above in "
+        "`config/durable_tracker_liveness.yml` against its target repository and workflow.\n"
+        "- [ ] Remove retired or unreadable entries from "
+        "`config/durable_tracker_liveness.yml`, `docs/ops/DURABLE_TRACKING_ISSUES.md`, "
+        "and `EXPECTED_TRACKERS` in `tests/workflows/test_durable_tracker_liveness.py`, "
+        "or restore read access for the configured workflow.\n\n"
+        "## Acceptance Criteria\n\n"
+        "- [ ] `python -m pytest tests/workflows/test_durable_tracker_liveness.py` passes.\n"
+        "- [ ] `python3 scripts/check_durable_tracker_liveness.py` reads every configured "
+        "entry and prints `not read 0`.\n\n"
+        "## Non-Goals\n\n"
+        "- Do not close any durable tracking issue as part of this change.\n"
+        "- Do not remove `continue-on-error` from "
+        "`.github/workflows/health-71-sync-health-check.yml`.\n"
+    )
+
+
+def _list_open_unread_notices(repo: str, token: str) -> list[dict[str, Any]]:
+    matches: list[dict[str, Any]] = []
+    for page in range(1, _UNREAD_NOTICE_MAX_PAGES + 1):
+        batch = api_client.fetch_issues(
+            repo,
+            token,
+            labels=UNREAD_NOTICE_LABELS,
+            page=page,
+            per_page=100,
+        )
+        if not batch:
+            break
+        for issue in batch:
+            if not isinstance(issue, dict) or "pull_request" in issue:
+                continue
+            if UNREAD_NOTICE_MARKER in str(issue.get("body") or ""):
+                matches.append(issue)
+        if len(batch) < 100:
+            break
+    return matches
+
+
+def _create_unread_notice(repo: str, body: str, token: str) -> dict[str, Any]:
+    return api_client.create_issue(
+        repo,
+        token,
+        title=UNREAD_NOTICE_TITLE,
+        body=body,
+        labels=list(UNREAD_NOTICE_LABELS),
+    )
+
+
+def _close_unread_notice(repo: str, issue_number: int, token: str) -> None:
+    comment = (
+        "Every configured durable tracker liveness entry was read in the latest "
+        "Health 71 run (`not read 0`). Closing this notice as resolved."
+    )
+    api_client.create_issue_comment(repo, issue_number, token, comment)
+    api_client._request_json(
+        "PATCH",
+        f"{api_client.GITHUB_API}/repos/{repo}/issues/{issue_number}",
+        token,
+        payload={"state": "closed", "state_reason": "completed"},
+    )
+
+
+def sync_unread_notice(repo: str, not_read: list[dict[str, Any]], token: str) -> None:
+    """Open one notice issue on persistent read refusals and close it when all entries read."""
+    try:
+        if not not_read:
+            for issue in _list_open_unread_notices(repo, token):
+                number = int(issue["number"])
+                _close_unread_notice(repo, number, token)
+                print(
+                    f"Closed resolved unread-tracker notice {repo}#{number}.",
+                    file=sys.stderr,
+                )
+            return
+
+        persistent: list[dict[str, Any]] = []
+        for entry in not_read:
+            error_text = str(entry.get("error") or entry.get("reason") or "")
+            if _is_persistent_unread_error(error_text):
+                persistent.append(entry)
+            else:
+                print(
+                    f"Transient/rate-limit read error for {entry['repo']} "
+                    f"({entry['workflow']}): {error_text}",
+                    file=sys.stderr,
+                )
+
+        if not persistent:
+            return
+
+        existing = _list_open_unread_notices(repo, token)
+        if existing:
+            return
+
+        body = _format_unread_notice_body(persistent)
+        created = _create_unread_notice(repo, body, token)
+        created_number = created.get("number")
+        print(
+            f"Opened unread-tracker notice {repo}#{created_number}.",
+            file=sys.stderr,
+        )
+    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        print(f"Failed to sync unread-tracker notice in {repo}: {exc}", file=sys.stderr)
+
+
+def _normalize_workflow_file(workflow_path: str) -> str:
+    """Normalize '.github/workflows/nightly.yml' or 'nightly.yml' to 'nightly.yml'."""
+    return Path(workflow_path.strip()).name
+
+
+def dead_schedule_marker(workflow_file: str) -> str:
+    """Hidden HTML marker placed in dead-schedule issues to prevent duplicates."""
+    return (
+        f"{DEAD_SCHEDULE_MARKER_PREFIX}"
+        f"{_normalize_workflow_file(workflow_file)}"
+        f"{DEAD_SCHEDULE_MARKER_SUFFIX}"
+    )
+
+
+def extract_dead_schedule_workflow(body: str | None) -> str | None:
+    """Return the normalized workflow filename from a dead-schedule issue marker."""
+    if not body:
+        return None
+    match = _DEAD_SCHEDULE_MARKER_RE.search(body)
+    return _normalize_workflow_file(match.group(1)) if match else None
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _parse_iso(iso_timestamp: str) -> datetime:
+    parsed = datetime.fromisoformat(iso_timestamp.replace("Z", "+00:00"))
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def _is_not_found_error(exc: Exception) -> bool:
+    text = str(exc)
+    return "GitHub API error 404:" in text or "HTTP Error 404" in text
+
+
+def _is_log_unavailable_error(exc: Exception) -> bool:
+    text = str(exc)
+    return _is_not_found_error(exc) or "GitHub API error 410:" in text
+
+
+def _fleet_repositories(current_repo: str = "stranske/Workflows") -> list[str]:
+    """Return registered consumer repositories plus ``current_repo``, deduplicated."""
+    repos = extract_repos(CONSUMER_MANIFEST_PATH, require_block=True)
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for repo in [*repos, current_repo]:
+        cleaned = repo.strip()
+        if not cleaned or cleaned.casefold() in seen:
+            continue
+        seen.add(cleaned.casefold())
+        ordered.append(cleaned)
+    return ordered
+
+
+def _is_daily_schedule(failed_timestamps_desc: list[datetime]) -> bool:
+    """Return True when observed scheduled failures run at least once a day."""
+    if len(failed_timestamps_desc) < 2:
+        return False
+    gaps_hours = sorted(
+        (failed_timestamps_desc[idx] - failed_timestamps_desc[idx + 1]).total_seconds() / 3600.0
+        for idx in range(len(failed_timestamps_desc) - 1)
+    )
+    mid = len(gaps_hours) // 2
+    median_gap = (
+        gaps_hours[mid]
+        if len(gaps_hours) % 2 == 1
+        else (gaps_hours[mid - 1] + gaps_hours[mid]) / 2.0
+    )
+    return median_gap <= DEAD_SCHEDULE_DAILY_MAX_GAP_HOURS
+
+
+def _fetch_failed_scheduled_runs(
+    repo: str,
+    token: str,
+    cutoff: datetime,
+) -> list[dict[str, Any]]:
+    """Ask once (paginating only when full) for failed scheduled runs since ``cutoff``."""
+    created_filter = cutoff.strftime("%Y-%m-%d")
+    base_path = (
+        f"repos/{repo}/actions/runs"
+        f"?event=schedule&status=failure&created=>={created_filter}&per_page=100"
+    )
+    runs: list[dict[str, Any]] = []
+    seen_ids: set[Any] = set()
+    for page in range(1, DEAD_SCHEDULE_MAX_RUN_PAGES + 1):
+        path = base_path if page == 1 else f"{base_path}&page={page}"
+        payload = _gh_api(path, token)
+        batch = payload.get("workflow_runs")
+        if not isinstance(batch, list):
+            raise ValueError(f"{repo}: invalid workflow_runs payload")
+        oldest_in_batch: datetime | None = None
+        for run in batch:
+            if not isinstance(run, dict):
+                continue
+            created_raw = run.get("created_at")
+            if not isinstance(created_raw, str) or not created_raw.strip():
+                continue
+            try:
+                created_dt = _parse_iso(created_raw)
+            except ValueError:
+                continue
+            if oldest_in_batch is None or created_dt < oldest_in_batch:
+                oldest_in_batch = created_dt
+            if str(run.get("event") or "") != "schedule":
+                continue
+            if str(run.get("conclusion") or "") != "failure":
+                continue
+            if created_dt < cutoff:
+                continue
+            run_id = run.get("id")
+            if run_id is not None:
+                if run_id in seen_ids:
+                    continue
+                seen_ids.add(run_id)
+            runs.append(run)
+        if len(batch) < 100 or (oldest_in_batch is not None and oldest_in_batch < cutoff):
+            break
+    return runs
+
+
+def _fetch_last_good_scheduled_run(
+    repo: str,
+    workflow_file: str,
+    token: str,
+) -> dict[str, Any] | None:
+    """Return the newest successful scheduled run for ``workflow_file``, or None."""
+    path = (
+        f"repos/{repo}/actions/workflows/{workflow_file}/runs"
+        "?event=schedule&status=success&per_page=1"
+    )
+    payload = _gh_api(path, token)
+    runs = payload.get("workflow_runs")
+    if not isinstance(runs, list):
+        raise ValueError(f"{repo}/{workflow_file}: invalid workflow_runs payload")
+    candidates = [
+        run
+        for run in runs
+        if isinstance(run, dict)
+        and str(run.get("event") or "") == "schedule"
+        and str(run.get("conclusion") or "") == "success"
+        and isinstance(run.get("created_at"), str)
+        and run["created_at"].strip()
+    ]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda run: _parse_iso(str(run["created_at"])))
+
+
+def _fetch_workflow_metadata(
+    repo: str,
+    workflow_ref: str | int,
+    token: str,
+) -> dict[str, Any] | None:
+    """Return workflow metadata dict, or None when GitHub returns 404 (gone)."""
+    try:
+        return _gh_api(f"repos/{repo}/actions/workflows/{workflow_ref}", token)
+    except Exception as exc:
+        if _is_not_found_error(exc):
+            return None
+        raise
+
+
+def _workflow_file_exists(repo: str, workflow_file: str, token: str) -> bool:
+    """Return True when ``.github/workflows/{workflow_file}`` exists on default branch."""
+    try:
+        _gh_api(f"repos/{repo}/contents/.github/workflows/{workflow_file}", token)
+        return True
+    except Exception as exc:
+        if _is_not_found_error(exc):
+            return False
+        raise
+
+
+def _evaluate_dead_schedule(
+    failed_runs_desc: list[dict[str, Any]],
+    last_good_run: dict[str, Any] | None,
+    now: datetime,
+) -> dict[str, Any] | None:
+    """Return dead-schedule assessment when a workflow meets the dead rule, else None.
+
+    A workflow is dead when:
+    1. Its last two scheduled runs failed (at least two failed scheduled runs occur
+       strictly after the last good scheduled run, so neither a recovery after the
+       latest failure nor a success between the last two failures qualifies).
+    2. It has had no good scheduled run for at least 3 days (daily or more frequent)
+       or 8 days (all other schedules), or has never had a good scheduled run.
+    """
+    last_good_dt: datetime | None = None
+    if last_good_run is not None and isinstance(last_good_run.get("created_at"), str):
+        last_good_dt = _parse_iso(last_good_run["created_at"])
+
+    failures_after_good = [
+        run
+        for run in failed_runs_desc
+        if last_good_dt is None or _parse_iso(str(run["created_at"])) > last_good_dt
+    ]
+    if len(failures_after_good) < DEAD_SCHEDULE_MIN_CONSECUTIVE_FAILURES:
+        return None
+
+    failure_times = [_parse_iso(str(run["created_at"])) for run in failures_after_good]
+    is_daily = _is_daily_schedule(failure_times)
+    threshold_days = (
+        DEAD_SCHEDULE_DAILY_NO_SUCCESS_DAYS if is_daily else DEAD_SCHEDULE_OTHER_NO_SUCCESS_DAYS
+    )
+    if last_good_dt is not None and (now - last_good_dt) < timedelta(days=threshold_days):
+        return None
+
+    latest_failed = failures_after_good[0]
+    oldest_failed = failures_after_good[-1]
+    return {
+        "daily": is_daily,
+        "threshold_days": threshold_days,
+        "failure_count": len(failures_after_good),
+        "oldest_failure_at": str(oldest_failed["created_at"]),
+        "latest_failure_at": str(latest_failed["created_at"]),
+        "latest_failed_run_id": latest_failed.get("id"),
+        "latest_failed_run_url": latest_failed.get("html_url"),
+        "last_good_at": str(last_good_run["created_at"]) if last_good_run is not None else None,
+        "last_good_url": last_good_run.get("html_url") if last_good_run is not None else None,
+    }
+
+
+def _scan_dead_schedules(
+    repos: list[str] | None,
+    token: str,
+    *,
+    now: datetime,
+    current_repo: str = "stranske/Workflows",
+) -> tuple[
+    dict[str, Any],
+    dict[tuple[str, str], dict[str, Any] | None],
+    dict[tuple[str, str], dict[str, Any] | None],
+]:
+    target_repos = list(repos) if repos is not None else _fleet_repositories(current_repo)
+    cutoff = now - timedelta(days=DEAD_SCHEDULE_LOOKBACK_DAYS)
+
+    repos_scanned: list[str] = []
+    repos_skipped_actions_off: list[str] = []
+    not_read: list[dict[str, Any]] = []
+    dead: list[dict[str, Any]] = []
+    workflows_looked_at: set[tuple[str, str]] = set()
+    workflow_meta_cache: dict[tuple[str, str], dict[str, Any] | None] = {}
+    last_good_cache: dict[tuple[str, str], dict[str, Any] | None] = {}
+
+    for repo in target_repos:
+        try:
+            permissions = _gh_api(f"repos/{repo}/actions/permissions", token)
+            enabled = permissions.get("enabled")
+            if not isinstance(enabled, bool):
+                raise ValueError("actions/permissions response missing boolean 'enabled'")
+        except Exception as exc:
+            not_read.append({"repo": repo, "workflow": None, "error": str(exc)})
+            continue
+
+        if enabled is False:
+            repos_skipped_actions_off.append(repo)
+            continue
+
+        try:
+            failed_runs = _fetch_failed_scheduled_runs(repo, token, cutoff)
+        except Exception as exc:
+            not_read.append({"repo": repo, "workflow": None, "error": str(exc)})
+            continue
+
+        repos_scanned.append(repo)
+
+        by_workflow: dict[str, list[dict[str, Any]]] = {}
+        workflow_ids: dict[str, Any] = {}
+        workflow_paths: dict[str, str] = {}
+        workflow_names: dict[str, str] = {}
+        for run in failed_runs:
+            raw_path = str(run.get("path") or "").strip()
+            wf_id = run.get("workflow_id")
+            if raw_path:
+                wf_file = _normalize_workflow_file(raw_path)
+            elif wf_id is not None:
+                try:
+                    meta = _fetch_workflow_metadata(repo, wf_id, token)
+                except Exception as exc:
+                    not_read.append({"repo": repo, "workflow": str(wf_id), "error": str(exc)})
+                    continue
+                if meta is None or not meta.get("path"):
+                    continue
+                raw_path = str(meta["path"]).strip()
+                wf_file = _normalize_workflow_file(raw_path)
+                workflow_meta_cache[(repo, wf_file)] = meta
+            else:
+                continue
+
+            by_workflow.setdefault(wf_file, []).append(run)
+            if wf_id is not None and wf_file not in workflow_ids:
+                workflow_ids[wf_file] = wf_id
+            workflow_paths.setdefault(wf_file, raw_path or f".github/workflows/{wf_file}")
+            if run.get("name") and wf_file not in workflow_names:
+                workflow_names[wf_file] = str(run["name"])
+
+        for wf_file, wf_runs in sorted(by_workflow.items()):
+            wf_runs_desc = sorted(
+                wf_runs,
+                key=lambda item: _parse_iso(str(item["created_at"])),
+                reverse=True,
+            )
+            cache_key = (repo, wf_file)
+            if cache_key not in workflow_meta_cache:
+                try:
+                    workflow_meta_cache[cache_key] = _fetch_workflow_metadata(repo, wf_file, token)
+                except Exception as exc:
+                    not_read.append({"repo": repo, "workflow": wf_file, "error": str(exc)})
+                    continue
+
+            meta = workflow_meta_cache[cache_key]
+            if meta is None:
+                continue
+            state = str(meta.get("state") or "")
+            if state != "active":
+                continue
+
+            workflows_looked_at.add(cache_key)
+            if len(wf_runs_desc) < DEAD_SCHEDULE_MIN_CONSECUTIVE_FAILURES:
+                continue
+
+            try:
+                last_good = _fetch_last_good_scheduled_run(repo, wf_file, token)
+            except Exception as exc:
+                not_read.append({"repo": repo, "workflow": wf_file, "error": str(exc)})
+                continue
+            last_good_cache[cache_key] = last_good
+
+            assessment = _evaluate_dead_schedule(wf_runs_desc, last_good, now)
+            if assessment is None:
+                continue
+
+            dead.append(
+                {
+                    "repo": repo,
+                    "workflow": wf_file,
+                    "workflow_path": str(
+                        meta.get("path") or workflow_paths.get(wf_file) or wf_file
+                    ),
+                    "workflow_id": meta.get("id") or workflow_ids.get(wf_file),
+                    "workflow_name": str(
+                        meta.get("name") or workflow_names.get(wf_file) or wf_file
+                    ),
+                    **assessment,
+                }
+            )
+
+    dead.sort(
+        key=lambda item: (
+            str(item["last_good_at"] or item["oldest_failure_at"]),
+            str(item["oldest_failure_at"]),
+            str(item["repo"]),
+            str(item["workflow"]),
+        )
+    )
+    report = {
+        "checked_at": now.isoformat().replace("+00:00", "Z"),
+        "repos_scanned": repos_scanned,
+        "repos_skipped_actions_off": repos_skipped_actions_off,
+        "not_read": not_read,
+        "refused_reads": len(not_read),
+        "workflows_looked_at": len(workflows_looked_at),
+        "workflows_looked_at_keys": sorted(f"{r}:{w}" for r, w in workflows_looked_at),
+        "dead": dead,
+    }
+    return report, workflow_meta_cache, last_good_cache
+
+
+def find_dead_schedules(
+    repos: list[str] | None = None,
+    token: str | None = None,
+    *,
+    now: datetime | None = None,
+    current_repo: str = "stranske/Workflows",
+) -> dict[str, Any]:
+    """Find scheduled workflows across the fleet that fail every run.
+
+    For each enabled repository from ``scripts/list_registered_consumer_repos.py``
+    and ``current_repo``, queries once for failed scheduled runs of the last 8
+    days, and only for workflows in that answer queries the last good scheduled
+    run. Excludes repositories whose Actions are off and disabled workflows.
+    Unreadable responses are recorded under ``not_read`` and never count as
+    healthy or dead.
+    """
+    auth = token if token is not None else _github_token()
+    now_dt = now if now is not None else _utc_now()
+    report, _, _ = _scan_dead_schedules(repos, auth, now=now_dt, current_repo=current_repo)
+    return report
+
+
+def _sanitize_inline_code(text: str) -> str:
+    """Prevent backticks or newlines from escaping inline code spans in Markdown."""
+    cleaned = " ".join(str(text).split()).replace("`", "'")
+    return cleaned or "unknown"
+
+
+def _markdown_fence_for(text: str) -> str:
+    """Return a backtick fence longer than any backtick run inside ``text``."""
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    return "`" * max(3, longest + 1)
+
+
+def _tail_log_lines(log_text: str, max_lines: int = DEAD_SCHEDULE_LOG_TAIL_LINES) -> str:
+    lines = [line.rstrip("\r") for line in log_text.splitlines()]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines:
+        return "(no log output)"
+    return "\n".join(lines[-max_lines:])
+
+
+def _fetch_failure_details(
+    repo: str,
+    run_id: Any,
+    token: str,
+) -> dict[str, str]:
+    """Fetch failing job, failing step, and last 15 lines of the job log."""
+    details = {
+        "failing_job": "unknown",
+        "failing_step": "unknown",
+        "log_tail": "(log unavailable)",
+    }
+    if run_id is None:
+        return details
+
+    payload = _gh_api(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100", token)
+    jobs = payload.get("jobs")
+    if not isinstance(jobs, list) or not jobs:
+        return details
+
+    failed_job = next(
+        (job for job in jobs if isinstance(job, dict) and job.get("conclusion") == "failure"),
+        None,
+    )
+    if failed_job is None:
+        failed_job = next(
+            (
+                job
+                for job in jobs
+                if isinstance(job, dict)
+                and job.get("conclusion") not in {None, "", "success", "skipped"}
+            ),
+            None,
+        )
+    if failed_job is None:
+        return details
+
+    details["failing_job"] = str(failed_job.get("name") or "unknown")
+    steps = failed_job.get("steps")
+    if isinstance(steps, list):
+        failed_step = next(
+            (
+                step
+                for step in steps
+                if isinstance(step, dict) and step.get("conclusion") == "failure"
+            ),
+            None,
+        )
+        if failed_step is not None:
+            details["failing_step"] = str(failed_step.get("name") or "unknown")
+
+    job_id = failed_job.get("id")
+    if isinstance(job_id, int) and "/" in repo:
+        owner, repo_name = repo.split("/", 1)
+        try:
+            raw_log = api_client.fetch_actions_job_log(owner, repo_name, job_id, token)
+            details["log_tail"] = _tail_log_lines(raw_log, DEAD_SCHEDULE_LOG_TAIL_LINES)
+        except Exception as exc:
+            if not _is_log_unavailable_error(exc):
+                raise
+            details["log_tail"] = "(log unavailable)"
+    return details
+
+
+def build_dead_schedule_issue(
+    entry: dict[str, Any],
+    failure_details: dict[str, str] | None = None,
+) -> tuple[str, str]:
+    """Build an issue title and AGENT_ISSUE_FORMAT-compliant body for a dead schedule."""
+    details = failure_details or {}
+    wf_file = _normalize_workflow_file(str(entry["workflow"]))
+    wf_path = str(entry.get("workflow_path") or f".github/workflows/{wf_file}")
+    if not wf_path.startswith(".github/workflows/"):
+        wf_path = f".github/workflows/{wf_file}"
+
+    failing_job = _sanitize_inline_code(details.get("failing_job") or "unknown")
+    failing_step = _sanitize_inline_code(details.get("failing_step") or "unknown")
+    log_tail = str(details.get("log_tail") or "(log unavailable)")
+    log_fence = _markdown_fence_for(log_tail)
+
+    last_good_at = entry.get("last_good_at")
+    last_good_url = entry.get("last_good_url")
+    if last_good_at and last_good_url:
+        last_good_display = f"{last_good_at} ({last_good_url})"
+    elif last_good_at:
+        last_good_display = str(last_good_at)
+    else:
+        last_good_display = "never"
+
+    failure_count = int(entry.get("failure_count") or 0)
+    latest_failed_url = str(entry.get("latest_failed_run_url") or "unavailable")
+    latest_failure_at = str(entry.get("latest_failure_at") or "unknown")
+    threshold_days = int(entry.get("threshold_days") or DEAD_SCHEDULE_OTHER_NO_SUCCESS_DAYS)
+    marker = dead_schedule_marker(wf_file)
+
+    title = f"Scheduled workflow `{wf_file}` is failing every run"
+    body = (
+        f"{marker}\n\n"
+        "## Why\n\n"
+        f"Scheduled runs of `{wf_path}` have failed consecutively with no passing scheduled run "
+        f"for at least {threshold_days} days.\n\n"
+        f"- Workflow: `{wf_path}`\n"
+        f"- Failing job: `{failing_job}`\n"
+        f"- Failing step: `{failing_step}`\n"
+        f"- Last good scheduled run: {last_good_display}\n"
+        f"- Failed scheduled runs (last {DEAD_SCHEDULE_LOOKBACK_DAYS} days): {failure_count}\n"
+        f"- Latest failed run: {latest_failed_url} ({latest_failure_at})\n\n"
+        f"Last {DEAD_SCHEDULE_LOG_TAIL_LINES} lines of the failing job log:\n\n"
+        f"{log_fence}text\n{log_tail}\n{log_fence}\n\n"
+        "## Scope\n\n"
+        f"- `{wf_path}` and the code or configuration executed by job `{failing_job}`, "
+        f"step `{failing_step}`.\n\n"
+        "## Tasks\n\n"
+        f"- [ ] Inspect job `{failing_job}` and step `{failing_step}` in `{wf_path}` "
+        f"(latest failed run: {latest_failed_url}) to determine why scheduled runs fail.\n"
+        f"- [ ] Repair `{wf_path}` or the command invoked by step `{failing_step}` so the "
+        "scheduled workflow runs without error.\n"
+        f"- [ ] Add or update a regression test covering the failure mode in `{wf_path}`.\n\n"
+        "## Acceptance Criteria\n\n"
+        f'- [ ] `{wf_path}` parses without YAML error (`python -c "import yaml; '
+        f"yaml.safe_load(open('{wf_path}'))\"`) and the repository verification tests "
+        "(`python -m pytest` or the relevant test target) pass.\n"
+        f"- [ ] The failure from job `{failing_job}` / step `{failing_step}` is verified "
+        f"resolved by automated test or manual dispatch (`gh workflow run {wf_file}` when "
+        "`workflow_dispatch` is configured).\n\n"
+        "## Non-Goals\n\n"
+        f"- Do not disable or delete `{wf_path}` solely to silence this alert unless the "
+        "schedule is intentionally retired.\n\n"
+        "## Effect to look for after the merge\n\n"
+        f"The next scheduled run of `{wf_path}` produces a good scheduled run "
+        "(`conclusion: success`), after which Health 71 closes this issue automatically.\n"
+    )
+    return title, body
+
+
+def _list_dead_schedule_issues(
+    repo: str,
+    token: str,
+    *,
+    state: str = "open",
+    since: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return issues in ``repo`` with ``state`` carrying a dead-schedule hidden marker."""
+    matched: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        batch = api_client.fetch_issues(
+            repo,
+            token,
+            labels=None,
+            page=page,
+            per_page=100,
+            state=state,
+            since=since,
+        )
+        for issue in batch:
+            if not isinstance(issue, dict) or "pull_request" in issue:
+                continue
+            wf_file = extract_dead_schedule_workflow(issue.get("body"))
+            if wf_file is None:
+                continue
+            matched.append(
+                {
+                    "repo": repo,
+                    "workflow": wf_file,
+                    "number": int(issue["number"]),
+                    "state": str(issue.get("state") or state),
+                    "created_at": str(issue.get("created_at") or ""),
+                    "html_url": issue.get("html_url"),
+                }
+            )
+        if len(batch) < 100:
+            break
+        page += 1
+    return matched
+
+
+def _list_open_dead_schedule_issues(
+    repo: str,
+    token: str,
+) -> list[dict[str, Any]]:
+    """Return open issues in ``repo`` carrying a dead-schedule hidden marker."""
+    return _list_dead_schedule_issues(repo, token, state="open")
+
+
+def manage_dead_schedules(
+    repos: list[str] | None = None,
+    token: str | None = None,
+    *,
+    now: datetime | None = None,
+    current_repo: str = "stranske/Workflows",
+    max_open_per_day: int = DEAD_SCHEDULE_MAX_OPEN_PER_DAY,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Detect dead scheduled workflows, close resolved issues, and open up to 3/day."""
+    auth = token if token is not None else _github_token()
+    now_dt = now if now is not None else _utc_now()
+    today_utc = now_dt.astimezone(UTC).date()
+    day_start_iso = (
+        datetime(today_utc.year, today_utc.month, today_utc.day, tzinfo=UTC)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+
+    scan, workflow_meta_cache, last_good_cache = _scan_dead_schedules(
+        repos, auth, now=now_dt, current_repo=current_repo
+    )
+    not_read: list[dict[str, Any]] = list(scan["not_read"])
+    workflows_looked_at_keys: set[str] = set(scan["workflows_looked_at_keys"])
+    write_errors: list[dict[str, Any]] = []
+
+    open_issues_by_repo: dict[str, list[dict[str, Any]]] = {}
+    closed_issues_since_today_by_repo: dict[str, list[dict[str, Any]]] = {}
+    issue_list_unreadable: set[str] = set()
+    for repo in scan["repos_scanned"]:
+        try:
+            open_issues_by_repo[repo] = _list_dead_schedule_issues(repo, auth, state="open")
+        except Exception as exc:
+            not_read.append({"repo": repo, "workflow": None, "error": str(exc)})
+            issue_list_unreadable.add(repo)
+            continue
+        try:
+            closed_issues_since_today_by_repo[repo] = _list_dead_schedule_issues(
+                repo, auth, state="closed", since=day_start_iso
+            )
+        except Exception as exc:
+            not_read.append({"repo": repo, "workflow": None, "error": str(exc)})
+
+    opened_today_keys: set[tuple[str, int]] = set()
+    for issues in (
+        *open_issues_by_repo.values(),
+        *closed_issues_since_today_by_repo.values(),
+    ):
+        for issue in issues:
+            created_raw = issue.get("created_at")
+            if not created_raw:
+                continue
+            try:
+                if _parse_iso(created_raw).astimezone(UTC).date() == today_utc:
+                    opened_today_keys.add((str(issue["repo"]), int(issue["number"])))
+            except ValueError:
+                continue
+    already_opened_today = len(opened_today_keys)
+
+    closed: list[dict[str, Any]] = []
+    already_open: list[dict[str, Any]] = []
+    open_workflow_keys: set[tuple[str, str]] = set()
+
+    for repo, issues in open_issues_by_repo.items():
+        for issue in issues:
+            wf_file = issue["workflow"]
+            cache_key = (repo, wf_file)
+            workflows_looked_at_keys.add(f"{repo}:{wf_file}")
+            close_reason: str | None = None
+            read_failed = False
+
+            if cache_key not in workflow_meta_cache:
+                try:
+                    workflow_meta_cache[cache_key] = _fetch_workflow_metadata(repo, wf_file, auth)
+                except Exception as exc:
+                    not_read.append({"repo": repo, "workflow": wf_file, "error": str(exc)})
+                    read_failed = True
+
+            if not read_failed:
+                meta = workflow_meta_cache[cache_key]
+                if meta is None:
+                    close_reason = f"workflow file `.github/workflows/{wf_file}` is gone"
+                elif str(meta.get("state") or "") != "active":
+                    close_reason = (
+                        f"workflow `.github/workflows/{wf_file}` is switched off "
+                        f"(`{meta.get('state')}`)"
+                    )
+
+            if not read_failed and close_reason is None:
+                try:
+                    file_exists = _workflow_file_exists(repo, wf_file, auth)
+                except Exception as exc:
+                    not_read.append({"repo": repo, "workflow": wf_file, "error": str(exc)})
+                    read_failed = True
+                else:
+                    if not file_exists:
+                        close_reason = f"workflow file `.github/workflows/{wf_file}` is gone"
+
+            if not read_failed and close_reason is None:
+                if cache_key not in last_good_cache:
+                    try:
+                        last_good_cache[cache_key] = _fetch_last_good_scheduled_run(
+                            repo, wf_file, auth
+                        )
+                    except Exception as exc:
+                        not_read.append({"repo": repo, "workflow": wf_file, "error": str(exc)})
+                        read_failed = True
+                if not read_failed:
+                    last_good = last_good_cache[cache_key]
+                    if (
+                        last_good is not None
+                        and issue.get("created_at")
+                        and _parse_iso(str(last_good["created_at"]))
+                        > _parse_iso(str(issue["created_at"]))
+                    ):
+                        run_url = last_good.get("html_url") or last_good["created_at"]
+                        close_reason = (
+                            "first good scheduled run succeeded after this issue was opened: "
+                            f"{run_url} ({last_good['created_at']})"
+                        )
+
+            if close_reason is not None:
+                if not dry_run:
+                    try:
+                        api_client.close_issue(repo, issue["number"], auth)
+                    except Exception as exc:
+                        write_errors.append(
+                            {
+                                "repo": repo,
+                                "workflow": wf_file,
+                                "action": "close",
+                                "issue": issue["number"],
+                                "error": str(exc),
+                            }
+                        )
+                        open_workflow_keys.add(cache_key)
+                        already_open.append(issue)
+                        continue
+                    try:
+                        api_client.create_issue_comment(
+                            repo,
+                            issue["number"],
+                            auth,
+                            f"Closed automatically by Health 71: {close_reason}.",
+                        )
+                    except Exception as exc:
+                        write_errors.append(
+                            {
+                                "repo": repo,
+                                "workflow": wf_file,
+                                "action": "comment",
+                                "issue": issue["number"],
+                                "error": str(exc),
+                            }
+                        )
+                closed.append({**issue, "reason": close_reason})
+            else:
+                open_workflow_keys.add(cache_key)
+                already_open.append(issue)
+
+    opened: list[dict[str, Any]] = []
+    deferred: list[dict[str, Any]] = []
+    daily_budget = max(0, max_open_per_day - already_opened_today)
+
+    for entry in scan["dead"]:
+        repo = str(entry["repo"])
+        wf_file = str(entry["workflow"])
+        if repo in issue_list_unreadable:
+            continue
+        if (repo, wf_file) in open_workflow_keys:
+            continue
+        if len(opened) >= daily_budget:
+            deferred.append(entry)
+            continue
+
+        try:
+            if not _workflow_file_exists(repo, wf_file, auth):
+                continue
+        except Exception as exc:
+            not_read.append({"repo": repo, "workflow": wf_file, "error": str(exc)})
+            continue
+
+        try:
+            details = _fetch_failure_details(repo, entry.get("latest_failed_run_id"), auth)
+        except Exception as exc:
+            not_read.append({"repo": repo, "workflow": wf_file, "error": str(exc)})
+            details = {
+                "failing_job": "unknown",
+                "failing_step": "unknown",
+                "log_tail": "(log unavailable)",
+            }
+
+        title, body = build_dead_schedule_issue(entry, details)
+        if dry_run:
+            opened.append(
+                {
+                    "repo": repo,
+                    "workflow": wf_file,
+                    "title": title,
+                    "number": None,
+                    "html_url": None,
+                }
+            )
+            open_workflow_keys.add((repo, wf_file))
+            continue
+
+        try:
+            created = api_client.create_issue(
+                repo,
+                auth,
+                title,
+                body,
+                labels=[DEAD_SCHEDULE_LABEL],
+            )
+        except Exception as exc:
+            write_errors.append(
+                {
+                    "repo": repo,
+                    "workflow": wf_file,
+                    "action": "open",
+                    "error": str(exc),
+                }
+            )
+            continue
+
+        opened.append(
+            {
+                "repo": repo,
+                "workflow": wf_file,
+                "title": title,
+                "number": created.get("number"),
+                "html_url": created.get("html_url"),
+            }
+        )
+        open_workflow_keys.add((repo, wf_file))
+
+    refused_reads = len(not_read)
+    refused_writes = len(write_errors)
+    return {
+        "checked_at": scan["checked_at"],
+        "repos_scanned": scan["repos_scanned"],
+        "repos_skipped_actions_off": scan["repos_skipped_actions_off"],
+        "workflows_looked_at": len(workflows_looked_at_keys),
+        "dead": scan["dead"],
+        "already_open": already_open,
+        "opened": opened,
+        "closed": closed,
+        "deferred": deferred,
+        "not_read": not_read,
+        "write_errors": write_errors,
+        "refused_reads": refused_reads,
+        "refused_writes": refused_writes,
+        "refused_total": refused_reads + refused_writes,
+    }
+
+
+def format_dead_schedule_summary(report: dict[str, Any]) -> str:
+    """Format the dead-schedule job summary required by Health 71."""
+    dead_items = report.get("dead") or []
+    already_open_items = report.get("already_open") or []
+    opened_items = report.get("opened") or []
+    closed_items = report.get("closed") or []
+    not_read_items = report.get("not_read") or []
+    write_errors = report.get("write_errors") or []
+
+    lines = [
+        "## Dead scheduled workflows",
+        "",
+        f"- scheduled workflows looked at: {report.get('workflows_looked_at', 0)}",
+        f"- dead {len(dead_items)}",
+        f"- issue already open: {len(already_open_items)}",
+        f"- opened today: {len(opened_items)}",
+        f"- closed today: {len(closed_items)}",
+        f"- not read: {len(not_read_items)}",
+    ]
+
+    if dead_items:
+        lines.extend(["", "### Dead workflows"])
+        for item in dead_items:
+            last_good = item.get("last_good_at") or "never"
+            lines.append(
+                f"- `{item['repo']}` `{item['workflow']}` "
+                f"(failures: {item['failure_count']}, last good: {last_good})"
+            )
+
+    if opened_items:
+        lines.extend(["", "### Opened today"])
+        for item in opened_items:
+            ref = f"#{item['number']}" if item.get("number") is not None else "(dry-run)"
+            lines.append(f"- `{item['repo']}` `{item['workflow']}` -> {ref}")
+
+    if closed_items:
+        lines.extend(["", "### Closed today"])
+        for item in closed_items:
+            lines.append(
+                f"- `{item['repo']}` `{item['workflow']}` #{item['number']}: {item['reason']}"
+            )
+
+    if not_read_items:
+        lines.extend(["", "### Not read"])
+        for item in not_read_items:
+            target = (
+                f"`{item['repo']}` `{item['workflow']}`"
+                if item.get("workflow")
+                else f"`{item['repo']}`"
+            )
+            lines.append(f"- {target}: not read ({item['error']})")
+
+    if write_errors:
+        lines.extend(["", "### Refused writes"])
+        for err in write_errors:
+            lines.append(f"- `{err['repo']}` `{err['workflow']}` ({err['action']}): {err['error']}")
+
+    return "\n".join(lines) + "\n"
+
+
+def _dead_schedules_token() -> str:
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token:
+        return token
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        raise RuntimeError(
+            "OWNER_PR_PAT / GH_TOKEN is not set; refusing to fall back in GitHub Actions"
+        )
+    return _github_token()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -481,7 +1617,40 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "stranske/Workflows"))
     parser.add_argument("--comment-on-failure", action="store_true")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--dead-schedules", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--summary-file")
     args = parser.parse_args(argv)
+
+    if args.dead_schedules:
+        try:
+            token = _dead_schedules_token()
+        except Exception as exc:
+            print(f"::error::{exc}", file=sys.stderr)
+            return 1
+
+        report = manage_dead_schedules(
+            token=token,
+            current_repo=args.repo,
+            dry_run=args.dry_run,
+        )
+        summary = format_dead_schedule_summary(report)
+        if args.summary_file:
+            with Path(args.summary_file).open("a", encoding="utf-8") as handle:
+                handle.write(summary)
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            print(summary, end="")
+        refused_total = int(report["refused_total"])
+        if refused_total > 0:
+            print(
+                f"::error::{refused_total} fleet read(s) or write(s) refused "
+                f"(not read: {report['refused_reads']}, refused writes: {report['refused_writes']})",
+                file=sys.stderr,
+            )
+            return 1
+        return 0
 
     configured = _documented_liveness_workflows()
     documented = tracker_doc_workflows()
@@ -497,19 +1666,47 @@ def main(argv: list[str] | None = None) -> int:
 
     token = _github_token()
     results = evaluate_trackers(args.repo, token)
-    unhealthy = [item for item in results if not item.get("healthy")]
+    healthy = [item for item in results if item.get("healthy") is True]
+    unhealthy = [item for item in results if item.get("healthy") is False]
+    not_read = [item for item in results if item.get("healthy") is None]
+    summary_line = (
+        f"Summary: healthy {len(healthy)}, unhealthy {len(unhealthy)}, not read {len(not_read)}"
+    )
 
     if args.json:
-        print(json.dumps({"results": results, "unhealthy_count": len(unhealthy)}, indent=2))
+        print(
+            json.dumps(
+                {
+                    "results": results,
+                    "healthy_count": len(healthy),
+                    "unhealthy_count": len(unhealthy),
+                    "not_read_count": len(not_read),
+                    "summary": summary_line,
+                },
+                indent=2,
+            )
+        )
     else:
         for item in results:
-            status = "healthy" if item.get("healthy") else "UNHEALTHY"
+            if item.get("healthy") is True:
+                status = "healthy"
+            elif item.get("healthy") is None:
+                status = "not read"
+            else:
+                status = "UNHEALTHY"
             print(f"{item['workflow']}\t{status}\t{item}")
+        print(summary_line)
 
-    if args.comment_on_failure and unhealthy:
-        comment_unhealthy_trackers(unhealthy, token)
+    if args.comment_on_failure:
+        if unhealthy:
+            comment_unhealthy_trackers(unhealthy, token)
+        sync_unread_notice(args.repo, not_read, token)
 
-    return 1 if unhealthy else 0
+    if unhealthy:
+        return 1
+    if not_read:
+        return 3
+    return 0
 
 
 if __name__ == "__main__":

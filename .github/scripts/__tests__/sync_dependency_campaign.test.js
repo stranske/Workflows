@@ -2200,7 +2200,8 @@ test('planMaint71Continuations re-plans a checks_failed handoff whose checks rec
   };
   const now = '2026-11-11T02:30:00.000Z';
   const reconcile = async (records, pr) => {
-    const client = { rest: { pulls: { get: async () => ({ data: pr }) } } };
+    const client = { rest: { pulls: { get: async () => ({ data: pr }) },
+      repos: { getCombinedStatusForRef: async () => ({ data: { statuses: [{ context: 'Gate / gate', state: 'success' }] } }) } } };
     return reconcileClosedDeliveryHandoffs(records, [], client, (operation) => operation(client), now);
   };
   const greenPr = { state: 'open', draft: false, mergeable_state: 'clean',
@@ -2253,6 +2254,60 @@ test('planMaint71Continuations re-plans a checks_failed handoff whose checks rec
   const newHead = { ...again, head_sha: 'd'.repeat(40), observed_at: '2026-11-11T02:50:00.000Z' };
   const afterPush = mergeDeliveryHandoffs(afterRun, [newHead], '2026-11-11T02:50:00.000Z');
   assert.equal(afterPush[0].checks_recovery_head, undefined);
+});
+
+test('a head whose Gate is still red keeps its one checks-recovered retry', async () => {
+  // Production shape of Trend_Model_Project#6429, head db654000, 2026-12-29: Maint 82 spent the
+  // head's one retry while `Gate / gate` was still `failure`, so the later green Gate re-planned nothing.
+  const failed = {
+    schema: 'workflows-generated-delivery-handoff/v1', repository: 'stranske/Trend_Model_Project', pr: 6429,
+    branch: 'sync/workflows-delivery', head_sha: 'a'.repeat(40), delivery_generation: '000b98a46343',
+    lane: 'sync', plan_id: 'sha256:plan', plan_scope: 'full', source_commit: 'b'.repeat(40),
+    disposition: 'repo-local-failure', blocker_owner: 'maint-71', next_command: 'repair-required-checks',
+    check_state: 'checks_failed', review_state: 'clear',
+    continuation: { class: 'actionable', lane: 'delivery', reason: 'checks_failed', resume_after: '',
+      key: '7887e177aafaa4700dcf' },
+    observed_at: '2026-12-29T08:49:51.000Z',
+  };
+  const now = '2026-12-29T09:30:00.000Z';
+  const reconcile = async (records, pr, gateState) => {
+    const client = { rest: { pulls: { get: async () => ({ data: pr }) },
+      repos: { getCombinedStatusForRef: async () => ({ data: { statuses: [{ context: 'Gate / gate', state: gateState }] } }) } } };
+    return reconcileClosedDeliveryHandoffs(records, [], client, (operation) => operation(client), now);
+  };
+  const unstablePr = { state: 'open', draft: false, mergeable_state: 'unstable',
+    head: { sha: failed.head_sha, ref: failed.branch } };
+
+  // Unstable with a failed Gate: no record, no mark, and the entry stays checks_failed.
+  const first = await reconcile([failed], unstablePr, 'failure');
+  assert.deepEqual(first.errors, []);
+  assert.equal(first.records.length, 0);
+  const afterFirst = mergeDeliveryHandoffs([failed], first.records, now);
+  assert.equal(afterFirst.length, 1);
+  assert.equal(afterFirst[0].checks_recovery_head, undefined);
+  assert.equal(afterFirst[0].continuation.reason, 'checks_failed');
+  assert.deepEqual(planMaint71Continuations(afterFirst, { now }), []);
+
+  // After another checks_failed report, the same head swept as clean plans exactly one recovery.
+  const again = { ...failed, continuation: { ...failed.continuation }, observed_at: '2026-12-29T09:05:20.000Z' };
+  const reported = mergeDeliveryHandoffs(afterFirst, [again], '2026-12-29T09:05:20.000Z');
+  assert.equal(reported[0].checks_recovery_head, undefined);
+  const second = await reconcile(reported, { ...unstablePr, mergeable_state: 'clean' }, 'failure');
+  assert.deepEqual(second.errors, []);
+  assert.equal(second.records.length, 1);
+  assert.equal(second.records[0].checks_recovery_head, failed.head_sha);
+  const afterSecond = mergeDeliveryHandoffs(reported, second.records, now);
+  const planned = planMaint71Continuations(afterSecond, { now });
+  assert.equal(planned.length, 1);
+  assert.equal(planned[0].reason, 'checks_recovered');
+  assert.equal(planned[0].head_sha, failed.head_sha);
+
+  // Unstable with a green Gate still recovers and sets the mark (the 2026-11-11 case).
+  const third = await reconcile([failed], unstablePr, 'success');
+  assert.deepEqual(third.errors, []);
+  assert.equal(third.records.length, 1);
+  assert.equal(third.records[0].checks_recovery_head, failed.head_sha);
+  assert.equal(third.records[0].continuation.reason, 'checks_recovered');
 });
 
 test('a blocked fleet waits for complete exact-head review clearance, then wakes preparation once', async () => {
