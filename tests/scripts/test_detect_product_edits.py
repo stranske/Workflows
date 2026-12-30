@@ -646,6 +646,9 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
 
     sync_result = write_result(create_pr_status="created_pr")
     assert sync_result["repo"] == consumer
+    assert sync_result["source_commit"] == source_commit
+    assert sync_result["consumer_head_sha"] == _git(consumer_root, "rev-parse", "HEAD").strip()
+    assert sync_result["status"] == "created_pr"
     assert sync_result["product_edit_checked"] == [source]
     assert sync_result["product_edits"] == [edit]
 
@@ -674,30 +677,39 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
         in summary_file.read_text(encoding="utf-8")
     )
 
-    # Replay against the published consumer file and the persisted upstream issue.
+    published_file = tmp_path / "published" / source
+    published_file.parent.mkdir(parents=True)
+
+    def detect_published_file() -> dict:
+        published_file.write_text(_git(consumer_root, "show", f"HEAD:{source}"), encoding="utf-8")
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(detector),
+                "detect",
+                "--workflows",
+                str(repo),
+                "--source",
+                source,
+                "--target",
+                str(published_file),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return json.loads(result.stdout)
+
+    # A prepared sync replacement leaves the published consumer file edited until delivery.
     old_blob = _git(consumer_root, "rev-parse", f"HEAD:{source}").strip()
     _git(consumer_root, "add", "--", source, ".gitignore")
+    assert detect_published_file()["status"] == dpe.EDITED
+
     _git(consumer_root, "commit", "-qm", "sync replacement")
     delivered_blob = _git(consumer_root, "rev-parse", f"HEAD:{source}").strip()
     assert delivered_blob != old_blob
     assert delivered_blob == _git(repo, "hash-object", str(template)).strip()
-    result = subprocess.run(
-        [
-            sys.executable,
-            str(detector),
-            "detect",
-            "--workflows",
-            str(repo),
-            "--source",
-            source,
-            "--target",
-            str(target),
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    detection = json.loads(result.stdout)
+    detection = detect_published_file()
     assert detection["status"] == dpe.NOT_EDITED
     assert detection["base_blob"] == delivered_blob
 
