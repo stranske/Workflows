@@ -14,10 +14,10 @@ and ``synthesize_converged`` keep monthly ``scope: extend`` proposals in
 
 from __future__ import annotations
 
-import os
 import shlex
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from scripts.issue_6358_acceptance import (
@@ -31,24 +31,25 @@ from scripts.runner_lib.acceptance_gate import (
     Command,
     extract_commands,
     resolve_acceptance_markdown,
+    runner_subprocess_env,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# Keep nested gate subprocesses isolated from xdist parent workers (issue #6130 / #6358).
-_GATE_SUBPROCESS_ENV_KEYS_TO_DROP = (
-    "PYTEST_XDIST_WORKER",
-    "PYTEST_XDIST_WORKER_COUNT",
-    "PYTEST_XDIST_TESTRUNUID",
+# Isolate nested gate subprocesses from xdist parent workers (issue #6130 / #6358).
+_NESTED_GATE_PYTEST_ARGS = (
+    "-o",
+    "addopts=",
+    "-p",
+    "no:unraisableexception",
+    "-p",
+    "no:cacheprovider",
 )
-
-_NESTED_GATE_PYTEST_ARGS = ("-o", "addopts=", "-p", "no:unraisableexception")
 
 
 def _gate_subprocess_env() -> dict[str, str]:
-    env = {**os.environ, "PYTEST_ADDOPTS": ""}
-    for key in _GATE_SUBPROCESS_ENV_KEYS_TO_DROP:
-        env.pop(key, None)
+    env = runner_subprocess_env(REPO_ROOT)
+    env["TMPDIR"] = tempfile.mkdtemp(prefix="issue-6358-gate-")
     return env
 
 
