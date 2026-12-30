@@ -26,17 +26,41 @@ EVALUATE_DISPATCH_GATE = (
     f"{_KEEPALIVE_LOOP_TEST}"
 )
 _STREAK_FIX_COMMIT = "210bc146e"
-_SUMMARY_DELIBERATE_BREAK = (
-    "deliberate-break: test=.github/scripts/__tests__/keepalive-loop.test.js::"
-    "issue 6642 summary preserves streak on gate-pending "
-    "test-file=.github/scripts/__tests__/keepalive-loop.test.js "
-    "break-file=.github/scripts/keepalive_loop.js"
+_BREAK_FILE = ".github/scripts/keepalive_loop.js"
+
+
+def _deliberate_break_marker(*, test_node_id: str, node_command: str) -> str:
+    return (
+        f"deliberate-break: test='{test_node_id}' "
+        f"test-file={_KEEPALIVE_LOOP_TEST} break-file={_BREAK_FILE} "
+        f"command='{node_command}'"
+    )
+
+
+_STREAK_TEST_NODE = (
+    f"{_KEEPALIVE_LOOP_TEST}::three gate waits after a task tick "
+    "do not inflate the next agent prompt streak"
 )
-_EVALUATE_DELIBERATE_BREAK = (
-    "deliberate-break: test=.github/scripts/__tests__/keepalive-loop.test.js::"
-    "issue 6642 evaluate does not pre-increment streak "
-    "test-file=.github/scripts/__tests__/keepalive-loop.test.js "
-    "break-file=.github/scripts/keepalive_loop.js"
+_STREAK_DELIBERATE_BREAK = _deliberate_break_marker(
+    test_node_id=_STREAK_TEST_NODE,
+    node_command=(
+        f"node --test --test-name-pattern=three gate waits after a task tick "
+        f"{_KEEPALIVE_LOOP_TEST}"
+    ),
+)
+_SUMMARY_DELIBERATE_BREAK = _deliberate_break_marker(
+    test_node_id=f"{_KEEPALIVE_LOOP_TEST}::issue 6642 summary preserves streak on gate-pending",
+    node_command=(
+        "node --test --test-name-pattern=issue 6642 summary preserves streak on gate-pending "
+        f"{_KEEPALIVE_LOOP_TEST}"
+    ),
+)
+_EVALUATE_DELIBERATE_BREAK = _deliberate_break_marker(
+    test_node_id=f"{_KEEPALIVE_LOOP_TEST}::issue 6642 evaluate does not pre-increment streak",
+    node_command=(
+        "node --test --test-name-pattern=issue 6642 evaluate does not pre-increment streak "
+        f"{_KEEPALIVE_LOOP_TEST}"
+    ),
 )
 _PYTEST_GATE_ADDOPTS = "-m not slow"
 TASK_CHECKBOX_LINK_GATE = (
@@ -79,7 +103,7 @@ _PATCHED_DISPATCH_TASK = (
 ISSUE_6642_ACCEPTANCE_CRITERIA = f"""
 ## Acceptance Criteria
 
-- [ ] `{STREAK_REGRESSION_GATE}` passes: one agent round ticks a task, three Gate waits without an agent run, then the next dispatch prompt shows ``Rounds without ticking a task: 0`` (not ``4``). <!-- deliberate-break: test=.github/scripts/__tests__/keepalive-loop.test.js::three gate waits after a task tick do not inflate the next agent prompt streak test-file=.github/scripts/__tests__/keepalive-loop.test.js break-file=.github/scripts/keepalive_loop.js -->
+- [ ] `{STREAK_REGRESSION_GATE}` passes: one agent round ticks a task, three Gate waits without an agent run, then the next dispatch prompt shows ``Rounds without ticking a task: 0`` (not ``4``). <!-- {_STREAK_DELIBERATE_BREAK} -->
 - [ ] `{LIVE_STREAK_OBSERVATION_GATE}` passes (with ``PYTEST_ADDOPTS={_PYTEST_GATE_ADDOPTS}``): ``agents/cursor-6642.md`` records the live keepalive prompt streak line after this PR's agent rounds (automated regression covers the controlled three-Gate-wait protocol).
 - [ ] `{TASK_CHECKBOX_LINK_GATE}` passes (with ``PYTEST_ADDOPTS={_PYTEST_GATE_ADDOPTS}``): each codex #6460 task checkbox links to fix ``{_STREAK_FIX_COMMIT}`` and a dedicated regression gate.
 - [ ] `{SUMMARY_GATE_WAIT_GATE}` passes: summary recalculation does not increment ``rounds_without_task_completion`` on ``gate-pending``. <!-- {_SUMMARY_DELIBERATE_BREAK} -->
@@ -90,7 +114,7 @@ ISSUE_6642_PR_ACCEPTANCE_CRITERIA = f"""
 ### Acceptance Criteria
 The PR is complete when ALL of these are satisfied:
 
-- [ ] `{STREAK_REGRESSION_GATE}` passes: one agent round ticks a task, three Gate waits without an agent run, then the next dispatch prompt shows ``Rounds without ticking a task: 0`` (not ``4``). <!-- deliberate-break: test=.github/scripts/__tests__/keepalive-loop.test.js::three gate waits after a task tick do not inflate the next agent prompt streak test-file=.github/scripts/__tests__/keepalive-loop.test.js break-file=.github/scripts/keepalive_loop.js -->
+- [ ] `{STREAK_REGRESSION_GATE}` passes: one agent round ticks a task, three Gate waits without an agent run, then the next dispatch prompt shows ``Rounds without ticking a task: 0`` (not ``4``). <!-- {_STREAK_DELIBERATE_BREAK} -->
 - [ ] `{LIVE_STREAK_OBSERVATION_GATE}` passes (with ``PYTEST_ADDOPTS={_PYTEST_GATE_ADDOPTS}``): ``agents/cursor-6642.md`` records the live keepalive prompt streak line after this PR's agent rounds (automated regression covers the controlled three-Gate-wait protocol).
 - [ ] `{TASK_CHECKBOX_LINK_GATE}` passes (with ``PYTEST_ADDOPTS={_PYTEST_GATE_ADDOPTS}``): each codex #6460 task checkbox links to fix ``{_STREAK_FIX_COMMIT}`` and a dedicated regression gate.
 - [ ] `{SUMMARY_GATE_WAIT_GATE}` passes: summary recalculation does not increment ``rounds_without_task_completion`` on ``gate-pending``. <!-- {_SUMMARY_DELIBERATE_BREAK} -->
@@ -138,8 +162,35 @@ def _replace_section(
     return "\n".join(out).rstrip() + "\n"
 
 
+_CODEX_TASK_SECTION_RE = re.compile(
+    r"(?ms)^#{3,4} Tasks \(codex #6460 streak findings\)\s*\n.*?(?=^#{1,4} |\Z)"
+)
+
+
+def _refresh_codex_task_tracking(body: str) -> str:
+    if not _CODEX_TASK_SECTION_RE.search(body):
+        return body
+    return _CODEX_TASK_SECTION_RE.sub(ISSUE_6642_TASK_TRACKING.strip() + "\n\n", body, count=1)
+
+
+_PR_BODY_START_RE = re.compile(
+    r"^(### Keepalive|<!-- meta:issue|<!-- pr-preamble|## Automated Status)"
+)
+
+
+def _strip_leading_test_runner_output(body: str) -> str:
+    """Remove gate subprocess noise prepended to a PR body by a polluted patch pipe."""
+    lines = body.splitlines()
+    for index, line in enumerate(lines):
+        if _PR_BODY_START_RE.match(line):
+            suffix = "\n" if body.endswith("\n") else ""
+            return "\n".join(lines[index:]) + suffix
+    return body
+
+
 def issue_body_with_keepalive_gates(body: str) -> str:
     patched = _replace_section(body, "Acceptance Criteria", ACCEPTANCE_CRITERIA_SECTION)
+    patched = _refresh_codex_task_tracking(patched)
     if "codex #6460 streak findings" not in patched:
         patched = patched.rstrip() + "\n\n" + ISSUE_6642_TASK_TRACKING.strip() + "\n"
     return patched
@@ -151,6 +202,7 @@ def _patch_linked_pr_task_checkboxes(body: str) -> str:
 
 
 def pr_body_with_keepalive_gates(body: str) -> str:
+    body = _strip_leading_test_runner_output(body)
     patched = _replace_section(
         body,
         "Acceptance Criteria",
@@ -158,6 +210,7 @@ def pr_body_with_keepalive_gates(body: str) -> str:
         stop_at_markers=("### Recently Attempted Tasks",),
     )
     patched = _patch_linked_pr_task_checkboxes(patched)
+    patched = _refresh_codex_task_tracking(patched)
     if "codex #6460 streak findings" not in patched:
         marker = "### Tasks"
         if marker in patched:
@@ -216,6 +269,8 @@ def all_documented_gates_pass(env: dict[str, str] | None = None) -> bool:
             shell=False,
             check=False,
             env=gate_env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
         if completed.returncode != 0:
             return False
