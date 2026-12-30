@@ -873,6 +873,55 @@ The PR is complete when ALL of these are satisfied:
   );
 });
 
+test('task appendix resolves #6573 legacy acceptance when gate markdown is non-runnable', async () => {
+  const legacyAcceptance = `- [ ] Named test: \`test_a_head_without_a_gate_run_shows_a_pending_gate\` in \`tests/workflows/test_gate_pending_status.py\`. It runs the script of the workflow against a fake GitHub client and asserts: no status on the head gives one \`pending\` with the context \`Gate / gate\`; an existing \`success\` or \`failure\` is left alone.
+- [ ] Deliberate-break, then revert: remove the check for an existing status; the named test fails; revert.
+- [ ] \`test_gate_and_pending_status_use_one_context\` in the same file: the context in the new workflow equals the one in the Gate template.
+- [ ] After the sync, a new pull request in Orchestrator shows \`Gate / gate\` as pending before its Gate has started.`;
+  const pr = {
+    number: 6621,
+    head: { sha: 'gate-head' },
+    body: `Closes #6573
+### Tasks
+- [x] Add agents-gate-pending.yml.
+### Acceptance Criteria
+${legacyAcceptance}`,
+  };
+  const legacySections = {
+    tasks: '- [x] Add agents-gate-pending.yml.',
+    acceptance: legacyAcceptance,
+  };
+  const deterministicGates = {
+    markdown: `## Acceptance Criteria\n${legacyAcceptance}`,
+    commands: [],
+    total: 0,
+    passed: 0,
+    results: [],
+    head_sha: pr.head.sha,
+    source_hash: 'legacy',
+    complete: false,
+  };
+  const appendixSections = await resolveAppendixAcceptanceSections(
+    legacySections,
+    deterministicGates,
+    pr,
+  );
+  const appendix = buildTaskAppendix(
+    appendixSections,
+    { total: 1, checked: 1, unchecked: 0 },
+    {},
+  );
+  assert.match(appendix, /test_a_head_without_a_gate_run_shows_a_pending_gate -q -m "not slow"/);
+  assert.match(
+    appendix,
+    /test_orchestrator_sync_receives_agents_gate_pending_workflow -q -m "not slow"/,
+  );
+  assert.match(
+    appendix,
+    /test_deliberate_break_skipping_existing_gate_guard_writes_over_terminal -q -m "not slow"/,
+  );
+});
+
 test('acceptanceGatePlan loads pytest gates when linked issue fetch fails for #6614', async () => {
   const pr = {
     number: 6615,
