@@ -208,6 +208,7 @@ def _python_relative_import_deps(
                 _append_existing_py_dep(deps, seen, root, pkg_path / f"{alias.name}.py")
                 _append_existing_py_dep(deps, seen, root, pkg_path / alias.name / "__init__.py")
         else:
+            _append_existing_py_dep(deps, seen, root, base / "__init__.py")
             for alias in node.names:
                 if alias.name == "*":
                     continue
@@ -223,6 +224,7 @@ def _resolve_js_module(base_file: Path, spec: str, consumer_root: Path) -> str |
         candidates.append(raw)
     else:
         candidates.extend(raw.with_suffix(suffix) for suffix in _JS_MODULE_SUFFIXES)
+        candidates.extend(raw / f"index{suffix}" for suffix in _JS_MODULE_SUFFIXES)
     for candidate in candidates:
         rel = _normalize_consumer_relative(candidate)
         if (consumer_root / rel).is_file():
@@ -240,7 +242,7 @@ def program_local_dependencies(
     deps: list[str] = []
     seen: set[str] = set()
 
-    if normalized.endswith(".js"):
+    if normalized.endswith(_JS_MODULE_SUFFIXES):
         js_specs: list[str] = []
         js_specs.extend(m.group(1) for m in _JS_DYNAMIC_IMPORT_RE.finditer(text))
         js_specs.extend(m.group(1) for m in _JS_STATIC_IMPORT_RE.finditer(text))
@@ -917,13 +919,13 @@ def _pending_upserts_path(results_dir: Path) -> Path:
 
 def _load_pending_upserts(results_dir: Path) -> list[dict]:
     path = _pending_upserts_path(results_dir)
-    if not path.is_file():
-        return []
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except FileNotFoundError:
         return []
-    return data if isinstance(data, list) else []
+    if not isinstance(data, list):
+        raise ValueError("expected a JSON list")
+    return data
 
 
 def _save_pending_upserts(results_dir: Path, items: list[dict]) -> None:
@@ -933,7 +935,10 @@ def _save_pending_upserts(results_dir: Path, items: list[dict]) -> None:
             path.unlink()
         return
     results_dir.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(items, sort_keys=True), encoding="utf-8")
+    with tempfile.TemporaryDirectory(dir=results_dir) as temp_dir:
+        staged = Path(temp_dir) / path.name
+        staged.write_text(json.dumps(items, sort_keys=True), encoding="utf-8")
+        os.replace(staged, path)
 
 
 def _merge_pending_into_plan(plan: dict[str, list], pending: list[dict]) -> None:
@@ -960,6 +965,11 @@ def _drop_pending_upsert(pending: list[dict], source: str) -> list[dict]:
 
 
 def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_path: str) -> int:
+    try:
+        pending_upserts = _load_pending_upserts(results_dir)
+    except (OSError, ValueError) as exc:
+        print(f"::error::Could not load {_PENDING_UPSTREAM_UPSERTS}: {exc}")
+        return 1
     results = _load_results(results_dir)
     # A plain listing, not search: the search index lags and would open duplicates.
     try:
@@ -967,7 +977,6 @@ def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_pat
     except subprocess.CalledProcessError as exc:
         print(f"::error::Could not list upstream issues: {exc.stderr}")
         return 1
-    pending_upserts = _load_pending_upserts(results_dir)
     plan = plan_upstream_issues(results, candidates)
     _merge_pending_into_plan(plan, pending_upserts)
 

@@ -855,6 +855,51 @@ def test_program_local_dependencies_python_relative_imports(tmp_path: Path) -> N
     assert "scripts/pkg/helpers/parser.py" in deps
 
 
+def test_bare_relative_import_keeps_package_initializer(tmp_path: Path) -> None:
+    package = tmp_path / "scripts/pkg"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("SETTINGS = {}\n", encoding="utf-8")
+
+    deps = dpe.program_local_dependencies(
+        "scripts/pkg/run.py", "from . import SETTINGS\n", tmp_path
+    )
+    assert deps == ["scripts/pkg/__init__.py"]
+
+
+def test_extensionless_require_resolves_directory_index(tmp_path: Path) -> None:
+    helpers = tmp_path / "scripts/helpers"
+    helpers.mkdir(parents=True)
+    (helpers / "index.js").write_text("module.exports = {};\n", encoding="utf-8")
+
+    deps = dpe.program_local_dependencies("scripts/run.js", "require('./helpers');\n", tmp_path)
+    assert deps == ["scripts/helpers/index.js"]
+
+
+@pytest.mark.parametrize(
+    ("suffix", "adapter_text"),
+    [(".mjs", "import parser from './parser.js';\n"), (".cjs", "require('./parser.js');\n")],
+)
+def test_co_keep_traverses_js_module_suffixes(
+    tmp_path: Path, suffix: str, adapter_text: str
+) -> None:
+    source = ".github/scripts/run.js"
+    workflows, product_text, _ = _program_conflict_repo(tmp_path, source)
+    consumer = tmp_path / "consumer"
+    target = consumer / source
+    target.parent.mkdir(parents=True)
+    adapter = target.with_name(f"adapter{suffix}")
+    parser = target.with_name("parser.js")
+    target.write_text(product_text + f"import('./{adapter.name}');\n", encoding="utf-8")
+    adapter.write_text(adapter_text, encoding="utf-8")
+    parser.write_text("module.exports = {};\n", encoding="utf-8")
+
+    deps = dpe.discover_co_keep_dependencies(workflows, consumer, [(workflows / source, target)])
+    assert deps == {
+        adapter.relative_to(consumer).as_posix(),
+        parser.relative_to(consumer).as_posix(),
+    }
+
+
 def test_ensure_priority_label_skips_existing_priority(tmp_path: Path, monkeypatch) -> None:
     calls: list[tuple[str, ...]] = []
 
@@ -1160,6 +1205,33 @@ def test_run_upstream_issues_backfills_priority_when_upsert_plan_empty(
         call[:3] == ("issue", "edit", "15") and "--add-label" in call and "priority:normal" in call
         for call in calls
     )
+
+
+@pytest.mark.parametrize(
+    "contents", ["[", "{}", None], ids=["malformed", "not-a-list", "unreadable"]
+)
+def test_invalid_pending_upserts_abort_before_issue_calls(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    contents: str | None,
+) -> None:
+    pending_path = tmp_path / dpe._PENDING_UPSTREAM_UPSERTS
+    if contents is None:
+        pending_path.mkdir()
+    else:
+        pending_path.write_text(contents, encoding="utf-8")
+
+    calls: list[tuple[str, ...]] = []
+
+    def fake_gh(*args: str, input_text: str | None = None) -> str:
+        calls.append(args)
+        return "[]"
+
+    monkeypatch.setattr(dpe, "_gh", fake_gh)
+    assert dpe.run_upstream_issues(tmp_path, "stranske/Workflows", False, "") == 1
+    assert calls == []
+    assert f"::error::Could not load {pending_path.name}:" in capsys.readouterr().out
 
 
 def test_refused_issue_upsert_after_replaced_prevents_close_on_next_sync(
