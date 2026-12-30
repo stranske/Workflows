@@ -28,6 +28,13 @@ function agentStarted(jobs) {
   });
 }
 
+function resolveAgentStarted(autofixJobs, stopReason) {
+  if (stopReason === 'formatter_first') {
+    return false;
+  }
+  return agentStarted(autofixJobs);
+}
+
 // Supply post-rollout PR Gate runs in completion order, one record per run ID.
 // gate_jobs is the complete jobs array for the red Gate attempt. autofix_jobs
 // contains jobs from the matching automatic Agents 67 follow-up. The root
@@ -38,7 +45,12 @@ function measureFormatterFirst(records) {
 
   const gateIds = new Set();
   const sample = [];
-  for (const { gate_run_id: id, gate_jobs: gateJobs, autofix_jobs: autofixJobs } of records) {
+  for (const {
+    gate_run_id: id,
+    gate_jobs: gateJobs,
+    autofix_jobs: autofixJobs,
+    autofix_stop_reason: stopReason,
+  } of records) {
     if (!Number.isSafeInteger(id) || id < 1 || gateIds.has(id)) {
       throw new Error(`Invalid or duplicate Gate run ID: ${id}`);
     }
@@ -49,7 +61,7 @@ function measureFormatterFirst(records) {
     }
     if (!isFormatterOnlyFailure(gateJobs)) continue;
 
-    sample.push({ gate_run_id: id, agent_started: agentStarted(autofixJobs) });
+    sample.push({ gate_run_id: id, agent_started: resolveAgentStarted(autofixJobs, stopReason) });
     if (sample.length === SAMPLE_SIZE) break;
   }
 
@@ -79,6 +91,7 @@ module.exports = {
   measureFormatterFirst,
   isFormatterOnlyFailure,
   agentStarted,
+  resolveAgentStarted,
   SAMPLE_SIZE,
   MAX_AGENT_STARTS,
 };

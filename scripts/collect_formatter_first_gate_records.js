@@ -29,7 +29,22 @@ function mapJobsFromApi(jobs) {
   }));
 }
 
-async function readAutofixGateId(octokit, owner, repo, runId) {
+function parseAutofixMetricsNdjson(bytes) {
+  if (!bytes) {
+    return null;
+  }
+  const lines = bytes.toString('utf8').split('\n').map((line) => line.trim()).filter(Boolean);
+  if (lines.length === 0) {
+    return null;
+  }
+  try {
+    return JSON.parse(lines[lines.length - 1]);
+  } catch {
+    return null;
+  }
+}
+
+async function readAutofixMetrics(octokit, owner, repo, runId) {
   const { data } = await octokit.rest.actions.listWorkflowRunArtifacts({
     owner, repo, run_id: runId, name: AUTOFIX_METRICS_ARTIFACT,
   });
@@ -50,8 +65,14 @@ async function readAutofixGateId(octokit, owner, repo, runId) {
 
   try {
     const files = readRetainedArchive(Buffer.from(archive), { maxEntries: 1, maxBytes: 65536 });
-    const bytes = files.get(AUTOFIX_METRICS_FILE);
-    return bytes ? JSON.parse(bytes.toString('utf8'))?.workflow_run_id : null;
+    const metrics = parseAutofixMetricsNdjson(files.get(AUTOFIX_METRICS_FILE));
+    if (!metrics) {
+      return null;
+    }
+    return {
+      gateRunId: metrics.workflow_run_id,
+      stopReason: metrics.stop_reason || '',
+    };
   } catch {
     return null;
   }
@@ -84,12 +105,17 @@ async function collectFormatterFirstRecords(sources, options = {}) {
       ? await getAutofixRunsForGate(gateRun)
       : null;
     const autofixJobs = autofixRun ? mapJobsFromApi(await getAutofixJobs(autofixRun)) : null;
+    const autofixStopReason =
+      autofixRun && sources.getAutofixMetricsForRun
+        ? (await sources.getAutofixMetricsForRun(autofixRun))?.stopReason || ''
+        : autofixRun?.autofix_stop_reason || '';
 
     records.push({
       gate_run_id: gateRun.id,
       autofix_run_id: autofixRun?.id ?? null,
       gate_jobs: gateJobs,
       autofix_jobs: autofixJobs,
+      autofix_stop_reason: autofixStopReason,
     });
 
     if (formatterOnly) {
@@ -188,14 +214,18 @@ function createOctokitSources(octokit, owner, repo, options = {}) {
       });
       let match = null;
       for (const run of candidateRuns) {
-        const gateId = await readAutofixGateId(octokit, owner, repo, run.id);
+        const metrics = await readAutofixMetrics(octokit, owner, repo, run.id);
+        const gateId = metrics?.gateRunId;
         if (gateId !== gateRun.id && gateId !== String(gateRun.id)) continue;
         if (match) return null;
-        match = run;
+        match = { ...run, autofix_stop_reason: metrics?.stopReason || '' };
       }
       return match;
     },
     getAutofixJobs: getRunJobs,
+    getAutofixMetricsForRun: async (autofixRun) => ({
+      stopReason: autofixRun.autofix_stop_reason || '',
+    }),
   };
 }
 
@@ -270,4 +300,5 @@ module.exports = {
   createOctokitSources,
   listFailedGateRunsChronological,
   mapJobsFromApi,
+  parseAutofixMetricsNdjson,
 };

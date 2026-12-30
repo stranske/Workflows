@@ -517,6 +517,9 @@ scripts:
   - source: .github/scripts/agent_registry.js
     description: "Agent registry helper - loads registry and resolves agent key from labels"
 
+  - source: .github/scripts/formatter_first_gate_wait.js
+    description: "Formatter-first wait helper shared by gate follow-up autofix evaluate steps"
+
   - source: .github/scripts/belt_claim_reclaim.js
     description: "Shared stale belt-claim timeout and audited reclaim logic for scheduled health sweeps"
 

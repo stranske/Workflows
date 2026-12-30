@@ -2,7 +2,10 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { measureFormatterFirst } = require('../../../scripts/formatter_first_effect.js');
+const {
+  measureFormatterFirst,
+  resolveAgentStarted,
+} = require('../../../scripts/formatter_first_effect.js');
 
 const job = (name, conclusion, steps = []) => ({ name, conclusion, steps, status: 'completed' });
 const invocation = (agent, conclusion) => ({
@@ -70,6 +73,22 @@ test('leaves the effect pending for a short sample or a missing follow-up', () =
     { gate_run_id: 2, agent_started: null },
   ]);
   assert.equal(result.sample.at(-1).gate_run_id, 10);
+});
+
+test('resolveAgentStarted honors formatter_first stop_reason over job evidence', () => {
+  const agentJob = 'Run Codex autofix / Codex (autofix)';
+  const jobs = [job(agentJob, 'success', [invocation('Codex', 'success')])];
+  assert.equal(resolveAgentStarted(jobs, 'formatter_first'), false);
+  assert.equal(resolveAgentStarted(jobs, ''), true);
+});
+
+test('measureFormatterFirst counts formatter_first metrics as no agent start', () => {
+  const records = Array.from({ length: 10 }, (_, i) => redGate(i + 1));
+  records[0].autofix_stop_reason = 'formatter_first';
+  records[0].autofix_jobs = [job('Run Codex autofix / Codex (autofix)', 'success', [
+    invocation('Codex', 'success'),
+  ])];
+  assert.equal(measureFormatterFirst(records).status, 'pass');
 });
 
 test('rejects duplicate Gates and incomplete Gate job evidence', () => {
