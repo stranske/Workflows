@@ -132,8 +132,17 @@ def test_pr46_promotion_marker_control(
 
 def test_pr46_promotion_marker_main_pre_fix_exact_space_job_gates() -> None:
     """Anchor #6687: pre-fix main gated on one exact space, not parser whitespace."""
+    obj = f"{_MAIN_PRE_FIX_SHA}:{_MAIN_PRE_FIX_WORKFLOW}"
+    probe = subprocess.run(
+        ["git", "cat-file", "-e", obj],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if probe.returncode != 0:
+        pytest.skip(f"{obj} not available (shallow clone or missing ref)")
     proc = subprocess.run(
-        ["git", "show", f"{_MAIN_PRE_FIX_SHA}:{_MAIN_PRE_FIX_WORKFLOW}"],
+        ["git", "show", obj],
         cwd=ROOT,
         check=True,
         capture_output=True,
