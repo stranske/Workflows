@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from scripts import issue_6358_acceptance
-from scripts.runner_lib.acceptance_gate import extract_commands
+from scripts.runner_lib.acceptance_gate import Command, extract_commands
 from scripts.runner_lib.keepalive_canonical_acceptance import (
     patch_issue_body_for_extractable_gates,
     patch_pr_body_for_extractable_gates,
@@ -51,3 +51,14 @@ def test_patch_is_noop_when_gates_already_extractable() -> None:
 def test_patch_unknown_issue_number_is_noop() -> None:
     body = "## Acceptance Criteria\n- [ ] Named test only.\n"
     assert patch_issue_body_for_extractable_gates(999999, body) == body
+
+
+def test_patch_issue_6672_upgrades_node_only_gate_to_pytest_deliberate_break() -> None:
+    from scripts.keepalive_cancelled_gate_rate_limit_acceptance import DELIBERATE_BREAK_GATE
+
+    legacy = """## Acceptance Criteria
+- [ ] Recorded transcript shows `node --test --test-name-pattern="script text in a cancelled Gate log is not a rate limit" .github/scripts/__tests__/keepalive-loop.test.js` passes on `main`, fails under the deliberate break, and passes after restore.
+"""
+    patched = patch_issue_body_for_extractable_gates(6672, legacy)
+    commands = extract_commands(patched)
+    assert commands == [Command(0, DELIBERATE_BREAK_GATE)]
