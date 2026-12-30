@@ -323,13 +323,19 @@ def fetch_issues(
     *,
     labels: list[str] | None,
     page: int,
+    state: str = "open",
+    since: str | None = None,
     retry_attempts: int | None = None,
     retry_backoff: float | None = None,
     per_page: int = 100,
 ) -> list[dict[str, Any]]:
-    params: dict[str, Any] = {"state": "open", "page": page, "per_page": per_page}
+    if state not in {"open", "closed", "all"}:
+        raise ValueError("state must be 'open', 'closed', or 'all'")
+    params: dict[str, Any] = {"state": state, "page": page, "per_page": per_page}
     if labels:
         params["labels"] = ",".join(labels)
+    if since:
+        params["since"] = since
     url = _build_url(f"{GITHUB_API}/repos/{repo}/issues", params)
     data = _request_json(
         "GET",
@@ -414,6 +420,31 @@ def create_issue(
     )
     if not isinstance(data, dict):
         raise RuntimeError("GitHub API did not return a JSON object for the issue.")
+    return data
+
+
+def close_issue(
+    repo: str,
+    issue_number: int,
+    token: str,
+    *,
+    state_reason: str | None = None,
+    retry_attempts: int | None = None,
+    retry_backoff: float | None = None,
+) -> dict[str, Any]:
+    url = f"{GITHUB_API}/repos/{repo}/issues/{issue_number}"
+    payload: dict[str, Any] = {"state": "closed"}
+    if state_reason:
+        payload["state_reason"] = state_reason
+    data = _request_json(
+        "PATCH",
+        url,
+        token,
+        payload=payload,
+        **_retry_kwargs(retry_attempts, retry_backoff),
+    )
+    if not isinstance(data, dict):
+        raise RuntimeError("GitHub API did not return a JSON object when closing the issue.")
     return data
 
 

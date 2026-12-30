@@ -1,13 +1,13 @@
 name: Health 71 Sync Health Check
 
-# Daily check that consumer repo sync is healthy
+# Daily check that consumer repo sync, durable trackers, and fleet scheduled workflows are healthy
 #
-# This workflow monitors the sync workflow and creates an issue if:
-# 1. The last N sync runs have all failed
-# 2. The sync hasn't run successfully in X days
-#
-# This catches silent failures where the sync workflow keeps failing
-# but nobody notices because it's not blocking any PRs.
+# This workflow:
+# 1. Monitors the sync workflow and creates/closes an issue when recent runs fail or sync is stale
+# 2. Asserts durable tracker workflow liveness (config/durable_tracker_liveness.yml)
+# 3. Detects dead scheduled workflows fleet-wide via OWNER_PR_PAT, opening up to 3
+#    priority:normal issues per UTC day (oldest failure first) and auto-closing on
+#    recovery, workflow file deletion, or workflow disablement (see docs/ci/WORKFLOWS.md).
 
 on:
   schedule:
@@ -341,10 +341,13 @@ jobs:
             exit 1
           fi
           pip install --quiet "${requests_pin}"
+          output_file="${RUNNER_TEMP}/tracker-liveness.out"
+          : > "$output_file"
           set +e
-          python3 scripts/check_durable_tracker_liveness.py --comment-on-failure
+          python3 scripts/check_durable_tracker_liveness.py --comment-on-failure > "$output_file"
           checker_status=$?
           set -e
+          cat "$output_file"
           case "$checker_status" in
             0)
               echo "status=healthy" >> "$GITHUB_OUTPUT"
@@ -353,6 +356,10 @@ jobs:
               echo "status=unhealthy" >> "$GITHUB_OUTPUT"
               exit 1
               ;;
+            3)
+              echo "status=not_read" >> "$GITHUB_OUTPUT"
+              exit 3
+              ;;
             *)
               echo "status=error" >> "$GITHUB_OUTPUT"
               exit "$checker_status"
@@ -360,17 +367,69 @@ jobs:
           esac
 
       - name: Tracker liveness summary
-        if: always() && steps.tracker_liveness.outputs.status != 'healthy'
+        if: always()
         env:
           TRACKER_LIVENESS_STATUS: ${{ steps.tracker_liveness.outputs.status }}
+          TRACKER_LIVENESS_OUTPUT: ${{ runner.temp }}/tracker-liveness.out
         run: |
-          {
-            echo "## Durable tracker liveness"
-            echo ""
-            if [ "$TRACKER_LIVENESS_STATUS" = "unhealthy" ]; then
-              echo "At least one durable tracker source workflow has no executable run inside its configured cadence."
-              echo "FYI comments were posted on the affected tracker issue(s); no gate was opened or closed."
-            else
-              echo "The tracker-liveness checker encountered a coverage, setup, or runtime error; no liveness disposition was inferred."
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import ast
+          import os
+          from pathlib import Path
+
+          output_path = Path(os.environ["TRACKER_LIVENESS_OUTPUT"])
+          lines = output_path.read_text(encoding="utf-8").splitlines() if output_path.is_file() else []
+          summary_line = next((line for line in reversed(lines) if line.startswith("Summary: ")), "")
+          not_read_entries = []
+          for line in lines:
+              parts = line.split("\t", 2)
+              if len(parts) == 3 and parts[1] == "not read":
+                  try:
+                      item = ast.literal_eval(parts[2])
+                  except (SyntaxError, ValueError):
+                      item = {"workflow": parts[0], "error": parts[2]}
+                  if isinstance(item, dict):
+                      not_read_entries.append(item)
+
+          print("## Durable tracker liveness")
+          print("")
+          if summary_line:
+              print(summary_line)
+              if not_read_entries:
+                  print("")
+                  print("Entries not read:")
+                  for item in not_read_entries:
+                      repo = item.get("repo", "unknown")
+                      workflow = item.get("workflow", "unknown")
+                      issue = item.get("issue")
+                      issue_part = f" (issue #{issue})" if issue is not None else ""
+                      error = item.get("error") or item.get("reason") or "not read"
+                      print(f"- `{repo}` / `{workflow}`{issue_part}: {error}")
+          else:
+              print(
+                  "The tracker-liveness checker encountered a coverage, setup, or runtime error; "
+                  "no liveness disposition was inferred."
+              )
+          PY
+
+      - name: Manage dead scheduled workflows
+        id: dead_schedules
+        if: ${{ !cancelled() }}
+        env:
+          # GITHUB_TOKEN reaches this repository only; OWNER_PR_PAT reaches the fleet ones.
+          GH_TOKEN: ${{ secrets.OWNER_PR_PAT }}
+        run: |
+          set -euo pipefail
+          if ! python3 -c "import yaml, requests" 2>/dev/null; then
+            pip install pyyaml
+            requests_pin=$(grep -E '^requests==' requirements.txt)
+            if [ -z "${requests_pin}" ]; then
+              echo "::error::no requests== pin found in requirements.txt"
+              exit 1
             fi
-          } >> "$GITHUB_STEP_SUMMARY"
+            pip install --quiet "${requests_pin}"
+          fi
+          python3 scripts/check_durable_tracker_liveness.py \
+            --dead-schedules \
+            --repo "$GITHUB_REPOSITORY" \
+            --summary-file "$GITHUB_STEP_SUMMARY"

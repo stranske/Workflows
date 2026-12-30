@@ -2,9 +2,69 @@
 
 const { createHash } = require('crypto');
 const { ensureRateLimitWrapped } = require('./github-rate-limited-wrapper.js');
-const { extractClosingIssueNumbersFromText } = require('./source_context.js');
+const {
+  extractClosingIssueNumbersFromText,
+  hasBoundGeneratedSyncContext,
+  hasBoundVerifierCorpusHarvestContext,
+  hasTrustedDependencyRepairPromotionContext,
+} = require('./source_context.js');
+
+// Default release publishers: consumers using GITHUB_TOKEN open release PRs as
+// github-actions[bot], while maint-61-release-please.yml uses WORKFLOWS_APP_ID
+// (agents-workflows-bot[bot]). When RELEASE_PLEASE_AUTHOR is set, only that
+// configured login is trusted.
+const DEFAULT_RELEASE_PLEASE_AUTHORS = new Set([
+  'github-actions[bot]',
+  'agents-workflows-bot[bot]',
+]);
+
+function normalizeRepoName(value) {
+  return String(value || '').trim().toLowerCase();
+}
+
+function isTrustedReleasePleaseAuthor(pull) {
+  const author = String(pull?.user?.login || '').trim().toLowerCase();
+  if (!author) {
+    return false;
+  }
+  const configuredAuthor = String(process.env.RELEASE_PLEASE_AUTHOR || '').trim().toLowerCase();
+  if (configuredAuthor) {
+    return author === configuredAuthor;
+  }
+  return DEFAULT_RELEASE_PLEASE_AUTHORS.has(author);
+}
+
+function isNonIssueAutomationPull(pull, repository) {
+  if (
+    hasBoundGeneratedSyncContext(pull)
+    || hasTrustedDependencyRepairPromotionContext(pull)
+    || hasBoundVerifierCorpusHarvestContext(pull)
+  ) {
+    return true;
+  }
+  const branch = String(pull?.head?.ref || '').trim().toLowerCase();
+  if (!branch.startsWith('release-please--branches--')) {
+    return false;
+  }
+  if (!isTrustedReleasePleaseAuthor(pull)) {
+    return false;
+  }
+  const expectedRepo = normalizeRepoName(repository);
+  const headRepo = normalizeRepoName(pull?.head?.repo?.full_name);
+  const baseRepo = normalizeRepoName(pull?.base?.repo?.full_name);
+  if (!/^[^/\s]+\/[^/\s]+$/.test(baseRepo) || headRepo !== baseRepo) {
+    return false;
+  }
+  if (expectedRepo && headRepo !== expectedRepo) {
+    return false;
+  }
+  return true;
+}
 
 function openPullTargetsIssue(pull, issueNum, repository) {
+  if (isNonIssueAutomationPull(pull, repository)) {
+    return false;
+  }
   const bodyText = String(pull?.body || '');
   const closingOptions = repository ? { repository } : {};
   for (const match of bodyText.matchAll(/<!--\s*meta:issue:([0-9]+)\s*-->/gi)) {

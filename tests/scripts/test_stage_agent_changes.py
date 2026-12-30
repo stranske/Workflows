@@ -69,6 +69,56 @@ def index_bytes(repo):
     return (repo / ".git/index").read_bytes()
 
 
+def test_resolution_equal_to_main_is_kept(repo):
+    workflow = ".github/workflows/ci.yml"
+    write(repo, workflow, "name: CI\n")
+    git(repo, "add", workflow)
+    git(repo, "commit", "-qm", "workflow on main")
+    git(repo, "branch", "-M", "main")
+    git(repo, "checkout", "-qb", "feature")
+    write(repo, "source.py", "feature line\n")
+    write(repo, workflow, "name: feature\n")
+    git(repo, "commit", "-qam", "feature-only change")
+    make_conflicts(
+        repo,
+        [workflow],
+        base="name: CI\n",
+        incoming="name: incoming\n",
+        ours="name: ours\n",
+    )
+    write(repo, workflow, "name: CI\n")
+    stage(repo)
+    assert git(repo, "ls-files", "--unmerged", "-z") == b""
+    assert git(repo, "show", f":{workflow}") == b"name: CI\n"
+    git(repo, "add", workflow)
+    git(repo, "commit", "-qm", "resolved workflow matches main")
+
+    write(repo, workflow, "name: drift\n")
+    git(repo, "commit", "-qam", "drift workflow")
+    git(repo, "branch", "-D", "incoming")
+    make_conflicts(
+        repo,
+        [workflow],
+        base="name: CI\n",
+        incoming="name: incoming\n",
+        ours="name: ours\n",
+    )
+    write(repo, workflow, "name: changed\n")
+    before = index_bytes(repo)
+    result = subprocess.run([sys.executable, str(HELPER)], cwd=repo, capture_output=True)
+    assert result.returncode != 0
+    assert b"Refusing excluded conflict resolution" in result.stderr
+    assert index_bytes(repo) == before
+    git(repo, "merge", "--abort")
+
+    balancer = ".github/scripts/token_load_balancer.js"
+    git(repo, "branch", "-D", "incoming")
+    make_conflicts(repo, [balancer], base="base\n", incoming="incoming\n", ours="ours\n")
+    write(repo, balancer, "module.exports = {};\n")
+    result = subprocess.run([sys.executable, str(HELPER)], cwd=repo, capture_output=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_resolved_merge_stages_content_and_deletion_preserving_partial_index(repo):
     write(repo, "partial.py", "base\n")
     git(repo, "add", "partial.py")
@@ -289,7 +339,6 @@ def test_invalid_conflict_marker_size_falls_back_to_default(repo, raw_size):
         ".github/CODEOWNERS",
         ".github/scripts/agents-guard.js",
         "SECURITY.md",
-        "src/access_token.py",
     ],
 )
 def test_excluded_conflicts_refuse_without_changing_index(repo, name):

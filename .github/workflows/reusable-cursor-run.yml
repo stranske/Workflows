@@ -166,7 +166,7 @@ on:
         description: 'Number of files changed by Cursor'
         value: ${{ jobs.cursor.outputs.files-changed }}
       push-outcome:
-        description: 'pushed, or workflow_file_refused when GitHub refused a .github/workflows/ file (push_agent_changes.py)'
+        description: 'pushed, workflow_file_refused, or workflow_merge_push_refused (push_agent_changes.py)'
         value: ${{ jobs.cursor.outputs.push-outcome }}
       refused-files:
         description: 'Comma-separated workflow files GitHub refused to accept from the App'
@@ -1038,6 +1038,7 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           PR_NUMBER: ${{ inputs.pr_number }}
+          PUSH_TOKEN: ${{ steps.run_base.outputs.push_token || '' }}
           START_SHA: ${{ steps.cursor_base.outputs.sha }}
           RECOVERY_ARTIFACT: cursor-blocked-delivery-${{ github.run_id }}-${{ github.run_attempt }}
           LOOKUP_ATTEMPTS: '3'
@@ -1055,20 +1056,66 @@ jobs:
             // and leaves push_allowed=false.
             const attempts = Number(process.env.LOOKUP_ATTEMPTS);
             const delayMs = Number(process.env.LOOKUP_DELAY_MS);
+            const pushToken = String(process.env.PUSH_TOKEN || '').trim();
+            const canMintClient = typeof getOctokit === 'function';
+            const responseMessage = error =>
+              String(error?.response?.data?.message || error?.message || '');
+            const isRateLimited = error => {
+              const status = error?.status || error?.response?.status;
+              if (status === 429) {
+                return true;
+              }
+              if (status === 403) {
+                return /rate limit/i.test(responseMessage(error));
+              }
+              return false;
+            };
             const transient = error =>
-              !error.status || error.status === 429 || error.status >= 500;
+              !isRateLimited(error) && (!error.status || error.status >= 500);
+            const resetAt = error => {
+              const headers = error?.response?.headers || error?.headers || {};
+              const reset = parseInt(headers['x-ratelimit-reset'], 10);
+              return Number.isFinite(reset) && reset > 0
+                ? new Date(reset * 1000).toISOString()
+                : 'unknown';
+            };
+            let tokenRole = pushToken && canMintClient ? 'push' : 'workflow';
+            let client = tokenRole === 'push' ? getOctokit(pushToken) : github;
+            let switchedForRateLimit = false;
+            const rateLimitRefusals = [];
             let pull;
             for (let attempt = 1; ; attempt += 1) {
               try {
-                ({ data: pull } = await github.rest.pulls.get({
+                ({ data: pull } = await client.rest.pulls.get({
                   owner, repo, pull_number: prNumber,
                 }));
                 break;
               } catch (error) {
+                if (isRateLimited(error)) {
+                  rateLimitRefusals.push({ role: tokenRole, resetAt: resetAt(error) });
+                  const otherRole = tokenRole === 'push' ? 'workflow' : 'push';
+                  const otherAvailable = otherRole === 'workflow'
+                    || (pushToken && canMintClient);
+                  if (!switchedForRateLimit && otherAvailable) {
+                    switchedForRateLimit = true;
+                    tokenRole = otherRole;
+                    client = otherRole === 'push' ? getOctokit(pushToken) : github;
+                    core.info(
+                      `Target PR lookup rate limited on ${rateLimitRefusals.at(-1).role} token; ` +
+                      `retrying with ${tokenRole} token.`,
+                    );
+                    continue;
+                  }
+                }
                 if (attempt >= attempts || !transient(error)) {
+                  const refusalSuffix = rateLimitRefusals.length
+                    ? ` Rate limits: ${rateLimitRefusals
+                      .map(refusal => `${refusal.role} token refills at ${refusal.resetAt}`)
+                      .join('; ')}.`
+                    : '';
                   core.warning(
                     `Target PR lookup failed after ${attempt} attempt(s); ` +
-                    `blocking=target_pr_unknown drainable=next_run`,
+                    `blocking=target_pr_unknown drainable=next_run.${refusalSuffix}`,
                   );
                   throw error;
                 }
@@ -1396,17 +1443,22 @@ jobs:
           exit 0
 
       - name: Upload refused workflow files
-        if: always() && steps.commit.outputs.push-outcome == 'workflow_file_refused'
+        if: >-
+          always() && (steps.commit.outputs.push-outcome == 'workflow_file_refused' ||
+          steps.commit.outputs.push-outcome == 'workflow_merge_push_refused')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           retention-days: 30
           name: refused-workflow-files-${{ inputs.pr_number || github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/refused-workflow-files.patch
+          path: |
+            ${{ runner.temp }}/refused-workflow-files.patch
+            ${{ runner.temp }}/refused-unpushed-commits.bundle
           if-no-files-found: ignore
 
       - name: Report refused workflow files on the PR
         if: >-
-          always() && steps.commit.outputs.push-outcome == 'workflow_file_refused' &&
+          always() && (steps.commit.outputs.push-outcome == 'workflow_file_refused' ||
+          steps.commit.outputs.push-outcome == 'workflow_merge_push_refused') &&
           inputs.pr_number != ''
         continue-on-error: true
         env:
@@ -1416,12 +1468,13 @@ jobs:
           HEAD_SHA: ${{ steps.commit.outputs.refusal-head-sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           ARTIFACT: refused-workflow-files-${{ inputs.pr_number || github.run_id }}-${{ github.run_attempt }}
+          PUSH_OUTCOME: ${{ steps.commit.outputs.push-outcome }}
         run: |
           python3 .workflows-lib/scripts/push_agent_changes.py comment \
             --repo "$GITHUB_REPOSITORY" --pr-number "$PR_NUMBER" \
             --patch-file "${{ runner.temp }}/refused-workflow-files.patch" \
             --files "$REFUSED_FILES" --head-sha "$HEAD_SHA" \
-            --run-url "$RUN_URL" --artifact "$ARTIFACT"
+            --run-url "$RUN_URL" --artifact "$ARTIFACT" --outcome "$PUSH_OUTCOME"
 
       - name: Upload Cursor output
         if: always()

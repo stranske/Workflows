@@ -67,6 +67,9 @@ jobs:
       - name: Checkout Workflows repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Full history is required so check_consumer_sync_drift.py can resolve the
+          # oldest undelivered source-change commit timestamp per drifted file.
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Setup API client
@@ -363,9 +366,13 @@ jobs:
               : { withRetry: (fn) => fn(github) };
             const { withRetry } = retryHelpers;
             const reportPath = 'artifacts/consumer-sync-drift-report.json';
-            const report = fs.existsSync(reportPath)
-              ? JSON.parse(fs.readFileSync(reportPath, 'utf8'))
-              : {};
+            if (!fs.existsSync(reportPath)) {
+              core.warning(
+                'consumer-sync-drift-report.json missing; skipping canary stuck-delivery reconciliation.',
+              );
+              return;
+            }
+            const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
             const runUrl = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}` +
               `/actions/runs/${process.env.GITHUB_RUN_ID}`;
             await reconcileCanaryStuckIssue({

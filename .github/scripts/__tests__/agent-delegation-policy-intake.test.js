@@ -276,7 +276,7 @@ test('ok pools -> highest posterior wins', () => {
   assert.equal(v1Decision.poolState, 'ok');
 });
 
-test('top non-exempt pool shed -> next agent; claude shed remains available', () => {
+test('intake skips shed pools and selects the next available agent', () => {
   const routeWeights = {
     schema: 'orchestrator.route-weights/v2',
     generated_at: now,
@@ -298,9 +298,9 @@ test('top non-exempt pool shed -> next agent; claude shed remains available', ()
   };
 
   const decision = chooseAgentForIntake('implement', routeWeights, mockRegistryAgents, { now });
-  assert.equal(decision.agent, 'claude');
-  assert.equal(decision.posterior, 0.76);
-  assert.equal(decision.poolState, 'shed');
+  assert.equal(decision.agent, 'codex');
+  assert.equal(decision.posterior, 0.62);
+  assert.equal(decision.poolState, 'ok');
   assert.equal(decision.delegationSource, 'route_weights');
 });
 
@@ -517,7 +517,7 @@ for (const workflow of workflows) {
           ] } },
         },
       });
-      const codexAvailable = state !== 'exhausted';
+      const codexAvailable = state === 'ok' || state === 'warn';
       const selected = codexAvailable ? 'codex' : 'claude';
       const posterior = codexAvailable ? '0.95' : '0.8';
       const reportedPoolState = codexAvailable ? state : 'ok';

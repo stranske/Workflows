@@ -75,6 +75,117 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  publish-gate-blocker:
+    name: Publish gate blocker facts
+    if: >-
+      ${{
+        github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'pull_request'
+      }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: write
+    env:
+      SERVICE_BOT_PAT: ${{ secrets.SERVICE_BOT_PAT }}
+      ACTIONS_BOT_PAT: ${{ secrets.ACTIONS_BOT_PAT }}
+      OWNER_PR_PAT: ${{ secrets.OWNER_PR_PAT }}
+      AGENTS_AUTOMATION_PAT: ${{ secrets.AGENTS_AUTOMATION_PAT }}
+      WORKFLOWS_APP_ID: ${{ secrets.WORKFLOWS_APP_ID }}
+      WORKFLOWS_APP_PRIVATE_KEY: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+      KEEPALIVE_APP_ID: ${{ secrets.KEEPALIVE_APP_ID }}
+      KEEPALIVE_APP_PRIVATE_KEY: ${{ secrets.KEEPALIVE_APP_PRIVATE_KEY }}
+      GH_APP_ID: ${{ secrets.GH_APP_ID }}
+      GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
+      APP_1_ID: ${{ secrets.APP_1_ID }}
+      APP_1_PRIVATE_KEY: ${{ secrets.APP_1_PRIVATE_KEY }}
+      APP_2_ID: ${{ secrets.APP_2_ID }}
+      APP_2_PRIVATE_KEY: ${{ secrets.APP_2_PRIVATE_KEY }}
+    steps:
+      - name: Checkout helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            tools/__init__.py
+            tools/ci_failure_triage.py
+            tools/post_ci_summary.py
+          sparse-checkout-cone-mode: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+
+      - name: Install API client dependencies
+        shell: bash
+        working-directory: .github/scripts
+        run: |
+          set -euo pipefail
+          if [ -d node_modules/@octokit/rest ] && [ -d node_modules/lru-cache ]; then
+            echo "@octokit dependencies already present"
+          else
+            export npm_config_ignore_scripts=true
+            NPM_INSTALL_DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/gate-blocker-npm.XXXXXX")
+            printf '%s\n' '{"private":true}' > "$NPM_INSTALL_DIR/package.json"
+            npm install --prefix "$NPM_INSTALL_DIR" --no-save --no-package-lock --location=project \
+              @octokit/rest@20.0.2 @octokit/plugin-retry@6.0.1 @octokit/plugin-paginate-rest@9.1.5 \
+              @octokit/auth-app@6.0.3 lru-cache@10.4.3
+            mkdir -p node_modules
+            cp -R "$NPM_INSTALL_DIR/node_modules/." node_modules/
+            rm -rf "$NPM_INSTALL_DIR"
+          fi
+
+      - name: Collect Gate blocker inputs
+        id: discover
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          GATE_JOB_LOGS_DIR: ${{ runner.temp }}/gate_job_logs
+          NODE_PATH: ${{ github.workspace }}/.github/scripts/node_modules
+        with:
+          script: |
+            const { prepareGateBlockerPublish } = require('./.github/scripts/maint-post-ci.js');
+            await prepareGateBlockerPublish({ github, context, core });
+
+      - name: Render gate blocker comment
+        if: ${{ steps.discover.outputs.gate_blocker_green != 'true' && steps.discover.outputs.head_sha != '' }}
+        id: render
+        env:
+          BLOCKER_ONLY: 'true'
+          RUNS_JSON: ${{ steps.discover.outputs.runs }}
+          HEAD_SHA: ${{ steps.discover.outputs.head_sha }}
+          COMMIT_STATUSES_JSON: ${{ steps.discover.outputs.statuses || '[]' }}
+          CHECK_RUNS_JSON: ${{ steps.discover.outputs.checks || '[]' }}
+          MERGEABLE_JSON: ${{ steps.discover.outputs.mergeable || '{}' }}
+          PR_FILES_JSON: ${{ steps.discover.outputs.pr_files_json }}
+          SOURCE_ISSUE_JSON: ${{ steps.discover.outputs.source_issue_json }}
+          GATE_STATE: ${{ steps.discover.outputs.gate_state || '' }}
+          GATE_DESCRIPTION: ${{ steps.discover.outputs.gate_description || '' }}
+        run: python -m tools.post_ci_summary
+
+      - name: Upsert gate blocker comment
+        if: ${{ steps.discover.outputs.head_sha != '' && steps.discover.outputs.pr_number != '' }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          SUMMARY_BODY: ${{ steps.render.outputs.body || '' }}
+          PR_NUMBER: ${{ steps.discover.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.discover.outputs.head_sha }}
+          NODE_PATH: ${{ github.workspace }}/.github/scripts/node_modules
+        with:
+          script: |
+            const { upsertGateBlockerComment } = require('./.github/scripts/maint-post-ci.js');
+            await upsertGateBlockerComment({
+              github,
+              context,
+              core,
+              prNumber: process.env.PR_NUMBER,
+              headSha: process.env.HEAD_SHA,
+              body: process.env.SUMMARY_BODY || '',
+            });
+
   evaluate:
     name: Evaluate keepalive loop
     # Avoid allocating a runner for unrelated label events and push-triggered
@@ -1913,7 +2024,9 @@ jobs:
             ${{ needs.run-codex.outputs.reported-model ||
                 needs.run-claude.outputs.reported-model || '' }}
           # push_agent_changes.py: workflow_file_refused when GitHub refused a .github/workflows/
-          # file from the App and only the other changes were pushed (#6138).
+          # file from the App and only the other changes were pushed (#6138);
+          # workflow_merge_push_refused when the push carried an unpushed merge that must not be
+          # flattened (#6414).
           PUSH_OUTCOME: >-
             ${{ needs.run-codex.outputs.push-outcome ||
                 needs.run-claude.outputs.push-outcome ||

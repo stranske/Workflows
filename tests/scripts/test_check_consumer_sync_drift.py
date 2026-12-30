@@ -1318,6 +1318,67 @@ def test_canary_delivery_watch_keeps_stuck_pr_when_content_compare_is_blocked() 
     assert watch["past_limit_with_open_thread_count"] == 1
 
 
+def test_canary_delivery_watch_preserves_none_open_review_thread_count() -> None:
+    plan_id = "sha256:" + "a" * 64
+    now = datetime(2026, 4, 26, 12, 0, tzinfo=UTC)
+    sync_pr = {
+        "repo": "owner/canary",
+        "number": 99,
+        "branch": "sync/workflows-candidate",
+        "head_repo": "owner/canary",
+        "plan_id": plan_id,
+        "created_at": (now - timedelta(hours=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "updated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "mergeStateStatus": "BLOCKED",
+        "open_review_thread_count": None,
+    }
+    watch = check_consumer_sync_drift.build_canary_delivery_watch(
+        candidate_repos={"owner/canary"},
+        remediation_states={},
+        open_sync_prs=[sync_pr],
+        sync_pr_lookup_errors=[],
+        global_errors=[],
+        expected_branch="sync/workflows-delivery",
+        current_plan_id=plan_id,
+        now=now,
+    )
+    assert watch["pull_requests"][0]["open_review_thread_count"] is None
+    assert watch["past_limit_with_open_thread_count"] == 0
+
+
+def test_canary_delivery_watch_marks_incomplete_on_canary_sync_pr_lookup_errors() -> None:
+    plan_id = "sha256:" + "a" * 64
+    now = datetime(2026, 4, 26, 12, 0, tzinfo=UTC)
+    lookup_error = "owner/canary: open sync pull request lookup failed"
+    report = check_consumer_sync_drift.build_report(
+        repos=["owner/canary"],
+        drift=set(),
+        missing=set(),
+        errors=set(),
+        obsolete=set(),
+        open_sync_prs=[],
+        sync_pr_lookup_errors=[lookup_error],
+        current_plan_id=plan_id,
+        candidate_repos={"owner/canary"},
+        now=now,
+    )
+    watch = report["sync_remediation"]["canary_delivery_watch"]
+    assert watch["complete"] is False
+    assert lookup_error in watch["lookup_errors"]
+
+
+def test_canary_delivery_watch_line_prints_zero_summary_when_pull_requests_empty() -> None:
+    line = check_consumer_sync_drift.canary_delivery_watch_line(
+        {
+            "max_age_hours": 24,
+            "pull_requests": [],
+            "past_limit_count": 0,
+            "past_limit_with_open_thread_count": 0,
+        }
+    )
+    assert line == "Canary delivery watch: 0 past the 24h limit (0 with open review thread)"
+
+
 def test_build_report_accepts_the_stable_candidate_branch_only_for_canaries() -> None:
     candidate_pr = {
         "repo": "owner/canary",
@@ -3659,3 +3720,2407 @@ def test_direct_script_run_falls_back_to_scripts_root_imports(monkeypatch) -> No
     assert sys.path[0] == str(script.resolve().parents[1])
     assert namespace["extract_repos"].__module__ == "list_registered_consumer_repos"
     assert namespace["compile_manifest"].__module__ == "sync_manifest_compiler"
+
+
+# --- Oldest undelivered source change: issue #6036 ---
+
+
+def _anchor_report_with_change(
+    deliveries,
+    oldest_undelivered_change_at: datetime | None = None,
+    oldest_undelivered_change_file: str | None = None,
+    repos=("owner/repo",),
+    drift=True,
+):
+    """Helper to create a report with oldest undelivered change info for issue #6036."""
+    return check_consumer_sync_drift.build_report(
+        repos=list(repos),
+        drift={f"{repo}: README.md" for repo in repos} if drift else set(),
+        missing=set(),
+        errors=set(),
+        obsolete=set(),
+        open_sync_prs=[],
+        current_plan_id=_PLAN,
+        deliveries=deliveries,
+        now=_ANCHOR_NOW,
+        oldest_undelivered_change_at=oldest_undelivered_change_at,
+        oldest_undelivered_change_file=oldest_undelivered_change_file,
+    )
+
+
+def test_recent_change_after_quiet_period_is_pending() -> None:
+    """Issue #6036: A change 20 minutes ago after a 145h quiet period is pending, not blocking."""
+    production_lease = check_consumer_sync_drift.SYNC_COVERAGE_MAX_AGE
+    assert production_lease == timedelta(hours=108)
+    change_time = _ANCHOR_NOW - timedelta(minutes=20)
+    change_iso = change_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # Last delivery 145 hours ago (> 108h lease) and change 20 minutes ago:
+    # measuring from last delivery would block, while measuring from the source
+    # change stays pending_delivery and does not block.
+    report = _anchor_report_with_change(
+        [{"plan_id": _OLD_PLAN, "created_at": _iso(145)}],
+        oldest_undelivered_change_at=change_time,
+        oldest_undelivered_change_file="tools/requirements-llm.txt",
+    )
+    state = report["sync_remediation"]["repo_states"]["owner/repo"]
+    assert state["state"] == "pending_delivery"
+    assert state["blocking"] is False
+    assert state["uncovered_since"] == change_iso
+    assert "tools/requirements-llm.txt" in state["reason"]
+    assert change_iso in state["reason"]
+    assert report["status"] == "draining"
+
+
+def test_change_112_hours_old_blocks_and_40_hours_old_is_pending() -> None:
+    """Issue #6036: Under the 108h lease, 112h with no delivery blocks while 40h does not."""
+    production_lease = check_consumer_sync_drift.SYNC_COVERAGE_MAX_AGE
+    assert production_lease == timedelta(hours=108)
+
+    # 112h (> 108h) with no delivery still blocks.
+    past_lease_time = _ANCHOR_NOW - timedelta(hours=112)
+    past_lease_iso = past_lease_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+    report = _anchor_report_with_change(
+        [],  # No deliveries
+        oldest_undelivered_change_at=past_lease_time,
+        oldest_undelivered_change_file="config/model_registry.json",
+    )
+    state = report["sync_remediation"]["repo_states"]["owner/repo"]
+    assert state["state"] == "untracked_drift"
+    assert state["blocking"] is True
+    assert state["uncovered_since"] == past_lease_iso
+    assert "config/model_registry.json" in state["reason"]
+    assert past_lease_iso in state["reason"]
+    assert report["status"] == "drift"
+
+    # 40h (<= 108h) with no delivery stays pending_delivery and does not block.
+    within_cadence_time = _ANCHOR_NOW - timedelta(hours=40)
+    within_cadence_iso = within_cadence_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+    within_report = _anchor_report_with_change(
+        [],  # No deliveries
+        oldest_undelivered_change_at=within_cadence_time,
+        oldest_undelivered_change_file="config/model_registry.json",
+    )
+    within_state = within_report["sync_remediation"]["repo_states"]["owner/repo"]
+    assert within_state["state"] == "pending_delivery"
+    assert within_state["blocking"] is False
+    assert within_state["uncovered_since"] == within_cadence_iso
+    assert "config/model_registry.json" in within_state["reason"]
+    assert within_cadence_iso in within_state["reason"]
+    assert within_report["status"] == "draining"
+
+
+def test_without_source_change_time_lease_still_follows_last_delivery() -> None:
+    """Pre-#6036 path: with no source-change timestamp, a 145h-old last delivery blocks."""
+    last_delivery = _ANCHOR_NOW - timedelta(hours=145)
+    state = check_consumer_sync_drift.uncovered_state(
+        {
+            "readable": True,
+            "current_plan_first_delivered_at": None,
+            "last_delivered_at": last_delivery,
+        },
+        _ANCHOR_NOW,
+    )
+    assert state["state"] == "untracked_drift"
+    assert state["blocking"] is True
+    assert state["uncovered_since"] == last_delivery.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_change_112_hours_old_blocks_even_if_another_plan_delivered_recently() -> None:
+    """Non-goal guard: a change older than the production 108h lease is never marked pending."""
+    change_time = _ANCHOR_NOW - timedelta(hours=112)
+    expected_iso = change_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+    report = _anchor_report_with_change(
+        [{"plan_id": _OLD_PLAN, "created_at": _iso(2)}],
+        oldest_undelivered_change_at=change_time,
+        oldest_undelivered_change_file="config/model_registry.json",
+    )
+    state = report["sync_remediation"]["repo_states"]["owner/repo"]
+    assert state["state"] == "untracked_drift"
+    assert state["blocking"] is True
+    assert state["uncovered_since"] == expected_iso
+    assert "config/model_registry.json" in state["reason"]
+    assert expected_iso in state["reason"]
+    assert report["status"] == "drift"
+
+
+def test_uncovered_state_direct_args_and_delivered_plan_precedence() -> None:
+    """uncovered_state accepts change timing directly and keeps delivered-plan semantics."""
+    change_time = _ANCHOR_NOW - timedelta(minutes=20)
+    pending = check_consumer_sync_drift.uncovered_state(
+        {
+            "readable": True,
+            "current_plan_first_delivered_at": None,
+            "last_delivered_at": _ANCHOR_NOW - timedelta(hours=145),
+        },
+        _ANCHOR_NOW,
+        oldest_undelivered_change_at=change_time,
+        oldest_undelivered_change_file="tools/requirements-llm.txt",
+    )
+    assert pending["state"] == "pending_delivery"
+    assert pending["blocking"] is False
+    assert pending["uncovered_since"] == change_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert "tools/requirements-llm.txt" in str(pending["reason"])
+
+    # Once Maint 68 HAS delivered the current plan, missing PRs remain untracked_drift.
+    first_delivered = _ANCHOR_NOW - timedelta(hours=10)
+    delivered = check_consumer_sync_drift.uncovered_state(
+        {
+            "readable": True,
+            "current_plan_first_delivered_at": first_delivered,
+            "last_delivered_at": first_delivered,
+        },
+        _ANCHOR_NOW,
+        oldest_undelivered_change_at=_ANCHOR_NOW - timedelta(hours=12),
+        oldest_undelivered_change_file="tools/requirements-llm.txt",
+    )
+    assert delivered["state"] == "untracked_drift"
+    assert delivered["blocking"] is False
+    assert delivered["uncovered_since"] == first_delivered.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _git_commit(repo_dir: Path, message: str, commit_date: str) -> None:
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test Bot",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test Bot",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+        "GIT_AUTHOR_DATE": commit_date,
+        "GIT_COMMITTER_DATE": commit_date,
+    }
+    subprocess.run(["git", "-C", str(repo_dir), "add", "-A"], check=True, env=env)
+    subprocess.run(
+        ["git", "-C", str(repo_dir), "commit", "-m", message],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+
+def test_main_wires_oldest_undelivered_source_change_into_report(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Integration test: main() resolves git commit time for only the undelivered file."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    old_converged_time = now - timedelta(days=90)
+    recent_change_utc = now - timedelta(minutes=20)
+    # Use a non-UTC offset to verify timezone conversion (not .replace(tzinfo=UTC)).
+    recent_change_minus_6 = (recent_change_utc - timedelta(hours=6)).strftime(
+        "%Y-%m-%dT%H:%M:%S-06:00"
+    )
+    # Use a last delivery strictly past the current lease so main() == 0 proves the
+    # source-change timestamp (not last delivery) kept the repo in pending_delivery.
+    last_delivery_iso = (
+        now - (check_consumer_sync_drift.SYNC_COVERAGE_MAX_AGE + timedelta(hours=37))
+    ).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    old_file = repo_dir / "AGENTS.md"
+    old_file.write_text("stable instructions\n", encoding="utf-8")
+    manifest = repo_dir / ".github" / "sync-manifest.yml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("version: 1\n", encoding="utf-8")
+    _git_commit(repo_dir, "initial stable file", old_converged_time.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    changed_file = repo_dir / "tools" / "requirements-llm.txt"
+    changed_file.parent.mkdir(parents=True)
+    changed_file.write_text("openai==2.0.0\n", encoding="utf-8")
+    _git_commit(repo_dir, "bump llm reqs", recent_change_minus_6)
+
+    deliveries_path = tmp_path / "deliveries.json"
+    deliveries_path.write_text(
+        json.dumps([{"plan_id": _OLD_PLAN, "created_at": last_delivery_iso}]),
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "report.json"
+
+    stable_entry = _make_entry(source=str(old_file), target="AGENTS.md")
+    changed_entry = _make_entry(source=str(changed_file), target="tools/requirements-llm.txt")
+    compiled = SimpleNamespace(
+        to_plan=lambda: {"plan_id": _PLAN},
+        section=lambda section: (stable_entry, changed_entry) if section == "workflows" else (),
+        removals=(),
+    )
+    args = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(manifest),
+        canaries="unused.json",
+        deliveries_json=str(deliveries_path),
+        uncovered_clock="",
+        report_json=str(report_path),
+        summary="",
+    )
+
+    monkeypatch.setattr(check_consumer_sync_drift, "COPY_SYNCED_SECTIONS", ("workflows",))
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", lambda _path: compiled)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "x"}])
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "fetch_remote_tree",
+        lambda _session, _repo: (
+            {
+                "AGENTS.md": {
+                    "type": "blob",
+                    "sha": check_consumer_sync_drift.git_blob_hash(old_file.read_bytes()),
+                },
+                "tools/requirements-llm.txt": {
+                    "type": "blob",
+                    "sha": "stale-remote-sha",
+                },
+            },
+            None,
+        ),
+    )
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "remote_blob_text", lambda *_args: "openai==1.0.0\n"
+    )
+
+    assert check_consumer_sync_drift.main() == 0
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    expected_iso = recent_change_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    state = report["sync_remediation"]["repo_states"]["owner/repo"]
+    assert report["status"] == "draining"
+    assert state["state"] == "pending_delivery"
+    assert state["blocking"] is False
+    assert state["uncovered_since"] == expected_iso
+    assert "tools/requirements-llm.txt" in state["reason"]
+    assert expected_iso in state["reason"]
+
+
+def test_main_isolates_recent_change_from_stale_repo_drift_and_repeated_edits(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Per-repo source aging keeps recent-only repos pending while old/re-edited drift blocks."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    lease = check_consumer_sync_drift.SYNC_COVERAGE_MAX_AGE
+    last_delivery_iso = (now - (lease * 2 + timedelta(hours=1))).strftime("%Y-%m-%dT%H:%M:%SZ")
+    old_change_utc = now - (lease + timedelta(hours=4))
+    re_edit_utc = now - timedelta(minutes=10)
+    recent_only_utc = now - timedelta(minutes=20)
+
+    manifest = repo_dir / ".github" / "sync-manifest.yml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("version: 1\n", encoding="utf-8")
+    stale_file = repo_dir / "config" / "model_registry.json"
+    stale_file.parent.mkdir(parents=True)
+    stale_file.write_text('{"version": 1}\n', encoding="utf-8")
+    _git_commit(repo_dir, "initial old change", old_change_utc.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    recent_file = repo_dir / "tools" / "requirements-llm.txt"
+    recent_file.parent.mkdir(parents=True)
+    recent_file.write_text("openai==2.0.0\n", encoding="utf-8")
+    _git_commit(repo_dir, "recent change", recent_only_utc.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    # A second edit to stale_file after last_delivered_at must NOT reset the expired lease.
+    stale_file.write_text('{"version": 2}\n', encoding="utf-8")
+    _git_commit(
+        repo_dir, "follow-up edit to stale file", re_edit_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
+
+    deliveries_path = tmp_path / "deliveries.json"
+    deliveries_path.write_text(
+        json.dumps([{"plan_id": _OLD_PLAN, "created_at": last_delivery_iso}]),
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "report.json"
+
+    stale_entry = _make_entry(source=str(stale_file), target="config/model_registry.json")
+    recent_entry = _make_entry(source=str(recent_file), target="tools/requirements-llm.txt")
+    compiled = SimpleNamespace(
+        to_plan=lambda: {"plan_id": _PLAN},
+        section=lambda section: (stale_entry, recent_entry) if section == "workflows" else (),
+        removals=(),
+    )
+    args = SimpleNamespace(
+        repos="owner/recent-only,owner/has-old-drift",
+        manifest=str(manifest),
+        canaries="unused.json",
+        deliveries_json=str(deliveries_path),
+        uncovered_clock="",
+        report_json=str(report_path),
+        summary="",
+    )
+
+    monkeypatch.setattr(check_consumer_sync_drift, "COPY_SYNCED_SECTIONS", ("workflows",))
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", lambda _path: compiled)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "x"}])
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+
+    stale_sha = check_consumer_sync_drift.git_blob_hash(stale_file.read_bytes())
+
+    def _remote_tree(_session, repo: str):
+        if repo == "owner/recent-only":
+            return (
+                {
+                    "config/model_registry.json": {"type": "blob", "sha": stale_sha},
+                    "tools/requirements-llm.txt": {"type": "blob", "sha": "old-req-sha"},
+                },
+                None,
+            )
+        return (
+            {
+                "config/model_registry.json": {"type": "blob", "sha": "old-reg-sha"},
+                "tools/requirements-llm.txt": {"type": "blob", "sha": "old-req-sha"},
+            },
+            None,
+        )
+
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_remote_tree", _remote_tree)
+    monkeypatch.setattr(check_consumer_sync_drift, "remote_blob_text", lambda *_args: "stale\n")
+
+    assert check_consumer_sync_drift.main() == 1
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["status"] == "drift"
+
+    recent_state = report["sync_remediation"]["repo_states"]["owner/recent-only"]
+    recent_iso = recent_only_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert recent_state["state"] == "pending_delivery"
+    assert recent_state["blocking"] is False
+    assert recent_state["uncovered_since"] == recent_iso
+    assert "tools/requirements-llm.txt" in recent_state["reason"]
+    assert recent_iso in recent_state["reason"]
+
+    old_state = report["sync_remediation"]["repo_states"]["owner/has-old-drift"]
+    old_iso = old_change_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert old_state["state"] == "untracked_drift"
+    assert old_state["blocking"] is True
+    assert old_state["uncovered_since"] == old_iso
+    assert "config/model_registry.json" in old_state["reason"]
+    assert old_iso in old_state["reason"]
+
+
+def test_find_oldest_undelivered_source_change_fails_closed_on_shallow_repo(
+    tmp_path: Path,
+) -> None:
+    """A shallow checkout cannot prove file commit ages and must fail closed to (None, None)."""
+    origin_dir = tmp_path / "origin"
+    origin_dir.mkdir()
+    subprocess.run(["git", "-C", str(origin_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    old_file = origin_dir / "old.txt"
+    old_file.write_text("old\n", encoding="utf-8")
+    _git_commit(origin_dir, "old commit", (now - timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    other_file = origin_dir / "other.txt"
+    other_file.write_text("new\n", encoding="utf-8")
+    _git_commit(origin_dir, "recent unrelated commit", now.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    shallow_dir = tmp_path / "shallow"
+    subprocess.run(
+        ["git", "clone", "--depth=1", f"file://{origin_dir}", str(shallow_dir)],
+        check=True,
+        capture_output=True,
+    )
+
+    assert check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [shallow_dir / "old.txt"]
+    ) == (None, None)
+
+
+def test_find_oldest_undelivered_source_change_detects_manifest_removal_move(
+    tmp_path: Path,
+) -> None:
+    """Moving an entry from scripts into removals must age from the retirement commit."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    added_at = now - timedelta(days=90)
+    last_delivery = now - timedelta(hours=73)
+    retired_at = now - timedelta(minutes=20)
+
+    manifest = repo_dir / ".github" / "sync-manifest.yml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(
+        "scripts:\n"
+        "  - target: .github/scripts/old_helper.js\n"
+        "  - target: .github/scripts/keep.js\n"
+        "workflows:\n"
+        "  - target: .github/workflows/ci.yml\n"
+        "removals:\n"
+        "  - target: .github/scripts/ancient.js\n",
+        encoding="utf-8",
+    )
+    _git_commit(repo_dir, "add helper to manifest", added_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    manifest.write_text(
+        "scripts:\n"
+        "  - target: .github/scripts/keep.js\n"
+        "workflows:\n"
+        "  - target: .github/workflows/ci.yml\n"
+        "removals:\n"
+        "  - target: .github/scripts/ancient.js\n"
+        "  - target: .github/scripts/old_helper.js\n",
+        encoding="utf-8",
+    )
+    _git_commit(
+        repo_dir, "retire old_helper to removals", retired_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
+
+    change_at, change_file = check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [],
+        last_delivered_at=last_delivery,
+        manifest_path=manifest,
+        removal_targets=[".github/scripts/old_helper.js"],
+    )
+    assert change_at == retired_at
+    assert change_file == ".github/sync-manifest.yml (.github/scripts/old_helper.js)"
+
+    # An older untouched removal still ages from its original commit before last_delivery.
+    old_at, old_file = check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [],
+        last_delivered_at=last_delivery,
+        manifest_path=manifest,
+        removal_targets=[".github/scripts/ancient.js"],
+    )
+    assert old_at == added_at
+    assert old_file == ".github/sync-manifest.yml (.github/scripts/ancient.js)"
+
+
+def test_find_oldest_undelivered_source_change_uses_merge_time_on_first_parent(
+    tmp_path: Path,
+) -> None:
+    """A PR committed days earlier but merged 20m ago via merge commit ages from the merge."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(
+        ["git", "-C", str(repo_dir), "init", "-b", "main"], check=True, capture_output=True
+    )
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    base_at = now - timedelta(days=30)
+    branch_commit_at = now - timedelta(hours=50)
+    last_delivery = now - timedelta(hours=73)
+    merge_at = now - timedelta(minutes=20)
+
+    target_file = repo_dir / "tools" / "requirements-llm.txt"
+    target_file.parent.mkdir(parents=True)
+    target_file.write_text("openai==1.0.0\n", encoding="utf-8")
+    _git_commit(repo_dir, "base version", base_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    subprocess.run(
+        ["git", "-C", str(repo_dir), "checkout", "-b", "bump-llm"],
+        check=True,
+        capture_output=True,
+    )
+    target_file.write_text("openai==2.0.0\n", encoding="utf-8")
+    _git_commit(repo_dir, "bump on feature branch", branch_commit_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    subprocess.run(
+        ["git", "-C", str(repo_dir), "checkout", "main"], check=True, capture_output=True
+    )
+    merge_iso = merge_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    merge_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test Bot",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test Bot",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+        "GIT_AUTHOR_DATE": merge_iso,
+        "GIT_COMMITTER_DATE": merge_iso,
+    }
+    subprocess.run(
+        ["git", "-C", str(repo_dir), "merge", "--no-ff", "bump-llm", "-m", "merge bump-llm"],
+        check=True,
+        capture_output=True,
+        env=merge_env,
+    )
+
+    change_at, change_file = check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [target_file],
+        last_delivered_at=last_delivery,
+    )
+    assert change_at == merge_at
+    assert change_file == "tools/requirements-llm.txt"
+
+
+def test_uncovered_state_normalizes_naive_and_offset_timestamps() -> None:
+    """Naive or non-UTC datetimes passed directly to uncovered_state normalize cleanly."""
+    from datetime import timezone
+
+    naive_now = datetime(2026, 12, 21, 12, 0, 0)
+    offset_minus_6 = timezone(timedelta(hours=-6))
+    change_minus_6 = datetime(2026, 12, 21, 5, 40, 0, tzinfo=offset_minus_6)
+
+    pending = check_consumer_sync_drift.uncovered_state(
+        {
+            "readable": True,
+            "current_plan_first_delivered_at": None,
+            "last_delivered_at": datetime(2026, 12, 18, 5, 0, 0, tzinfo=offset_minus_6),
+        },
+        naive_now,
+        oldest_undelivered_change_at=change_minus_6,
+        oldest_undelivered_change_file="config/model_registry.json",
+    )
+    assert pending["state"] == "pending_delivery"
+    assert pending["blocking"] is False
+    assert pending["uncovered_since"] == "2026-12-21T11:40:00Z"
+    assert "config/model_registry.json" in str(pending["reason"])
+    assert "2026-12-21T11:40:00Z" in str(pending["reason"])
+
+    # build_report + apply_uncovered_clock must also normalize naive and non-UTC `now`
+    # values so uncovered_since comparisons never raise TypeError and saved first-seen
+    # timestamps are serialized in true UTC rather than stamping a local offset with Z.
+    offset_now = datetime(2026, 12, 21, 6, 0, 0, tzinfo=offset_minus_6)
+    for test_now in (naive_now, offset_now):
+        report = check_consumer_sync_drift.build_report(
+            repos=["owner/repo"],
+            drift={"owner/repo: config/model_registry.json"},
+            missing=set(),
+            errors=set(),
+            obsolete=set(),
+            open_sync_prs=[],
+            current_plan_id=_PLAN,
+            deliveries=[{"plan_id": _OLD_PLAN, "created_at": "2026-12-10T00:00:00Z"}],
+            now=test_now,
+            oldest_undelivered_change_at=change_minus_6,
+            oldest_undelivered_change_file="config/model_registry.json",
+        )
+        state = report["sync_remediation"]["repo_states"]["owner/repo"]
+        assert report["status"] == "draining"
+        assert state["state"] == "pending_delivery"
+        assert state["blocking"] is False
+        assert state["uncovered_since"] == "2026-12-21T11:40:00Z"
+        assert report["sync_remediation"]["uncovered_first_seen"] == {
+            "owner/repo": "2026-12-21T12:00:00Z"
+        }
+
+
+def test_main_skips_git_source_lookup_when_deliveries_unreadable_or_plan_delivered(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Avoid unnecessary git lookups when delivery history is unreadable or plan already delivered."""
+    source = tmp_path / "managed.yml"
+    source.write_text("name: managed\n", encoding="utf-8")
+    manifest = tmp_path / "sync-manifest.yml"
+    manifest.write_text("version: 1\n", encoding="utf-8")
+    entry = _make_entry(source=str(source), target="managed.yml")
+    compiled = SimpleNamespace(
+        to_plan=lambda: {"plan_id": _PLAN},
+        section=lambda section: (entry,) if section == "workflows" else (),
+        removals=(),
+    )
+    lookup_spy = Mock(return_value={})
+    monkeypatch.setattr(check_consumer_sync_drift, "COPY_SYNCED_SECTIONS", ("workflows",))
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", lambda _path: compiled)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "x"}])
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "fetch_remote_tree",
+        lambda *_args: ({"managed.yml": {"type": "blob", "sha": "stale"}}, None),
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "remote_blob_text", lambda *_args: "old\n")
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "find_oldest_undelivered_changes_by_repo",
+        lookup_spy,
+    )
+
+    # Case 1: unreadable deliveries_json
+    args_unreadable = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(manifest),
+        canaries="unused.json",
+        deliveries_json="",
+        uncovered_clock="",
+        report_json=str(tmp_path / "report1.json"),
+        summary="",
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args_unreadable)
+    assert check_consumer_sync_drift.main() == 1
+    assert lookup_spy.call_count == 0
+
+    # Case 2: current plan already delivered
+    deliveries_path = tmp_path / "deliveries.json"
+    deliveries_path.write_text(
+        json.dumps(
+            [{"plan_id": _PLAN, "created_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}]
+        ),
+        encoding="utf-8",
+    )
+    args_delivered = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(manifest),
+        canaries="unused.json",
+        deliveries_json=str(deliveries_path),
+        uncovered_clock="",
+        report_json=str(tmp_path / "report2.json"),
+        summary="",
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args_delivered)
+    assert check_consumer_sync_drift.main() == 0
+    assert lookup_spy.call_count == 0
+
+
+def test_find_oldest_undelivered_source_change_handles_pre_delivery_drift_and_untracked_files(
+    tmp_path: Path,
+) -> None:
+    """Pre-delivery drift falls back to latest commit; untracked files fail closed."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    old_commit_at = now - timedelta(days=10)
+    last_delivery = now - timedelta(hours=2)
+    recent_commit_at = now - timedelta(minutes=15)
+
+    old_file = repo_dir / "config" / "model_registry.json"
+    old_file.parent.mkdir(parents=True)
+    old_file.write_text('{"version": 1}\n', encoding="utf-8")
+    _git_commit(repo_dir, "old source commit", old_commit_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    recent_file = repo_dir / "tools" / "requirements-llm.txt"
+    recent_file.parent.mkdir(parents=True)
+    recent_file.write_text("openai==2.0.0\n", encoding="utf-8")
+    _git_commit(repo_dir, "recent source commit", recent_commit_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    # File with no commit after last_delivered_at (e.g. consumer-side drift or missed sync)
+    # falls back to its latest commit before last_delivered_at.
+    assert check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [old_file],
+        last_delivered_at=last_delivery,
+    ) == (old_commit_at, "config/model_registry.json")
+
+    # Without a prior delivery timestamp, resolves the oldest commit touching the file.
+    assert check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [recent_file],
+        last_delivered_at=None,
+    ) == (recent_commit_at, "tools/requirements-llm.txt")
+
+    # An untracked file must fail closed even when paired with a tracked recent file.
+    untracked_file = repo_dir / "tools" / "untracked.txt"
+    untracked_file.write_text("local only\n", encoding="utf-8")
+    assert check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [recent_file, untracked_file],
+        last_delivered_at=last_delivery,
+    ) == (None, None)
+
+
+def test_find_oldest_undelivered_source_change_ignores_backdated_commit_truncation(
+    tmp_path: Path,
+) -> None:
+    """Backdated commits on the first-parent chain must not truncate file or removal lookups."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    last_delivery = now - timedelta(hours=73)
+    first_change = now - timedelta(hours=40)
+    backdated_commit = now - timedelta(hours=80)
+    latest_edit = now - timedelta(minutes=20)
+
+    target_file = repo_dir / "tools" / "requirements-llm.txt"
+    target_file.parent.mkdir(parents=True)
+    manifest = repo_dir / ".github" / "sync-manifest.yml"
+    manifest.parent.mkdir(parents=True)
+
+    target_file.write_text("openai==1.0.0\n", encoding="utf-8")
+    manifest.write_text(
+        "removals:\n  - target: .github/scripts/obsolete.js\n",
+        encoding="utf-8",
+    )
+    _git_commit(repo_dir, "first change 40h ago", first_change.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    target_file.write_text("openai==1.1.0\n", encoding="utf-8")
+    manifest.write_text(
+        "removals:\n  - target: .github/scripts/obsolete.js\n  - target: .github/scripts/other.js\n",
+        encoding="utf-8",
+    )
+    _git_commit(
+        repo_dir,
+        "backdated intermediate commit 80h ago",
+        backdated_commit.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+
+    target_file.write_text("openai==2.0.0\n", encoding="utf-8")
+    manifest.write_text(
+        "removals:\n  - target: .github/scripts/obsolete.js # note\n"
+        "  - target: .github/scripts/other.js\n",
+        encoding="utf-8",
+    )
+    _git_commit(repo_dir, "recent edit 20m ago", latest_edit.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    assert check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [target_file],
+        last_delivered_at=last_delivery,
+    ) == (first_change, "tools/requirements-llm.txt")
+
+    assert check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [],
+        last_delivered_at=last_delivery,
+        manifest_path=manifest,
+        removal_targets=[".github/scripts/obsolete.js"],
+    ) == (first_change, ".github/sync-manifest.yml (.github/scripts/obsolete.js)")
+
+
+def test_empty_delivery_history_uses_oldest_commit_and_blocks(tmp_path: Path, monkeypatch) -> None:
+    """With empty delivery history, a past-lease change (112h) re-edited 20m ago must block."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    old_change_112h = now - timedelta(hours=112)
+    recent_edit_20m = now - timedelta(minutes=20)
+    pre_delivery_older = now - timedelta(days=20)
+    pre_delivery_newer = now - timedelta(days=5)
+    known_delivery = now - timedelta(hours=2)
+
+    manifest = repo_dir / ".github" / "sync-manifest.yml"
+    manifest.parent.mkdir(parents=True)
+    pre_file = repo_dir / "AGENTS.md"
+    pre_file.write_text("v1\n", encoding="utf-8")
+    _git_commit(repo_dir, "pre-delivery v1", pre_delivery_older.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    pre_file.write_text("v2\n", encoding="utf-8")
+    _git_commit(repo_dir, "pre-delivery v2", pre_delivery_newer.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    source_file = repo_dir / "tools" / "requirements-llm.txt"
+    source_file.parent.mkdir(parents=True)
+    source_file.write_text("openai==1.0.0\n", encoding="utf-8")
+    manifest.write_text(
+        "removals:\n  - target: .github/scripts/retired.js\n",
+        encoding="utf-8",
+    )
+    _git_commit(repo_dir, "initial change 112h ago", old_change_112h.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    source_file.write_text("openai==2.0.0\n", encoding="utf-8")
+    manifest.write_text(
+        "removals:\n  - target: .github/scripts/retired.js # updated\n",
+        encoding="utf-8",
+    )
+    _git_commit(repo_dir, "follow-up edit 20m ago", recent_edit_20m.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    # Without a delivery baseline, both file and removal resolve the oldest commit (112h ago).
+    assert check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [source_file],
+        last_delivered_at=None,
+    ) == (old_change_112h, "tools/requirements-llm.txt")
+    assert check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [],
+        last_delivered_at=None,
+        manifest_path=manifest,
+        removal_targets=[".github/scripts/retired.js"],
+    ) == (old_change_112h, ".github/sync-manifest.yml (.github/scripts/retired.js)")
+
+    # With a known delivery baseline and no later commit, keep the latest pre-delivery commit.
+    assert check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [pre_file],
+        last_delivered_at=known_delivery,
+    ) == (pre_delivery_newer, "AGENTS.md")
+
+    # End-to-end main() with empty delivery history [] under the unmodified production 108h lease:
+    # a 112h-old change blocks even after a 20m-old follow-up edit.
+    deliveries_path = tmp_path / "deliveries.json"
+    deliveries_path.write_text("[]\n", encoding="utf-8")
+    report_path = tmp_path / "report.json"
+
+    entry = _make_entry(source=str(source_file), target="tools/requirements-llm.txt")
+    compiled = SimpleNamespace(
+        to_plan=lambda: {"plan_id": _PLAN},
+        section=lambda section: (entry,) if section == "workflows" else (),
+        removals=(),
+    )
+    args = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(manifest),
+        canaries="unused.json",
+        deliveries_json=str(deliveries_path),
+        uncovered_clock="",
+        report_json=str(report_path),
+        summary="",
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "COPY_SYNCED_SECTIONS", ("workflows",))
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", lambda _path: compiled)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "x"}])
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "fetch_remote_tree",
+        lambda *_args: ({"tools/requirements-llm.txt": {"type": "blob", "sha": "old-sha"}}, None),
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "remote_blob_text", lambda *_args: "old\n")
+
+    assert check_consumer_sync_drift.main() == 1
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    state = report["sync_remediation"]["repo_states"]["owner/repo"]
+    expected_iso = old_change_112h.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert report["status"] == "drift"
+    assert state["state"] == "untracked_drift"
+    assert state["blocking"] is True
+    assert state["uncovered_since"] == expected_iso
+    assert "tools/requirements-llm.txt" in state["reason"]
+    assert expected_iso in state["reason"]
+
+
+def test_git_lookup_failures_emit_warnings_before_fallback(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """Git lookup failures emit warnings identifying operation and path before returning None."""
+    outside = tmp_path / "not_a_repo"
+    outside.mkdir()
+    outside_file = outside / "file.txt"
+    outside_file.write_text("hello\n", encoding="utf-8")
+
+    # 1. rev-parse --show-toplevel failure outside a git repository.
+    assert check_consumer_sync_drift.find_oldest_undelivered_source_change([outside_file]) == (
+        None,
+        None,
+    )
+    out = capsys.readouterr().out
+    assert "::warning::Git lookup failed (rev-parse --show-toplevel)" in out
+    assert str(outside.resolve()) in out
+
+    # Set up a real git repo for shallow-check and git-log failure tests.
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+    tracked = repo_dir / "tools" / "requirements-llm.txt"
+    tracked.parent.mkdir(parents=True)
+    tracked.write_text("openai==1.0.0\n", encoding="utf-8")
+    manifest = repo_dir / ".github" / "sync-manifest.yml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("removals:\n  - target: old.js\n", encoding="utf-8")
+    _git_commit(repo_dir, "init", "2026-12-20T00:00:00Z")
+
+    real_check_output = subprocess.check_output
+
+    def _fail_on_shallow(cmd, *args, **kwargs):
+        if "--is-shallow-repository" in cmd:
+            raise subprocess.CalledProcessError(128, cmd, stderr="fatal: shallow probe broken\n")
+        return real_check_output(cmd, *args, **kwargs)
+
+    # 2. rev-parse --is-shallow-repository failure emits warning and fails closed.
+    monkeypatch.setattr(check_consumer_sync_drift.subprocess, "check_output", _fail_on_shallow)
+    assert check_consumer_sync_drift.find_oldest_undelivered_source_change([tracked]) == (
+        None,
+        None,
+    )
+    out = capsys.readouterr().out
+    assert "::warning::Git lookup failed (rev-parse --is-shallow-repository)" in out
+    assert str(repo_dir.resolve()) in out
+    assert "fatal: shallow probe broken" in out
+    assert "Git checkout is shallow" not in out
+
+    def _fail_on_log(cmd, *args, **kwargs):
+        if "log" in cmd:
+            raise subprocess.CalledProcessError(128, cmd, stderr="fatal: bad git log\n")
+        return real_check_output(cmd, *args, **kwargs)
+
+    # 3. git log failures for both file and removal lookups emit warnings with operation & path.
+    monkeypatch.setattr(check_consumer_sync_drift.subprocess, "check_output", _fail_on_log)
+    assert check_consumer_sync_drift.find_oldest_undelivered_source_change([tracked]) == (
+        None,
+        None,
+    )
+    out = capsys.readouterr().out
+    assert "::warning::Git lookup failed (git log file history)" in out
+    assert "tools/requirements-llm.txt" in out
+    assert "fatal: bad git log" in out
+
+    assert check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [],
+        manifest_path=manifest,
+        removal_targets=["old.js"],
+    ) == (None, None)
+    out = capsys.readouterr().out
+    assert "::warning::Git lookup failed (git log removal history)" in out
+    assert ".github/sync-manifest.yml (old.js)" in out
+    assert "fatal: bad git log" in out
+
+
+def test_recent_source_change_cannot_reset_expired_uncovered_clock() -> None:
+    """A new 20m-old source change must not clear a repo already past the 108h uncovered clock."""
+    change_time = _ANCHOR_NOW - timedelta(minutes=20)
+    change_iso = change_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+    report = check_consumer_sync_drift.build_report(
+        repos=["owner/repo"],
+        drift={"owner/repo: tools/requirements-llm.txt"},
+        missing=set(),
+        errors=set(),
+        obsolete=set(),
+        open_sync_prs=[],
+        current_plan_id=_PLAN,
+        deliveries=[{"plan_id": _OLD_PLAN, "created_at": _iso(145)}],
+        uncovered_first_seen={"owner/repo": _iso(112)},
+        now=_ANCHOR_NOW,
+        oldest_undelivered_change_at=change_time,
+        oldest_undelivered_change_file="tools/requirements-llm.txt",
+    )
+    state = report["sync_remediation"]["repo_states"]["owner/repo"]
+    assert state["state"] == "pending_delivery"
+    assert state["blocking"] is True
+    assert state["uncovered_since"] == _iso(112)
+    assert "tools/requirements-llm.txt" in state["reason"]
+    assert change_iso in state["reason"]
+    assert "past the coverage lease" in state["reason"]
+    assert report["status"] == "drift"
+
+
+def test_manifest_enrollment_and_scope_changes_start_lease_from_manifest_commit(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """New manifest enrollment/scope changes age from the manifest commit; unrelated edits do not renew."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    old_source_at = now - timedelta(days=30)
+    overdue_enroll_at = now - timedelta(hours=120)
+    last_delivery_at = now - timedelta(hours=2)
+    recent_enroll_at = now - timedelta(minutes=20)
+    unrelated_edit_at = now - timedelta(minutes=10)
+
+    # Pre-existing unchanged source files created 30 days ago.
+    added_src = repo_dir / "scripts" / "newly_enrolled.py"
+    added_src.parent.mkdir(parents=True)
+    added_src.write_text("print('newly enrolled')\n", encoding="utf-8")
+
+    scoped_src = repo_dir / "scripts" / "scoped.py"
+    scoped_src.write_text("print('scoped')\n", encoding="utf-8")
+
+    overwrite_src = repo_dir / "templates" / "consumer-repo" / ".github" / "workflows" / "gate.yml"
+    overwrite_src.parent.mkdir(parents=True)
+    overwrite_src.write_text("name: canonical gate\n", encoding="utf-8")
+
+    overdue_src = repo_dir / "scripts" / "overdue.py"
+    overdue_src.write_text("print('overdue')\n", encoding="utf-8")
+
+    manifest = repo_dir / ".github" / "sync-manifest.yml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(
+        "version: 1\n"
+        "workflows:\n"
+        "  - source: .github/workflows/gate.yml\n"
+        "    description: Gate workflow\n"
+        "    sync_mode: create_only\n"
+        "scripts:\n"
+        "  - source: scripts/scoped.py\n"
+        "    description: Scoped helper\n"
+        "    include_repos:\n"
+        "      - owner/already\n"
+        "    skip_repos:\n"
+        "      - repo: owner/unskipped\n"
+        "        reason: temporary exclusion\n",
+        encoding="utf-8",
+    )
+    _git_commit(repo_dir, "initial old sources", old_source_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    # Enroll overdue.py 120h ago for owner/overdue-repo.
+    manifest.write_text(
+        "version: 1\n"
+        "workflows:\n"
+        "  - source: .github/workflows/gate.yml\n"
+        "    description: Gate workflow\n"
+        "    sync_mode: create_only\n"
+        "scripts:\n"
+        "  - source: scripts/scoped.py\n"
+        "    description: Scoped helper\n"
+        "    include_repos:\n"
+        "      - owner/already\n"
+        "  - source: scripts/overdue.py\n"
+        "    description: Overdue helper\n"
+        "    include_repos:\n"
+        "      - owner/overdue-repo\n",
+        encoding="utf-8",
+    )
+    _git_commit(
+        repo_dir, "enroll overdue.py 120h ago", overdue_enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
+
+    # 20m ago: enroll newly_enrolled.py (missing), expand scoped.py include_repos (missing),
+    # and add overwrite_repos on create_only gate.yml (drifted with readable AND unreadable blob).
+    manifest.write_text(
+        "version: 1\n"
+        "workflows:\n"
+        "  - source: .github/workflows/gate.yml\n"
+        "    description: Gate workflow\n"
+        "    sync_mode: create_only\n"
+        "    overwrite_repos:\n"
+        "      - owner/drift-readable\n"
+        "      - owner/drift-unreadable\n"
+        "scripts:\n"
+        "  - source: scripts/newly_enrolled.py\n"
+        "    description: Newly enrolled existing source\n"
+        "    include_repos:\n"
+        "      - owner/new-entry\n"
+        "  - source: scripts/scoped.py\n"
+        "    description: Scoped helper\n"
+        "    include_repos:\n"
+        "      - owner/already\n"
+        "      - owner/newly-included\n"
+        "  - source: scripts/overdue.py\n"
+        "    description: Overdue helper\n"
+        "    include_repos:\n"
+        "      - owner/overdue-repo\n",
+        encoding="utf-8",
+    )
+    _git_commit(
+        repo_dir,
+        "enroll existing files and widen scope",
+        recent_enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+
+    # 10m ago: unrelated manifest edit (description only on overdue.py) must NOT renew overdue drift.
+    manifest.write_text(
+        "version: 1\n"
+        "workflows:\n"
+        "  - source: .github/workflows/gate.yml\n"
+        "    description: Gate workflow\n"
+        "    sync_mode: create_only\n"
+        "    overwrite_repos:\n"
+        "      - owner/drift-readable\n"
+        "      - owner/drift-unreadable\n"
+        "scripts:\n"
+        "  - source: scripts/newly_enrolled.py\n"
+        "    description: Newly enrolled existing source\n"
+        "    include_repos:\n"
+        "      - owner/new-entry\n"
+        "  - source: scripts/scoped.py\n"
+        "    description: Scoped helper\n"
+        "    include_repos:\n"
+        "      - owner/already\n"
+        "      - owner/newly-included\n"
+        "  - source: scripts/overdue.py\n"
+        "    description: Overdue helper (doc tweak only)\n"
+        "    include_repos:\n"
+        "      - owner/overdue-repo\n",
+        encoding="utf-8",
+    )
+    _git_commit(
+        repo_dir,
+        "unrelated description edit",
+        unrelated_edit_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+
+    deliveries_path = tmp_path / "deliveries.json"
+    deliveries_path.write_text(
+        json.dumps(
+            [{"plan_id": _OLD_PLAN, "created_at": last_delivery_at.strftime("%Y-%m-%dT%H:%M:%SZ")}]
+        ),
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "report.json"
+
+    repos = [
+        "owner/new-entry",
+        "owner/newly-included",
+        "owner/drift-readable",
+        "owner/drift-unreadable",
+        "owner/overdue-repo",
+    ]
+    args = SimpleNamespace(
+        repos=",".join(repos),
+        manifest=str(manifest),
+        canaries="unused.json",
+        deliveries_json=str(deliveries_path),
+        uncovered_clock="",
+        report_json=str(report_path),
+        summary="",
+    )
+
+    monkeypatch.chdir(repo_dir)
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "x"}])
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+
+    def _remote_tree(_session, repo: str):
+        if repo in {"owner/drift-readable", "owner/drift-unreadable"}:
+            return (
+                {".github/workflows/gate.yml": {"type": "blob", "sha": "custom-consumer-sha"}},
+                None,
+            )
+        return ({}, None)
+
+    def _remote_blob(_session, repo: str, _sha: str):
+        if repo == "owner/drift-unreadable":
+            return None
+        return "name: consumer customized gate\n"
+
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_remote_tree", _remote_tree)
+    monkeypatch.setattr(check_consumer_sync_drift, "remote_blob_text", _remote_blob)
+
+    assert check_consumer_sync_drift.main() == 1
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    states = report["sync_remediation"]["repo_states"]
+
+    recent_iso = recent_enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    overdue_iso = overdue_enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    for repo, expected_target in (
+        ("owner/new-entry", "scripts/newly_enrolled.py"),
+        ("owner/newly-included", "scripts/scoped.py"),
+        ("owner/drift-readable", ".github/workflows/gate.yml"),
+        ("owner/drift-unreadable", ".github/workflows/gate.yml"),
+    ):
+        state = states[repo]
+        assert state["state"] == "pending_delivery", repo
+        assert state["blocking"] is False, repo
+        assert state["uncovered_since"] == recent_iso, repo
+        assert f".github/sync-manifest.yml ({expected_target})" in state["reason"]
+        assert recent_iso in state["reason"]
+
+    overdue_state = states["owner/overdue-repo"]
+    assert overdue_state["state"] == "untracked_drift"
+    assert overdue_state["blocking"] is True
+    assert overdue_state["uncovered_since"] == overdue_iso
+    assert ".github/sync-manifest.yml (scripts/overdue.py)" in overdue_state["reason"]
+    assert overdue_iso in overdue_state["reason"]
+
+
+def test_overdue_enrollment_followed_by_recent_source_edit_still_blocks(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A newer source edit must not renew an overdue manifest enrollment."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    old_source_at = now - timedelta(days=30)
+    last_delivery_at = now - timedelta(hours=145)
+    overdue_enroll_at = now - timedelta(hours=120)
+    recent_edit_at = now - timedelta(minutes=20)
+
+    src = repo_dir / "scripts" / "helper.py"
+    src.parent.mkdir(parents=True)
+    src.write_text("v = 1\n", encoding="utf-8")
+    manifest = repo_dir / ".github" / "sync-manifest.yml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("version: 1\nscripts: []\n", encoding="utf-8")
+    _git_commit(
+        repo_dir, "old source before enrollment", old_source_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
+
+    manifest.write_text(
+        "version: 1\n"
+        "scripts:\n"
+        "  - source: scripts/helper.py\n"
+        "    description: Helper script\n",
+        encoding="utf-8",
+    )
+    _git_commit(
+        repo_dir, "enroll helper 120h ago", overdue_enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
+
+    src.write_text("v = 2\n", encoding="utf-8")
+    _git_commit(repo_dir, "edit helper 20m ago", recent_edit_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    deliveries_path = tmp_path / "deliveries.json"
+    deliveries_path.write_text(
+        json.dumps(
+            [{"plan_id": _OLD_PLAN, "created_at": last_delivery_at.strftime("%Y-%m-%dT%H:%M:%SZ")}]
+        ),
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "report.json"
+    args = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(manifest),
+        canaries="unused.json",
+        deliveries_json=str(deliveries_path),
+        uncovered_clock="",
+        report_json=str(report_path),
+        summary="",
+    )
+
+    monkeypatch.chdir(repo_dir)
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "x"}])
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_remote_tree", lambda *_args: ({}, None))
+
+    assert check_consumer_sync_drift.main() == 1
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    state = report["sync_remediation"]["repo_states"]["owner/repo"]
+    overdue_iso = overdue_enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert state["state"] == "untracked_drift"
+    assert state["blocking"] is True
+    assert state["uncovered_since"] == overdue_iso
+
+
+def test_missing_clock_does_not_reset_overdue_target_after_later_edit(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Without a saved clock, overdue missing/drifted/obsolete targets stay blocking after later edits,
+    while consumers already on the previous version stay pending_delivery."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    v0_at = now - timedelta(days=30)
+    overdue_at = now - timedelta(hours=160)
+    last_delivery_at = now - timedelta(hours=145)
+    header_only_at = now - timedelta(hours=130)
+    recent_edit_at = now - timedelta(minutes=20)
+
+    drifted_src = repo_dir / "scripts" / "drifted.py"
+    drifted_src.parent.mkdir(parents=True)
+    v0_content = "# Header v0\nvalue = 0\n"
+    drifted_src.write_text(v0_content, encoding="utf-8")
+
+    manifest = repo_dir / ".github" / "sync-manifest.yml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(
+        "version: 1\n"
+        "scripts:\n"
+        "  - source: scripts/drifted.py\n"
+        "    description: Drifted helper\n",
+        encoding="utf-8",
+    )
+    _git_commit(repo_dir, "v0 baseline", v0_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    # 160h ago: add missing.py, update drifted.py to v1, and add obsolete.js removal.
+    missing_src = repo_dir / "scripts" / "missing.py"
+    missing_src.write_text("missing = 1\n", encoding="utf-8")
+    v1_content = "# Header v1\nvalue = 1\n"
+    drifted_src.write_text(v1_content, encoding="utf-8")
+    manifest.write_text(
+        "version: 1\n"
+        "scripts:\n"
+        "  - source: scripts/drifted.py\n"
+        "    description: Drifted helper\n"
+        "  - source: scripts/missing.py\n"
+        "    description: Missing helper\n"
+        "removals:\n"
+        "  - target: .github/scripts/obsolete.js\n"
+        "    description: Retire obsolete script\n",
+        encoding="utf-8",
+    )
+    _git_commit(repo_dir, "160h overdue changes", overdue_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    # 130h ago: header-only change on drifted.py (Maint 68 does not rewrite header-only diffs).
+    v1_header_content = "# Header v1-reformatted\nvalue = 1\n"
+    drifted_src.write_text(v1_header_content, encoding="utf-8")
+    _git_commit(repo_dir, "header-only edit", header_only_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    # 20m ago: later edits to missing.py, drifted.py (v2), and a comment on the removal entry.
+    missing_src.write_text("missing = 2\n", encoding="utf-8")
+    drifted_src.write_text("# Header v2\nvalue = 2\n", encoding="utf-8")
+    manifest.write_text(
+        "version: 1\n"
+        "scripts:\n"
+        "  - source: scripts/drifted.py\n"
+        "    description: Drifted helper\n"
+        "  - source: scripts/missing.py\n"
+        "    description: Missing helper\n"
+        "removals:\n"
+        "  - target: .github/scripts/obsolete.js # note\n"
+        "    description: Retire obsolete script\n",
+        encoding="utf-8",
+    )
+    _git_commit(repo_dir, "20m follow-up edits", recent_edit_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    deliveries_path = tmp_path / "deliveries.json"
+    deliveries_path.write_text(
+        json.dumps(
+            [{"plan_id": _OLD_PLAN, "created_at": last_delivery_at.strftime("%Y-%m-%dT%H:%M:%SZ")}]
+        ),
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "report.json"
+
+    v0_sha = check_consumer_sync_drift.git_blob_hash(v0_content.encode("utf-8"))
+    v1_sha = check_consumer_sync_drift.git_blob_hash(v1_content.encode("utf-8"))
+    v1_custom_header = "# Consumer custom header\nvalue = 1\n"
+    v1_custom_sha = check_consumer_sync_drift.git_blob_hash(v1_custom_header.encode("utf-8"))
+    missing_head_sha = check_consumer_sync_drift.git_blob_hash(missing_src.read_bytes())
+    drifted_head_sha = check_consumer_sync_drift.git_blob_hash(drifted_src.read_bytes())
+
+    repos = [
+        "owner/still-missing",
+        "owner/still-on-v0",
+        "owner/still-obsolete",
+        "owner/had-v1-exact",
+        "owner/had-v1-header-diff",
+    ]
+    args = SimpleNamespace(
+        repos=",".join(repos),
+        manifest=str(manifest),
+        canaries="unused.json",
+        deliveries_json=str(deliveries_path),
+        uncovered_clock="",  # No saved uncovered clock!
+        report_json=str(report_path),
+        summary="",
+    )
+
+    monkeypatch.chdir(repo_dir)
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "x"}])
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+
+    def _remote_tree(_session, repo: str):
+        if repo == "owner/still-missing":
+            return ({"scripts/drifted.py": {"type": "blob", "sha": drifted_head_sha}}, None)
+        if repo == "owner/still-on-v0":
+            return (
+                {
+                    "scripts/missing.py": {"type": "blob", "sha": missing_head_sha},
+                    "scripts/drifted.py": {"type": "blob", "sha": v0_sha},
+                },
+                None,
+            )
+        if repo == "owner/still-obsolete":
+            return (
+                {
+                    "scripts/missing.py": {"type": "blob", "sha": missing_head_sha},
+                    "scripts/drifted.py": {"type": "blob", "sha": drifted_head_sha},
+                    ".github/scripts/obsolete.js": {"type": "blob", "sha": "old-obsolete-sha"},
+                },
+                None,
+            )
+        if repo == "owner/had-v1-exact":
+            return (
+                {
+                    "scripts/missing.py": {"type": "blob", "sha": missing_head_sha},
+                    "scripts/drifted.py": {"type": "blob", "sha": v1_sha},
+                },
+                None,
+            )
+        return (
+            {
+                "scripts/missing.py": {"type": "blob", "sha": missing_head_sha},
+                "scripts/drifted.py": {"type": "blob", "sha": v1_custom_sha},
+            },
+            None,
+        )
+
+    blob_map = {
+        v0_sha: v0_content,
+        v1_sha: v1_content,
+        v1_custom_sha: v1_custom_header,
+    }
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_remote_tree", _remote_tree)
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "remote_blob_text",
+        lambda _session, _repo, sha: blob_map.get(sha),
+    )
+
+    assert check_consumer_sync_drift.main() == 1
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    states = report["sync_remediation"]["repo_states"]
+
+    overdue_iso = overdue_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    recent_iso = recent_edit_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # Overdue targets must block from the 160h commit despite 20m follow-up edits & missing clock.
+    for repo, expected_label in (
+        ("owner/still-missing", "scripts/missing.py"),
+        ("owner/still-on-v0", "scripts/drifted.py"),
+        ("owner/still-obsolete", ".github/sync-manifest.yml (.github/scripts/obsolete.js)"),
+    ):
+        state = states[repo]
+        assert state["state"] == "untracked_drift", repo
+        assert state["blocking"] is True, repo
+        assert state["uncovered_since"] == overdue_iso, repo
+        assert expected_label in state["reason"], repo
+        assert overdue_iso in state["reason"], repo
+
+    # Consumers already on v1 (exact SHA or header-only diff, even across a header-only commit)
+    # remain non-blocking pending_delivery aged from the 20m v2 change.
+    for repo in ("owner/had-v1-exact", "owner/had-v1-header-diff"):
+        state = states[repo]
+        assert state["state"] == "pending_delivery", repo
+        assert state["blocking"] is False, repo
+        assert state["uncovered_since"] == recent_iso, repo
+        assert "scripts/drifted.py" in state["reason"], repo
+        assert recent_iso in state["reason"], repo
+
+
+def test_removal_skip_repos_scope_change_starts_lease_at_scope_commit(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Removing a repo from removal.skip_repos starts that repo's lease at the scope commit."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    added_at = now - timedelta(days=90)
+    last_delivery_at = now - timedelta(hours=2)
+    unskipped_at = now - timedelta(minutes=20)
+
+    manifest = repo_dir / ".github" / "sync-manifest.yml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(
+        "version: 1\n"
+        "removals:\n"
+        "  - target: .github/scripts/retired.js\n"
+        "    description: Retire helper\n"
+        "    skip_repos:\n"
+        "      - repo: owner/newly-subject\n"
+        "        reason: still importing helper\n",
+        encoding="utf-8",
+    )
+    _git_commit(repo_dir, "add removal with skip_repos", added_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    manifest.write_text(
+        "version: 1\n"
+        "removals:\n"
+        "  - target: .github/scripts/retired.js\n"
+        "    description: Retire helper\n",
+        encoding="utf-8",
+    )
+    _git_commit(
+        repo_dir,
+        "remove owner/newly-subject from skip_repos",
+        unskipped_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+
+    deliveries_path = tmp_path / "deliveries.json"
+    deliveries_path.write_text(
+        json.dumps(
+            [{"plan_id": _OLD_PLAN, "created_at": last_delivery_at.strftime("%Y-%m-%dT%H:%M:%SZ")}]
+        ),
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "report.json"
+    args = SimpleNamespace(
+        repos="owner/newly-subject,owner/always-subject",
+        manifest=str(manifest),
+        canaries="unused.json",
+        deliveries_json=str(deliveries_path),
+        uncovered_clock="",
+        report_json=str(report_path),
+        summary="",
+    )
+
+    monkeypatch.chdir(repo_dir)
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "x"}])
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "fetch_remote_tree",
+        lambda *_args: (
+            {".github/scripts/retired.js": {"type": "blob", "sha": "retired-sha"}},
+            None,
+        ),
+    )
+
+    assert check_consumer_sync_drift.main() == 1
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    states = report["sync_remediation"]["repo_states"]
+
+    newly = states["owner/newly-subject"]
+    assert newly["state"] == "pending_delivery"
+    assert newly["blocking"] is False
+    assert newly["uncovered_since"] == unskipped_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    always = states["owner/always-subject"]
+    assert always["state"] == "untracked_drift"
+    assert always["blocking"] is True
+    assert always["uncovered_since"] == added_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_unreadable_remote_blob_matching_pre_header_sha_stays_pending_after_recent_body_change(
+    tmp_path: Path,
+) -> None:
+    """When remote blob text is unavailable, an exact SHA match still skips intermediate header-only commits."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    v1_at = now - timedelta(days=30)
+    header_only_at = now - timedelta(hours=160)
+    recent_body_at = now - timedelta(minutes=20)
+
+    src = repo_dir / "scripts" / "helper.py"
+    src.parent.mkdir(parents=True)
+    v1_content = "# Header v1\nvalue = 1\n"
+    src.write_text(v1_content, encoding="utf-8")
+    manifest = repo_dir / ".github" / "sync-manifest.yml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(
+        "version: 1\n"
+        "scripts:\n"
+        "  - source: scripts/helper.py\n"
+        "    description: Helper\n"
+        "    include_repos: []\n",
+        encoding="utf-8",
+    )
+    _git_commit(
+        repo_dir, "initial v1 with empty include_repos", v1_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
+
+    src.write_text("# Header v1 reformatted\nvalue = 1\n", encoding="utf-8")
+    manifest.write_text(
+        "version: 1\n" "scripts:\n" "  - source: scripts/helper.py\n" "    description: Helper\n",
+        encoding="utf-8",
+    )
+    _git_commit(
+        repo_dir, "header-only edit 160h ago", header_only_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
+
+    src.write_text("# Header v1 reformatted\nvalue = 2\n", encoding="utf-8")
+    _git_commit(repo_dir, "body edit 20m ago", recent_body_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    v1_sha = check_consumer_sync_drift.git_blob_hash(v1_content.encode("utf-8"))
+    # Even when remote_text is None (blob fetch failed), exact SHA match to v1 recognizes
+    # that the 160h header-only commit did not change comparable_lines, so the lease starts
+    # at the 20m body edit.
+    item = check_consumer_sync_drift.UndeliveredSourceItem(
+        local_file=src,
+        remote_target="scripts/helper.py",
+        kind="drift",
+        entry_target="scripts/helper.py",
+        entry_resolved_source="scripts/helper.py",
+        entry_is_directory=False,
+        remote_sha=v1_sha,
+        remote_text=None,
+    )
+    change_at, change_file = check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [item],
+        last_delivered_at=now - timedelta(hours=145),
+        manifest_path=manifest,
+        repo="owner/repo",
+    )
+    assert change_at == recent_body_at
+    assert change_file == "scripts/helper.py"
+
+    # Historical empty include_repos: [] does not mask an old missing target as newly enrolled.
+    missing_item = check_consumer_sync_drift.UndeliveredSourceItem(
+        local_file=src,
+        remote_target="scripts/helper.py",
+        kind="missing",
+        entry_target="scripts/helper.py",
+        entry_resolved_source="scripts/helper.py",
+        entry_is_directory=False,
+    )
+    missing_at, _missing_file = check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [missing_item],
+        last_delivered_at=now - timedelta(hours=145),
+        manifest_path=manifest,
+        repo="owner/repo",
+    )
+    assert missing_at == v1_at
+
+
+def test_uncovered_state_anchor_dict_inputs_and_108h_lease_boundary() -> None:
+    """uncovered_state reads change metadata from anchor and enforces the exact 108h boundary."""
+    exact_boundary = _ANCHOR_NOW - timedelta(hours=108)
+    exact_iso = exact_boundary.strftime("%Y-%m-%dT%H:%M:%SZ")
+    at_boundary = check_consumer_sync_drift.uncovered_state(
+        {
+            "readable": True,
+            "current_plan_first_delivered_at": None,
+            "last_delivered_at": _ANCHOR_NOW - timedelta(hours=145),
+            "oldest_undelivered_change_at": exact_boundary,
+            "oldest_undelivered_change_file": "tools/requirements-llm.txt",
+        },
+        _ANCHOR_NOW,
+    )
+    assert at_boundary["state"] == "pending_delivery"
+    assert at_boundary["blocking"] is False
+    assert at_boundary["uncovered_since"] == exact_iso
+    assert "tools/requirements-llm.txt" in str(at_boundary["reason"])
+    assert exact_iso in str(at_boundary["reason"])
+
+    just_past = _ANCHOR_NOW - timedelta(hours=108, seconds=1)
+    just_past_iso = just_past.strftime("%Y-%m-%dT%H:%M:%SZ")
+    past_boundary = check_consumer_sync_drift.uncovered_state(
+        {
+            "readable": True,
+            "current_plan_first_delivered_at": None,
+            "last_delivered_at": None,
+            "oldest_undelivered_change_at": just_past,
+            "oldest_undelivered_change_file": "",
+        },
+        _ANCHOR_NOW,
+    )
+    assert past_boundary["state"] == "untracked_drift"
+    assert past_boundary["blocking"] is True
+    assert past_boundary["uncovered_since"] == just_past_iso
+    assert just_past_iso in str(past_boundary["reason"])
+    assert "exceeded the 108h lease without delivery" in str(past_boundary["reason"])
+
+
+def test_find_oldest_undelivered_source_change_binary_blob_and_cat_file_failure(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """Binary exact-SHA matches age from the next commit, and git cat-file errors fail closed."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    v1_at = now - timedelta(days=30)
+    v2_at = now - timedelta(hours=160)
+    v3_at = now - timedelta(minutes=20)
+
+    binary_src = repo_dir / "scripts" / "asset.bin"
+    binary_src.parent.mkdir(parents=True)
+    v1_bytes = b"\x89PNG\r\n\x1a\n\x00\xffv1"
+    binary_src.write_bytes(v1_bytes)
+    _git_commit(repo_dir, "binary v1", v1_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    binary_src.write_bytes(b"\x89PNG\r\n\x1a\n\x00\xffv2")
+    _git_commit(repo_dir, "binary v2", v2_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    binary_src.write_bytes(b"\x89PNG\r\n\x1a\n\x00\xffv3")
+    _git_commit(repo_dir, "binary v3", v3_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    v1_sha = check_consumer_sync_drift.git_blob_hash(v1_bytes)
+    binary_item = check_consumer_sync_drift.UndeliveredSourceItem(
+        local_file=binary_src,
+        remote_target="scripts/asset.bin",
+        kind="drift",
+        remote_sha=v1_sha,
+        remote_text=None,
+    )
+    change_at, change_file = check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [binary_item],
+        last_delivered_at=now - timedelta(hours=145),
+        repo="owner/repo",
+    )
+    assert change_at == v2_at
+    assert change_file == "scripts/asset.bin"
+
+    # A git cat-file failure during blob comparison emits a warning and fails closed.
+    real_check_output = subprocess.check_output
+
+    def _fail_cat_file(cmd, *args, **kwargs):
+        if "cat-file" in cmd:
+            raise subprocess.CalledProcessError(128, cmd, stderr=b"fatal: missing blob object\n")
+        return real_check_output(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(check_consumer_sync_drift.subprocess, "check_output", _fail_cat_file)
+    assert check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [binary_item],
+        last_delivered_at=now - timedelta(hours=145),
+        repo="owner/repo",
+    ) == (None, None)
+    out = capsys.readouterr().out
+    assert "::warning::Git lookup failed (git cat-file blob)" in out
+    assert "fatal: missing blob object" in out
+
+
+def test_directory_to_file_manifest_entry_preserves_overdue_enrollment(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Equivalent directory→file manifest rows keep blocking enrollment age."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    old_source_at = now - timedelta(days=30)
+    overdue_enroll_at = now - timedelta(hours=160)
+    last_delivery_at = now - timedelta(hours=145)
+    refactor_at = now - timedelta(minutes=20)
+
+    helper = repo_dir / "scripts" / "lib" / "helper.py"
+    helper.parent.mkdir(parents=True)
+    helper.write_text("print('helper')\n", encoding="utf-8")
+    manifest = repo_dir / ".github" / "sync-manifest.yml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("version: 1\nscripts: []\n", encoding="utf-8")
+    _git_commit(repo_dir, "seed sources", old_source_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    manifest.write_text(
+        "version: 1\n"
+        "scripts:\n"
+        "  - source: scripts/lib\n"
+        "    description: Helper library directory\n"
+        "    is_directory: true\n",
+        encoding="utf-8",
+    )
+    _git_commit(
+        repo_dir,
+        "directory enrollment 160h ago",
+        overdue_enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+
+    manifest.write_text(
+        "version: 1\n"
+        "scripts:\n"
+        "  - source: scripts/lib/helper.py\n"
+        "    description: Helper module\n",
+        encoding="utf-8",
+    )
+    _git_commit(repo_dir, "refactor to file entry", refactor_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    deliveries_path = tmp_path / "deliveries.json"
+    deliveries_path.write_text(
+        json.dumps(
+            [{"plan_id": _OLD_PLAN, "created_at": last_delivery_at.strftime("%Y-%m-%dT%H:%M:%SZ")}]
+        ),
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "report.json"
+    args = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(manifest),
+        canaries="unused.json",
+        deliveries_json=str(deliveries_path),
+        uncovered_clock="",
+        report_json=str(report_path),
+        summary="",
+    )
+
+    monkeypatch.chdir(repo_dir)
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "x"}])
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_remote_tree", lambda *_args: ({}, None))
+
+    assert check_consumer_sync_drift.main() == 1
+    state = json.loads(report_path.read_text(encoding="utf-8"))["sync_remediation"]["repo_states"][
+        "owner/repo"
+    ]
+    overdue_iso = overdue_enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert state["state"] == "untracked_drift"
+    assert state["blocking"] is True
+    assert state["uncovered_since"] == overdue_iso
+
+
+def test_file_to_directory_manifest_entry_preserves_overdue_enrollment(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Equivalent file→directory manifest rows keep blocking enrollment age."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    overdue_enroll_at = now - timedelta(hours=160)
+    last_delivery_at = now - timedelta(hours=145)
+    refactor_at = now - timedelta(minutes=20)
+
+    helper = repo_dir / "scripts" / "lib" / "helper.py"
+    helper.parent.mkdir(parents=True)
+    helper.write_text("print('helper')\n", encoding="utf-8")
+    manifest = repo_dir / ".github" / "sync-manifest.yml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(
+        "version: 1\n"
+        "scripts:\n"
+        "  - source: scripts/lib/helper.py\n"
+        "    description: Helper module\n",
+        encoding="utf-8",
+    )
+    _git_commit(
+        repo_dir,
+        "file enrollment 160h ago",
+        overdue_enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+
+    manifest.write_text(
+        "version: 1\n"
+        "scripts:\n"
+        "  - source: scripts/lib\n"
+        "    description: Helper library directory\n"
+        "    is_directory: true\n",
+        encoding="utf-8",
+    )
+    _git_commit(repo_dir, "refactor to directory entry", refactor_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    deliveries_path = tmp_path / "deliveries.json"
+    deliveries_path.write_text(
+        json.dumps(
+            [{"plan_id": _OLD_PLAN, "created_at": last_delivery_at.strftime("%Y-%m-%dT%H:%M:%SZ")}]
+        ),
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "report.json"
+    args = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(manifest),
+        canaries="unused.json",
+        deliveries_json=str(deliveries_path),
+        uncovered_clock="",
+        report_json=str(report_path),
+        summary="",
+    )
+
+    monkeypatch.chdir(repo_dir)
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "x"}])
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_remote_tree", lambda *_args: ({}, None))
+
+    assert check_consumer_sync_drift.main() == 1
+    state = json.loads(report_path.read_text(encoding="utf-8"))["sync_remediation"]["repo_states"][
+        "owner/repo"
+    ]
+    overdue_iso = overdue_enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert state["state"] == "untracked_drift"
+    assert state["blocking"] is True
+    assert state["uncovered_since"] == overdue_iso
+
+
+def test_new_source_target_pair_starts_enrollment_at_manifest_commit(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A genuinely new file/target pair starts a new lease at enrollment time."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    old_enroll_at = now - timedelta(hours=160)
+    recent_enroll_at = now - timedelta(minutes=20)
+    last_delivery_at = now - timedelta(hours=145)
+
+    old_src = repo_dir / "scripts" / "existing.py"
+    old_src.parent.mkdir(parents=True)
+    old_src.write_text("old\n", encoding="utf-8")
+    new_src = repo_dir / "scripts" / "brand_new.py"
+    new_src.write_text("new\n", encoding="utf-8")
+    manifest = repo_dir / ".github" / "sync-manifest.yml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(
+        "version: 1\n"
+        "scripts:\n"
+        "  - source: scripts/existing.py\n"
+        "    description: Old file\n"
+        "    include_repos:\n"
+        "      - owner/other\n",
+        encoding="utf-8",
+    )
+    _git_commit(repo_dir, "old enrollment", old_enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    manifest.write_text(
+        "version: 1\n"
+        "scripts:\n"
+        "  - source: scripts/existing.py\n"
+        "    description: Old file\n"
+        "    include_repos:\n"
+        "      - owner/other\n"
+        "  - source: scripts/brand_new.py\n"
+        "    description: New file\n"
+        "    include_repos:\n"
+        "      - owner/repo\n",
+        encoding="utf-8",
+    )
+    _git_commit(repo_dir, "enroll brand-new pair", recent_enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    deliveries_path = tmp_path / "deliveries.json"
+    deliveries_path.write_text(
+        json.dumps(
+            [{"plan_id": _OLD_PLAN, "created_at": last_delivery_at.strftime("%Y-%m-%dT%H:%M:%SZ")}]
+        ),
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "report.json"
+    args = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(manifest),
+        canaries="unused.json",
+        deliveries_json=str(deliveries_path),
+        uncovered_clock="",
+        report_json=str(report_path),
+        summary="",
+    )
+
+    monkeypatch.chdir(repo_dir)
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "x"}])
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_remote_tree", lambda *_args: ({}, None))
+
+    check_consumer_sync_drift.main()
+    state = json.loads(report_path.read_text(encoding="utf-8"))["sync_remediation"]["repo_states"][
+        "owner/repo"
+    ]
+    recent_iso = recent_enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert state["state"] == "pending_delivery"
+    assert state["blocking"] is False
+    assert state["uncovered_since"] == recent_iso
+
+
+@pytest.mark.parametrize(
+    ("retarget", "change_age", "previous_target_edited", "shared_baseline", "expected_state"),
+    [
+        pytest.param(
+            True, timedelta(minutes=20), False, False, "pending_delivery", id="recent-retarget"
+        ),
+        pytest.param(
+            False, timedelta(minutes=20), False, False, "pending_delivery", id="recent-target-edit"
+        ),
+        pytest.param(
+            False, timedelta(hours=112), False, False, "untracked_drift", id="overdue-target-edit"
+        ),
+        pytest.param(
+            True,
+            timedelta(minutes=20),
+            True,
+            False,
+            "untracked_drift",
+            id="retarget-after-overdue-edit",
+        ),
+        pytest.param(
+            True,
+            timedelta(minutes=20),
+            True,
+            True,
+            "untracked_drift",
+            id="retarget-after-overdue-edit-with-shared-baseline",
+        ),
+    ],
+)
+def test_symlink_source_change_starts_delivery_lease(
+    tmp_path: Path,
+    monkeypatch,
+    retarget: bool,
+    change_age: timedelta,
+    previous_target_edited: bool,
+    shared_baseline: bool,
+    expected_state: str,
+) -> None:
+    """Both retargeting a symlink and editing its target can start the lease."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    old_at = now - timedelta(days=30)
+    enroll_at = now - timedelta(days=30)
+    changed_at = now - change_age
+    last_delivery_at = now - timedelta(hours=145)
+
+    impl_a = repo_dir / "implementations" / "a.py"
+    impl_b = repo_dir / "implementations" / "b.py"
+    impl_a.parent.mkdir(parents=True)
+    impl_a.write_text("implementation A\n", encoding="utf-8")
+    impl_b.write_text(
+        "implementation A\n" if shared_baseline else "implementation B\n", encoding="utf-8"
+    )
+    link = repo_dir / "scripts" / "canonical.py"
+    link.parent.mkdir(parents=True)
+    manifest = repo_dir / ".github" / "sync-manifest.yml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("version: 1\nscripts: []\n", encoding="utf-8")
+    _git_commit(repo_dir, "seed implementations", old_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    os.symlink("../implementations/a.py", link)
+    manifest.write_text(
+        "version: 1\n"
+        "scripts:\n"
+        "  - source: scripts/canonical.py\n"
+        "    description: Canonical symlinked helper\n",
+        encoding="utf-8",
+    )
+    _git_commit(repo_dir, "enroll symlink to A", enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    previous_edit_iso = (now - timedelta(hours=112)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if previous_target_edited:
+        impl_a.write_text("updated implementation A\n", encoding="utf-8")
+        _git_commit(repo_dir, "edit A while it is still linked", previous_edit_iso)
+
+    if shared_baseline:
+        impl_b.write_text("implementation B\n", encoding="utf-8")
+        unused_target_edit_iso = (now - timedelta(hours=40)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        _git_commit(repo_dir, "edit B while A is still linked", unused_target_edit_iso)
+
+    if retarget:
+        link.unlink()
+        os.symlink("../implementations/b.py", link)
+        changed_file = "scripts/canonical.py"
+    else:
+        impl_a.write_text("updated implementation A\n", encoding="utf-8")
+        changed_file = "implementations/a.py"
+    changed_iso = changed_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    _git_commit(repo_dir, "change symlinked source", changed_iso)
+    if previous_target_edited:
+        impl_a.write_text("implementation A\n", encoding="utf-8")
+        after_retarget = (now - timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        _git_commit(repo_dir, "restore A after it stopped being linked", after_retarget)
+        changed_iso = previous_edit_iso
+        changed_file = "implementations/a.py"
+    elif expected_state == "untracked_drift":
+        impl_a.write_text("updated implementation A again\n", encoding="utf-8")
+        recent_iso = (now - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        _git_commit(repo_dir, "edit symlink target again", recent_iso)
+
+    deliveries_path = tmp_path / "deliveries.json"
+    deliveries_path.write_text(
+        json.dumps(
+            [{"plan_id": _OLD_PLAN, "created_at": last_delivery_at.strftime("%Y-%m-%dT%H:%M:%SZ")}]
+        ),
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "report.json"
+    args = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(manifest),
+        canaries="unused.json",
+        deliveries_json=str(deliveries_path),
+        uncovered_clock="",
+        report_json=str(report_path),
+        summary="",
+    )
+
+    def _remote_tree(_session, repo: str):
+        blob_sha = check_consumer_sync_drift.git_blob_hash(b"implementation A\n")
+        return ({"scripts/canonical.py": {"type": "blob", "sha": blob_sha}}, None)
+
+    monkeypatch.chdir(repo_dir)
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "x"}])
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_remote_tree", _remote_tree)
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "remote_blob_text",
+        lambda *_args: "implementation A\n",
+    )
+
+    check_consumer_sync_drift.main()
+    state = json.loads(report_path.read_text(encoding="utf-8"))["sync_remediation"]["repo_states"][
+        "owner/repo"
+    ]
+    assert state["state"] == expected_state
+    assert state["blocking"] is (expected_state == "untracked_drift")
+    assert state["uncovered_since"] == changed_iso
+    assert changed_file in state["reason"]
+    assert changed_iso in state["reason"]
+
+
+def test_replacing_source_with_symlink_preserves_overdue_drift(tmp_path: Path) -> None:
+    subprocess.run(["git", "-C", str(tmp_path), "init"], check=True, capture_output=True)
+    now = _ANCHOR_NOW
+    last_delivery = now - timedelta(hours=145)
+    overdue_edit = now - timedelta(hours=112)
+    source = tmp_path / "canonical.py"
+    target = tmp_path / "implementation.py"
+    delivered = "delivered implementation\n"
+    source.write_text(delivered, encoding="utf-8")
+    target.write_text(delivered, encoding="utf-8")
+    _git_commit(tmp_path, "seed files", _iso(150))
+
+    source.write_text("overdue source edit\n", encoding="utf-8")
+    _git_commit(tmp_path, "edit canonical source", _iso(112))
+    target.write_text("current implementation\n", encoding="utf-8")
+    _git_commit(tmp_path, "edit unused implementation", _iso(40))
+    source.unlink()
+    source.symlink_to(target.name)
+    replaced_at = now - timedelta(minutes=20)
+    _git_commit(tmp_path, "replace regular source with symlink", replaced_at.isoformat())
+
+    change_at, change_file = check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [
+            check_consumer_sync_drift.UndeliveredSourceItem(
+                local_file=source,
+                remote_target=source.name,
+                kind="drift",
+                remote_text=delivered,
+            )
+        ],
+        last_delivered_at=last_delivery,
+    )
+    assert (change_at, change_file) == (overdue_edit, source.name)
+
+    state = check_consumer_sync_drift.uncovered_state(
+        {"readable": True, "last_delivered_at": last_delivery},
+        now,
+        oldest_undelivered_change_at=change_at,
+        oldest_undelivered_change_file=change_file,
+    )
+    assert state["state"] == "untracked_drift"
+    assert state["blocking"] is True
+    assert state["uncovered_since"] == _iso(112)
+    assert source.name in str(state["reason"])
+    assert _iso(112) in str(state["reason"])
+
+
+def test_symlink_unmatched_custom_content_anchored_at_enrollment(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Symlink retargeted to B while consumer has custom content unmatched to any target.
+
+    The symlink was enrolled 160h ago pointing to A, retargeted 20m ago to B.
+    Consumer has custom content that doesn't match A or B.
+    Expected: state='untracked_drift', blocking=True, anchored at enrollment time.
+    """
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    enroll_at = now - timedelta(hours=160)
+    retarget_at = now - timedelta(minutes=20)
+    last_delivery_at = now - timedelta(hours=145)
+
+    impl_a = repo_dir / "implementations" / "a.py"
+    impl_b = repo_dir / "implementations" / "b.py"
+    impl_a.parent.mkdir(parents=True)
+    impl_a.write_text("implementation A\n", encoding="utf-8")
+    impl_b.write_text("implementation B\n", encoding="utf-8")
+    link = repo_dir / "scripts" / "canonical.py"
+    link.parent.mkdir(parents=True)
+    manifest = repo_dir / ".github" / "sync-manifest.yml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("version: 1\nscripts: []\n", encoding="utf-8")
+    _git_commit(repo_dir, "seed implementations", enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    os.symlink("../implementations/a.py", link)
+    manifest.write_text(
+        "version: 1\n"
+        "scripts:\n"
+        "  - source: scripts/canonical.py\n"
+        "    description: Canonical symlinked helper\n",
+        encoding="utf-8",
+    )
+    _git_commit(repo_dir, "enroll symlink to A", enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    link.unlink()
+    os.symlink("../implementations/b.py", link)
+    _git_commit(repo_dir, "retarget symlink to B", retarget_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    deliveries_path = tmp_path / "deliveries.json"
+    deliveries_path.write_text(
+        json.dumps(
+            [{"plan_id": _OLD_PLAN, "created_at": last_delivery_at.strftime("%Y-%m-%dT%H:%M:%SZ")}]
+        ),
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "report.json"
+    args = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(manifest),
+        canaries="unused.json",
+        deliveries_json=str(deliveries_path),
+        uncovered_clock="",
+        report_json=str(report_path),
+        summary="",
+    )
+
+    def _remote_tree(_session, repo: str):
+        custom_content_sha = check_consumer_sync_drift.git_blob_hash(b"custom content\n")
+        return ({"scripts/canonical.py": {"type": "blob", "sha": custom_content_sha}}, None)
+
+    monkeypatch.chdir(repo_dir)
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "x"}])
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_remote_tree", _remote_tree)
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "remote_blob_text",
+        lambda *_args: "custom content\n",
+    )
+
+    check_consumer_sync_drift.main()
+    state = json.loads(report_path.read_text(encoding="utf-8"))["sync_remediation"]["repo_states"][
+        "owner/repo"
+    ]
+    assert state["state"] == "untracked_drift"
+    assert state["blocking"] is True
+    assert state["uncovered_since"] == enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_overdue_symlink_missing_stays_blocking_after_retarget(tmp_path: Path, monkeypatch) -> None:
+    """Outstanding missing targets stay blocking after a recent symlink retarget."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    old_at = now - timedelta(days=30)
+    enroll_at = now - timedelta(hours=160)
+    retarget_at = now - timedelta(minutes=20)
+    last_delivery_at = now - timedelta(hours=145)
+
+    impl_a = repo_dir / "implementations" / "a.py"
+    impl_b = repo_dir / "implementations" / "b.py"
+    impl_a.parent.mkdir(parents=True)
+    impl_a.write_text("implementation A\n", encoding="utf-8")
+    impl_b.write_text("implementation B\n", encoding="utf-8")
+    link = repo_dir / "scripts" / "canonical.py"
+    link.parent.mkdir(parents=True)
+    manifest = repo_dir / ".github" / "sync-manifest.yml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("version: 1\nscripts: []\n", encoding="utf-8")
+    _git_commit(repo_dir, "seed implementations", old_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    os.symlink("../implementations/a.py", link)
+    manifest.write_text(
+        "version: 1\n"
+        "scripts:\n"
+        "  - source: scripts/canonical.py\n"
+        "    description: Canonical symlinked helper\n",
+        encoding="utf-8",
+    )
+    _git_commit(repo_dir, "enroll symlink to A", enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    link.unlink()
+    os.symlink("../implementations/b.py", link)
+    _git_commit(repo_dir, "retarget symlink to B", retarget_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    deliveries_path = tmp_path / "deliveries.json"
+    deliveries_path.write_text(
+        json.dumps(
+            [{"plan_id": _OLD_PLAN, "created_at": last_delivery_at.strftime("%Y-%m-%dT%H:%M:%SZ")}]
+        ),
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "report.json"
+    args = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(manifest),
+        canaries="unused.json",
+        deliveries_json=str(deliveries_path),
+        uncovered_clock="",
+        report_json=str(report_path),
+        summary="",
+    )
+
+    monkeypatch.chdir(repo_dir)
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "x"}])
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_remote_tree", lambda *_args: ({}, None))
+
+    assert check_consumer_sync_drift.main() == 1
+    state = json.loads(report_path.read_text(encoding="utf-8"))["sync_remediation"]["repo_states"][
+        "owner/repo"
+    ]
+    enroll_iso = enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert state["state"] == "untracked_drift"
+    assert state["blocking"] is True
+    assert state["uncovered_since"] == enroll_iso
+
+
+def test_utf16_manifest_snapshots_do_not_abort_report(tmp_path: Path, monkeypatch) -> None:
+    """Working and historical UTF-16 manifest encodings parse without aborting main()."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    enroll_at = now - timedelta(minutes=20)
+    last_delivery_at = now - timedelta(hours=145)
+
+    src = repo_dir / "scripts" / "helper.py"
+    src.parent.mkdir(parents=True)
+    src.write_text("print('helper')\n", encoding="utf-8")
+    manifest = repo_dir / ".github" / "sync-manifest.yml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_bytes("\ufeffversion: 1\nscripts: []\n".encode("utf-16-le"))
+    _git_commit(
+        repo_dir, "utf-16 empty manifest", (now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
+
+    enrolled_manifest = (
+        "version: 1\n"
+        "scripts:\n"
+        "  - source: scripts/helper.py\n"
+        "    description: Helper script\n"
+    )
+    manifest.write_bytes(("\ufeff" + enrolled_manifest).encode("utf-16-le"))
+    _git_commit(repo_dir, "utf-16 enroll helper", enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    manifest.write_text(enrolled_manifest, encoding="utf-8")
+
+    deliveries_path = tmp_path / "deliveries.json"
+    deliveries_path.write_text(
+        json.dumps(
+            [{"plan_id": _OLD_PLAN, "created_at": last_delivery_at.strftime("%Y-%m-%dT%H:%M:%SZ")}]
+        ),
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "report.json"
+    args = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(manifest),
+        canaries="unused.json",
+        deliveries_json=str(deliveries_path),
+        uncovered_clock="",
+        report_json=str(report_path),
+        summary="",
+    )
+
+    monkeypatch.chdir(repo_dir)
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "x"}])
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_remote_tree", lambda *_args: ({}, None))
+
+    check_consumer_sync_drift.main()
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    state = report["sync_remediation"]["repo_states"]["owner/repo"]
+    enroll_iso = enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert state["state"] == "pending_delivery"
+    assert state["uncovered_since"] == enroll_iso
