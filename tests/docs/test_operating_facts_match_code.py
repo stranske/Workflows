@@ -3,6 +3,7 @@
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 from scripts.consumer_sync.check_consumer_sync_drift import SYNC_COVERAGE_MAX_AGE
 
@@ -16,11 +17,6 @@ _DURATION = r"\b(\d+(?:\.\d+)?)[\s-]*(?:hours?|h)\b"
 _LEASE_HOURS = re.compile(
     rf"{_DURATION}\s+{_LEASE}|{_LEASE}(?:\s+(?:is|of|lasts|runs|for|set|to))*\s*[:=]?\s*{_DURATION}",
     re.IGNORECASE,
-)
-
-SYNC_DELIVERY_STAGING_ROW = (
-    "| `sync:delivery-staging` | Generated sync PRs | "
-    "Marks the delivery as mutable and blocks merge while staging is in progress. |\n"
 )
 
 
@@ -42,14 +38,13 @@ def test_core_labels_are_documented() -> None:
     assert missing == [], f"Core labels missing an entry in docs/LABELS.md: {missing}"
 
 
-def test_deliberate_break_sync_delivery_staging_row_removed() -> None:
-    """Acceptance deliberate-break: dropping the staging row must fail core label inventory."""
+@pytest.mark.parametrize("label", ["sync:delivery-staging", "sync:delivery-ready"])
+def test_missing_sync_delivery_label_is_reported(label: str) -> None:
     label_guide = (ROOT / "docs/LABELS.md").read_text(encoding="utf-8")
-    assert SYNC_DELIVERY_STAGING_ROW in label_guide
-    broken = label_guide.replace(SYNC_DELIVERY_STAGING_ROW, "", 1)
-    assert broken != label_guide
-    assert _core_labels_missing_from_doc(broken) == ["sync:delivery-staging"]
-    assert _core_labels_missing_from_doc(label_guide) == []
+    broken, removed = re.subn(rf"^\| `{re.escape(label)}` \|[^\n]*\n", "", label_guide, flags=re.M)
+
+    assert removed == 1
+    assert _core_labels_missing_from_doc(broken) == [label]
 
 
 def test_coverage_hours_match_code() -> None:
