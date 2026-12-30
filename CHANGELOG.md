@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.70.1](https://github.com/stranske/Workflows/compare/v1.70.0...v1.70.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **health-68:** restore scheduled consumer drift compare ([#6695](https://github.com/stranske/Workflows/issues/6695)) ([#6699](https://github.com/stranske/Workflows/issues/6699)) ([0b0afad](https://github.com/stranske/Workflows/commit/0b0afad584fc501dd4cb891f9b1d09aa4a9f55d3))
+* prioritize explicit review rejections ([#6689](https://github.com/stranske/Workflows/issues/6689)) ([faba53f](https://github.com/stranske/Workflows/commit/faba53f8a7767f386ad442c2cf096c91bae084fd))
+* verify all profile production incumbent labels before corpus promotion ([#6705](https://github.com/stranske/Workflows/issues/6705)) ([a2a1a84](https://github.com/stranske/Workflows/commit/a2a1a84cf512757dd6a5f1d27f24ad6cb25684bf))
+
 ## [1.70.0](https://github.com/stranske/Workflows/compare/v1.69.0...v1.70.0) (2026-12-30)
 
 
