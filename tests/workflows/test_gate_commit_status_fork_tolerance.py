@@ -817,3 +817,193 @@ def test_primary_gate_summary_keeps_cancelled_run_status_publication(name):
     assert summary["if"].replace(" ", "") == "${{always()}}"
     publisher = next(step for step in summary["steps"] if step.get("name") == STEP_NAME)
     assert publisher["if"].replace(" ", "") == "${{always()}}"
+
+
+# ---------------------------------------------------------------------------
+# Deferred same-repository Gate status (pr-00-gate-fork-status publisher).
+# ---------------------------------------------------------------------------
+
+FORK_STATUS_HELPER = REPO_ROOT / ".github" / "scripts" / "gate-fork-status-publication.js"
+FORK_STATUS_WORKFLOWS = {
+    "consumer-template": (
+        REPO_ROOT
+        / "templates"
+        / "consumer-repo"
+        / ".github"
+        / "workflows"
+        / "pr-00-gate-fork-status.yml"
+    ),
+    "repo": REPO_ROOT / ".github" / "workflows" / "pr-00-gate-fork-status.yml",
+}
+
+
+def _evaluate_fork_status_workflow_if(workflow: Path, *, status: str, same_repo: bool) -> bool:
+    doc = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    expr = str(doc["jobs"]["publish"]["if"])
+    event = {
+        "repository": {"id": 1},
+        "workflow_run": {
+            "event": "pull_request",
+            "status": status,
+            "head_repository": {"id": 1 if same_repo else 2},
+            "pull_requests": [{"number": 4, "head": {"repo": {"id": 1 if same_repo else 2}}}],
+        },
+    }
+    js = f"""
+const event = {json.dumps(event)};
+const github = {{ event }};
+const expr = {json.dumps(expr)};
+const jsExpr = expr.replace(
+  /github\\.event(?:\\.[A-Za-z0-9_]+|\\[\\d+\\])+/g,
+  path => path.replace(/\\./g, '?.').replace(/\\[(\\d+)\\]/g, '?.[$1]'),
+);
+process.stdout.write(JSON.stringify(Boolean(Function('github', 'return (' + jsExpr + ');')(github))));
+"""
+    completed = subprocess.run(["node", "-e", js], capture_output=True, text=True, check=False)
+    assert completed.returncode == 0, completed.stderr
+    return bool(json.loads(completed.stdout))
+
+
+def _publish_deferred_own_branch_scenario(
+    *,
+    replay: bool = False,
+    bound_state: str | None = None,
+    status_read_drift: str | None = None,
+):
+    scenario = {
+        "finalRun": {
+            "id": 9,
+            "workflow_id": 7,
+            "event": "pull_request",
+            "name": "Gate",
+            "repository": {"id": 1},
+            "head_repository": {"id": 1},
+            "head_sha": "abc",
+            "run_attempt": 1,
+            "run_number": 5,
+            "status": "completed",
+            "conclusion": "success",
+            "html_url": "https://example.test/runs/9",
+            "pull_requests": [{"number": 4}],
+        },
+        "pr": {
+            "number": 4,
+            "state": "open",
+            "changed_files": 1,
+            "base": {"repo": {"id": 1}, "ref": "main"},
+            "head": {"repo": {"id": 1}, "sha": "abc"},
+        },
+        "statuses": (
+            [
+                {
+                    "context": "Gate / gate",
+                    "state": bound_state if bound_state is not None else "success",
+                    "target_url": "https://example.test/runs/9",
+                }
+            ]
+            if replay or bound_state is not None
+            else []
+        ),
+        "statusReadDrift": status_read_drift,
+    }
+    source = f"""
+const helper = require({json.dumps(str(FORK_STATUS_HELPER))});
+const scenario = {json.dumps(scenario)};
+process.env.GITHUB_RUN_ATTEMPT = '2';
+let currentPr = scenario.pr;
+const writes = [];
+const github = {{
+  paginate: async (method, params) => (await method(params)).data,
+  rest: {{
+    actions: {{
+      getWorkflowRun: async () => ({{data: scenario.finalRun}}),
+      getWorkflow: async () => ({{data: {{id: 7, path: '.github/workflows/pr-00-gate.yml'}}}}),
+      listJobsForWorkflowRunAttempt: async () => ({{
+        data: [{{name: 'summary', status: 'completed', conclusion: 'success'}}],
+      }}),
+      listWorkflowRuns: async () => ({{data: [scenario.finalRun]}}),
+    }},
+    pulls: {{
+      get: async () => ({{data: currentPr}}),
+      list: async () => ({{data: [scenario.pr]}}),
+      listFiles: async () => ({{
+        data: [{{filename: 'src/app.js', status: 'modified'}}],
+      }}),
+    }},
+    repos: {{
+      listCommitStatusesForRef: async () => {{
+        if (scenario.statusReadDrift === 'pr-head') {{
+          currentPr = {{...currentPr, head: {{...currentPr.head, sha: 'new'}}}};
+        }}
+        return {{data: scenario.statuses}};
+      }},
+      createCommitStatus: async params => {{ writes.push(params); return {{data: {{...params, id: 1}}}}; }},
+    }},
+  }},
+}};
+const core = {{info() {{}}, warning() {{}}, notice() {{}}, setFailed() {{}}}};
+(async () => {{
+  try {{
+    const result = await helper.publishGateForkStatus({{
+      github,
+      core,
+      context: {{
+        repo: {{owner: 'stranske', repo: 'Workflows'}},
+        runId: 99,
+        payload: {{workflow_run: {{id: 9}}, repository: {{id: 1, default_branch: 'main'}}}},
+      }},
+    }});
+    process.stdout.write(JSON.stringify({{result, writes}}));
+  }} catch (error) {{
+    process.stdout.write(JSON.stringify({{error: error.message, writes}}));
+  }}
+}})();
+"""
+    completed = subprocess.run(
+        ["node", "-e", source],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    return json.loads(completed.stdout)
+
+
+def test_missing_status_of_own_branch_is_published_later() -> None:
+    node = shutil.which("node")
+    if node is None:
+        if os.environ.get("CI"):
+            pytest.fail("node is required for deferred Gate status publication tests")
+        pytest.skip("node is required for deferred Gate status publication tests")
+    for name, workflow in sorted(FORK_STATUS_WORKFLOWS.items()):
+        assert _evaluate_fork_status_workflow_if(
+            workflow, status="completed", same_repo=True
+        ), f"{name} must run publisher on completed own-branch Gate runs"
+        assert not _evaluate_fork_status_workflow_if(
+            workflow, status="in_progress", same_repo=True
+        ), f"{name} must skip in-progress own-branch Gate runs"
+    outcome = _publish_deferred_own_branch_scenario()
+    assert outcome["result"]["state"] == "success", outcome
+    assert len(outcome["writes"]) == 1, outcome
+    assert outcome["writes"][0]["context"] == "Gate / gate"
+    assert outcome["writes"][0]["target_url"] == "https://example.test/runs/9"
+
+
+def test_own_branch_leaves_bound_status_and_rejects_stale_head() -> None:
+    node = shutil.which("node")
+    if node is None:
+        if os.environ.get("CI"):
+            pytest.fail("node is required for deferred Gate status publication tests")
+        pytest.skip("node is required for deferred Gate status publication tests")
+    bound = _publish_deferred_own_branch_scenario(replay=True)
+    assert bound["result"]["state"] == "success", bound
+    assert bound["writes"] == [], bound
+
+    for differing_state in ("failure", "error", "pending"):
+        left_alone = _publish_deferred_own_branch_scenario(bound_state=differing_state)
+        assert left_alone["result"]["state"] == "success", left_alone
+        assert left_alone["writes"] == [], left_alone
+
+    stale = _publish_deferred_own_branch_scenario(status_read_drift="pr-head")
+    assert stale["error"] == "PR head no longer matches Gate head"
+    assert stale["writes"] == []

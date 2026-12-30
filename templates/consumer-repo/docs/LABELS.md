@@ -129,7 +129,7 @@ This document describes all labels that trigger automated workflows or affect CI
 
 **Lifecycle:** Applied at issue claim / PR creation by an opener that already has Claude capacity. Removed when work completes (PR merged or issue closed). Co-applied with `agents:keepalive` on the PR so keepalive is enabled.
 
-**Workflow:** `agents-auto-label.yml`, `agents-81-gate-followups.yml` and `agents-guard.yml`. Agents 80 calls [the Workflows-hosted PR-context reusable](https://github.com/stranske/Workflows/blob/main/.github/workflows/reusable-pr-context.yml) for PR metadata. The runner is `reusable-claude-run.yml` per `.github/agents/registry.yml`.
+**Workflow:** `agents-81-gate-followups.yml` and `agents-guard.yml`. Agents 80 calls [the Workflows-hosted PR-context reusable](https://github.com/stranske/Workflows/blob/main/.github/workflows/reusable-pr-context.yml) for PR metadata. The runner is `reusable-claude-run.yml` per `.github/agents/registry.yml`.
 
 ---
 
@@ -209,7 +209,7 @@ This document describes all labels that trigger automated workflows or affect CI
 
 **Lifecycle:** Applied at PR creation by the opener lane, alongside the concrete `agent:<name>` label that records which seat opened the PR, or manually or by the closer when a PR is capacity-stuck. The delegation policy reads it on keepalive ticks and either keeps the current runner choice or switches the runner decision for that dispatch.
 
-**Workflow:** `agents-auto-label.yml` and `agents-guard.yml`. Agents 80 calls [the Workflows-hosted PR-context reusable](https://github.com/stranske/Workflows/blob/main/.github/workflows/reusable-pr-context.yml) for PR metadata. The policy is implemented in `.github/scripts/agent_delegation_policy.js`.
+**Workflow:** `agents-guard.yml`. Agents 80 calls [the Workflows-hosted PR-context reusable](https://github.com/stranske/Workflows/blob/main/.github/workflows/reusable-pr-context.yml) for PR metadata. The policy is implemented in `.github/scripts/agent_delegation_policy.js`.
 
 ---
 
@@ -538,8 +538,8 @@ when the Orchestrator router starts the work on the owner's machine (`router.cho
 **Effect:**
 1. The Orchestrator's local keepalive loop (`src/local_loop.py` in stranske/Orchestrator, run on every
    controller pass) owns the PR. It re-runs the agent on CI results with the failing lines, gives it the source
-   issue's tasks, runs the issue's acceptance commands on a green head, and rotates agents after two
-   unproductive rounds.
+   issue's tasks, runs the issue's acceptance commands on a green head, and rotates agents after one
+   unproductive round (each agent may stall twice before hand-off).
 2. One owner per PR: a PR with this label never carries `agents:keepalive`, and the local label sweep does not
    add hosted labels. The hosted side also enforces the label itself: hosted keepalive (`keepalive_loop.js`)
    ends with `skip`/`local-loop` before any label write, runner reservation or comment, and hosted autofix

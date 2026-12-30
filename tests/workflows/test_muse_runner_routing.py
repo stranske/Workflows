@@ -350,3 +350,81 @@ def test_silent_failure_is_summarised_from_muse_error_lines(
         assert "workspace root" not in summary
     else:
         assert chosen == str(output_file)
+
+
+def _ensure_muse_sandbox_probe_script() -> str:
+    steps = _jobs(WF / "reusable-muse-run.yml")["muse"]["steps"]
+    step = next(step for step in steps if step.get("id") == "ensure_muse")
+    marker = "# Meta's docs: on Linux the CLI needs a working bubblewrap sandbox"
+    return step["run"][step["run"].index(marker) :]
+
+
+def _run_ensure_muse_sandbox_probe(
+    tmp_path: Path,
+    *,
+    bwrap_body: str,
+    sysctl_log: Path,
+    sysctl_gate: Path | None = None,
+) -> subprocess.CompletedProcess:
+    bindir = tmp_path / "bin"
+    bindir.mkdir(parents=True, exist_ok=True)
+    (bindir / "bwrap").write_text(bwrap_body, encoding="utf-8")
+    (bindir / "bwrap").chmod(0o755)
+    gate_touch = f'  touch "{sysctl_gate}"\n' if sysctl_gate is not None else ""
+    sudo_body = (
+        "#!/bin/sh\n"
+        'if [ "$1" = "sysctl" ]; then\n'
+        f'  echo sysctl >>"{sysctl_log}"\n'
+        f"{gate_touch}"
+        "fi\n"
+        "exit 0\n"
+    )
+    (bindir / "sudo").write_text(sudo_body, encoding="utf-8")
+    (bindir / "sudo").chmod(0o755)
+    output = tmp_path / "github_output"
+    env = {
+        **os.environ,
+        "PATH": str(bindir) + os.pathsep + os.environ.get("PATH", ""),
+        "GITHUB_OUTPUT": str(output),
+    }
+    return subprocess.run(
+        ["bash", "-c", "set -euo pipefail\n" + _ensure_muse_sandbox_probe_script()],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+
+
+def test_muse_probe_needs_a_separate_network(tmp_path):
+    """Hosted Muse once reported a green job while bwrap could not bring up loopback (Workflows#6486)."""
+    sysctl_log = tmp_path / "sysctl_log"
+    sysctl_gate = tmp_path / "sysctl_applied"
+    needs_net_until_sysctl = """#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "--unshare-net" ] && [ ! -f SYSCTL_GATE ]; then
+    exit 1
+  fi
+done
+exit 0
+""".replace("SYSCTL_GATE", str(sysctl_gate))
+    result = _run_ensure_muse_sandbox_probe(
+        tmp_path,
+        bwrap_body=needs_net_until_sysctl,
+        sysctl_log=sysctl_log,
+        sysctl_gate=sysctl_gate,
+    )
+    assert result.returncode == 0, result.stderr
+    assert sysctl_log.read_text(encoding="utf-8").strip().splitlines() == ["sysctl"]
+    output = (tmp_path / "github_output").read_text(encoding="utf-8")
+    assert "sandbox-ok=true" in output
+
+    always_fails = tmp_path / "always_fail"
+    result = _run_ensure_muse_sandbox_probe(
+        always_fails,
+        bwrap_body="#!/bin/sh\nexit 1\n",
+        sysctl_log=always_fails / "sysctl_log",
+    )
+    assert result.returncode == 1, result.stderr
+    output = (always_fails / "github_output").read_text(encoding="utf-8")
+    assert "sandbox-ok=false" in output

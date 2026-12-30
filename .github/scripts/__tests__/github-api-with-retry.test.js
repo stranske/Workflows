@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
 
 const {
@@ -29,6 +30,132 @@ test('exports rate limit classifiers for workflow fail-open guards', () => {
 
   assert.equal(isRateLimitError(primary), true);
   assert.equal(isSecondaryRateLimitError(secondary), true);
+});
+
+test('isSecondaryRateLimitError recognizes HTTP 429 secondary throttling while keeping primary 429 distinct', () => {
+  const secondary429WithHeaders = Object.assign(
+    new Error('You have exceeded a secondary rate limit.'),
+    {
+      status: 429,
+      response: {
+        status: 429,
+        headers: { 'retry-after': '60', 'x-ratelimit-remaining': '4999', 'x-ratelimit-limit': '5000' },
+      },
+    },
+  );
+  const secondary429GenericWithQuota = Object.assign(
+    new Error('Too Many Requests'),
+    {
+      status: 429,
+      response: {
+        status: 429,
+        headers: { 'retry-after': '60', 'x-ratelimit-remaining': '4999' },
+      },
+    },
+  );
+  const secondary429RetryAfterOnly = Object.assign(
+    new Error('Too Many Requests'),
+    {
+      status: 429,
+      response: { status: 429, headers: { 'retry-after': '60' } },
+    },
+  );
+  const secondary429ResponseDataMessage = Object.assign(
+    new Error('Request failed'),
+    {
+      status: 429,
+      response: { status: 429, data: { message: 'You have exceeded a secondary rate limit' } },
+    },
+  );
+  const primary429Exhausted = Object.assign(
+    new Error('API rate limit exceeded'),
+    {
+      status: 429,
+      response: { status: 429, headers: { 'x-ratelimit-remaining': '0' } },
+    },
+  );
+  const permission403WithQuota = Object.assign(
+    new Error('Resource not accessible by integration'),
+    {
+      status: 403,
+      response: { status: 403, headers: { 'x-ratelimit-remaining': '4999' } },
+    },
+  );
+
+  assert.equal(isRateLimitError(secondary429WithHeaders), true);
+  assert.equal(isSecondaryRateLimitError(secondary429WithHeaders), true);
+  assert.equal(isSecondaryRateLimitError(secondary429GenericWithQuota), true);
+  assert.equal(isSecondaryRateLimitError(secondary429RetryAfterOnly), true);
+  assert.equal(isSecondaryRateLimitError(secondary429ResponseDataMessage), true);
+  assert.equal(isRateLimitError(primary429Exhausted), true);
+  assert.equal(isSecondaryRateLimitError(primary429Exhausted), false);
+  assert.equal(isSecondaryRateLimitError(permission403WithQuota), false);
+});
+
+test('withRetry retries HTTP 429 secondary throttling instead of failing fast', async () => {
+  const os = require('node:os');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'secondary-429-test-'));
+  const incidentLogPath = path.join(tmpDir, 'incidents.ndjson');
+  try {
+    let persistentAttempts = 0;
+    const retryDelays = [];
+    await assert.rejects(
+      () => withRetry(
+        async () => {
+          persistentAttempts += 1;
+          throw Object.assign(new Error('You have exceeded a secondary rate limit.'), {
+            status: 429,
+            response: {
+              status: 429,
+              headers: { 'retry-after': '60', 'x-ratelimit-remaining': '4999', 'x-ratelimit-limit': '5000' },
+            },
+          });
+        },
+        {
+          github: { token: 'token-a' },
+          tokenRegistry: null,
+          maxRetries: 2,
+          initialDelay: 1,
+          incidentLogPath,
+          onRetry: (attempt, _err, delay) => retryDelays.push({ attempt, delay }),
+        },
+      ),
+      /secondary rate limit/i,
+    );
+    assert.equal(persistentAttempts, 3);
+    assert.equal(retryDelays.length, 2);
+    const incident = JSON.parse(fs.readFileSync(incidentLogPath, 'utf8').trim());
+    assert.equal(incident.subcategory, 'secondary_rate_limit');
+    assert.equal(incident.reroute, 'bounded_backoff_exhausted');
+    assert.equal(incident.remaining, 4999);
+
+    let transientAttempts = 0;
+    const recovered = await withRetry(
+      async () => {
+        transientAttempts += 1;
+        if (transientAttempts === 1) {
+          throw Object.assign(new Error('Too Many Requests'), {
+            status: 429,
+            response: {
+              status: 429,
+              headers: { 'retry-after': '60', 'x-ratelimit-remaining': '4999' },
+            },
+          });
+        }
+        return { data: { ok: true } };
+      },
+      {
+        github: { token: 'token-a' },
+        tokenRegistry: null,
+        maxRetries: 2,
+        initialDelay: 1,
+      },
+    );
+    assert.equal(transientAttempts, 2);
+    assert.equal(recovered.data.ok, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('GraphQL quota errors rotate but permission errors do not', () => {
@@ -1305,4 +1432,34 @@ test('fetch requester deadline remains active through response body reads', asyn
     }),
   });
   await assert.rejects(() => request('POST', '/resource'), /body read aborted/);
+});
+
+test('a posted reply survives one connection closed while the process was blocked', async () => {
+  const workflow = fs.readFileSync(path.join(
+    __dirname, '../../../templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml',
+  ), 'utf8');
+  const call = workflow.slice(workflow.indexOf('addPullRequestReviewThreadReply(input: $input)'));
+  const [, written = '{}'] = call.match(/\n\s*\)(?:, (\{[^\n]*\}))?\);\n/);
+  const core = { warning() {}, info() {}, error() {}, debug() {} };
+  const options = new Function('core', `return ${written};`)(core);
+
+  let calls = 0;
+  const posted = [];
+  const client = {
+    async graphql(_query, { input }) {
+      calls++;
+      if (calls === 1) {
+        throw Object.assign(new Error('write EPIPE'), { status: 500, request: { method: 'POST' } });
+      }
+      posted.push(input.body);
+      return { addPullRequestReviewThreadReply: { comment: { id: 'reply' } } };
+    },
+  };
+  await withRetry(
+    (github) => github.graphql('mutation', { input: { body: 'notice' } }),
+    { ...options, github: client, initialDelay: 1 },
+  );
+
+  assert.equal(calls, 2);
+  assert.deepEqual(posted, ['notice']);
 });

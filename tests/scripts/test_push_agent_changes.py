@@ -620,6 +620,156 @@ def test_refusal_only_publish_binds_to_the_rejected_target_head(
     assert _git(agent_repo["remote"], "rev-parse", "refs/heads/feature") == advanced
 
 
+def _merge_refusal_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, revert_workflow_at_tip: bool
+) -> tuple[Path, Path, str, str, str, Path, Path]:
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "agent")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "agent@example.com")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "agent")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "agent@example.com")
+    remote = tmp_path / "remote.git"
+    work = tmp_path / "work"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "feature", str(remote)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "feature", str(work)], check=True)
+    (work / ".github/workflows").mkdir(parents=True)
+    (work / "src").mkdir()
+    (work / ".github/workflows/ci.yml").write_text("name: CI\n", encoding="utf-8")
+    (work / "src/app.py").write_text("VALUE = 1\n", encoding="utf-8")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "feature base")
+    remote_tip = _git(work, "rev-parse", "HEAD")
+    _git(work, "push", "-q", str(remote), "HEAD:refs/heads/feature")
+
+    _git(work, "branch", "main")
+    _git(work, "checkout", "-q", "main")
+    (work / ".github/workflows/ci.yml").write_text("name: CI\non: main\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "main workflow")
+    _git(work, "push", "-q", str(remote), "main:refs/heads/main")
+    _git(work, "checkout", "-q", "feature")
+    (work / "src/app.py").write_text("VALUE = 2\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "feature work")
+    _git(work, "merge", "-q", "--no-ff", "main", "-m", "merge main with workflow")
+    merge_commit = _git(work, "rev-parse", "HEAD")
+    if revert_workflow_at_tip:
+        (work / ".github/workflows/ci.yml").write_text("name: CI\n", encoding="utf-8")
+        _git(work, "commit", "-q", "-am", "revert workflow at tip")
+
+    hook = remote / "hooks/pre-receive"
+    hook.write_text(PRE_RECEIVE, encoding="utf-8")
+    hook.chmod(hook.stat().st_mode | stat.S_IEXEC)
+
+    output = tmp_path / "github_output"
+    output.write_text("", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.chdir(work)
+
+    head_before_push = _git(work, "rev-parse", "HEAD")
+    patch = tmp_path / "out" / pac.PATCH_NAME
+    return remote, work, remote_tip, head_before_push, merge_commit, output, patch
+
+
+def _assert_merge_refusal_preserved(
+    remote: Path,
+    work: Path,
+    remote_tip: str,
+    head_before_push: str,
+    merge_commit: str,
+    output: Path,
+    patch: Path,
+    *,
+    expect_patch: bool,
+) -> None:
+    assert _git(remote, "rev-parse", "refs/heads/feature") == remote_tip
+    assert _git(work, "rev-parse", "HEAD") == head_before_push
+    assert (
+        subprocess.run(
+            ["git", "merge-base", "--is-ancestor", merge_commit, head_before_push],
+            cwd=work,
+            check=False,
+        ).returncode
+        == 0
+    )
+    outputs = _outputs(output)
+    assert outputs["push-outcome"] == pac.WORKFLOW_MERGE_PUSH_REFUSED
+    assert outputs.get("commit-sha", "") == ""
+    assert outputs["refusal-head-sha"] == remote_tip
+    assert ".github/workflows/ci.yml" in outputs["refused-files"]
+    assert patch.is_file() is expect_patch
+    bundle = patch.with_name(pac.BUNDLE_NAME)
+    assert bundle.is_file()
+    verify = subprocess.run(
+        ["git", "bundle", "verify", str(bundle)],
+        capture_output=True,
+        check=False,
+    )
+    assert verify.returncode == 0, verify.stderr.decode()
+
+
+def test_refused_push_never_flattens_a_merge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    remote, work, remote_tip, head, merge_commit, output, patch = _merge_refusal_fixture(
+        tmp_path, monkeypatch, revert_workflow_at_tip=False
+    )
+    assert len(_git(work, "rev-parse", "--parents", "-n1", "HEAD").split()) == 3
+
+    assert pac.push_agent_changes(str(remote), "feature", patch, sleep_seconds=0) == 0
+    _assert_merge_refusal_preserved(
+        remote, work, remote_tip, head, merge_commit, output, patch, expect_patch=True
+    )
+
+    remote2, work2, remote_tip2, head2, merge_commit2, output2, patch2 = _merge_refusal_fixture(
+        tmp_path / "reverted", monkeypatch, revert_workflow_at_tip=True
+    )
+    assert pac.push_agent_changes(str(remote2), "feature", patch2, sleep_seconds=0) == 0
+    _assert_merge_refusal_preserved(
+        remote2,
+        work2,
+        remote_tip2,
+        head2,
+        merge_commit2,
+        output2,
+        patch2,
+        expect_patch=False,
+    )
+    body = pac.build_comment(
+        [".github/workflows/ci.yml"],
+        "",
+        run_url="https://example.invalid/run/2",
+        head_sha=remote_tip2,
+        artifact="refused-workflow-files-9-1",
+        outcome=pac.WORKFLOW_MERGE_PUSH_REFUSED,
+    )
+    assert "remote branch was not updated" in body
+    assert pac.BUNDLE_NAME in body
+    assert pac.PATCH_NAME not in body.split("This comment is edited")[0]
+
+    original = pac._unpushed_includes_merge
+    monkeypatch.setattr(pac, "_unpushed_includes_merge", lambda _base: False)
+    remote3, work3, _remote_tip3, head3, _merge3, _output3, patch3 = _merge_refusal_fixture(
+        tmp_path / "broken", monkeypatch, revert_workflow_at_tip=True
+    )
+    assert pac.push_agent_changes(str(remote3), "feature", patch3, sleep_seconds=0) == 0
+    assert _git(work3, "rev-parse", "HEAD") != head3
+    monkeypatch.setattr(pac, "_unpushed_includes_merge", original)
+    remote4, work4, remote_tip4, head4, merge_commit4, output4, patch4 = _merge_refusal_fixture(
+        tmp_path / "restored", monkeypatch, revert_workflow_at_tip=True
+    )
+    assert pac.push_agent_changes(str(remote4), "feature", patch4, sleep_seconds=0) == 0
+    _assert_merge_refusal_preserved(
+        remote4,
+        work4,
+        remote_tip4,
+        head4,
+        merge_commit4,
+        output4,
+        patch4,
+        expect_patch=False,
+    )
+
+
 def test_publish_does_not_split_for_other_failures_or_verification(
     agent_repo: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -637,3 +787,134 @@ def test_publish_does_not_split_for_other_failures_or_verification(
         )
         == 79
     )  # fmt: skip
+
+
+def test_count_unpushed_distinguishes_counted_missing_and_unreadable(
+    agent_repo: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 1. Reachable remote with branch: counts exact unpushed commits (1).
+    counted = pac.count_unpushed_commits(str(agent_repo["remote"]), "feature", sleep_seconds=0)
+    assert counted.status == pac.COUNT_OK
+    assert counted.count == 1
+
+    # 2. Reachable remote without branch yet: distinguishes branch_missing and counts HEAD.
+    missing = pac.count_unpushed_commits(
+        str(agent_repo["remote"]), "brand-new-branch", sleep_seconds=0
+    )
+    assert missing.status == pac.COUNT_BRANCH_MISSING
+    assert missing.count == 2  # base + agent commit
+
+    # 3. Unreachable remote: retries limited times, preserves commits, names HEAD, exits 1.
+    artifact_dir = tmp_path / "preserved"
+    status = pac.main(
+        [
+            "count-unpushed",
+            "--remote",
+            str(tmp_path / "does-not-exist.git"),
+            "--branch",
+            "feature",
+            "--attempts",
+            "2",
+            "--sleep-seconds",
+            "0",
+            "--artifact-dir",
+            str(artifact_dir),
+        ]
+    )
+    assert status == 1
+    err = capsys.readouterr().err
+    head_sha = _git(agent_repo["work"], "rev-parse", "HEAD")
+    assert "attempt 1/2" in err and "attempt 2/2" in err
+    assert head_sha in err
+    assert (artifact_dir / "unpushed-commits.bundle").is_file()
+    assert (artifact_dir / "unpushed-commits.patch").is_file()
+    assert (artifact_dir / "receipt.txt").is_file()
+    assert _outputs(agent_repo["output"])["unpushed-commits-artifact"] == str(artifact_dir)
+
+
+def test_count_unpushed_retries_transient_fetch_failure(
+    agent_repo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = 0
+    real_fetch = pac.fetch_branch_status
+
+    def flaky_fetch(remote: str, branch: str) -> tuple[str, str]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return pac.COUNT_UNREADABLE, "transient network error"
+        return real_fetch(remote, branch)
+
+    monkeypatch.setattr(pac, "fetch_branch_status", flaky_fetch)
+    result = pac.count_unpushed_commits(
+        str(agent_repo["remote"]), "feature", attempts=3, sleep_seconds=0
+    )
+    assert calls == 2
+    assert result.status == pac.COUNT_OK
+    assert result.count == 1
+
+
+def test_sanitize_git_output_strips_https_credentials() -> None:
+    raw = "fatal: unable to access 'https://x-access-token:ghs_secret123@github.com/o/r.git/': err"
+    sanitized = pac._sanitize_git_output(raw)
+    assert "ghs_secret123" not in sanitized
+    assert "https://***@github.com/o/r.git/" in sanitized
+
+
+@pytest.mark.parametrize("with_tracking_ref", [True, False])
+def test_preserve_unpushed_commits_recovery_restores_full_commit_range(
+    agent_repo: dict[str, Any], tmp_path: Path, with_tracking_ref: bool
+) -> None:
+    work = _reset_to_base(agent_repo)
+    base = agent_repo["base"]
+    if with_tracking_ref:
+        _git(work, "update-ref", "refs/remotes/origin/feature", base)
+
+    # Create two unpushed commits adding separate files; the second also builds on the first.
+    (work / "src/first.py").write_text("FIRST = 1\n", encoding="utf-8")
+    _git(work, "add", "src/first.py")
+    _git(work, "commit", "-q", "-m", "first unpushed commit")
+    first_sha = _git(work, "rev-parse", "HEAD")
+
+    (work / "src/first.py").write_text("FIRST = 2\n", encoding="utf-8")
+    (work / "src/second.py").write_text("SECOND = 1\n", encoding="utf-8")
+    _git(work, "add", "src/first.py", "src/second.py")
+    _git(work, "commit", "-q", "-m", "second unpushed commit")
+    second_sha = _git(work, "rev-parse", "HEAD")
+
+    artifact_dir = tmp_path / f"preserved-{with_tracking_ref}"
+    pac.preserve_unpushed_commits("feature", artifact_dir, reason="network timeout")
+
+    receipt = (artifact_dir / "receipt.txt").read_text(encoding="utf-8")
+    if with_tracking_ref:
+        assert f"base: {base}\n" in receipt
+        assert first_sha in receipt and second_sha in receipt
+        expected_cmd = (
+            f"git fetch unpushed-commits.bundle HEAD && git cherry-pick {base}..FETCH_HEAD"
+        )
+    else:
+        assert "base: none (full history)\n" in receipt
+        expected_cmd = "git fetch unpushed-commits.bundle HEAD && git cherry-pick HEAD..FETCH_HEAD"
+    assert f"  {expected_cmd}\n" in receipt
+
+    # Follow the exact receipt recovery command in a fresh clone (including one that has moved
+    # ahead on an unrelated file) and verify both preserved commits are restored in order.
+    recovery_repo = tmp_path / f"recovery-{with_tracking_ref}"
+    subprocess.run(
+        ["git", "clone", "-q", str(agent_repo["remote"]), str(recovery_repo)], check=True
+    )
+    (recovery_repo / "src/concurrent.py").write_text("CONCURRENT = True\n", encoding="utf-8")
+    _git(recovery_repo, "add", "src/concurrent.py")
+    _git(recovery_repo, "commit", "-q", "-m", "concurrent remote commit")
+
+    bundle_copy = recovery_repo / "unpushed-commits.bundle"
+    bundle_copy.write_bytes((artifact_dir / "unpushed-commits.bundle").read_bytes())
+    subprocess.run(["sh", "-c", expected_cmd], cwd=recovery_repo, check=True)
+
+    assert (recovery_repo / "src/concurrent.py").read_text(
+        encoding="utf-8"
+    ) == "CONCURRENT = True\n"
+    assert (recovery_repo / "src/first.py").read_text(encoding="utf-8") == "FIRST = 2\n"
+    assert (recovery_repo / "src/second.py").read_text(encoding="utf-8") == "SECOND = 1\n"
+    subjects = _git(recovery_repo, "log", "-2", "--format=%s").splitlines()
+    assert subjects == ["second unpushed commit", "first unpushed commit"]

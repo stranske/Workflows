@@ -8,6 +8,7 @@ const {
   hasExistingReviewForHead,
   USER_REVIEW_MARKER,
   headMarker,
+  modelMarker,
   postUserReview,
 } = require('../post_user_review');
 
@@ -303,4 +304,96 @@ test('markers posted by another account do not count as a completed review', asy
     assert.equal(await seen(surface, 'someone-else'), false, `${surface}: forged marker`);
     assert.equal(await seen(surface, REVIEW_PUBLISHER), true, `${surface}: published marker`);
   }
+});
+
+test('emits user-review-model marker when reviewModel is set and omits it when unset', async () => {
+  assert.equal(modelMarker('claude-opus-5-5'), '<!-- user-review-model:claude-opus-5-5 -->');
+  assert.equal(modelMarker('  claude-opus-5-5  '), '<!-- user-review-model:claude-opus-5-5 -->');
+  assert.equal(modelMarker(''), '');
+  assert.equal(modelMarker('   '), '');
+  assert.equal(modelMarker(undefined), '');
+
+  const pointPayload = JSON.stringify({
+    points: [
+      {
+        path: 'src/calculator.py',
+        line: 11,
+        input: 'divide(10, 0)',
+        outcome: 'Raises ZeroDivisionError instead of returning a safe error.',
+        rule: 'Explicit zero-divisor guard must not divide by zero.',
+      },
+    ],
+  });
+
+  // Review with points + reviewModel set
+  const withModelReview = createMockGithub();
+  await postUserReview({
+    github: withModelReview.github,
+    owner: 'stranske',
+    repo: 'example',
+    pullNumber: 120,
+    headSha: 'modsha1',
+    rawOutput: pointPayload,
+    reviewModel: 'claude-opus-5-5',
+    files: SAMPLE_FILES,
+    log: () => {},
+  });
+  assert.equal(withModelReview.createdReviews.length, 1);
+  assert.ok(
+    withModelReview.createdReviews[0].body.includes('<!-- user-review-model:claude-opus-5-5 -->'),
+  );
+
+  // No-problems comment + reviewModel set
+  const withModelComment = createMockGithub();
+  await postUserReview({
+    github: withModelComment.github,
+    owner: 'stranske',
+    repo: 'example',
+    pullNumber: 121,
+    headSha: 'modsha2',
+    rawOutput: JSON.stringify({ points: [] }),
+    reviewModel: 'claude-opus-5-5',
+    files: SAMPLE_FILES,
+    log: () => {},
+  });
+  assert.equal(withModelComment.createdComments.length, 1);
+  assert.ok(
+    withModelComment.createdComments[0].body.includes('<!-- user-review-model:claude-opus-5-5 -->'),
+  );
+
+  // Review and comment without reviewModel must not emit a model marker
+  const withoutModelReview = createMockGithub();
+  await postUserReview({
+    github: withoutModelReview.github,
+    owner: 'stranske',
+    repo: 'example',
+    pullNumber: 122,
+    headSha: 'modsha3',
+    rawOutput: pointPayload,
+    files: SAMPLE_FILES,
+    log: () => {},
+  });
+  assert.equal(withoutModelReview.createdReviews.length, 1);
+  assert.equal(
+    withoutModelReview.createdReviews[0].body.includes('<!-- user-review-model:'),
+    false,
+  );
+
+  const withoutModelComment = createMockGithub();
+  await postUserReview({
+    github: withoutModelComment.github,
+    owner: 'stranske',
+    repo: 'example',
+    pullNumber: 123,
+    headSha: 'modsha4',
+    rawOutput: JSON.stringify({ points: [] }),
+    reviewModel: '   ',
+    files: SAMPLE_FILES,
+    log: () => {},
+  });
+  assert.equal(withoutModelComment.createdComments.length, 1);
+  assert.equal(
+    withoutModelComment.createdComments[0].body.includes('<!-- user-review-model:'),
+    false,
+  );
 });

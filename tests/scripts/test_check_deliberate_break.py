@@ -13,7 +13,9 @@ from scripts.check_deliberate_break import (
     VERDICT_BROKEN,
     VERDICT_HOLLOW,
     VERDICT_PASS,
+    _acceptance_criteria,
     _extract_fallback_test_name,
+    _infer_break_file,
     parse_deliberate_break_spec,
     verify_spec,
 )
@@ -599,6 +601,22 @@ def test_fallback_test_name_parser_rejects_near_misses_and_accepts_valid_tokens(
         assert _extract_fallback_test_name(named_line) is None
 
     assert (
+        _extract_fallback_test_name("Named test: `test_primary` with `test_secondary`.")
+        == "test_primary"
+    )
+    assert (
+        _extract_fallback_test_name("Named test: `tests/test_app.py::test_widget`.")
+        == "test_widget"
+    )
+    assert (
+        _extract_fallback_test_name("Named test: `custom.py::test_edge[case]`.")
+        == "test_edge[case]"
+    ), "named-test token with parametrized node must not truncate at ["
+    assert (
+        _extract_fallback_test_name("Named test: `test_edge[left::right]` in `tests/test_app.py`.")
+        == "test_edge[left::right]"
+    )
+    assert (
         _extract_fallback_test_name("Named test: `tests/test_app.py` with `test_widget`.")
         == "test_widget"
     )
@@ -647,7 +665,14 @@ def _load_consumer_deliberate_break_helpers() -> dict[str, object]:
 def test_consumer_template_fallback_test_name_matches_main_parser() -> None:
     consumer_extract = _load_consumer_deliberate_break_helpers()["_extract_fallback_test_name"]
 
+    parametrized_name = "Named test: `test_edge[left::right]` in `tests/test_app.py`."
+    assert consumer_extract(parametrized_name) == "test_edge[left::right]"
+
     for sample in (
+        parametrized_name,
+        "Named test: `test_primary` with `test_secondary`.",
+        "Named test: `custom.py::test_edge[case]`.",
+        "Named test: `tests/test_app.py::test_widget`.",
         "Named test: `tests/test_app.py` with test_widget.",
         "Named test: run `tests/test_app.py` with test_widget-extra.",
         "Named test: run `tests/test_app.py` with test_widget7.",
@@ -680,6 +705,94 @@ def test_consumer_template_infer_break_file_prefers_workflow_path() -> None:
         )
         == ".github/workflows/reusable-ci.yml"
     )
+
+
+def test_infer_break_file_ignore_extras_selects_pa_core_config() -> None:
+    markdown = "## Scope\nMutation target: `pa_core/config.py:42` in acceptance prose.\n"
+    break_line = "- [ ] Deliberate-break: ignore extras in pydantic model_config."
+    assert (
+        _infer_break_file(
+            break_line=break_line,
+            named_line="- [ ] Named test: `tests/pa_core/test_config.py::test_model_config`",
+            markdown=markdown,
+        )
+        == "pa_core/config.py"
+    )
+
+
+def test_acceptance_criteria_strips_auto_status_summary_suffix() -> None:
+    """Runtime AC parsing must drop prose after the auto-status summary end marker."""
+
+    section = _acceptance_criteria(
+        "## Acceptance Criteria\n"
+        "<!-- auto-status-summary:start -->\n"
+        "- [ ] test_name = _extract_fallback_test_name(named_line)\n"
+        "<!-- auto-status-summary:end -->\n"
+        "- [ ] Named test: `tests/pa_core/test_config.py::test_model_config_ignore_extras`.\n"
+        "- [ ] Deliberate-break: revert `pa_core/config.py`.\n"
+    )
+    assert "Named test:" not in section
+    assert "Deliberate-break:" not in section
+    assert "test_name = _extract_fallback_test_name" in section
+
+
+def test_named_test_id_pairs_bare_function_token_with_later_file_backtick() -> None:
+    """A leading ``test_*`` named-test token must pair with a later test-file backtick."""
+
+    spec = parse_deliberate_break_spec(
+        "## Acceptance Criteria\n"
+        "- [ ] Named test: `test_only` with `tests/foo/test_bar.py`.\n"
+        "- [ ] Deliberate-break: revert `src/widget.py`.\n"
+    )
+    assert spec is not None
+    assert spec.test_file == "tests/foo/test_bar.py"
+    assert spec.test_id == "tests/foo/test_bar.py::test_only"
+    assert spec.break_file == "src/widget.py"
+
+
+def test_issue_6521_named_test_id_parsing_contract() -> None:
+    """#6521 sync contract: named_test_id parsing and named_node fallback pairing."""
+
+    assert (
+        _extract_fallback_test_name("Named test: `custom.py::test_edge[case]`.")
+        == "test_edge[case]"
+    )
+    assert (
+        _extract_fallback_test_name("Named test: `test_primary` with `test_secondary`.")
+        == "test_primary"
+    )
+
+    split = parse_deliberate_break_spec(
+        "## Acceptance Criteria\n"
+        "- [ ] Named test: `test_only` with `tests/foo/test_bar.py`.\n"
+        "- [ ] Deliberate-break: revert `src/widget.py`.\n"
+    )
+    assert split is not None
+    assert split.test_id == "tests/foo/test_bar.py::test_only"
+    assert split.test_id != "tests/foo/test_bar.py::tests/foo/test_bar.py"
+
+    bracket_node = parse_deliberate_break_spec(
+        "## Acceptance Criteria\n"
+        "- [ ] Named test: `tests/pa_core/test_config.py::test_model_config[extra-key]`.\n"
+        "- [ ] Deliberate-break: revert `pa_core/config.py`.\n"
+    )
+    assert bracket_node is not None
+    assert bracket_node.test_id == "tests/pa_core/test_config.py::test_model_config[extra-key]"
+
+
+def test_auto_status_task_slice_does_not_trigger_fallback_deliberate_break() -> None:
+    """Keepalive task regex checklists must not pair with runtime-ac prose after the summary."""
+    spec = parse_deliberate_break_spec(
+        "## Acceptance Criteria\n"
+        "<!-- auto-status-summary:start -->\n"
+        '- [ ] test_file_match = re.search(r"`([^`]*(?:test|tests)[^`]*\\.py)`", named_line)\n'
+        "<!-- auto-status-summary:end -->\n"
+        "- [ ] Named test: `tests/scripts/test_check_deliberate_break_fallback_target_selection.py::"
+        "test_ignore_extras_deliberate_break_selects_pa_core_config`.\n"
+        "- [ ] Deliberate-break: revert `scripts/check_deliberate_break.py`; "
+        "confirm the named test fails.\n"
+    )
+    assert spec is None
 
 
 def test_explicit_marker_outside_acceptance_section_is_honored() -> None:

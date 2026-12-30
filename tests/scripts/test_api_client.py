@@ -276,7 +276,11 @@ def test_fetch_pull_request_rejects_nonobject_payload(monkeypatch: pytest.Monkey
 def test_fetch_issues_validates_shape_and_encodes_labels(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fake = install_fake_requests(monkeypatch, FakeResponse(payload=[{"number": 1}]))
+    fake = install_fake_requests(
+        monkeypatch,
+        FakeResponse(payload=[{"number": 1}]),
+        FakeResponse(payload=[{"number": 2}]),
+    )
 
     assert api_client.fetch_issues("owner/repo", "tok", labels=["bug", "help wanted"], page=3) == [
         {"number": 1}
@@ -285,6 +289,22 @@ def test_fetch_issues_validates_shape_and_encodes_labels(
         fake.calls[0][1]
         == "https://api.github.com/repos/owner/repo/issues?state=open&page=3&per_page=100&labels=bug%2Chelp+wanted"
     )
+
+    assert api_client.fetch_issues(
+        "owner/repo",
+        "tok",
+        labels=None,
+        page=1,
+        state="closed",
+        since="2026-12-28T00:00:00Z",
+    ) == [{"number": 2}]
+    assert (
+        fake.calls[1][1]
+        == "https://api.github.com/repos/owner/repo/issues?state=closed&page=1&per_page=100&since=2026-12-28T00%3A00%3A00Z"
+    )
+
+    with pytest.raises(ValueError, match="state must be"):
+        api_client.fetch_issues("owner/repo", "tok", labels=None, page=1, state="invalid")
 
     install_fake_requests(monkeypatch, FakeResponse(payload={"not": "a list"}))
     with pytest.raises(RuntimeError, match="JSON array for issues"):

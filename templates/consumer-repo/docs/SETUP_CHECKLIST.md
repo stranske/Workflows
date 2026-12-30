@@ -238,9 +238,10 @@ gh label create "verify:create-new-pr" --color "5319E7" --description "Creates f
 
 > **Critical**: Keepalive automation will fail silently without these secrets.
 
-> **Automation shortcut**: The GitHub settings toggles in sections 3.1, 3.3, and 3.3.1
-> (bot collaborator, `USE_CONSOLIDATED_WORKFLOWS` / `ALLOWED_KEEPALIVE_LOGINS`
-> variables, and `default_workflow_permissions=write`) can be applied in one shot
+> **Automation shortcut**: The GitHub settings toggles in sections 3.1, 3.3, 3.3.1,
+> and 3.3.2 (bot collaborator, `USE_CONSOLIDATED_WORKFLOWS` /
+> `ALLOWED_KEEPALIVE_LOGINS` variables, `default_workflow_permissions=write`, and the
+> public-repo `pull_request_target` Actions policy) can be applied in one shot
 > from the canonical Workflows repo by running the **Maint 83 Bootstrap Consumer**
 > workflow (`scripts/bootstrap_consumer_settings.py`) against this repo. Secrets in
 > section 3.2 still require manual setup. The collaborator invite still has to be
@@ -488,6 +489,53 @@ their `actions/permissions/workflow` settings.
 
 - [ ] `default_workflow_permissions=write` on this repo
 - [ ] `can_approve_pull_request_reviews=true` on this repo
+
+### 3.3.2 Allow `pull_request_target` for named agent workflows (public repos)
+
+> **Critical**: On **public** repositories GitHub blocks the `pull_request_target` event
+> until an Actions policy explicitly allows it. Workflows that listen only on plain
+> `pull_request` are unaffected, but agent hubs, guard, verifier, verify follow-ups,
+> and autofix all use `pull_request_target` and will show `startup_failure` with zero
+> jobs until this policy exists.
+
+**Symptom if skipped:** Runs of workflows such as `agents-verifier.yml` or
+`autofix.yml` end in `startup_failure` before any job starts. The run page annotation
+names GitHub’s default event policy and says an Actions policy must allow
+`pull_request_target`. Plain `pull_request` workflows (for example Gate / Python CI)
+still start.
+
+**One-shot fix via Maint 83 bootstrap** (from a `stranske/Workflows` checkout):
+
+```bash
+python scripts/bootstrap_consumer_settings.py --repo stranske/<your-repo> --execute
+```
+
+If `ALLOWED_KEEPALIVE_LOGINS` is already a comma-separated list (section 3.3), pass
+`--keepalive-logins` with that exact value on both `--execute` and `--verify` so bootstrap
+does not replace the list with the repository owner alone.
+
+That creates or updates the repository policy named
+`Allow pull_request_target for named agent workflows`, allowing the event only for
+the workflow files in the consumer template that listen on `pull_request_target`
+(not for every workflow in the repo). Private repositories skip this step.
+
+**Verify:**
+
+```bash
+python scripts/bootstrap_consumer_settings.py --repo stranske/<your-repo> --verify
+# Expect: [OK] pull_request_target_policy
+# (add --keepalive-logins when section 3.3 uses a multi-login list)
+```
+
+When verification fails, `--verify` prints any missing `.github/workflows/...` paths
+that the template expects but the policy does not yet include.
+
+Discovered during `stranske/Manager-Diagnostics` bootstrap (2026-12).
+
+**Checklist (public repos only):**
+
+- [ ] `pull_request_target_policy` passes `--verify`
+- [ ] A labeled PR can queue at least one `pull_request_target` workflow without `startup_failure`
 
 ### 3.4 Install GitHub Apps on Repository
 
@@ -1166,7 +1214,7 @@ versions change, register your repo once (§10.1); the rest of this phase confir
    ```yaml
    REGISTERED_CONSUMER_REPOS: |
      stranske/Travel-Plan-Permission
-     stranske/your-repo  # Add your repo here
+     stranske/your-repo
    ```
 
 - [ ] Added to `maint-68-sync-consumer-repos.yml`
@@ -1186,11 +1234,6 @@ versions change, register your repo once (§10.1); the rest of this phase confir
 `maint-68-sync-consumer-repos.yml` plus `scripts/list_registered_consumer_repos.py`
 and derives the set from §10.1 (see maint-52 lines ~85-86). The label guide
 (§10.2) travels with the Maint 68 sync itself.
-
-**There is ONE list (§10.1) and one derived consumer.** An earlier
-"THREE workflows" framing was corrected on 2026-08-21 while onboarding
-`stranske/Orchestrator`, where following it would have meant editing a
-`REGISTERED_CONSUMER_REPOS` block that no longer exists in maint-52.
 
 - [ ] Confirmed `maint-52` derives from §10.1 (no separate edit required)
 
@@ -1222,120 +1265,12 @@ the thin caller workflows are synced, not custom implementations.
 
 ## Phase 11: Coupled Inventories (REQUIRED — the tests enforce these)
 
-> Added 2026-08-21 after onboarding `stranske/Orchestrator` as consumer 14.
-> Registering in §10.1 alone left **six failing tests**. The consumer list is
-> duplicated across several places that must move together, and none of them was
-> documented. The tests caught every one — this phase just writes down what they
-> already know, so the next onboarding is not a debugging exercise.
+After registering the repository in §10.1, follow the
+[registration updates and checks table](https://github.com/stranske/Workflows/blob/main/docs/ops/CONSUMER_REPO_MAINTENANCE.md#registration-updates-and-checks).
+Run the tests listed for the inventories you updated from a Workflows checkout.
 
-**Do §10.1 first, then work this list, then run §11.6 to confirm.**
-
-### 11.1 Regenerate the Renovate ownership preset
-
-`renovate-presets/consumer-managed-paths.json` is GENERATED from the sync manifest,
-so a new consumer leaves it stale. A stale preset lets the consumer's own Renovate
-open PRs against maint-68-owned paths, which the next sync silently discards
-(precedent: `Inv-Man-Intake#838`, `Manager-Database#1347`, both closed unmerged).
-
-```bash
-python3 scripts/generate_consumer_renovate_ownership.py        # writes the preset
-python3 scripts/generate_consumer_renovate_ownership.py --check # CI-style drift check
-```
-
-- [ ] Preset regenerated and committed
-
-*Note:* running the Python suite writes to `input.txt` and `topics.json` at the repo
-root as a test side-effect. Restore them (`git checkout -- input.txt topics.json`)
-before committing, or they will ride along in your PR.
-
-### 11.2 LangSmith fleet: add to the managed set
-
-`scripts/langsmith_fleet.py` holds `MANAGED_CONSUMER_REPOS`, a hardcoded second copy
-of §10.1's list. `test_langsmith_fleet.py` asserts the two are identical, so it must
-be updated in lockstep.
-
-- [ ] Added to `MANAGED_CONSUMER_REPOS`
-
-### 11.3 LangSmith fleet: classify as registry OR allowlist
-
-Every managed consumer must appear in exactly one of:
-
-* `config/langsmith_fleet_registry.json` — the repo emits traces, and
-* `config/langsmith_fleet_allowlist.json` — the repo is explicitly not applicable.
-
-The allowlist is **schema-validated** and every entry needs all four fields:
-`repo`, `status` (must be `not-applicable`), `reason`, and
-`registry_activation_condition` (what would later move it into the registry).
-Omitting `registry_activation_condition` fails the whole allowlist load and breaks
-~16 tests at once, with an error that names the index rather than the field you
-were thinking about.
-
-- [ ] Classified in exactly one of registry / allowlist, with all four fields if allowlisted
-
-### 11.4 Count assertions vs membership assertions
-
-Adding a consumer moves several hardcoded numbers. When you hit one, decide which
-kind it is — the distinction matters and both appear in this repo:
-
-* **Incidental counts** — "how many are allowlisted right now". DERIVE these from the
-  config so the next consumer does not break them again. Sites already converted:
-  `test_langsmith_fleet.py`, `test_metrics_dashboard_generator.py` (x3),
-  `test_langsmith_fleet_conformance.py`, and the `status_rows` total.
-* **Deliberate membership** — the exact allowlist SET in
-  `test_langsmith_metrics_dashboard.py` stays a literal on purpose. An allowlist is an
-  exemption from observability; extending it should require a visible test change
-  rather than passing silently.
-
-- [ ] Counts derived, membership pinned
-
-### 11.5 Two files that are easy to edit in the wrong place
-
-Both were got wrong during the Orchestrator onboarding and caught in review:
-
-* **Routing labels go in `.github/labels-core.yml`**, which Maint 69 syncs. (The
-  old `.github/labels.yml` never reached consumers and was retired on 2026-11-28.) This is
-  also why `refactor`, `cross-repo`, `epic`, `runtime-ac`, `testgen` and
-  `tracker:durable` existed on 12 repos by hand but on no newly-onboarded one:
-  applying `labels.yml` gave a fresh consumer 41 labels and **none** that
-  `backlog.classify()` routes on.
-* **The agent-runner contract to edit is the ROOT `docs/contracts/agent-runner-output.md`**,
-  which the sync manifest selects — not `templates/consumer-repo/docs/contracts/...`.
-  Editing only the template copy leaves the change inert.
-
-- [ ] Labels in `labels-core.yml`; contract edited at the manifest-selected path
-
-### 11.6 Verify — run the tests, they are the real checklist
-
-```bash
-python3 -m pytest -q tests/ -k "langsmith or metrics_dashboard or label or renovate or dependency_bot or consumer or manifest"
-```
-
-Expect zero failures. This is the only reliable way to find a coupled inventory
-that has drifted; the cascade is not visible by reading.
-
-- [ ] Suite green for the selection above
-
-### 11.7 When a consumer must keep its own context file
-
-`CLAUDE.md` is overwrite-by-default: only 5 of 227 manifest entries are
-`create_only`. If a repo's `CLAUDE.md` or `AGENTS.md` is load-bearing for that repo
-(for example a tool whose agent rules ARE its safety net), add a `skip_repos` entry
-with a reason in `.github/sync-manifest.yml` rather than letting the template
-overwrite it. Precedent: `Trend_Model_Project` skips `AGENTS.md`;
-`Orchestrator` skips `CLAUDE.md`.
-
-- [ ] `skip_repos` added if the repo owns its context file
-
-### 11.8 Registration is not consent to be a SUBJECT
-
-Being registered makes a repo a sync **target**. Some Workflows-side machinery also
-treats registered consumers as **subjects** — `consumer_sync_artifact_ingest`
-derives its drift cohort from `REGISTERED_CONSUMER_REPOS`. A repo that HOSTS such a
-detector must be excluded explicitly, or it becomes a subject of its own detector
-and can feed its own promotion gate. Do not rely on it being absent from some other
-registry; that protection disappears the moment the repo is added there.
-
-- [ ] Subject-vs-target considered for any repo that hosts fleet tooling
+- [ ] Applicable registration updates and manual reviews completed
+- [ ] Tests for the affected inventories passed in Workflows
 
 ---
 

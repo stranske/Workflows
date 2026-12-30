@@ -39,7 +39,9 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 from defusedxml import ElementTree as DefusedET
 from defusedxml.common import DefusedXmlException
@@ -188,7 +190,57 @@ def with_results(argv: list[str], results: Path) -> list[str] | None:
     return None
 
 
-def read_results(path: Path) -> dict | None:
+def file_in_tree(name: str, tree: Path) -> str:
+    """A report's file path relative to its tree, so both trees name one test alike.
+
+    Node's JUnit reporter adds the absolute path since 24.12. The trees are different
+    directories, so an absolute path would make every test unique to its tree and no
+    negative control could match (Portable-Alpha-Extension-Model#2682, Dec 2026).
+    """
+    for base in (tree, tree.resolve()):
+        try:
+            return Path(name).relative_to(base).as_posix()
+        except ValueError:
+            continue
+    return name
+
+
+def _escape_ident(value: str, extra: str = "") -> str:
+    escaped = value.replace("\\", "\\\\").replace(":", "\\:")
+    for char in extra:
+        escaped = escaped.replace(char, f"\\{char}")
+    return escaped
+
+
+def _iter_testcases(root: Any) -> Iterator[tuple[tuple[str, ...], str, Any]]:
+    """Yield `(suite_path, file, testcase)` in document order without recursion limits."""
+    stack: list[tuple[Any, tuple[str, ...], str]] = [(root, (), "")]
+    while stack:
+        element, suites, suite_file = stack.pop()
+        if element.tag == "testsuite":
+            suites = (*suites, element.get("name", ""))
+            suite_file = element.get("file") or suite_file
+        elif element.tag == "testcase":
+            yield suites, element.get("file") or suite_file, element
+            continue
+        for child in reversed(list(element)):
+            stack.append((child, suites, suite_file))
+
+
+def _testcase_ident(file: str, suites: tuple[str, ...], classname: str, name: str) -> str:
+    """Lossless JUnit test identity preserving file, suite hierarchy, classname, and name."""
+    suite_path = "".join(f"[{_escape_ident(suite, '[]')}]" for suite in suites)
+    return "::".join(
+        (
+            _escape_ident(file),
+            suite_path,
+            _escape_ident(classname),
+            _escape_ident(name),
+        )
+    )
+
+
+def read_results(path: Path, tree: Path) -> dict | None:
     """Per-test outcomes from a JUnit report, or None when there is no usable report."""
     try:
         if not path.is_file() or path.stat().st_size > MAX_RESULTS_BYTES:
@@ -197,11 +249,12 @@ def read_results(path: Path) -> dict | None:
     except (OSError, DefusedET.ParseError, DefusedXmlException):
         return None
     outcome: dict[str, list[str]] = {"passed": [], "failed": [], "errors": [], "skipped": []}
-    for case in root.iter("testcase"):
-        ident = "::".join(
-            part
-            for part in (case.get("file", ""), case.get("classname", ""), case.get("name", ""))
-            if part
+    for suites, file, case in _iter_testcases(root):
+        ident = _testcase_ident(
+            file_in_tree(file, tree) if file else "",
+            suites,
+            case.get("classname", ""),
+            case.get("name", ""),
         )
         if case.find("error") is not None:
             outcome["errors"].append(ident)
@@ -330,7 +383,7 @@ def run_tree(command: str, argv: list[str], tree: Path, name: str, scratch: Path
     install = install_dependencies(command, tree, name)
     run = sandboxed(with_results(argv, results) or argv, tree, name)
     stop_user(name, scratch)
-    parsed = read_results(results)
+    parsed = read_results(results, tree)
     return {**run, "tests": counts(parsed), "_results": parsed, "install": install}
 
 

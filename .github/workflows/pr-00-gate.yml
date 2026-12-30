@@ -594,7 +594,7 @@ jobs:
       - name: Install app-baseline-kit
         run: |
           python -m venv "$RUNNER_TEMP/app-baseline-kit"
-          "$RUNNER_TEMP/app-baseline-kit/bin/python" -m pip install .
+          "$RUNNER_TEMP/app-baseline-kit/bin/python" -m pip install ".[golden]"
       - name: Run app-baseline-kit test suite
         run: |-
           "$RUNNER_TEMP/app-baseline-kit/bin/python" -I -m pytest -c pyproject.toml --import-mode=importlib -v tests
@@ -960,9 +960,25 @@ jobs:
       GATE_PR_JSON: ${{ needs.resolve-pr.outputs.pull_request }}
       REQUIRED_JOB_GROUPS_JSON: ${{ vars.REQUIRED_JOB_GROUPS_JSON || '' }}
     outputs:
-      state: ${{ needs.resolve-pr.result != 'success' && 'failure' || steps.summarize.outputs.state || steps.docs_only.outputs.state || 'success' }}
+      state: >-
+        ${{
+          needs.resolve-pr.result != 'success' && 'failure' ||
+          (steps.needs_verdict.outputs.state == 'failure' && 'failure') ||
+          (steps.summarize.outputs.state == 'failure' && 'failure') ||
+          (steps.needs_verdict.outputs.state == 'pending' && 'pending') ||
+          steps.summarize.outputs.state ||
+          steps.docs_only.outputs.state ||
+          'success'
+        }}
       description: >-
-        ${{ steps.summarize.outputs.description || steps.docs_only.outputs.description || '' }}
+        ${{
+          (steps.needs_verdict.outputs.state == 'failure' && steps.needs_verdict.outputs.description) ||
+          (steps.summarize.outputs.state == 'failure' && steps.summarize.outputs.description) ||
+          (steps.needs_verdict.outputs.state == 'pending' && steps.needs_verdict.outputs.description) ||
+          steps.summarize.outputs.description ||
+          steps.docs_only.outputs.description ||
+          ''
+        }}
       cosmetic_failure: ${{ steps.summarize.outputs.cosmetic_failure || 'false' }}
       failure_checks: ${{ steps.summarize.outputs.failure_checks || '' }}
       format_failure: ${{ steps.summarize.outputs.format_failure || 'false' }}
@@ -984,6 +1000,80 @@ jobs:
         run: |
           echo 'Gate PR metadata resolution failed; no helper execution or positive Gate verdict is permitted.' >&2
           exit 1
+      - name: Evaluate upstream job results
+        id: needs_verdict
+        if: ${{ always() && needs.resolve-pr.result == 'success' }}
+        env:
+          NEEDS_RESULTS: |
+            resolve-pr=${{ needs.resolve-pr.result }}
+            detect=${{ needs.detect.result }}
+            environment-gate=${{ needs.environment-gate.result }}
+            python-ci=${{ needs.python-ci.result }}
+            python-ci-grammar=${{ needs.python-ci-grammar.result }}
+            docs-guard=${{ needs.docs-guard.result }}
+            docker-smoke=${{ needs.docker-smoke.result }}
+            github-scripts-tests=${{ needs.github-scripts-tests.result }}
+            packages-pdf-extract=${{ needs.packages-pdf-extract.result }}
+            packages-app-baseline-kit=${{ needs.packages-app-baseline-kit.result }}
+            issue-consistency=${{ needs.issue-consistency.result }}
+            test-quality=${{ needs.test-quality.result }}
+            acceptance-criteria-label=${{ needs.acceptance-criteria-label.result }}
+            ledger-validation=${{ needs.ledger-validation.result }}
+            generated-delivery-seal=${{ needs.generated-delivery-seal.result }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          raw = os.environ.get("NEEDS_RESULTS") or ""
+          failed_jobs: list[str] = []
+          cancelled_jobs: list[str] = []
+          seen_jobs = 0
+          for line in raw.splitlines():
+              stripped = line.strip()
+              if not stripped:
+                  continue
+              job_name, sep, result = stripped.partition("=")
+              job_name = job_name.strip()
+              if not sep or not job_name:
+                  raise SystemExit(f"Invalid NEEDS_RESULTS entry: {line!r}")
+              seen_jobs += 1
+              normalized = result.strip().lower()
+              if normalized in ("success", "skipped"):
+                  continue
+              if normalized == "cancelled":
+                  cancelled_jobs.append(job_name)
+              else:
+                  failed_jobs.append(job_name)
+
+          if seen_jobs == 0:
+              raise SystemExit("NEEDS_RESULTS must contain at least one job result")
+
+          if failed_jobs:
+              state = "failure"
+              label = "Gate job failed" if len(failed_jobs) == 1 else "Gate jobs failed"
+              description = f"{label}: {', '.join(failed_jobs)}."
+          elif cancelled_jobs:
+              state = "pending"
+              label = (
+                  "Gate job cancelled"
+                  if len(cancelled_jobs) == 1
+                  else "Gate jobs cancelled"
+              )
+              description = f"{label}: {', '.join(cancelled_jobs)}; waiting for rerun."
+          else:
+              state = "success"
+              description = ""
+
+          safe_description = description.replace("\r", " ").replace("\n", " ")
+          output_path = os.environ.get("GITHUB_OUTPUT")
+          if output_path:
+              with Path(output_path).open("a", encoding="utf-8") as handle:
+                  handle.write(f"state={state}\n")
+                  handle.write(f"description={safe_description}\n")
+                  handle.write(f"failed_jobs={','.join(failed_jobs)}\n")
+                  handle.write(f"cancelled_jobs={','.join(cancelled_jobs)}\n")
+          PY
       # Mint GitHub App token early to use for API calls (avoids rate limits)
       - name: Mint GitHub App Token
         id: app_token
@@ -1009,6 +1099,10 @@ jobs:
             .github/scripts
             .github/config
             tools
+            scripts/__init__.py
+            scripts/api_client.py
+            scripts/check_unreadable_workflows.py
+            scripts/workflow_startup_failure_diagnostic.py
           sparse-checkout-cone-mode: false
       - name: Setup API client
         uses: ./.github/actions/setup-api-client
@@ -1044,18 +1138,25 @@ jobs:
         uses: actions/github-script@v9
         env:
           APP_BASELINE_KIT_REQUIRED: ${{ needs.detect.outputs.app_baseline_kit_required }}
+          NEEDS_VERDICT_STATE: ${{ steps.needs_verdict.outputs.state || '' }}
           REASON: ${{ needs.detect.outputs.reason || 'docs_only' }}
         with:
           script: |
-            // A selected package verdict must come from the required summary.
-            if (process.env.APP_BASELINE_KIT_REQUIRED === 'true') {
+            // A selected package verdict or failed/cancelled Gate job must not get fast-pass success.
+            if (
+              process.env.APP_BASELINE_KIT_REQUIRED === 'true' ||
+              (process.env.NEEDS_VERDICT_STATE && process.env.NEEDS_VERDICT_STATE !== 'success')
+            ) {
               return;
             }
             const { handleDocsOnlyFastPass } = require('./.github/scripts/gate-docs-only.js');
             await handleDocsOnlyFastPass({ core, reason: process.env.REASON });
 
       - name: Ensure docs-only fast-pass comment
-        if: needs.detect.outputs.doc_only == 'true' && needs.detect.outputs.app_baseline_kit_required != 'true'
+        if: >-
+          needs.detect.outputs.doc_only == 'true' &&
+          needs.detect.outputs.app_baseline_kit_required != 'true' &&
+          steps.needs_verdict.outputs.state == 'success'
         uses: actions/github-script@v9
         env:
           COMMENT_BODY: ${{ steps.docs_only.outputs.comment_body }}
@@ -1075,7 +1176,10 @@ jobs:
             });
 
       - name: Remove docs-only fast-pass comment when not needed
-        if: needs.detect.outputs.doc_only != 'true' || needs.detect.outputs.app_baseline_kit_required == 'true'
+        if: >-
+          needs.detect.outputs.doc_only != 'true' ||
+          needs.detect.outputs.app_baseline_kit_required == 'true' ||
+          steps.needs_verdict.outputs.state != 'success'
         uses: actions/github-script@v9
         env:
           MARKER: ${{ steps.docs_only.outputs.marker }}
@@ -1095,10 +1199,6 @@ jobs:
         id: gather
         uses: actions/github-script@v9
         env:
-          # Feed the "Why this pull request is not merged" section: failed-job
-          # logs, commit statuses, other check runs and the mergeable state.
-          GATE_BLOCKER_DATA: 'true'
-          GATE_JOB_LOGS_DIR: ${{ runner.temp }}/gate_job_logs
           # This job is still running while it renders; do not report it.
           GATE_SELF_JOB_NAME: summary
         with:
@@ -1240,6 +1340,10 @@ jobs:
           DELIVERY_SEAL_RESULT: ${{ needs.generated-delivery-seal.result || 'success' }}
           DOCKER_CHANGED: ${{ needs.detect.outputs.docker_changed || 'false' }}
           COVERAGE_ENABLED: ${{ needs.detect.outputs.coverage || 'true' }}
+          NEEDS_VERDICT_STATE: ${{ steps.needs_verdict.outputs.state || '' }}
+          NEEDS_VERDICT_DESCRIPTION: ${{ steps.needs_verdict.outputs.description || '' }}
+          NEEDS_FAILED_JOBS: ${{ steps.needs_verdict.outputs.failed_jobs || '' }}
+          NEEDS_CANCELLED_JOBS: ${{ steps.needs_verdict.outputs.cancelled_jobs || '' }}
         run: |
           python - <<'PY'
           import json
@@ -1381,9 +1485,24 @@ jobs:
           MERGEABLE_JSON: ${{ steps.gather.outputs.mergeable || '{}' }}
           # The Gate / gate status is written after this step; use the verdict
           # computed above instead of the earlier status.
-          GATE_STATE: ${{ steps.summarize.outputs.state || steps.docs_only.outputs.state || '' }}
+          GATE_STATE: >-
+            ${{
+              (steps.needs_verdict.outputs.state == 'failure' && 'failure') ||
+              (steps.summarize.outputs.state == 'failure' && 'failure') ||
+              (steps.needs_verdict.outputs.state == 'pending' && 'pending') ||
+              steps.summarize.outputs.state ||
+              steps.docs_only.outputs.state ||
+              ''
+            }}
           GATE_DESCRIPTION: >-
-            ${{ steps.summarize.outputs.description || steps.docs_only.outputs.description || '' }}
+            ${{
+              (steps.needs_verdict.outputs.state == 'failure' && steps.needs_verdict.outputs.description) ||
+              (steps.summarize.outputs.state == 'failure' && steps.summarize.outputs.description) ||
+              (steps.needs_verdict.outputs.state == 'pending' && steps.needs_verdict.outputs.description) ||
+              steps.summarize.outputs.description ||
+              steps.docs_only.outputs.description ||
+              ''
+            }}
           PYTHONPATH: ${{ github.workspace }}
           RUNS_JSON: ${{ steps.gather.outputs.runs || '[]' }}
           HEAD_SHA: >-
@@ -1678,9 +1797,19 @@ jobs:
         env:
           RESOLVER_RESULT: ${{ needs.resolve-pr.result }}
           STATE: >-
-            ${{ steps.summarize.outputs.state || steps.docs_only.outputs.state || 'pending' }}
+            ${{
+              (steps.needs_verdict.outputs.state == 'failure' && 'failure') ||
+              (steps.summarize.outputs.state == 'failure' && 'failure') ||
+              (steps.needs_verdict.outputs.state == 'pending' && 'pending') ||
+              steps.summarize.outputs.state ||
+              steps.docs_only.outputs.state ||
+              'pending'
+            }}
           DESCRIPTION: >-
             ${{
+              (steps.needs_verdict.outputs.state == 'failure' && steps.needs_verdict.outputs.description) ||
+              (steps.summarize.outputs.state == 'failure' && steps.summarize.outputs.description) ||
+              (steps.needs_verdict.outputs.state == 'pending' && steps.needs_verdict.outputs.description) ||
               steps.summarize.outputs.description ||
               steps.docs_only.outputs.description ||
               'Gate status pending'
@@ -1862,6 +1991,15 @@ jobs:
               }
             }
 
+      - name: Reject unreadable changed workflows
+        if: ${{ needs.resolve-pr.result == 'success' && needs.resolve-pr.outputs.pull_request != 'null' }}
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
+          GATE_PR_JSON: ${{ needs.resolve-pr.outputs.pull_request }}
+        run: |
+          pr_number=$(jq -r '.number' <<< "$GATE_PR_JSON")
+          head_sha=$(jq -r '.head.sha' <<< "$GATE_PR_JSON")
+          python scripts/check_unreadable_workflows.py --repo "$GITHUB_REPOSITORY" --pr-number "$pr_number" --head-sha "$head_sha"
       - name: Enforce explicit Gate success
         if: ${{ (steps.summarize.outputs.state || steps.docs_only.outputs.state) != 'success' }}
         env:

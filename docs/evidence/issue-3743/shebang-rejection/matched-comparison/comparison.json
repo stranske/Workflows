@@ -1,8 +1,8 @@
 {
-  "baseline_nodes": 359,
-  "candidate_nodes": 367,
-  "baseline_pass": 359,
-  "candidate_pass": 367,
+  "baseline_nodes": 379,
+  "candidate_nodes": 387,
+  "baseline_pass": 379,
+  "candidate_pass": 387,
   "added_nodes": [
     [
       "tests.scripts.test_check_deliberate_break_shebang_rejection",
@@ -52,26 +52,26 @@
   "universes_identical": true,
   "universes": {
     "scripts/check_deliberate_break.py": {
-      "baseline_statements": 902,
-      "candidate_statements": 902,
-      "baseline_branches": 436,
-      "candidate_branches": 436,
-      "statement_universe": 902,
-      "candidate_statement_universe": 902,
-      "branch_universe": 436,
-      "candidate_branch_universe": 436,
+      "baseline_statements": 940,
+      "candidate_statements": 940,
+      "baseline_branches": 466,
+      "candidate_branches": 466,
+      "statement_universe": 940,
+      "candidate_statement_universe": 940,
+      "branch_universe": 466,
+      "candidate_branch_universe": 466,
       "statements_identical": true,
       "branches_identical": true
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "baseline_statements": 902,
-      "candidate_statements": 902,
-      "baseline_branches": 436,
-      "candidate_branches": 436,
-      "statement_universe": 902,
-      "candidate_statement_universe": 902,
-      "branch_universe": 436,
-      "candidate_branch_universe": 436,
+      "baseline_statements": 940,
+      "candidate_statements": 940,
+      "baseline_branches": 466,
+      "candidate_branches": 466,
+      "statement_universe": 940,
+      "candidate_statement_universe": 940,
+      "branch_universe": 466,
+      "candidate_branch_universe": 466,
       "statements_identical": true,
       "branches_identical": true
     }
@@ -85,76 +85,76 @@
       "removed_lines": [],
       "added_branches": [
         [
-          867,
-          874
+          901,
+          908
         ]
       ],
       "removed_branches": []
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
       "added_lines": [
-        807,
-        808,
-        810,
-        813,
-        814,
-        820,
-        866,
-        867
+        841,
+        842,
+        844,
+        847,
+        848,
+        854,
+        900,
+        901
       ],
       "removed_lines": [],
       "added_branches": [
         [
-          809,
-          810
+          843,
+          844
         ],
         [
-          819,
-          820
+          853,
+          854
         ],
         [
-          865,
-          866
+          899,
+          900
         ],
         [
-          867,
-          874
+          901,
+          908
         ]
       ],
       "removed_branches": []
     }
   },
   "baseline_totals": {
-    "covered_lines": 1342,
-    "num_statements": 1804,
-    "percent_covered": 70.96412556053812,
-    "percent_covered_display": "71",
-    "missing_lines": 462,
+    "covered_lines": 1407,
+    "num_statements": 1880,
+    "percent_covered": 71.55049786628734,
+    "percent_covered_display": "72",
+    "missing_lines": 473,
     "excluded_lines": 0,
-    "percent_statements_covered": 74.39024390243902,
-    "percent_statements_covered_display": "74",
-    "num_branches": 872,
-    "num_partial_branches": 101,
-    "covered_branches": 557,
-    "missing_branches": 315,
-    "percent_branches_covered": 63.87614678899082,
-    "percent_branches_covered_display": "64"
+    "percent_statements_covered": 74.84042553191489,
+    "percent_statements_covered_display": "75",
+    "num_branches": 932,
+    "num_partial_branches": 99,
+    "covered_branches": 605,
+    "missing_branches": 327,
+    "percent_branches_covered": 64.91416309012875,
+    "percent_branches_covered_display": "65"
   },
   "candidate_totals": {
-    "covered_lines": 1350,
-    "num_statements": 1804,
-    "percent_covered": 71.44992526158445,
-    "percent_covered_display": "71",
-    "missing_lines": 454,
+    "covered_lines": 1415,
+    "num_statements": 1880,
+    "percent_covered": 72.01280227596017,
+    "percent_covered_display": "72",
+    "missing_lines": 465,
     "excluded_lines": 0,
-    "percent_statements_covered": 74.83370288248337,
+    "percent_statements_covered": 75.26595744680851,
     "percent_statements_covered_display": "75",
-    "num_branches": 872,
-    "num_partial_branches": 98,
-    "covered_branches": 562,
-    "missing_branches": 310,
-    "percent_branches_covered": 64.44954128440367,
-    "percent_branches_covered_display": "64"
+    "num_branches": 932,
+    "num_partial_branches": 96,
+    "covered_branches": 610,
+    "missing_branches": 322,
+    "percent_branches_covered": 65.45064377682404,
+    "percent_branches_covered_display": "65"
   },
   "expected_added_nodes": [
     [
@@ -245,6 +245,11 @@
       [
         "tests.scripts.test_check_deliberate_break",
         "test_a_versioned_python_name_is_recognised",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_acceptance_criteria_strips_auto_status_summary_suffix",
         "passed"
       ],
       [
@@ -370,6 +375,11 @@
       [
         "tests.scripts.test_check_deliberate_break",
         "test_assertion_tamper_is_flagged",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_auto_status_task_slice_does_not_trigger_fallback_deliberate_break",
         "passed"
       ],
       [
@@ -639,6 +649,11 @@
       ],
       [
         "tests.scripts.test_check_deliberate_break",
+        "test_contract_break_targets_the_named_document",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
         "test_custom_commands_keep_nonzero_contract[consumer-command0]",
         "passed"
       ],
@@ -804,6 +819,11 @@
       ],
       [
         "tests.scripts.test_check_deliberate_break",
+        "test_infer_break_file_ignore_extras_selects_pa_core_config",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
         "test_interactive_probe_traceback_is_dependency_failure_despite_zero_exit",
         "passed"
       ],
@@ -825,6 +845,11 @@
       [
         "tests.scripts.test_check_deliberate_break",
         "test_issue_6283_gate_run_51989353264_pr6224_targets_absent_at_base",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_issue_6521_named_test_id_parsing_contract",
         "passed"
       ],
       [
@@ -884,6 +909,11 @@
       ],
       [
         "tests.scripts.test_check_deliberate_break",
+        "test_named_test_id_pairs_bare_function_token_with_later_file_backtick",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
         "test_nested_function_assertions_do_not_preserve_parent_counts",
         "passed"
       ],
@@ -894,7 +924,12 @@
       ],
       [
         "tests.scripts.test_check_deliberate_break",
-        "test_new_on_head_passes_when_no_collectors_not_parsed_as_missing_module",
+        "test_new_on_head_no_collectors_without_missing_module_is_broken",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_new_on_head_unrelated_missing_module_on_base_is_broken",
         "passed"
       ],
       [
@@ -1639,6 +1674,26 @@
       ],
       [
         "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_bare_named_test_token_pairs_separate_file_backtick[root]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_bare_named_test_token_pairs_separate_file_backtick[template]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_bare_parametrized_named_test_token_keeps_double_colon[root]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_bare_parametrized_named_test_token_keeps_double_colon[template]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
         "test_fallback_selects_the_implementation_target[root-blank-target]",
         "passed"
       ],
@@ -1655,6 +1710,51 @@
       [
         "tests.scripts.test_check_deliberate_break_fallback_target_selection",
         "test_fallback_selects_the_implementation_target[template-yaml-target]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_ignore_extras_deliberate_break_selects_pa_core_config[root]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_ignore_extras_deliberate_break_selects_pa_core_config[template]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_issue_6521_named_test_id_revert_fails_ac2_named_tests",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_named_test_function_token_wins_over_with_decoy[root]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_named_test_function_token_wins_over_with_decoy[template]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_named_test_prose_prefers_parametrized_node_over_later_with_clause[root]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_named_test_prose_prefers_parametrized_node_over_later_with_clause[template]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_parametrized_named_test_parses_in_root_and_template_copies",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_root_and_template_parse_ignore_extras_fixture_consistently",
         "passed"
       ],
       [
@@ -2046,6 +2146,11 @@
       ],
       [
         "tests.scripts.test_check_deliberate_break",
+        "test_acceptance_criteria_strips_auto_status_summary_suffix",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
         "test_active_python_script_with_pytest_arguments_is_not_managed_runtime",
         "passed"
       ],
@@ -2167,6 +2272,11 @@
       [
         "tests.scripts.test_check_deliberate_break",
         "test_assertion_tamper_is_flagged",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_auto_status_task_slice_does_not_trigger_fallback_deliberate_break",
         "passed"
       ],
       [
@@ -2436,6 +2546,11 @@
       ],
       [
         "tests.scripts.test_check_deliberate_break",
+        "test_contract_break_targets_the_named_document",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
         "test_custom_commands_keep_nonzero_contract[consumer-command0]",
         "passed"
       ],
@@ -2601,6 +2716,11 @@
       ],
       [
         "tests.scripts.test_check_deliberate_break",
+        "test_infer_break_file_ignore_extras_selects_pa_core_config",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
         "test_interactive_probe_traceback_is_dependency_failure_despite_zero_exit",
         "passed"
       ],
@@ -2622,6 +2742,11 @@
       [
         "tests.scripts.test_check_deliberate_break",
         "test_issue_6283_gate_run_51989353264_pr6224_targets_absent_at_base",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_issue_6521_named_test_id_parsing_contract",
         "passed"
       ],
       [
@@ -2681,6 +2806,11 @@
       ],
       [
         "tests.scripts.test_check_deliberate_break",
+        "test_named_test_id_pairs_bare_function_token_with_later_file_backtick",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
         "test_nested_function_assertions_do_not_preserve_parent_counts",
         "passed"
       ],
@@ -2691,7 +2821,12 @@
       ],
       [
         "tests.scripts.test_check_deliberate_break",
-        "test_new_on_head_passes_when_no_collectors_not_parsed_as_missing_module",
+        "test_new_on_head_no_collectors_without_missing_module_is_broken",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_new_on_head_unrelated_missing_module_on_base_is_broken",
         "passed"
       ],
       [
@@ -3436,6 +3571,26 @@
       ],
       [
         "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_bare_named_test_token_pairs_separate_file_backtick[root]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_bare_named_test_token_pairs_separate_file_backtick[template]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_bare_parametrized_named_test_token_keeps_double_colon[root]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_bare_parametrized_named_test_token_keeps_double_colon[template]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
         "test_fallback_selects_the_implementation_target[root-blank-target]",
         "passed"
       ],
@@ -3452,6 +3607,51 @@
       [
         "tests.scripts.test_check_deliberate_break_fallback_target_selection",
         "test_fallback_selects_the_implementation_target[template-yaml-target]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_ignore_extras_deliberate_break_selects_pa_core_config[root]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_ignore_extras_deliberate_break_selects_pa_core_config[template]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_issue_6521_named_test_id_revert_fails_ac2_named_tests",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_named_test_function_token_wins_over_with_decoy[root]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_named_test_function_token_wins_over_with_decoy[template]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_named_test_prose_prefers_parametrized_node_over_later_with_clause[root]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_named_test_prose_prefers_parametrized_node_over_later_with_clause[template]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_parametrized_named_test_parses_in_root_and_template_copies",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_root_and_template_parse_ignore_extras_fixture_consistently",
         "passed"
       ],
       [
