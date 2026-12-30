@@ -903,6 +903,7 @@ jobs:
         id: run_gemini
         if: always() && steps.capability_evidence.outcome != 'failure'
         env:
+          WORKFLOWS_TOKEN: ''
           PREFLIGHT_MISSING: >-
             ${{ (steps.setup_failure.outputs.summary != '' ||
                  steps.preflight.outputs.missing == 'true' ||
