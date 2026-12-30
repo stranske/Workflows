@@ -1869,6 +1869,60 @@ def test_select_read_token_rejects_rate_limited_candidate() -> None:
     ]
 
 
+def test_select_read_token_rejects_candidate_without_fleet_wide_repo_access() -> None:
+    """Do not accept a token that reads the first probe repo but not the full fleet."""
+
+    class Response:
+        def __init__(self, status_code: int, message: str = "") -> None:
+            self.status_code = status_code
+            self.headers = {"x-ratelimit-remaining": "42"}
+            self._message = message
+
+        def json(self) -> dict[str, str]:
+            return {"message": self._message}
+
+    class Session:
+        def __init__(self) -> None:
+            self.headers: dict[str, str] = {}
+
+        def get(self, url: str) -> Response:
+            token = self.headers["Authorization"].removeprefix("Bearer ")
+            if token == "github-only-a":
+                if url.endswith("/repos/owner/repo-a"):
+                    return Response(200)
+                if url.endswith("/repos/owner/repo-b"):
+                    return Response(404, "Not Found")
+                if "/contents/" in url and "/repos/owner/repo-a/" in url:
+                    return Response(200)
+                return Response(404, "Not Found")
+            if token == "service-fleet":
+                if url.endswith("/repos/owner/repo-a") or url.endswith("/repos/owner/repo-b"):
+                    return Response(200)
+                if "/contents/" in url:
+                    return Response(200)
+                return Response(404, "Not Found")
+            return Response(403, "Resource not accessible by token")
+
+    session, diagnostics = check_consumer_sync_drift.select_read_token(
+        candidates=[
+            {"source": "GITHUB_TOKEN", "token": "github-only-a"},
+            {"source": "SERVICE_BOT_PAT", "token": "service-fleet"},
+        ],
+        repos=["owner/repo-a", "owner/repo-b"],
+        paths=[".github/workflows/agents.yml"],
+        session_factory=Session,
+    )
+
+    assert session is not None
+    assert diagnostics["selected_source"] == "SERVICE_BOT_PAT"
+    assert diagnostics["rejected"] == [
+        {
+            "source": "GITHUB_TOKEN",
+            "reason": "repo preflight failed for owner/repo-b: HTTP 404: Not Found",
+        }
+    ]
+
+
 def test_select_read_token_reports_no_usable_token() -> None:
     class Response:
         status_code = 403
