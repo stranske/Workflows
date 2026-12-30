@@ -102,6 +102,7 @@ def _run_maint68_copy(tmp_path: Path, plan: dict, *, repo: str = "stranske/Examp
         env={
             **os.environ,
             "CURRENT_REPO": repo,
+            "GITHUB_REPOSITORY": "stranske/Workflows",
             "DRY_RUN": "false",
             "FORCE": "false",
             "PLAN_SCOPE": "full",
