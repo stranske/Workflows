@@ -205,6 +205,56 @@ def test_prepare_prompts_writes_blind_files(tmp_path: Path, monkeypatch):
     assert fetch.prepare_prompts([shard], out_dir) == 0
 
 
+def test_main_via_api_dry_run_returns_before_shard_discovery(tmp_path: Path, monkeypatch, capsys):
+    monkeypatch.setattr(fetch.shutil, "which", lambda _n: None)
+    monkeypatch.setenv("GITHUB_TOKEN", "tok")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "stranske/Workflows")
+    dest = tmp_path / "dl"
+
+    def fake_api(**kwargs):
+        assert kwargs["dry_run"] is True
+        return 0
+
+    monkeypatch.setattr(fetch, "download_run_corpus_artifacts_via_api", fake_api)
+    rc = fetch.main(
+        [
+            "--run-id",
+            "52540827258",
+            "--dest",
+            str(dest),
+            "--via-api",
+            "--dry-run",
+        ]
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "found" not in out and "corpus shard" not in out
+
+
+def test_main_candidate_without_report_exits_nonzero(tmp_path: Path, monkeypatch, capsys):
+    dest = tmp_path / "dl"
+    dest.mkdir()
+    shard = dest / "verifier-shadow-corpus-0" / "corpus-0.json"
+    shard.parent.mkdir(parents=True)
+    shard.write_text("[]", encoding="utf-8")
+
+    monkeypatch.setattr(fetch.shutil, "which", lambda _n: "/usr/bin/gh")
+    monkeypatch.setattr(fetch, "run_download", lambda *_a, **_k: 0)
+
+    rc = fetch.main(
+        [
+            "--run-id",
+            "99",
+            "--dest",
+            str(dest),
+            "--candidate",
+            "anthropic:claude-sonnet-5-6",
+        ]
+    )
+    assert rc == 2
+    assert "corpus-report.json" in capsys.readouterr().err
+
+
 def test_main_invokes_gh(monkeypatch, tmp_path: Path):
     dest = tmp_path / "out"
     shard = dest / "corpus-0.json"

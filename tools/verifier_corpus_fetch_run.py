@@ -339,7 +339,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             dest=dest,
             dry_run=args.dry_run,
         )
-        if rc != 0:
+        if rc != 0 or args.dry_run:
             return rc
     else:
         try:
@@ -373,10 +373,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         model_id=args.model_id,
     )
     report_path = discover_report_path(dest)
+    cand = args.candidate.strip()
     if report_path is not None:
-        report_rc = print_report_status(report_path, candidate=args.candidate.strip() or None)
-        if args.candidate.strip():
+        report_rc = print_report_status(report_path, candidate=cand or None)
+        if cand:
             return report_rc
+    elif cand:
+        print(f"no corpus-report.json under {dest}", file=sys.stderr)
+        return 2
     return 0
 
 
