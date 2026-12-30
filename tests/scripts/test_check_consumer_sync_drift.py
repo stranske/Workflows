@@ -2432,6 +2432,75 @@ def test_main_compares_manifest_files_and_writes_converged_summary(tmp_path, mon
     assert "No drift detected." in summary_path.read_text(encoding="utf-8")
 
 
+def test_main_recovers_from_scheduled_repo_access_failure(tmp_path, monkeypatch) -> None:
+    # In run 52464161016, the first repo was readable, but Counter_Risk returned 404.
+    repos = ["stranske/Travel-Plan-Permission", "stranske/Counter_Risk"]
+    source = tmp_path / "source.yml"
+    source.write_text("name: Example\n", encoding="utf-8")
+    target = ".github/workflows/agents-guard-fork-status.yml"
+    entry = _make_entry(source=str(source), target=target)
+    compiled = SimpleNamespace(
+        to_plan=lambda: {"plan_id": "sha256:" + "a" * 64},
+        section=lambda section: (entry,) if section == "workflows" else (),
+        removals=(),
+    )
+    report_path = tmp_path / "report.json"
+    summary_path = tmp_path / "summary.md"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "check_consumer_sync_drift.py",
+            "--repos",
+            ",".join(repos),
+            "--summary",
+            str(summary_path),
+            "--report-json",
+            str(report_path),
+        ],
+    )
+    monkeypatch.delenv("CONSUMER_SYNC_DELIVERIES_JSON", raising=False)
+    monkeypatch.delenv("CONSUMER_SYNC_UNCOVERED_CLOCK", raising=False)
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", lambda _path: compiled)
+    monkeypatch.setattr(check_consumer_sync_drift, "extract_repos", lambda _path: repos)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "token_candidates",
+        lambda: [
+            {"source": "GITHUB_TOKEN", "token": "job-token"},
+            {"source": "SERVICE_BOT_PAT", "token": "fleet-token"},
+        ],
+    )
+    sha = check_consumer_sync_drift.git_blob_hash(source.read_bytes())
+    tree = {"tree": [{"path": target, "type": "blob", "sha": sha}]}
+
+    def get(session, url):
+        owner, repo, *suffix = url.removeprefix("https://api.github.com/repos/").split("/", 2)
+        endpoint = suffix[0] if suffix else ""
+        assert f"{owner}/{repo}" in repos
+        if repo == "Counter_Risk" and session.headers["Authorization"] == "Bearer job-token":
+            return SimpleNamespace(status_code=404, json=lambda: {"message": "Not Found"})
+        if endpoint.startswith("git/trees/"):
+            payload = tree
+        elif endpoint.startswith("pulls?"):
+            payload = []
+        else:
+            assert endpoint in {"", f"contents/{target}"}
+            payload = {"default_branch": "main"}
+        return SimpleNamespace(status_code=200, json=lambda: payload)
+
+    monkeypatch.setattr(check_consumer_sync_drift.requests.Session, "get", get)
+
+    exit_code = check_consumer_sync_drift.main()
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert exit_code == 0, report["errors"]
+    assert report["status"] == "converged"
+    assert report["repos"] == repos
+    assert report["token_diagnostics"]["selected_source"] == "SERVICE_BOT_PAT"
+    assert "No drift detected." in summary_path.read_text(encoding="utf-8")
+
+
 def test_main_reports_body_drift_but_ignores_syncer_header_differences(
     tmp_path, monkeypatch
 ) -> None:
