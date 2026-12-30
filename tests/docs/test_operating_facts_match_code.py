@@ -18,10 +18,14 @@ _LEASE_HOURS = re.compile(
     re.IGNORECASE,
 )
 
+SYNC_DELIVERY_STAGING_ROW = (
+    "| `sync:delivery-staging` | Generated sync PRs | "
+    "Marks the delivery as mutable and blocks merge while staging is in progress. |\n"
+)
 
-def test_core_labels_are_documented() -> None:
+
+def _core_labels_missing_from_doc(label_guide: str) -> list[str]:
     core_labels = yaml.safe_load((ROOT / ".github/labels-core.yml").read_text(encoding="utf-8"))
-    label_guide = (ROOT / "docs/LABELS.md").read_text(encoding="utf-8")
     # Label definitions appear in heading text and in the first column of tables.
     entries = re.findall(r"^#{2,6}\s+(.+)$|^\|\s*([^|\n]+)\|", label_guide, re.MULTILINE)
     documented = {
@@ -29,8 +33,23 @@ def test_core_labels_are_documented() -> None:
         for heading, table_cell in entries
         for label in re.findall(r"`([^`]+)`", heading or table_cell)
     }
-    missing = sorted({entry["name"] for entry in core_labels} - documented)
+    return sorted({entry["name"] for entry in core_labels} - documented)
+
+
+def test_core_labels_are_documented() -> None:
+    label_guide = (ROOT / "docs/LABELS.md").read_text(encoding="utf-8")
+    missing = _core_labels_missing_from_doc(label_guide)
     assert missing == [], f"Core labels missing an entry in docs/LABELS.md: {missing}"
+
+
+def test_deliberate_break_sync_delivery_staging_row_removed() -> None:
+    """Acceptance deliberate-break: dropping the staging row must fail core label inventory."""
+    label_guide = (ROOT / "docs/LABELS.md").read_text(encoding="utf-8")
+    assert SYNC_DELIVERY_STAGING_ROW in label_guide
+    broken = label_guide.replace(SYNC_DELIVERY_STAGING_ROW, "", 1)
+    assert broken != label_guide
+    assert _core_labels_missing_from_doc(broken) == ["sync:delivery-staging"]
+    assert _core_labels_missing_from_doc(label_guide) == []
 
 
 def test_coverage_hours_match_code() -> None:
