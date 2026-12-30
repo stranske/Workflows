@@ -23,6 +23,7 @@ from scripts.runner_lib.acceptance_gate import (
     Command,
     extract_commands,
     resolve_acceptance_markdown,
+    run,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -137,6 +138,16 @@ def test_issue_6719_documented_gate_commands_pass() -> None:
 
 def test_issue_6719_documented_gates_all_pass() -> None:
     assert all_documented_gates_pass()
+
+
+def test_issue_6719_documented_gates_pass_via_acceptance_gate_runner(monkeypatch) -> None:
+    """Keepalive's acceptance_gate.run must not inherit xdist or PYTEST_ADDOPTS from the parent."""
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-x --maxfail=1")
+    monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
+    for gate in (RECORDED_COMPARISON_GATE, DELIBERATE_BREAK_GATE, ISSUE_COMMENT_NA_GATE):
+        results = run([Command(0, gate)], REPO_ROOT)
+        assert len(results) == 1
+        assert results[0].exit_code == 0, results[0].output + gate
 
 
 def test_issue_6719_shortfall_reproduces_issue_comment_criterion_not_applicable() -> None:

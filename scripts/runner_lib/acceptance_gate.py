@@ -39,6 +39,21 @@ PINNED_INTERPRETER_PYTEST = re.compile(
 TIMEOUT_SECONDS = 300
 OUTPUT_BYTES = 2048
 TOTAL_OUTPUT_BYTES = 8192
+_RUNNER_ENV_ALLOWED = {
+    "PATH",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "TMPDIR",
+    "CI",
+    "PYTHONPATH",
+    "VIRTUAL_ENV",
+}
+_RUNNER_ENV_KEYS_TO_DROP = (
+    "PYTEST_XDIST_WORKER",
+    "PYTEST_XDIST_WORKER_COUNT",
+    "PYTEST_XDIST_TESTRUNUID",
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -235,12 +250,28 @@ def resolve_acceptance_markdown(body: str, issue_number: int | None) -> str:
     return replace_acceptance_criteria_section(body, canonical)
 
 
+def runner_subprocess_env(cwd: str | Path) -> dict[str, str]:
+    """Sanitized subprocess environment for acceptance gate commands at ``cwd``."""
+    env = {key: value for key, value in os.environ.items() if key in _RUNNER_ENV_ALLOWED}
+    env["PYTEST_ADDOPTS"] = ""
+    repo_root = str(Path(cwd).resolve())
+    existing = env.get("PYTHONPATH", "")
+    if existing:
+        parts = [part for part in existing.split(os.pathsep) if part]
+        if repo_root not in parts:
+            env["PYTHONPATH"] = os.pathsep.join([repo_root, *parts])
+    else:
+        env["PYTHONPATH"] = repo_root
+    for key in _RUNNER_ENV_KEYS_TO_DROP:
+        env.pop(key, None)
+    return env
+
+
 def run(commands: list[Command], cwd: str | Path) -> list[Result]:
     """Run each gate with a bounded lifetime, retaining its last 40 output lines."""
     results = []
     # Gate commands execute PR code. Do not inherit workflow credentials or command files.
-    allowed = {"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "CI", "PYTHONPATH", "VIRTUAL_ENV"}
-    env = {key: value for key, value in os.environ.items() if key in allowed}
+    env = runner_subprocess_env(cwd)
     remaining_bytes = TOTAL_OUTPUT_BYTES
     for command in commands:
         with tempfile.TemporaryFile() as output:
