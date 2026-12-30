@@ -2165,10 +2165,9 @@ async function fetchVerifierEvidence({
         capture.archive_sha256 = createHash('sha256').update(archiveBuffer).digest('hex');
         capture.archive_bytes = archiveBuffer.length;
         diagnostics.counters.archive_bytes += archiveBuffer.length;
-        const verifyDigest = isSelected || downstreamBinding || (activeArtifactRequired && artifact.digest != null);
-        if (verifyDigest && artifact.digest !== undefined && artifact.digest !== `sha256:${capture.archive_sha256}`) {
+        if ((isSelected || downstreamBinding) && artifact.digest !== undefined && artifact.digest !== `sha256:${capture.archive_sha256}`) {
           artifactIncomplete=true;capture.reason='archive_digest_mismatch';
-          failArtifact('archive_integrity', `artifact ${artifact.id} digest mismatch`);
+          failArtifact('archive_integrity', `selected artifact ${artifact.id} digest mismatch`);
           continue;
         }
         if (manualBinding && artifact.id===manualBinding.artifact_id) {

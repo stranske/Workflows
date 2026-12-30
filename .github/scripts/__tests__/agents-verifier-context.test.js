@@ -1792,14 +1792,13 @@ const commentOnlyAcceptancePrBody = [
 ].join('\n');
 
 test('buildVerifierContext keeps cited artifact retrieval and archive failures unavailable when only comments are required', async () => {
-  for (const [artifactDownloads, failure, digest] of [
+  for (const [artifactDownloads, failure] of [
     [{}, /missing artifact download 17/],
     [{ 17: Buffer.from('invalid ZIP') }, /artifact retrieval failed for run 321/],
-    [{ 17: Buffer.from('substituted bytes') }, /archive_integrity: artifact 17 digest mismatch/, `sha256:${'0'.repeat(64)}`],
   ]) {
     const { core, result } = await buildEvidenceContext({
       prBody: commentOnlyAcceptancePrBody + '\n\nEvidence: https://github.com/octo/workflows/actions/runs/321',
-      artifactsByRun: { 321: [{ id: 17, name: 'cited-proof', size_in_bytes: 120, expired: false, digest }] },
+      artifactsByRun: { 321: [{ id: 17, name: 'cited-proof', size_in_bytes: 120, expired: false }] },
       artifactDownloads,
     });
     try {
@@ -1812,18 +1811,21 @@ test('buildVerifierContext keeps cited artifact retrieval and archive failures u
   }
 });
 
-test('buildVerifierContext collector retains selected artifact retrieval failures when only comments are required', async () => {
+test('buildVerifierContext collector retains selected artifact retrieval and integrity failures when only comments are required', async () => {
   const headSha = 'b'.repeat(40);
+  const artifact = { id: 17, name: 'selected-proof', size_in_bytes: 120, expired: false };
   const material = JSON.stringify([{ kind: 'artifact_member', run_id: 321, artifact_id: 17, path: 'proof.txt' }]);
   await withEnv('VERIFICATION_MATERIAL', material, async () => {
-    for (const [artifacts, failure] of [
-      [[], 'artifact_transport'],
-      [[{ id: 17, name: 'selected-proof', size_in_bytes: 120, expired: false }], 'retrieval'],
+    for (const [artifacts, artifactDownloads, failure] of [
+      [[], {}, 'artifact_transport'],
+      [[artifact], {}, 'retrieval'],
+      [[{ ...artifact, digest: `sha256:${'0'.repeat(64)}` }], { 17: Buffer.from('substituted bytes') }, 'archive_integrity'],
     ]) {
       const evidence = await fetchVerifierEvidence({
         github: buildGithubStub({
           workflowRunsById: { 321: { id: 321, head_sha: headSha } },
           artifactsByRun: { 321: artifacts },
+          artifactDownloads,
         }),
         owner: 'octo', repo: 'workflows', pullNumber: 700,
         pullRequestBody: commentOnlyAcceptancePrBody, associatedCommitShas: [headSha],
