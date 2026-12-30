@@ -26,7 +26,7 @@ async function resolveRecoveryHead(github, { owner, repo }, run, pr, core) {
 }
 
 const { extractIssueNumberFromPull } = require('./source_context.js');
-const { upsertAnchoredComment } = require('./comment-dedupe.js');
+const { extractAnchoredMetadata, upsertAnchoredComment } = require('./comment-dedupe.js');
 
 const BLOCKER_FAILED_CONCLUSIONS = new Set([
   'failure', 'cancelled', 'timed_out', 'action_required', 'startup_failure',
@@ -250,6 +250,117 @@ async function collectBlockerFacts({
   return facts;
 }
 
+async function verifyGateBlockerApplicability({
+  github, owner, repo, pr, sha, workflowRun, core,
+}) {
+  if (!github?.rest?.pulls?.get) {
+    core.warning(`Could not confirm the current PR #${pr} head; skipping gate blocker comment update.`);
+    return { applicable: false, pull: null };
+  }
+
+  let pull;
+  try {
+    const { data } = await github.rest.pulls.get({
+      owner,
+      repo,
+      pull_number: pr,
+    });
+    pull = data || null;
+  } catch (error) {
+    core.warning(
+      `Could not confirm the current PR #${pr} head; skipping gate blocker comment update: ${error.message}`,
+    );
+    return { applicable: false, pull: null };
+  }
+
+  const liveHead = String(pull?.head?.sha || '').trim();
+  if (!liveHead || liveHead.toLowerCase() !== sha.toLowerCase()) {
+    core.notice(
+      `Gate blocker run head ${sha.slice(0, 12)} does not match live PR #${pr} head ${liveHead ? liveHead.slice(0, 12) : 'unknown'}; skipping gate blocker comment update.`,
+    );
+    return { applicable: false, pull };
+  }
+
+  const runId = Number(workflowRun?.id || 0);
+  if (runId > 0) {
+    const runAttempt = Number(workflowRun?.run_attempt || 0);
+    if (runAttempt > 0 && github.rest.actions?.getWorkflowRun) {
+      try {
+        const { data: liveRun } = await github.rest.actions.getWorkflowRun({
+          owner,
+          repo,
+          run_id: runId,
+        });
+        if (liveRun?.run_attempt && Number(liveRun.run_attempt) > runAttempt) {
+          core.notice(
+            `Gate run ${runId} attempt ${runAttempt} was superseded by attempt ${liveRun.run_attempt}; skipping gate blocker comment update.`,
+          );
+          return { applicable: false, pull };
+        }
+      } catch (error) {
+        core.warning(
+          `Could not verify Gate run ${runId} attempt freshness; skipping gate blocker comment update: ${error.message}`,
+        );
+        return { applicable: false, pull };
+      }
+    }
+
+    const workflowId = workflowRun?.workflow_id;
+    if (workflowId && github.rest.actions?.listWorkflowRuns) {
+      try {
+        const response = await github.rest.actions.listWorkflowRuns({
+          owner,
+          repo,
+          workflow_id: workflowId,
+          branch: workflowRun.head_branch || pull?.head?.ref || undefined,
+          event: 'pull_request',
+          per_page: 100,
+        });
+        const runs = response?.data?.workflow_runs || [];
+        const shaLower = sha.toLowerCase();
+        const runHeadLower = String(workflowRun.head_sha || '').trim().toLowerCase();
+        const hasNewerRun = runs.some(other => {
+          if (!other || Number(other.id || 0) <= runId) return false;
+          const otherHead = String(other.head_sha || '').trim().toLowerCase();
+          if (otherHead && (otherHead === shaLower || (runHeadLower && otherHead === runHeadLower))) {
+            return true;
+          }
+          return Array.isArray(other.pull_requests) && other.pull_requests.some(ref =>
+            Number(ref?.number || 0) === pr
+            && String(ref?.head?.sha || '').trim().toLowerCase() === shaLower);
+        });
+        if (hasNewerRun) {
+          core.notice(
+            `Gate run ${runId} for PR #${pr} (${sha.slice(0, 12)}) is superseded by a newer Gate run; skipping gate blocker comment update.`,
+          );
+          return { applicable: false, pull };
+        }
+      } catch (error) {
+        core.warning(
+          `Could not check for newer Gate runs on PR #${pr}; skipping gate blocker comment update: ${error.message}`,
+        );
+        return { applicable: false, pull };
+      }
+    }
+  }
+
+  return { applicable: true, pull };
+}
+
+function clearGateBlockerOutputs(core, reason) {
+  core.setOutput('head_sha', '');
+  core.setOutput('pr_number', '');
+  core.setOutput('runs', '[]');
+  core.setOutput('statuses', '[]');
+  core.setOutput('checks', '[]');
+  core.setOutput('mergeable', '{}');
+  core.setOutput('gate_blocker_green', 'false');
+  core.setOutput('pr_files_json', 'null');
+  core.setOutput('source_issue_json', JSON.stringify({ read: false, reason }));
+  core.setOutput('gate_state', '');
+  core.setOutput('gate_description', '');
+}
+
 async function prepareGateBlockerPublish({ github: rawGithub, context, core }) {
   let github;
   try {
@@ -266,8 +377,27 @@ async function prepareGateBlockerPublish({ github: rawGithub, context, core }) {
   process.env.GATE_JOB_LOGS_DIR = process.env.GATE_JOB_LOGS_DIR || 'gate_job_logs';
   const recordingCore = coreRecordingOutputs(core);
   await discoverWorkflowRuns({ github, context: tracked, core: recordingCore });
-  const headSha = String(recordingCore.getOutput('head_sha') || workflowRun.head_sha || '').trim();
-  const prNumber = Number(recordingCore.getOutput('pr_number') || workflowRun.pull_requests?.[0]?.number || 0);
+  const headSha = String(recordingCore.getOutput('head_sha') || '').trim();
+  const prNumber = Number(recordingCore.getOutput('pr_number') || 0);
+  if (!headSha || !Number.isSafeInteger(prNumber) || prNumber <= 0) {
+    clearGateBlockerOutputs(core, 'stale or unresolved gate run');
+    return;
+  }
+
+  const { applicable, pull: livePull } = await verifyGateBlockerApplicability({
+    github,
+    owner: context.repo.owner,
+    repo: context.repo.repo,
+    pr: prNumber,
+    sha: headSha,
+    workflowRun,
+    core,
+  });
+  if (!applicable) {
+    clearGateBlockerOutputs(core, 'superseded gate run');
+    return;
+  }
+
   const collected = JSON.parse(recordingCore.getOutput('runs') || '[]');
 
   await collectBlockerData({
@@ -275,7 +405,7 @@ async function prepareGateBlockerPublish({ github: rawGithub, context, core }) {
     owner: context.repo.owner,
     repo: context.repo.repo,
     headSha,
-    prNumber: Number.isSafeInteger(prNumber) && prNumber > 0 ? prNumber : 0,
+    prNumber,
     collected,
     core: recordingCore,
     logsDir: process.env.GATE_JOB_LOGS_DIR,
@@ -283,19 +413,7 @@ async function prepareGateBlockerPublish({ github: rawGithub, context, core }) {
   });
   core.setOutput('runs', JSON.stringify(collected));
 
-  let pull = workflowRun.pull_requests?.[0] || null;
-  if ((!pull || !pull.body) && prNumber > 0 && github.rest.pulls?.get) {
-    try {
-      const { data } = await github.rest.pulls.get({
-        owner: context.repo.owner,
-        repo: context.repo.repo,
-        pull_number: prNumber,
-      });
-      pull = data;
-    } catch (error) {
-      core.warning(`Failed to load pull request #${prNumber} for blocker facts: ${error.message}`);
-    }
-  }
+  const pull = livePull || workflowRun.pull_requests?.[0] || null;
 
   const facts = await collectBlockerFacts({
     github,
@@ -330,47 +448,86 @@ async function upsertGateBlockerComment({ github: rawGithub, context, core, prNu
   const pr = Number(prNumber || 0);
   const sha = String(headSha || '').trim();
   const text = String(body || '').trim();
-  if (!pr || !sha) {
+  if (!Number.isSafeInteger(pr) || pr <= 0 || !sha) {
     core.notice('Missing PR number or head SHA; skipping gate blocker comment update.');
     return;
   }
 
+  const { owner, repo } = context.repo;
+  let github = rawGithub;
+  try {
+    github = await ensureRateLimitWrapped({ github: rawGithub, core, env: process.env });
+  } catch (error) {
+    core.warning(`Failed to wrap GitHub client: ${error.message}`);
+  }
+
+  const workflowRun = context.payload?.workflow_run || null;
   const marker = `<!-- gate-blocker: pr=${pr} head=${sha.slice(0, 12)} -->`;
   if (!text || !text.includes('## Why this pull request is not merged')) {
-    const { owner, repo } = context.repo;
-    let github = rawGithub;
-    try {
-      github = await ensureRateLimitWrapped({ github: rawGithub, core, env: process.env });
-    } catch (error) {
-      core.warning(`Failed to wrap GitHub client: ${error.message}`);
-    }
     const comments = await github.paginate(github.rest.issues.listComments, {
       owner,
       repo,
       issue_number: pr,
       per_page: 100,
     });
-    const existing = comments.find(comment => GATE_BLOCKER_ANCHOR.test(comment?.body || ''));
-    if (existing?.id) {
+    const blockerComments = (comments || []).filter(comment => {
+      if (!comment?.id) return false;
+      const meta = extractAnchoredMetadata(comment?.body, GATE_BLOCKER_ANCHOR);
+      if (!meta) return false;
+      if (meta.pr && Number(meta.pr) !== pr) return false;
+      return true;
+    });
+    if (!blockerComments.length) {
+      return;
+    }
+
+    const { applicable } = await verifyGateBlockerApplicability({
+      github,
+      owner,
+      repo,
+      pr,
+      sha,
+      workflowRun,
+      core,
+    });
+    if (!applicable) {
+      return;
+    }
+
+    for (const existing of blockerComments) {
       await github.rest.issues.deleteComment({
         owner,
         repo,
         comment_id: existing.id,
       });
-      core.notice('Removed gate blocker comment because Gate is green.');
     }
+    core.notice('Removed gate blocker comment because Gate is green.');
     return;
   }
 
-  context.payload.pull_request = { number: pr, head: { sha } };
+  const { applicable } = await verifyGateBlockerApplicability({
+    github,
+    owner,
+    repo,
+    pr,
+    sha,
+    workflowRun,
+    core,
+  });
+  if (!applicable) {
+    return;
+  }
+
+  const upsertContext = Object.assign(Object.create(Object.getPrototypeOf(context)), context);
+  upsertContext.payload = { ...(context.payload || {}), pull_request: { number: pr, head: { sha } } };
   await upsertAnchoredComment({
     github: rawGithub,
-    context,
+    context: upsertContext,
     core,
     prNumber: pr,
     body: `${marker}\n${text}\n`,
     anchorPattern: GATE_BLOCKER_ANCHOR,
-    fallbackMarker: GATE_BLOCKER_FALLBACK,
+    fallbackMarker: `${GATE_BLOCKER_FALLBACK} pr=${pr} `,
   });
 }
 
