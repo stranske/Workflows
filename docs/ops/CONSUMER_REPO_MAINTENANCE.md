@@ -1347,6 +1347,7 @@ tests verify, what to review manually, and which changes depend on the consumer.
 | Surface | Path | Check |
 |---------|------|-------|
 | Consumer sync registry | `.github/workflows/maint-68-sync-consumer-repos.yml` | Register the repo here. `tests/scripts/test_fleet_list_single_source.py` verifies that label cleanup and LangSmith tooling derive their consumer lists from Maint 68. |
+| Maint 68 scoped receipt | `.github/scripts/consumer_sync/maint68_scoped_receipt.js` and `.github/scripts/__tests__/maint68-scoped-receipt.test.js` | Automated. The scoped receipt helper verifies plan ID, scope, and source commit before Maint 71 or canary promotion trusts a Maint 68 artifact. Run `node --test .github/scripts/__tests__/maint68-scoped-receipt.test.js` when changing admission or receipt parsing. |
 | LangSmith classification | `config/langsmith_fleet_registry.json` **or** `config/langsmith_fleet_allowlist.json` | Automated. `tests/scripts/test_langsmith_fleet.py` requires every managed consumer to appear in exactly one of these files. |
 | Model-pin fleet coverage | `config/fleet_model_pins.json` | Automated. `tests/tools/test_check_model_pins.py` requires every registered consumer to appear in either `repos` or `not_covered_here`. |
 | Source-of-truth doc index | `config/source_of_truth_docs.yml` | Automated. `tests/workflows/test_target_work_environment_template.py` requires a `docs/TARGET_WORK_ENVIRONMENT.md` entry with the expected focus for each registered consumer. |

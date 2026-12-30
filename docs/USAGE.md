@@ -57,9 +57,9 @@ steps:
 The step exposes `steps.autofix.outputs.changed`, `remaining_issues`, and
 `new_issues`. Use `changed` to check whether the fixers modified tracked files.
 `remaining_issues` counts Ruff findings after the fixers finish. The step reports
-findings without failing. If the checkout provides `scripts/classify_ruff.py`, it
-uses that script and the optional `.ruff-residual-allowlist.json` to count new
-findings. Otherwise, every remaining finding counts as new. Tool errors and
+findings without failing. When the checkout includes an optional
+classify_ruff helper and `.ruff-residual-allowlist.json`, the composite uses
+them to count new findings. Otherwise, every remaining finding counts as new. Tool errors and
 invalid diagnostic, allowlist, count or per-code data fail the step before it
 emits counts.
 

@@ -9,7 +9,9 @@ emitting per-repo NDJSON to updating aggregation, dashboards, and tests.
 2. `scripts/aggregate_repo_metrics.py` combines per-repo logs into a single
    NDJSON file and writes a summary JSON.
 3. `scripts/metrics_dashboard_generator.py` reads the combined NDJSON and
-   produces a markdown dashboard (default: `docs/metrics/WEEKLY_DASHBOARD.md`).
+   produces a markdown dashboard at its configured output path (see
+   `--output` / `output_path` in the generator; the file is generated and is not
+   committed to this repository).
 
 ## Metric record format
 
@@ -57,7 +59,8 @@ enough numeric observations for trend charts.
 - The aggregate step writes:
   - Combined NDJSON: `combined-repo-metrics.ndjson`
   - Summary JSON: `repo-metrics-summary.json`
-- The dashboard generator writes `docs/metrics/WEEKLY_DASHBOARD.md` by default.
+- The dashboard generator writes markdown to the path you pass via `--output` or
+  `output_path` (see `scripts/metrics_dashboard_generator.py` for the default).
 
 ## Adding a new metric
 

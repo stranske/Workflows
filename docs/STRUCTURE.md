@@ -46,8 +46,10 @@ Known exceptions, kept on purpose or tracked:
 
 For current keepalive terminal records, use [Agents Weekly Metrics](../.github/workflows/agents-weekly-metrics.yml),
 which summarizes them with [the weekly collector](../scripts/aggregate_agent_metrics.py).
-For older iteration logs that the retired dashboard supported, run this from a full Workflows checkout
-to recover the CLI, its helpers and its unit tests in a scratch directory.
+keepalive_metrics_dashboard.py is not in the current tree. For older
+iteration logs that the retired dashboard supported, run this from a full
+Workflows checkout to recover the CLI, its helpers and its unit tests in a
+scratch directory.
 
 ```sh
 recovery_dir="$(mktemp -d)"

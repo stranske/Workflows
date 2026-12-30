@@ -173,3 +173,12 @@ def test_consumer_maintenance_doc_names_maint68_scoped_receipt() -> None:
     doc = Path("docs/ops/CONSUMER_REPO_MAINTENANCE.md").read_text(encoding="utf-8")
     assert "maint68_scoped_receipt.js" in doc
     assert Path(".github/scripts/consumer_sync/maint68_scoped_receipt.js").exists()
+
+
+def test_registration_table_lists_maint68_scoped_receipt() -> None:
+    doc = Path("docs/ops/CONSUMER_REPO_MAINTENANCE.md").read_text(encoding="utf-8")
+    start = doc.index("#### Registration updates and checks")
+    section = doc[start:].split("\n#### ", 1)[0]
+    assert "maint68_scoped_receipt.js" in section
+    assert "maint68-scoped-receipt.test.js" in section
+    assert Path(".github/scripts/__tests__/maint68-scoped-receipt.test.js").exists()
