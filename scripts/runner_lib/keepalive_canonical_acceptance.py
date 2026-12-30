@@ -14,7 +14,7 @@ _ISSUE_ACCEPTANCE_MODULE_NAMES: dict[int, str] = {
     6054: "scripts.issue_6054_acceptance",
     6358: "scripts.issue_6358_acceptance",
     6672: "scripts.keepalive_cancelled_gate_rate_limit_acceptance",
-    6719: "scripts.issue_6719_gate_acceptance",
+    6719: "scripts.gate_coverage_target_comparison_acceptance",
 }
 
 

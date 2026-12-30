@@ -6,7 +6,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from scripts.issue_6719_gate_acceptance import (
+from scripts.gate_coverage_target_comparison_acceptance import (
     DELIBERATE_BREAK_GATE,
     ISSUE_6719_ACCEPTANCE_CRITERIA,
     ISSUE_6719_PR_ACCEPTANCE_CRITERIA,
