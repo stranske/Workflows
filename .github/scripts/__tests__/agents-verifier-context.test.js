@@ -1813,7 +1813,13 @@ test('buildVerifierContext keeps cited artifact retrieval and archive failures u
 
 test('buildVerifierContext generic evidence uses comment proof during uncited artifact outage', async () => {
   const genericBody = [
-    '# Summary', 'Generic evidence exercise.', '', '## Acceptance Criteria',
+    '# Summary',
+    'Generic evidence exercise.',
+    '',
+    '## Tasks',
+    '- [ ] Provide generic evidence proof',
+    '',
+    '## Acceptance Criteria',
     '- [ ] Provide evidence of the fix.',
   ].join('\n');
   const { core, result } = await buildEvidenceContext({
