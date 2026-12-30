@@ -635,9 +635,25 @@ def test_review_model_comes_from_the_model_table(tmp_path: Path) -> None:
         if step.get("id") == "model_table_checkout"
     )
     assert pr_checkout_idx < strip_idx < table_checkout_idx
-    strip_run = str(steps["strip-workflows-lib"]["run"])
-    assert "rm -rf" in strip_run
-    assert ".workflows-lib" in strip_run
+    workspace = tmp_path / "pr checkout"
+    pr_library = workspace / ".workflows-lib"
+    pr_library.mkdir(parents=True)
+    (pr_library / "untrusted.txt").touch()
+    tracked_file = workspace / "README.md"
+    tracked_file.touch()
+    runner_temp = tmp_path / "runner_temp"
+    runner_temp.mkdir()
+    strip_step = steps["strip-workflows-lib"]
+    assert strip_step.get("working-directory") == "${{ runner.temp }}"
+    assert strip_step["env"]["WORKSPACE_DIR"] == "${{ github.workspace }}"
+    subprocess.run(
+        ["bash", "-c", str(strip_step["run"])],
+        cwd=runner_temp,
+        env={**os.environ, "WORKSPACE_DIR": str(workspace)},
+        check=True,
+    )
+    assert not pr_library.exists()
+    assert tracked_file.is_file()
 
     # Resolver runs isolated from runner.temp against WORKSPACE_DIR and CHECKOUT_OUTCOME.
     model_table_step = steps["model_table"]
