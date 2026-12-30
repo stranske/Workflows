@@ -9,6 +9,10 @@ const {
   parseNotReadyEntries,
   evaluateCampaignRunLog,
   evaluateCampaignRuns,
+  isCampaignRun,
+  selectCampaignRuns,
+  parseGhRunList,
+  evaluateGhCampaignInspection,
 } = require('../consumer_sync/campaign_run_inspection');
 
 const canaryConfig = JSON.parse(
@@ -82,6 +86,46 @@ test('not-delivered and held-authorization lines are not not-ready entries', () 
     '- stranske/Travel#11: checks_failed; owner=maint-71; next=repair',
     '- stranske/Unfinished: checks_failed',
   ].join('\n')), [{ repository: 'stranske/Unfinished', status: 'checks_failed' }]);
+});
+
+test('gh run list selection keeps only the first three campaign runs in order', () => {
+  const runs = [
+    { databaseId: 9, displayTitle: 'Merge Sync PRs [unscoped] ' },
+    { databaseId: 8, displayTitle: 'Merge Sync PRs [candidate] plan-abc' },
+    { databaseId: 7, displayTitle: 'Merge Sync PRs [campaign] first' },
+    { databaseId: 6, displayTitle: 'Merge Sync PRs [delivery] plan-abc' },
+    { databaseId: 5, displayTitle: 'Merge Sync PRs [campaign] second' },
+    { databaseId: 4, displayTitle: 'Merge Sync PRs [campaign] third' },
+    { databaseId: 3, displayTitle: 'Merge Sync PRs [campaign] fourth' },
+  ];
+  assert.equal(isCampaignRun(runs[2]), true);
+  assert.equal(isCampaignRun(runs[0]), false);
+  assert.equal(isCampaignRun({ active_sync_hash: 'campaign' }), true);
+  assert.deepEqual(selectCampaignRuns(runs).map((run) => run.id), [7, 5, 4]);
+  assert.deepEqual(selectCampaignRuns(runs, 2).map((run) => run.id), [7, 5]);
+});
+
+test('gh inspection glue accepts REST-shaped lists and finds the satisfying run', () => {
+  const held = 'Fleet commit preflight: x\nFleet commit remains held: plan mismatch';
+  const runListText = JSON.stringify({
+    workflow_runs: [
+      { id: 30, name: 'Merge Sync PRs [campaign] held' },
+      { id: 29, name: 'Merge Sync PRs [campaign] good' },
+      { id: 28, name: 'Merge Sync PRs [campaign] held again' },
+      { id: 27, name: 'Merge Sync PRs [campaign] too late' },
+    ],
+  });
+  assert.equal(parseGhRunList(runListText).length, 4);
+  assert.throws(() => parseGhRunList('{}'), /no runs array/);
+  const result = evaluateGhCampaignInspection({
+    runListText,
+    canaries,
+    logsById: { 30: held, 29: authorizedLog, 28: held, 27: authorizedLog },
+  });
+  assert.deepEqual(result.selectedRunIds, [30, 29, 28]);
+  assert.equal(result.inspectedCount, 3);
+  assert.equal(result.acceptanceMet, true);
+  assert.equal(result.satisfyingRunId, 29);
 });
 
 test('only the first three campaign runs are inspected and non-campaign runs are skipped', () => {
