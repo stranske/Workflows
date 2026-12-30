@@ -2104,6 +2104,17 @@ function buildCampaignCommitAuthorization({
   };
 }
 
+function formatCampaignAuthorizationLogLine(authorization) {
+  const notReady = (Array.isArray(authorization?.not_ready) ? authorization.not_ready : [])
+    .map((row) => `${row.repository}=${row.status}`);
+  const notReadyText = notReady.length ? notReady.join(',') : 'none';
+  if (authorization?.authorized) {
+    return `Authorized exact-head fleet commit for ${authorization.plan_id}; not_ready=${notReadyText}`;
+  }
+  const errors = Array.isArray(authorization?.errors) ? authorization.errors.join(', ') : '';
+  return `Fleet commit remains held: ${errors}; not_ready=${notReadyText}`;
+}
+
 function hasCampaignCommitAuthorization(authorization) {
   return authorization?.schema === 'workflows.sync-campaign-commit-authorization/v1'
     && authorization?.authorized === true
@@ -2467,6 +2478,7 @@ module.exports = {
   parseConsumerRequiredContexts,
   candidateEvidenceAllowsMutation,
   buildCampaignCommitAuthorization,
+  formatCampaignAuthorizationLogLine,
   formatCampaignCommitSummary,
   hasCampaignCommitAuthorization,
   campaignAuthorizationAllowsMerge,

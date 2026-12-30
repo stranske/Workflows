@@ -31,6 +31,7 @@ const {
 const {
   buildMarkdownSummary,
   buildCampaignCommitAuthorization,
+  formatCampaignAuthorizationLogLine,
   formatCampaignCommitSummary,
   buildDeliveryHandoff,
   buildMergeReport,
@@ -576,6 +577,15 @@ test('config canaries ready authorizes while an unfinished non-canary delivery i
   assert.match(summary, /drainable now 3\/4/);
   assert.match(summary, /not ready 1/);
   assert.match(summary, /stranske\/Unfinished: checks_failed/);
+  // The maint-71 log line must prove authorization and the not_ready list together.
+  assert.equal(
+    formatCampaignAuthorizationLogLine(authorization),
+    'Authorized exact-head fleet commit for plan-abc; not_ready=stranske/Unfinished=checks_failed',
+  );
+  assert.match(
+    formatCampaignAuthorizationLogLine({ authorized: false, errors: ['held'], not_ready: [] }),
+    /^Fleet commit remains held: held; not_ready=none$/,
+  );
   // Deliberate break: an unfinished canary must hold the fleet commit.
   report.results[0].status = 'checks_failed';
   assert.equal(buildCampaignCommitAuthorization({
