@@ -1,4 +1,4 @@
-"""Summarize issue #6301 coverage targets from a Python 3.14 Gate coverage.json."""
+"""Summarize stranske/Workflows#6301 coverage targets from a Python 3.14 Gate coverage.json."""
 
 from __future__ import annotations
 

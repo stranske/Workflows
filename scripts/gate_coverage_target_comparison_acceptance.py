@@ -1,4 +1,4 @@
-"""Canonical keepalive acceptance for Python 3.14 Gate target comparison (issue #6719)."""
+"""Canonical keepalive acceptance for Python 3.14 Gate target comparison (issue #6729)."""
 
 from __future__ import annotations
 
