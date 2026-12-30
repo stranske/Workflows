@@ -1155,6 +1155,22 @@ ${legacyLine}`,
   assert.match(appendix, /test_monthly_extend_deliberate_break_without_merge_strip_fails/);
 });
 
+test('acceptanceGatePlan loads #6719 canonical gates when no legacy prose is extractable', async () => {
+  const pr = {
+    number: 6720,
+    head: { sha: 'gate-head' },
+    body: 'Closes #6719\n### Tasks\n- [x] Compare Gate coverage.\n- [x] Add regression test.',
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6719);
+    return { data: { body: 'Related to #6301; acceptance lives on the PR only.' } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 2);
+  assert.match(plan.commands[0].command, /test_recorded_main_vs_merge_parent_reduction_reproduces_shortfall/);
+});
+
 test('acceptanceGatePlan upgrades legacy issue #6719 Python 3.14 Gate prose to pytest gates', async () => {
   const issueBody = `## Acceptance Criteria
 - [ ] Run the \`Python 3.14 Gate\` test suite on current \`main\` and on the actual merge parent. Record the uncovered statement count and uncovered branch count across the seven targets for each run, and report the reduction against the merge-parent baseline. A reduction of at least 93 uncovered units overturns the finding; a reduction below 93 reproduces the shortfall.

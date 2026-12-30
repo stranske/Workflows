@@ -213,8 +213,12 @@ def resolve_acceptance_markdown(body: str, issue_number: int | None) -> str:
         sys.path.insert(0, root)
     from scripts.runner_lib.keepalive_canonical_acceptance import (
         patch_issue_body_for_extractable_gates,
+        patch_pr_body_for_extractable_gates,
     )
 
+    patched = patch_pr_body_for_extractable_gates(issue_number, body)
+    if patched != body and extract_commands(patched):
+        return patched
     patched = patch_issue_body_for_extractable_gates(issue_number, body)
     if patched != body and extract_commands(patched):
         return patched

@@ -69,6 +69,16 @@ def test_resolve_acceptance_markdown_upgrades_issue_6719_legacy_prose() -> None:
     ]
 
 
+def test_resolve_acceptance_markdown_reconciles_checkboxes_when_gates_pass() -> None:
+    resolved = resolve_acceptance_markdown(ISSUE_6719_LEGACY_ACCEPTANCE, 6719)
+    acceptance = resolved.split("## Acceptance Criteria", 1)[1]
+    assert "- [x] `" in acceptance or "- [X] `" in acceptance
+    assert extract_commands(resolved) == [
+        Command(0, RECORDED_COMPARISON_GATE),
+        Command(1, DELIBERATE_BREAK_GATE),
+    ]
+
+
 def test_issue_6719_issue_and_pr_patchers_agree_on_gate() -> None:
     legacy = "## Acceptance Criteria\n" + ISSUE_6719_LEGACY_ACCEPTANCE.strip().split("\n", 3)[-1]
     issue_patched = issue_body_with_keepalive_gates(legacy)

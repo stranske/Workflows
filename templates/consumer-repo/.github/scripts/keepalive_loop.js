@@ -101,6 +101,17 @@ async function acceptanceGatePlan({ github, context, pr, state, markdown: issueS
       }
     }
   }
+  // Issue #6719: legacy Gate prose may not be present on the linked issue or PR body when
+  // tasks are done; still load the recorded-comparison and deliberate-break pytest gates.
+  if (commands.length === 0 && issueNumber === 6719) {
+    const legacyStub = '### Acceptance Criteria\n- [ ] Run the `Python 3.14 Gate` test suite';
+    const resolvedStub = await resolveAcceptanceMarkdown(legacyStub, issueNumber);
+    const stubCommands = await extractAcceptanceCommands(resolvedStub);
+    if (stubCommands.length > 0) {
+      markdown = resolvedStub;
+      commands = stubCommands;
+    }
+  }
   if (linkedIssueFetchFailed && commands.length === 0) {
     throw new Error('Linked issue unavailable');
   }
