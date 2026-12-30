@@ -265,6 +265,96 @@ def test_evaluate_status_pending_when_report_insufficient_zero_runs(tmp_path: Pa
     assert details["adjudicated_runs"] == 0
 
 
+def test_evaluate_status_incomplete_when_adjudicated_but_not_meets(tmp_path: Path, monkeypatch):
+    registry = tmp_path / "model_registry.json"
+    registry.write_text(
+        json.dumps(
+            {
+                "selections": [
+                    {
+                        "profile": "verifier-balanced",
+                        "provider": "anthropic",
+                        "model_id": "claude-sonnet-5-5",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        status,
+        "find_latest_corpus_dispatch_run",
+        lambda **kwargs: {"id": 5},  # noqa: ARG005
+    )
+    monkeypatch.setattr(
+        status,
+        "report_candidate_status",
+        lambda **kwargs: status.CandidateReportProbe("DOES NOT MEET", 12, "ok"),  # noqa: ARG005
+    )
+    phase, details = status.evaluate_status(
+        repo="stranske/Workflows",
+        branch="main",
+        candidate="anthropic:claude-sonnet-5-6",
+        model_id="claude-sonnet-5-6",
+        registry_path=registry,
+        profile="verifier-balanced",
+        provider="anthropic",
+        run_id=None,
+        token="tok",
+    )
+    assert phase == "adjudication_incomplete"
+    assert details["adjudicated_runs"] == 12
+
+
+def test_evaluate_status_zero_adjudicated_runs_never_incomplete(tmp_path: Path, monkeypatch):
+    registry = tmp_path / "model_registry.json"
+    registry.write_text(
+        json.dumps(
+            {
+                "selections": [
+                    {
+                        "profile": "verifier-balanced",
+                        "provider": "anthropic",
+                        "model_id": "claude-sonnet-5-5",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        status,
+        "find_latest_corpus_dispatch_run",
+        lambda **kwargs: {"id": 5},  # noqa: ARG005
+    )
+
+    def probe_factory(st: str | None):
+        def probe(**kwargs):  # noqa: ARG001
+            return status.CandidateReportProbe(st, 0, "ok")
+
+        return probe
+
+    for report_status in ("INSUFFICIENT", "DOES NOT MEET", None):
+        monkeypatch.setattr(
+            status,
+            "report_candidate_status",
+            probe_factory(report_status),
+        )
+        phase, details = status.evaluate_status(
+            repo="stranske/Workflows",
+            branch="main",
+            candidate="anthropic:claude-sonnet-5-6",
+            model_id="claude-sonnet-5-6",
+            registry_path=registry,
+            profile="verifier-balanced",
+            provider="anthropic",
+            run_id=None,
+            token="tok",
+        )
+        assert phase != "adjudication_incomplete", report_status
+        assert details.get("adjudicated_runs") == 0
+
+
 def test_report_candidate_status_cleans_temp_dir(tmp_path: Path, monkeypatch):
     created: list[Path] = []
 
