@@ -75,4 +75,10 @@ if (require.main === module) {
   }
 }
 
-module.exports = { measureFormatterFirst };
+module.exports = {
+  measureFormatterFirst,
+  isFormatterOnlyFailure,
+  agentStarted,
+  SAMPLE_SIZE,
+  MAX_AGENT_STARTS,
+};
