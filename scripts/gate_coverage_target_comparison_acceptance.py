@@ -10,7 +10,15 @@ from pathlib import Path
 ISSUE_NUMBER = 6719
 REPO = "stranske/Workflows"
 
-_GATE_ADDOPTS = '-m "not slow"'
+# Nested gate runs load under xdist CI; disable unraisableexception so Python 3.14
+# tmp_path teardown cannot flip an otherwise-green child run to exit 1 (see #6358).
+_GATE_ADDOPTS = '-m "not slow" -o addopts= -p no:unraisableexception'
+
+_GATE_SUBPROCESS_ENV_KEYS_TO_DROP = (
+    "PYTEST_XDIST_WORKER",
+    "PYTEST_XDIST_WORKER_COUNT",
+    "PYTEST_XDIST_TESTRUNUID",
+)
 
 RECORDED_COMPARISON_GATE = (
     "python -m pytest "
@@ -120,10 +128,17 @@ def _set_checkbox(line: str, checked: bool) -> str:
     return prefix + line[match.end() :]
 
 
-def all_documented_gates_pass(env: dict[str, str] | None = None) -> bool:
-    """Return True when every canonical #6719 acceptance gate command exits 0."""
+def _gate_subprocess_env(env: dict[str, str] | None = None) -> dict[str, str]:
     gate_env = {**os.environ, **(env or {})}
     gate_env["PYTEST_ADDOPTS"] = ""
+    for key in _GATE_SUBPROCESS_ENV_KEYS_TO_DROP:
+        gate_env.pop(key, None)
+    return gate_env
+
+
+def all_documented_gates_pass(env: dict[str, str] | None = None) -> bool:
+    """Return True when every canonical #6719 acceptance gate command exits 0."""
+    gate_env = _gate_subprocess_env(env)
     for gate in _DOCUMENTED_GATES:
         completed = subprocess.run(
             gate,

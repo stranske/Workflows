@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 from scripts.gate_coverage_target_comparison_acceptance import (
@@ -23,6 +25,39 @@ from scripts.runner_lib.acceptance_gate import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+# Keep nested gate subprocesses isolated from xdist parent workers (issue #6130 / #6358).
+_GATE_SUBPROCESS_ENV_KEYS_TO_DROP = (
+    "PYTEST_XDIST_WORKER",
+    "PYTEST_XDIST_WORKER_COUNT",
+    "PYTEST_XDIST_TESTRUNUID",
+)
+
+_NESTED_GATE_PYTEST_ARGS = ("-o", "addopts=", "-p", "no:unraisableexception")
+
+
+def _gate_subprocess_env() -> dict[str, str]:
+    env = {**os.environ, "PYTEST_ADDOPTS": ""}
+    for key in _GATE_SUBPROCESS_ENV_KEYS_TO_DROP:
+        env.pop(key, None)
+    return env
+
+
+def _run_documented_gate(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """Run a documented ``python -m pytest ...`` gate with the active interpreter."""
+    prefix = "python -m pytest "
+    if not command.startswith(prefix):
+        raise ValueError(f"expected python -m pytest gate command, got: {command!r}")
+    args = shlex.split(command[len(prefix) :])
+    if "no:unraisableexception" not in args:
+        args = [*_NESTED_GATE_PYTEST_ARGS, *args]
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", *args],
+        cwd=REPO_ROOT,
+        check=False,
+        env=env,
+    )
+
 
 ISSUE_6719_LEGACY_ACCEPTANCE = """
 ### Acceptance Criteria
@@ -87,15 +122,9 @@ def test_issue_6719_issue_and_pr_patchers_agree_on_gate() -> None:
 
 
 def test_issue_6719_documented_gate_commands_pass() -> None:
-    gate_env = {**os.environ, "PYTEST_ADDOPTS": ""}
+    gate_env = _gate_subprocess_env()
     for gate in (RECORDED_COMPARISON_GATE, DELIBERATE_BREAK_GATE):
-        completed = subprocess.run(
-            gate,
-            cwd=REPO_ROOT,
-            shell=True,
-            check=False,
-            env=gate_env,
-        )
+        completed = _run_documented_gate(gate, gate_env)
         assert completed.returncode == 0, gate
 
 
