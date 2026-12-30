@@ -135,8 +135,7 @@ def _parse_key_values(text: str) -> dict[str, str]:
     return values
 
 
-def _explicit_marker_specs(section: str) -> list[DeliberateBreakSpec]:
-    specs: list[DeliberateBreakSpec] = []
+def _explicit_marker(section: str) -> DeliberateBreakSpec | None:
     for line in section.splitlines():
         match = MARKER_RE.search(line.strip())
         if not match:
@@ -164,38 +163,8 @@ def _explicit_marker_specs(section: str) -> list[DeliberateBreakSpec]:
                 continue
             raise ValueError("deliberate-break marker requires test, test-file, and break-file")
         command = tuple(shlex.split(command_text)) if command_text else _pytest_command(test_id)
-        specs.append(DeliberateBreakSpec(test_id, test_file, break_file, command))
-    return specs
-
-
-def _explicit_marker_preference(spec: DeliberateBreakSpec) -> tuple[int, int]:
-    """Rank explicit markers; prefer author ``command=`` over default pytest fallback."""
-    non_pytest = 0 if _is_pytest_command(spec.command) else 1
-    return (non_pytest, len(spec.test_id))
-
-
-def _explicit_marker(section: str) -> DeliberateBreakSpec | None:
-    specs = _explicit_marker_specs(section)
-    if not specs:
-        return None
-    return max(specs, key=_explicit_marker_preference)
-
-
-def _pick_explicit_marker(markdown: str) -> DeliberateBreakSpec | None:
-    """Choose the strongest explicit marker across the PR body and Acceptance Criteria."""
-    seen: set[tuple[str, str, tuple[str, ...]]] = set()
-    specs: list[DeliberateBreakSpec] = []
-    section = _acceptance_criteria(markdown)
-    for body in (markdown, section):
-        for spec in _explicit_marker_specs(body):
-            key = (spec.test_id, spec.break_file, spec.command)
-            if key in seen:
-                continue
-            seen.add(key)
-            specs.append(spec)
-    if not specs:
-        return None
-    return max(specs, key=_explicit_marker_preference)
+        return DeliberateBreakSpec(test_id, test_file, break_file, command)
+    return None
 
 
 _PYTEST_NODE_IN_BACKTICKS_RE = re.compile(
@@ -461,10 +430,12 @@ def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | 
 def parse_deliberate_break_spec(markdown: str) -> DeliberateBreakSpec | None:
     section = _acceptance_criteria(markdown)
     # Prefer an explicit marker anywhere in the PR body so auto-status
-    # rewrites of the Acceptance Criteria section cannot drop it. When several
-    # markers survive (for example stale task checkboxes plus canonical gates),
-    # pick one with an explicit non-pytest command instead of the first line match.
-    return _pick_explicit_marker(markdown) or _fallback_marker(section, markdown)
+    # rewrites of the Acceptance Criteria section cannot drop it.
+    return (
+        _explicit_marker(markdown)
+        or _explicit_marker(section)
+        or _fallback_marker(section, markdown)
+    )
 
 
 def _pytest_command(test_id: str) -> tuple[str, ...]:
