@@ -550,9 +550,8 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
     assert dpe.detect(repo, source, target).status == dpe.EDITED
 
     diff = dpe.upstream_diff(base, product_text, source)
-    issue = _issue_for_conflict(source, consumer, diff)
     issues_file = tmp_path / "upstream-issues.json"
-    issues_file.write_text(json.dumps([issue]), encoding="utf-8")
+    issues_file.write_text("[]", encoding="utf-8")
     gh = tmp_path / "gh"
     gh.write_text(
         "#!/bin/sh\n"
@@ -578,9 +577,26 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
         encoding="utf-8",
     )
     delivery_plan = compile_manifest(manifest).to_plan()
+    record_file = tmp_path / "product_edits.json"
+
     _run_maint68_copy(tmp_path, delivery_plan, repo=consumer)
 
-    record_file = tmp_path / "product_edits.json"
+    held_record = json.loads(record_file.read_text(encoding="utf-8"))
+    assert held_record["product_edit_checked"] == [source]
+    (held_edit,) = held_record["product_edits"]
+    assert held_edit["action"] == dpe.ACTION_KEPT
+    assert _git(consumer_root, "diff", "HEAD", "--", source) == ""
+    initial_plan = dpe.plan_upstream_issues([{"repo": consumer, **held_record}], [])
+    assert initial_plan["close"] == []
+    (proposed_issue,) = initial_plan["upsert"]
+    assert proposed_issue["number"] is None
+    assert proposed_issue["source"] == source
+    assert diff.rstrip() in proposed_issue["body"]
+
+    issue = {**proposed_issue, "number": 42}
+    issues_file.write_text(json.dumps([issue]), encoding="utf-8")
+    _run_maint68_copy(tmp_path, delivery_plan, repo=consumer)
+
     record = json.loads(record_file.read_text(encoding="utf-8"))
     assert record["product_edit_checked"] == [source]
     (edit,) = record["product_edits"]
