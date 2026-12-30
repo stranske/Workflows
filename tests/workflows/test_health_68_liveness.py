@@ -83,6 +83,20 @@ def test_no_step_can_skip_the_comparison_inside_a_running_job() -> None:
     assert "health-68-last-compared" not in text
 
 
+def test_check_drift_exports_cross_repo_read_tokens_before_compare() -> None:
+    """Fleet compare must export PAT/app tokens, not only the default GITHUB_TOKEN."""
+    data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    steps = data["jobs"]["check-drift"]["steps"]
+    compare_index = next(i for i, step in enumerate(steps) if step.get("name") == COMPARE_STEP)
+    setup = next(step for step in steps if str(step.get("uses", "")).endswith("setup-api-client"))
+    setup_index = steps.index(setup)
+    assert setup_index < compare_index
+    inputs = setup.get("with") or {}
+    assert inputs.get("service_bot_pat") == "${{ secrets.SERVICE_BOT_PAT }}"
+    assert inputs.get("owner_pr_pat") == "${{ secrets.OWNER_PR_PAT }}"
+    assert "DRIFT_TOKEN:" not in WORKFLOW.read_text(encoding="utf-8")
+
+
 def test_comparison_reads_the_drain_history() -> None:
     data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     steps = data["jobs"]["check-drift"]["steps"]

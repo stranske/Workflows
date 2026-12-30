@@ -400,7 +400,7 @@ def select_read_token(
         source = candidate["source"]
         session = session_for_token(candidate["token"], session_factory=session_factory)
         first_failure = ""
-        for repo in repos[:TOKEN_PROBE_REPO_LIMIT]:
+        for repo in repos:
             try:
                 repo_response = session.get(f"https://api.github.com/repos/{repo}")
             except requests.RequestException as exc:
@@ -408,13 +408,17 @@ def select_read_token(
                 first_failure = first_failure or (
                     f"repo preflight failed for {repo}: request failed ({type(exc).__name__})"
                 )
-                continue
+                break
             if repo_response.status_code >= 400:
                 first_failure = (
                     first_failure
                     or f"repo preflight failed for {repo}: {response_failure_reason(repo_response)}"
                 )
-                continue
+                break
+        if first_failure:
+            rejected.append({"source": source, "reason": first_failure})
+            continue
+        for repo in repos[:TOKEN_PROBE_REPO_LIMIT]:
             for path in probe_paths:
                 if not path:
                     diagnostics["selected_source"] = source
