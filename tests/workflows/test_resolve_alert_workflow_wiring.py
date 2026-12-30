@@ -140,7 +140,8 @@ def test_auth_alert_titles_are_distinct_so_no_check_closes_another():
     assert not any("CODEX_AUTH_JSON" in title for title in titles)
     codex = (WORKFLOWS / "health-46-codex-auth-check.yml").read_text(encoding="utf-8")
     # Codex's duplicate check must ignore the Cursor/Muse alerts that share its label.
-    assert "includes('CODEX_AUTH_JSON')" in codex
+    assert "isGenuineCodexAlert" in codex
+    assert "issues.data.filter(isGenuineCodexAlert)" in codex
 
 
 def _run_composite(tmp_path, status, open_issues):

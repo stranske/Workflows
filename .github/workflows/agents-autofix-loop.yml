@@ -72,6 +72,7 @@ jobs:
       head_sha: ${{ steps.evaluate.outputs.head_sha }}
       appendix: ${{ steps.evaluate.outputs.appendix }}
       stop_reason: ${{ steps.evaluate.outputs.stop_reason }}
+      formatter_first_waited_ms: ${{ steps.evaluate.outputs.formatter_first_waited_ms }}
       agent_type: ${{ steps.evaluate.outputs.agent_type }}
       attempts: ${{ steps.evaluate.outputs.attempts }}
       max_attempts: ${{ steps.evaluate.outputs.max_attempts }}
@@ -107,6 +108,7 @@ jobs:
             .github/agents/registry.yml
             .github/scripts/agent_registry.js
             .github/scripts/failed_job_lines.js
+            .github/scripts/formatter_first_gate_wait.js
             .github/scripts/prompt_injection_guard.js
             .github/actions/setup-api-client
             .github/scripts/error_classifier.js
@@ -313,6 +315,7 @@ jobs:
               head_sha: '',
               appendix: '',
               stop_reason: '',
+              formatter_first_waited_ms: '',
               agent_type: '',
               attempts: '0',
               max_attempts: '2',
@@ -689,7 +692,6 @@ jobs:
                   }
                 }
               }
-
               failingJobs.push(detailLines.join('\n'));
 
               if (!triggerJob && !isSummaryJobName(job.name)) {
@@ -751,6 +753,46 @@ jobs:
 
             if (orderedFailingJobs.length === 0) {
               return stop('Gate has no failing jobs', 'no_failing_jobs');
+            }
+
+            const {
+              failedJobNamesFromGateJobs,
+              maybeWaitForFormatterFirst,
+            } = require('./.github/scripts/formatter_first_gate_wait.js');
+            const formatterWait = await maybeWaitForFormatterFirst({
+              github,
+              withRetry: (fn) => withRetry(fn, { github }),
+              paginateWithRetry: (method, params) => paginateWithRetry(github, method, params),
+              core,
+              fs,
+              owner,
+              repo,
+              prNumber,
+              headSha,
+              gateWorkflowId: run.workflow_id,
+              failedJobNames: failedJobNamesFromGateJobs(jobs, isFailure),
+              isLocalLoopOwned,
+              isAgentsPaused,
+              process,
+            });
+            if (formatterWait) {
+              outputs.formatter_first_waited_ms = String(formatterWait.waited_ms);
+              if (formatterWait.hit) {
+                return stop('formatter pushed a fix and a new Gate started', 'formatter_first');
+              }
+              if (formatterWait.eligibility_stop) {
+                const reason =
+                  formatterWait.eligibility_stop === 'autofix_disabled'
+                    ? 'autofix disabled for this pull request'
+                    : formatterWait.eligibility_stop === 'pr_not_open_after_wait'
+                      ? 'pull request no longer eligible after formatter wait'
+                      : formatterWait.eligibility_stop === 'local_loop'
+                        ? 'agents:local-loop owns this pull request'
+                        : formatterWait.eligibility_stop === 'agents_paused'
+                          ? 'agents:paused halts agent activity on this pull request'
+                          : 'could not revalidate pull request eligibility after formatter wait';
+                return stop(reason, formatterWait.eligibility_stop);
+              }
             }
 
             // Auto-escalation: only after confirming real failed/timed-out Gate jobs.
