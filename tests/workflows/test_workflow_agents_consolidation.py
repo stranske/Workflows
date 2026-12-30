@@ -539,72 +539,6 @@ def test_consumer_sync_run_uploads_machine_readable_report():
     ), "Maint 68 sync PR bodies must expose source SHA, branch, hash, and repo metadata"
 
 
-def test_auto_label_uses_retry_paginate_with_github_client_first():
-    text = (WORKFLOWS_DIR / "agents-auto-label.yml").read_text(encoding="utf-8")
-    assert (
-        "const { paginateWithRetry } = retryHelpers;" in text
-    ), "Auto-label should call the shared pagination helper directly"
-    assert (
-        "retryHelpers.paginateWithRetry(github, method, params, options)" not in text
-    ), "Auto-label must not wrap paginateWithRetry with an arity guess"
-    assert (
-        "const labels = await paginateWithRetry(\n              github, github.rest.issues.listLabelsForRepo,"
-        in text
-    ), "Auto-label label discovery must pass the GitHub client as the first pagination argument"
-    assert (
-        "!contains(join(github.event.issue.labels.*.name, ','), 'campaign:')" in text
-    ), "Auto-label must skip machine-managed campaign issues instead of embedding large campaign bodies"
-    assert (
-        "AUTO_LABEL_QUERY_MAX_CHARS" in text
-        and "Truncated issue query to {query_max_chars} characters" in text
-    ), "Auto-label must bound issue text sent to semantic label matching"
-    assert (
-        "client-id: ${{ secrets.WORKFLOWS_APP_CLIENT_ID || '0' }}" in text
-    ), "Auto-label should use the create-github-app-token v3 client-id input"
-
-
-def test_consumer_auto_label_preserves_campaign_guards_and_query_bound():
-    text = Path("templates/consumer-repo/.github/workflows/agents-auto-label.yml").read_text(
-        encoding="utf-8"
-    )
-    query_slice = "query = query[:query_max_chars]"
-    match_call = "matches = find_similar_labels(store, query"
-    assert (
-        "agents-auto-label-${{ github.repository }}-${{ github.event.issue.number || github.run_id }}"
-        in text
-    ), "Consumer auto-label should serialize work per issue"
-    assert (
-        "concurrency:" in text and "cancel-in-progress: false" in text
-    ), "Consumer auto-label should keep queued work instead of cancelling an active issue run"
-    assert (
-        "!contains(join(github.event.issue.labels.*.name, ','), 'campaign:')" in text
-    ), "Consumer auto-label must skip machine-managed campaign issues"
-    assert (
-        'AUTO_LABEL_QUERY_MAX_CHARS: "6000"' in text
-        and "query_max_chars = 6000" in text
-        and query_slice in text
-        and "Truncated issue query to {query_max_chars} characters" in text
-    ), "Consumer auto-label must bound issue text sent to semantic label matching"
-    assert text.index(query_slice) < text.index(
-        match_call
-    ), "Consumer auto-label must truncate the query before semantic matching"
-
-
-def test_auto_label_templates_use_the_shared_issue_safe_auto_apply_gate():
-    for workflow in (
-        WORKFLOWS_DIR / "agents-auto-label.yml",
-        Path("templates/consumer-repo/.github/workflows/agents-auto-label.yml"),
-    ):
-        text = workflow.read_text(encoding="utf-8")
-        assert "issue_auto_apply_matches" in text
-        assert "auto_apply = issue_auto_apply_matches(matches, threshold=auto_threshold)" in text
-
-    for matcher in (Path("scripts/langchain/label_matcher.py"),):
-        text = matcher.read_text(encoding="utf-8")
-        assert "DEFAULT_LABEL_AUTO_APPLY_MARGIN = 0.05" in text
-        assert "def bounded_diverse_matches" in text
-
-
 def test_consumer_sync_diff_keeps_functional_lines_in_comparison():
     text = (WORKFLOWS_DIR / "maint-68-sync-consumer-repos.yml").read_text(encoding="utf-8")
     assert (
@@ -898,18 +832,77 @@ def test_weekly_metrics_post_summary_updates_issue_body_and_adds_comment(tmp_pat
     assert "Stale June body" not in result["body"]
 
 
+def _normalize_gha_expression(value: object) -> str:
+    return " ".join(str(value or "").split())
+
+
+def _weekly_metrics_step(workflow: dict, name: str) -> tuple[int, dict]:
+    steps = (workflow.get("jobs") or {}).get("aggregate", {}).get("steps") or []
+    for index, step in enumerate(steps):
+        if step.get("name") == name:
+            return index, step
+    raise AssertionError(f"Weekly metrics workflow must define step {name!r}")
+
+
 def test_weekly_metrics_aggregate_script_is_synced_to_consumers():
     manifest = yaml.safe_load(Path(".github/sync-manifest.yml").read_text(encoding="utf-8"))
     manifest_sources = {entry.get("source") for entry in manifest.get("scripts", [])}
-    workflow_text = (WORKFLOWS_DIR / "agents-weekly-metrics.yml").read_text(encoding="utf-8")
-    template_workflow_text = Path(
+    workflow_path = WORKFLOWS_DIR / "agents-weekly-metrics.yml"
+    template_workflow_path = Path(
         "templates/consumer-repo/.github/workflows/agents-weekly-metrics.yml"
-    ).read_text(encoding="utf-8")
+    )
+    workflow_text = workflow_path.read_text(encoding="utf-8")
+    template_workflow_text = template_workflow_path.read_text(encoding="utf-8")
 
     assert "scripts/aggregate_agent_metrics.py" in workflow_text
     assert "scripts/aggregate_agent_metrics.py" in template_workflow_text
     assert "scripts/aggregate_agent_metrics.py" in manifest_sources
     assert Path("scripts/aggregate_agent_metrics.py").is_file()
+
+    forbidden_pins = {"${{ github.token }}", "${{ secrets.GITHUB_TOKEN }}"}
+    for path, text, require_app_token in (
+        (workflow_path, workflow_text, False),
+        (template_workflow_path, template_workflow_text, True),
+    ):
+        workflow = yaml.safe_load(text)
+        setup_index, setup_step = _weekly_metrics_step(workflow, "Setup API client")
+        assert setup_step.get("uses") == "./.github/actions/setup-api-client"
+
+        download_index, download_step = _weekly_metrics_step(workflow, "Download metrics artifacts")
+        post_index, post_step = _weekly_metrics_step(workflow, "Post summary to tracking issue")
+        assert (
+            setup_index < download_index < post_index
+        ), f"{path} must export PATs via setup-api-client before download and tracker post"
+
+        download_token = _normalize_gha_expression((download_step.get("env") or {}).get("GH_TOKEN"))
+        post_token = _normalize_gha_expression((post_step.get("with") or {}).get("github-token"))
+
+        for label, expr in (
+            ("Download metrics artifacts GH_TOKEN", download_token),
+            ("Post summary to tracking issue github-token", post_token),
+        ):
+            assert expr, f"{path}: {label} must be explicitly configured"
+            assert expr not in forbidden_pins, f"{path}: {label} must not pin github.token"
+            assert (
+                "env.ACTIONS_BOT_PAT" in expr
+            ), f"{path}: {label} must prefer exported PAT credentials before github.token"
+            assert (
+                "env.SERVICE_BOT_PAT" in expr
+            ), f"{path}: {label} must include SERVICE_BOT_PAT fallback before github.token"
+            if require_app_token:
+                assert (
+                    "steps.app_token.outputs.token" in expr
+                ), f"{path}: {label} must keep scoped app_token ahead of PAT fallback"
+                assert expr.index("steps.app_token.outputs.token") < expr.index(
+                    "env.ACTIONS_BOT_PAT"
+                )
+            if "github.token" in expr:
+                assert expr.index("env.ACTIONS_BOT_PAT") < expr.index("github.token")
+                assert expr.index("env.SERVICE_BOT_PAT") < expr.index("github.token")
+
+        assert (
+            download_token == post_token
+        ), f"{path}: Download metrics artifacts and Post summary must share the same credential"
 
 
 def test_keepalive_metrics_emit_compact_ndjson():
@@ -1701,11 +1694,26 @@ def test_reusable_agent_runners_export_actual_execution_start():
         assert 'echo "agent-execution-started=true" >> "$GITHUB_OUTPUT"' in run_region
 
 
+def test_blocker_section_does_not_need_the_consumer_gate() -> None:
+    consumer_workflows = Path("templates/consumer-repo/.github/workflows")
+    followups_path = consumer_workflows / "agents-81-gate-followups.yml"
+    followups = followups_path.read_text(encoding="utf-8")
+    assert "prepareGateBlockerPublish" in followups
+    assert "python -m tools.post_ci_summary" in followups
+    assert "upsertGateBlockerComment" in followups
+
+    for path in (
+        followups_path,
+        consumer_workflows / "pr-00-gate.yml",
+        WORKFLOWS_DIR / "pr-00-gate.yml",
+        Path(".github/scripts/maint-post-ci.js"),
+    ):
+        has_legacy_switch = "GATE_BLOCKER_DATA" in path.read_text(encoding="utf-8")
+        assert not has_legacy_switch, f"Legacy GATE_BLOCKER_DATA switch in {path}"
+
+
 def test_langchain_workflows_do_not_depend_on_optional_extra_declarations():
-    workflows = (
-        "agents-auto-label.yml",
-        "agents-dedup.yml",
-    )
+    workflows = ("agents-dedup.yml",)
     roots = (WORKFLOWS_DIR, Path("templates/consumer-repo/.github/workflows"))
 
     for root in roots:

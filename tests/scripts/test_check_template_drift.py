@@ -15,7 +15,6 @@ from scripts.consumer_sync.check_template_drift import (
     drift_between,
     main,
     normalize_text,
-    normalized_sha256,
     read_allowlist,
     read_manifest_workflow_names,
     render_summary,
@@ -97,8 +96,7 @@ def test_drift_between_honors_matching_fingerprinted_allowlist() -> None:
             AllowlistEntry(
                 main_path=".github/workflows/agents-demo.yml",
                 template_path="templates/consumer-repo/.github/workflows/agents-demo.yml",
-                main_sha256=normalized_sha256(main),
-                template_sha256=normalized_sha256(template),
+                diff_sha256=check_template_drift.normalized_diff_sha256(main, template),
                 reason="intentional baseline",
             ),
         )
@@ -125,8 +123,7 @@ def test_drift_between_rejects_stale_allowlist_fingerprint() -> None:
             AllowlistEntry(
                 main_path=".github/workflows/agents-demo.yml",
                 template_path="templates/consumer-repo/.github/workflows/agents-demo.yml",
-                main_sha256=normalized_sha256(main),
-                template_sha256=normalized_sha256(template),
+                diff_sha256=check_template_drift.normalized_diff_sha256(main, template),
                 reason="intentional baseline",
             ),
         )
@@ -224,8 +221,7 @@ def test_cli_passes_on_allowlisted_agent_template_drift(tmp_path: Path) -> None:
                 "[pair.demo]",
                 "main = .github/workflows/agents-demo.yml",
                 "template = templates/consumer-repo/.github/workflows/agents-demo.yml",
-                f"main_sha256 = {normalized_sha256(main)}",
-                f"template_sha256 = {normalized_sha256(template)}",
+                f"diff_sha256 = {check_template_drift.normalized_diff_sha256(main, template)}",
                 "reason = intentional test baseline",
                 "",
             ]
@@ -422,7 +418,8 @@ def test_check_pairs_reports_missing_template_hash(tmp_path: Path) -> None:
     results = check_pairs(tmp_path, pairs, allowlist)
     assert len(results) == 1
     assert results[0].status == "drift"
-    assert results[0].template_sha256 == ""
+    assert results[0].diff_sha256 == ""
+    assert results[0].diff_lines == ()
     assert results[0].reason == "template counterpart is missing"
 
 
@@ -439,13 +436,13 @@ def test_check_pairs_reports_allowlisted_reason(tmp_path: Path) -> None:
     main_workflow.write_text(main_text, encoding="utf-8")
     template_workflow.write_text(template_text, encoding="utf-8")
 
+    expected_diff_hash = check_template_drift.normalized_diff_sha256(main_text, template_text)
     allowlist = TemplateDriftAllowlist(
         (
             AllowlistEntry(
                 main_path=".github/workflows/agents-demo.yml",
                 template_path="templates/consumer-repo/.github/workflows/agents-demo.yml",
-                main_sha256=normalized_sha256(main_text),
-                template_sha256=normalized_sha256(template_text),
+                diff_sha256=expected_diff_hash,
                 reason="intentional baseline drift",
             ),
         )
@@ -457,8 +454,8 @@ def test_check_pairs_reports_allowlisted_reason(tmp_path: Path) -> None:
     assert len(results) == 1
     assert results[0].status == "allowlisted"
     assert results[0].reason == "intentional baseline drift"
-    assert results[0].main_sha256 == normalized_sha256(main_text)
-    assert results[0].template_sha256 == normalized_sha256(template_text)
+    assert results[0].diff_sha256 == expected_diff_hash
+    assert results[0].diff_lines == ()
 
 
 def test_check_pairs_reports_in_sync_status(tmp_path: Path) -> None:
@@ -489,8 +486,7 @@ def test_read_allowlist_reads_review_metadata_fields(tmp_path: Path) -> None:
 [pair.demo]
 main = .github/workflows/main.yml
 template = templates/consumer-repo/.github/workflows/main.yml
-main_sha256 = main
-template_sha256 = template
+diff_sha256 = diff-hash
 divergence = intentional
 divergence_reviewed = 2026-10-10
 fingerprint_refreshed = 2026-10-12
@@ -525,16 +521,20 @@ def test_render_summary_reports_review_age_from_the_checkers_clock(
 
     summary = render_summary(
         [
-            check_template_drift.PairResult("main.yml", "template.yml", "in_sync", "a", "b"),
+            check_template_drift.PairResult("main.yml", "template.yml", "in_sync", "a"),
             check_template_drift.PairResult(
-                "drift.yml", "template.yml", "drift", "a", "b", "changed"
+                "drift.yml",
+                "template.yml",
+                "drift",
+                "a",
+                "changed",
+                diff_lines=("-old", "+new"),
             ),
             check_template_drift.PairResult(
                 "allowed.yml",
                 "template.yml",
                 "allowlisted",
                 "a",
-                "b",
                 "intentional",
                 "2026-10-10",
                 "2026-10-10",
@@ -543,6 +543,8 @@ def test_render_summary_reports_review_age_from_the_checkers_clock(
     )
 
     assert "unallowlisted drift: 1" in summary
+    assert "-old" in summary
+    assert "+new" in summary
     assert "pairs where divergence_reviewed == fingerprint_refreshed: 1 of 1" in summary
     assert "(7d ago)" in summary
     assert "(same date as fingerprint_refreshed)" in summary
@@ -558,6 +560,8 @@ def test_main_reports_drift_on_stderr_and_prints_an_allowlist_template(
     captured = capsys.readouterr()
     assert "Unallowlisted Drift" in summary_path.read_text(encoding="utf-8")
     assert "Unallowlisted Drift" in captured.out
+    assert "-one" in captured.out
+    assert "+two" in captured.out
     assert "::error::Unallowlisted template drift detected." in captured.err
 
     assert main(["--repo-root", str(tmp_path), "--print-allowlist-template"]) == 0
@@ -565,8 +569,8 @@ def test_main_reports_drift_on_stderr_and_prints_an_allowlist_template(
     assert "[pair.1]" in template
     assert "main = .github/workflows/agents-demo.yml" in template
     assert "template = templates/consumer-repo/.github/workflows/agents-demo.yml" in template
-    assert f"main_sha256 = {normalized_sha256('one' + chr(10))}" in template
-    assert f"template_sha256 = {normalized_sha256('two' + chr(10))}" in template
+    expected_diff = check_template_drift.normalized_diff_sha256("one\n", "two\n")
+    assert f"diff_sha256 = {expected_diff}" in template
 
 
 def test_print_allowlist_template_is_empty_when_the_drift_is_already_allowlisted(
@@ -574,13 +578,13 @@ def test_print_allowlist_template_is_empty_when_the_drift_is_already_allowlisted
 ) -> None:
     _write_pair(tmp_path, "agents-demo.yml", "one\n", "two\n")
     allowlist_path = tmp_path / "allowlist.ini"
+    expected_diff = check_template_drift.normalized_diff_sha256("one\n", "two\n")
     allowlist_path.write_text(
         f"""
 [pair.demo]
 main = .github/workflows/agents-demo.yml
 template = templates/consumer-repo/.github/workflows/agents-demo.yml
-main_sha256 = {normalized_sha256("one" + chr(10))}
-template_sha256 = {normalized_sha256("two" + chr(10))}
+diff_sha256 = {expected_diff}
 divergence = intentional
 """,
         encoding="utf-8",
@@ -592,11 +596,136 @@ divergence = intentional
     assert main(args) == 0
 
 
+def test_identical_edit_to_both_files_needs_no_refresh(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    main_v1 = (
+        "name: Demo\n"
+        "on: push\n"
+        "jobs:\n"
+        "  run:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    # main-only comment\n"
+        "    timeout-minutes: 10\n"
+        "    steps:\n"
+        "      - run: echo ok\n"
+    )
+    template_v1 = (
+        "name: Demo\n"
+        "on: push\n"
+        "jobs:\n"
+        "  run:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    # template-only comment\n"
+        "    timeout-minutes: 10\n"
+        "    steps:\n"
+        "      - run: echo ok\n"
+    )
+    _write_pair(tmp_path, "agents-demo.yml", main_v1, template_v1)
+
+    assert main(["--repo-root", str(tmp_path), "--print-allowlist-template"]) == 0
+    generated_allowlist = capsys.readouterr().out
+    allowlist_path = tmp_path / "config" / "template-drift-allowlist.txt"
+    allowlist_path.parent.mkdir(parents=True)
+    allowlist_path.write_text(generated_allowlist, encoding="utf-8")
+
+    args = ["--repo-root", str(tmp_path), "--allowlist", str(allowlist_path)]
+    assert main(args) == 0
+    capsys.readouterr()
+
+    # Case 1: Identical edit away from the existing difference (shifts line numbers too).
+    main_v2 = "# header added to both\n" + main_v1.replace("echo ok", "echo updated")
+    template_v2 = "# header added to both\n" + template_v1.replace("echo ok", "echo updated")
+    _write_pair(tmp_path, "agents-demo.yml", main_v2, template_v2)
+
+    assert main(args) == 0
+    assert allowlist_path.read_text(encoding="utf-8") == generated_allowlist
+    capsys.readouterr()
+
+    # Case 2: Identical edit directly beside the existing difference (both lines
+    # immediately before and after the differing comment line are edited, plus a
+    # shared line is inserted right beside it).
+    main_v3 = main_v2.replace(
+        "    runs-on: ubuntu-latest\n    # main-only comment\n    timeout-minutes: 10\n",
+        (
+            "    runs-on: ubuntu-24.04\n"
+            "    # main-only comment\n"
+            "    permissions: read-all\n"
+            "    timeout-minutes: 15\n"
+        ),
+    )
+    template_v3 = template_v2.replace(
+        "    runs-on: ubuntu-latest\n    # template-only comment\n    timeout-minutes: 10\n",
+        (
+            "    runs-on: ubuntu-24.04\n"
+            "    # template-only comment\n"
+            "    permissions: read-all\n"
+            "    timeout-minutes: 15\n"
+        ),
+    )
+    _write_pair(tmp_path, "agents-demo.yml", main_v3, template_v3)
+
+    assert main(args) == 0
+    assert allowlist_path.read_text(encoding="utf-8") == generated_allowlist
+
+
+def test_one_sided_edit_fails_and_names_the_lines(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    main_v1 = (
+        "name: main\n"
+        "jobs:\n"
+        "  check:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    timeout-minutes: 10\n"
+    )
+    template_v1 = (
+        "name: template\n"
+        "jobs:\n"
+        "  check:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    timeout-minutes: 10\n"
+    )
+    _write_pair(tmp_path, "agents-demo.yml", main_v1, template_v1)
+
+    assert main(["--repo-root", str(tmp_path), "--print-allowlist-template"]) == 0
+    allowlist_path = tmp_path / "config" / "template-drift-allowlist.txt"
+    allowlist_path.parent.mkdir(parents=True)
+    allowlist_path.write_text(capsys.readouterr().out, encoding="utf-8")
+
+    args = ["--repo-root", str(tmp_path), "--allowlist", str(allowlist_path)]
+    assert main(args) == 0
+    capsys.readouterr()
+
+    # Edit template only: check must fail and print the changed lines.
+    template_v2 = template_v1.replace(
+        "    timeout-minutes: 10\n",
+        "    timeout-minutes: 25\n    continue-on-error: true\n",
+    )
+    _write_pair(tmp_path, "agents-demo.yml", main_v1, template_v2)
+
+    assert main(args) == 1
+    output = capsys.readouterr().out
+    assert "Unallowlisted Drift" in output
+    assert "-    timeout-minutes: 10" in output
+    assert "+    timeout-minutes: 25" in output
+    assert "+    continue-on-error: true" in output
+
+    # Edit main only: check must fail and print the main-only line.
+    main_v2 = main_v1 + "    concurrency: demo\n"
+    _write_pair(tmp_path, "agents-demo.yml", main_v2, template_v1)
+
+    assert main(args) == 1
+    output = capsys.readouterr().out
+    assert "Unallowlisted Drift" in output
+    assert "-    concurrency: demo" in output
+
+
 def _write_pair(tmp_path: Path, filename: str, main: str, template: str) -> None:
     main_path = tmp_path / ".github" / "workflows" / filename
     template_path = tmp_path / "templates" / "consumer-repo" / ".github" / "workflows" / filename
-    main_path.parent.mkdir(parents=True)
-    template_path.parent.mkdir(parents=True)
+    main_path.parent.mkdir(parents=True, exist_ok=True)
+    template_path.parent.mkdir(parents=True, exist_ok=True)
     main_path.write_text(main, encoding="utf-8")
     template_path.write_text(template, encoding="utf-8")
 

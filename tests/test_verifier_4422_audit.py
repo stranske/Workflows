@@ -24,6 +24,23 @@ audit = module_from_spec(_AUDIT_SPEC)
 _AUDIT_SPEC.loader.exec_module(audit)
 
 EXCLUDED_REPO = "stranske/collab-admin"
+_PINNED_WORKFLOW_SHA = "021ec67ef580c83a88402a1574e27ea34db14dde"
+
+
+def _require_git_object(rev: str) -> None:
+    probe = subprocess.run(
+        ["git", "cat-file", "-e", rev],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    # Plain absence exits 1 silently; a failed lazy fetch also exits 1, but says why.
+    if probe.returncode == 1 and not probe.stderr.strip():
+        pytest.skip(f"{rev} not available (shallow clone or missing ref)")
+    if probe.returncode != 0:
+        raise AssertionError(
+            f"git cat-file -e {rev} failed with exit code {probe.returncode}: {probe.stderr.strip()}"
+        )
 
 
 def _run_audit_cli(command: str, *, cwd: Path = REPO_ROOT) -> subprocess.CompletedProcess[str]:
@@ -371,6 +388,7 @@ def test_owner_excluded_repository_is_rejected_before_surface_resolution() -> No
 
 
 def test_resolve_production_surfaces_identifies_the_selected_run_revision() -> None:
+    _require_git_object(_PINNED_WORKFLOW_SHA)
     resolved = audit.resolve_production_surfaces(REPO_ROOT)
     locations = resolved["locations"]
     assert [item["path"] for item in locations["pr_verifier.py"]] == [
@@ -406,6 +424,7 @@ def test_resolve_production_surfaces_identifies_the_selected_run_revision() -> N
 
 
 def test_resolve_command_matches_the_library_and_audit_record(tmp_path: Path) -> None:
+    _require_git_object(_PINNED_WORKFLOW_SHA)
     completed = _run_audit_cli("resolve-production-surfaces", cwd=tmp_path)
     assert completed.returncode == 0, completed.stderr
     payload = json.loads(completed.stdout)
@@ -701,3 +720,32 @@ def test_report_is_truncation_concerns_requires_both_markers() -> None:
     assert not audit.report_is_truncation_concerns(
         "## Provider Comparison Report\n| openai | gpt | CONCERNS | 80% | real defect |\n"
     )
+
+
+def test_require_git_object_skips_missing_and_fails_on_git_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded: list[list[str]] = []
+
+    def fake_run(returncode: int, stderr: str = ""):
+        def _runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            recorded.append(cmd)
+            return subprocess.CompletedProcess(cmd, returncode, "", stderr)
+
+        return _runner
+
+    monkeypatch.setattr(subprocess, "run", fake_run(0))
+    _require_git_object(_PINNED_WORKFLOW_SHA)
+    assert recorded[-1] == ["git", "cat-file", "-e", _PINNED_WORKFLOW_SHA]
+
+    monkeypatch.setattr(subprocess, "run", fake_run(1))
+    with pytest.raises(pytest.skip.Exception, match=_PINNED_WORKFLOW_SHA):
+        _require_git_object(_PINNED_WORKFLOW_SHA)
+
+    monkeypatch.setattr(subprocess, "run", fake_run(1, "fatal: transport 'https' not allowed"))
+    with pytest.raises(AssertionError, match="exit code 1: fatal"):
+        _require_git_object(_PINNED_WORKFLOW_SHA)
+
+    monkeypatch.setattr(subprocess, "run", fake_run(128, "fatal: not a git repository"))
+    with pytest.raises(AssertionError, match="exit code 128"):
+        _require_git_object(_PINNED_WORKFLOW_SHA)

@@ -1,0 +1,8 @@
+2026-12-28T05:01:10.1000000Z ##[group]Run node --test .github/scripts/__tests__/path-classifier.test.js
+2026-12-28T05:01:10.2000000Z ##[36;1mnode --test .github/scripts/__tests__/path-classifier.test.js
+2026-12-28T05:01:12.3000000Z TAP version 13
+2026-12-28T05:01:12.4000000Z not ok 1 - classifies docs-only changes when every path matches docs rules
+2026-12-28T05:01:12.5000000Z   ---
+2026-12-28T05:01:12.6000000Z   failureType: 'testCodeFailure'
+2026-12-28T05:01:12.7000000Z   error: 'Expected values to be strictly equal'
+2026-12-28T05:01:12.8000000Z ##[error]Process completed with exit code 1.

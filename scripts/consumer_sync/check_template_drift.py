@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import configparser
+import difflib
 import hashlib
 import re
 import sys
@@ -29,8 +30,7 @@ class WorkflowPair:
 class AllowlistEntry:
     main_path: str
     template_path: str
-    main_sha256: str
-    template_sha256: str
+    diff_sha256: str
     reason: str
     divergence_reviewed: str = ""
     fingerprint_refreshed: str = ""
@@ -46,8 +46,7 @@ class AllowlistEntry:
         return (
             self.main_path == main_path
             and self.template_path == template_path
-            and self.main_sha256 == normalized_sha256(main_text)
-            and self.template_sha256 == normalized_sha256(template_text)
+            and self.diff_sha256 == normalized_diff_sha256(main_text, template_text)
         )
 
 
@@ -79,11 +78,11 @@ class PairResult:
     main_path: str
     template_path: str
     status: str
-    main_sha256: str
-    template_sha256: str
+    diff_sha256: str
     reason: str = ""
     divergence_reviewed: str = ""
     fingerprint_refreshed: str = ""
+    diff_lines: tuple[str, ...] = ()
 
 
 # Matches a GitHub Actions `uses:` line and captures the action path (owner/repo,
@@ -137,8 +136,39 @@ def normalize_text(text: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def normalized_sha256(text: str) -> str:
-    return hashlib.sha256(normalize_text(text).encode("utf-8")).hexdigest()
+def _normalized_diff_hunks(main_text: str, template_text: str) -> tuple[tuple[str, ...], ...]:
+    """Return changed line hunks between normalized main and template texts.
+
+    Line numbers and unchanged context lines are excluded so identical edits in
+    both files — including directly beside an existing difference — leave the
+    hunks unchanged.
+    """
+    main_lines = normalize_text(main_text).splitlines()
+    template_lines = normalize_text(template_text).splitlines()
+    matcher = difflib.SequenceMatcher(None, main_lines, template_lines, autojunk=False)
+    hunks: list[tuple[str, ...]] = []
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            continue
+        hunk = [f"-{line}" for line in main_lines[i1:i2]]
+        hunk.extend(f"+{line}" for line in template_lines[j1:j2])
+        hunks.append(tuple(hunk))
+    return tuple(hunks)
+
+
+def normalized_diff_lines(main_text: str, template_text: str) -> tuple[str, ...]:
+    """Return normalized `-`/`+` diff lines without line numbers or context."""
+    return tuple(line for hunk in _normalized_diff_hunks(main_text, template_text) for line in hunk)
+
+
+def _hash_diff_hunks(hunks: tuple[tuple[str, ...], ...]) -> str:
+    payload = "\x00".join("\n".join(hunk) for hunk in hunks)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def normalized_diff_sha256(main_text: str, template_text: str) -> str:
+    """Fingerprint the normalized line-level difference between two texts."""
+    return _hash_diff_hunks(_normalized_diff_hunks(main_text, template_text))
 
 
 def drift_between(
@@ -181,8 +211,7 @@ def read_allowlist(path: Path) -> TemplateDriftAllowlist:
             AllowlistEntry(
                 main_path=parser.get(section, "main"),
                 template_path=parser.get(section, "template"),
-                main_sha256=parser.get(section, "main_sha256"),
-                template_sha256=parser.get(section, "template_sha256"),
+                diff_sha256=parser.get(section, "diff_sha256").strip(),
                 reason=parser.get(
                     section,
                     "divergence",
@@ -247,7 +276,6 @@ def check_pairs(
         main_text = pair.main_path.read_text(encoding="utf-8")
         main_rel = pair.main_path.relative_to(repo_root).as_posix()
         template_rel = pair.template_path.relative_to(repo_root).as_posix()
-        main_hash = normalized_sha256(main_text)
 
         if not pair.template_path.exists():
             results.append(
@@ -255,56 +283,52 @@ def check_pairs(
                     main_path=main_rel,
                     template_path=template_rel,
                     status="drift",
-                    main_sha256=main_hash,
-                    template_sha256="",
+                    diff_sha256="",
                     reason="template counterpart is missing",
                 )
             )
             continue
 
         template_text = pair.template_path.read_text(encoding="utf-8")
-        template_hash = normalized_sha256(template_text)
+        hunks = _normalized_diff_hunks(main_text, template_text)
+        diff_hash = _hash_diff_hunks(hunks)
+        diff_lines = tuple(line for hunk in hunks for line in hunk)
 
         reviewed = ""
         refreshed = ""
-        if normalize_text(main_text) == normalize_text(template_text):
+        if not hunks:
             status = "in_sync"
             reason = ""
-        elif allowlist.allows(
-            main_path=main_rel,
-            template_path=template_rel,
-            main_text=main_text,
-            template_text=template_text,
-        ):
-            status = "allowlisted"
+        else:
             matched = next(
                 (
                     entry
                     for entry in allowlist.entries
                     if entry.main_path == main_rel
                     and entry.template_path == template_rel
-                    and entry.main_sha256 == main_hash
-                    and entry.template_sha256 == template_hash
+                    and entry.diff_sha256 == diff_hash
                 ),
                 None,
             )
-            reason = matched.reason if matched else ""
-            reviewed = matched.divergence_reviewed if matched else ""
-            refreshed = matched.fingerprint_refreshed if matched else ""
-        else:
-            status = "drift"
-            reason = "unallowlisted content differs"
+            if matched is not None:
+                status = "allowlisted"
+                reason = matched.reason
+                reviewed = matched.divergence_reviewed
+                refreshed = matched.fingerprint_refreshed
+            else:
+                status = "drift"
+                reason = "unallowlisted content differs"
 
         results.append(
             PairResult(
                 main_path=main_rel,
                 template_path=template_rel,
                 status=status,
-                main_sha256=main_hash,
-                template_sha256=template_hash,
+                diff_sha256=diff_hash,
                 reason=reason,
                 divergence_reviewed=reviewed,
                 fingerprint_refreshed=refreshed,
+                diff_lines=diff_lines if status == "drift" else (),
             )
         )
     return results
@@ -342,10 +366,15 @@ def render_summary(results: list[PairResult]) -> str:
         for result in results:
             if result.status == "drift":
                 lines.append(f"- `{result.main_path}` -> `{result.template_path}`")
-                lines.append(f"  - main sha256: `{result.main_sha256}`")
-                lines.append(f"  - template sha256: `{result.template_sha256}`")
+                lines.append(f"  - diff sha256: `{result.diff_sha256}`")
                 if result.reason:
                     lines.append(f"  - reason: {result.reason}")
+                if result.diff_lines:
+                    lines.append("  - normalized diff lines:")
+                    lines.append("    ```diff")
+                    for diff_line in result.diff_lines:
+                        lines.append(f"    {diff_line}")
+                    lines.append("    ```")
         lines.append("")
 
     if counts["allowlisted"]:
@@ -399,8 +428,7 @@ def print_allowlist_template(results: list[PairResult]) -> None:
         print(f"[pair.{index}]")
         print(f"main = {result.main_path}")
         print(f"template = {result.template_path}")
-        print(f"main_sha256 = {result.main_sha256}")
-        print(f"template_sha256 = {result.template_sha256}")
+        print(f"diff_sha256 = {result.diff_sha256}")
         print("divergence = Explain why these files intentionally differ.")
         print("divergence_reviewed = YYYY-MM-DD  # date that rationale was reviewed")
         print("fingerprint_refreshed = YYYY-MM-DD  # date hashes were refreshed")

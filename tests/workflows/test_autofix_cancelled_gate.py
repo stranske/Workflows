@@ -161,6 +161,8 @@ def execute(
     # Only the GitHub/retry/registry boundary is replaced. All counting, filtering,
     # output wiring and escalation code comes from the shipped workflow YAML.
     harness = r"""
+import { createRequire } from 'node:module';
+const rootRequire = createRequire(process.env.ROOT + '/package.json');
 const fixture = JSON.parse(process.env.FIXTURE);
 const output = {};
 const labels = [];
@@ -220,6 +222,9 @@ const requireStub = (name) => {
       .filter((job) => isFailure((job.conclusion || job.status || '').toLowerCase()))
       .map((job) => String(job.name || '')),
     maybeWaitForFormatterFirst: async () => null};
+  if (name.endsWith('failed_job_lines.js')) {
+    return rootRequire('./.github/scripts/failed_job_lines.js');
+  }
   throw Error('Unexpected dependency: ' + name);
 };
 const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
@@ -251,6 +256,7 @@ console.log(JSON.stringify({output, labels, comments, attemptCalls}));
         cwd=tmp_path,
         env={
             **os.environ,
+            "ROOT": str(ROOT),
             "FIXTURE": json.dumps(fixture),
             "SCRIPT": script,
             "ESCALATION": escalation,

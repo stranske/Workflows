@@ -276,7 +276,11 @@ def test_fetch_pull_request_rejects_nonobject_payload(monkeypatch: pytest.Monkey
 def test_fetch_issues_validates_shape_and_encodes_labels(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fake = install_fake_requests(monkeypatch, FakeResponse(payload=[{"number": 1}]))
+    fake = install_fake_requests(
+        monkeypatch,
+        FakeResponse(payload=[{"number": 1}]),
+        FakeResponse(payload=[{"number": 2}]),
+    )
 
     assert api_client.fetch_issues("owner/repo", "tok", labels=["bug", "help wanted"], page=3) == [
         {"number": 1}
@@ -285,6 +289,22 @@ def test_fetch_issues_validates_shape_and_encodes_labels(
         fake.calls[0][1]
         == "https://api.github.com/repos/owner/repo/issues?state=open&page=3&per_page=100&labels=bug%2Chelp+wanted"
     )
+
+    assert api_client.fetch_issues(
+        "owner/repo",
+        "tok",
+        labels=None,
+        page=1,
+        state="closed",
+        since="2026-12-28T00:00:00Z",
+    ) == [{"number": 2}]
+    assert (
+        fake.calls[1][1]
+        == "https://api.github.com/repos/owner/repo/issues?state=closed&page=1&per_page=100&since=2026-12-28T00%3A00%3A00Z"
+    )
+
+    with pytest.raises(ValueError, match="state must be"):
+        api_client.fetch_issues("owner/repo", "tok", labels=None, page=1, state="invalid")
 
     install_fake_requests(monkeypatch, FakeResponse(payload={"not": "a list"}))
     with pytest.raises(RuntimeError, match="JSON array for issues"):
@@ -423,3 +443,26 @@ def test_client_handles_zero_backoff_default_parser_and_non_mapping_scope_header
 
     install_fake_requests(monkeypatch, FakeResponse(headers=None))
     assert api_client.fetch_oauth_scopes("tok") is None
+
+
+def test_post_github_api_no_content_rejects_redirect(monkeypatch: pytest.MonkeyPatch) -> None:
+    import urllib.error
+    import urllib.request
+
+    handler = api_client._NoRedirectHandler()
+    req = urllib.request.Request(
+        "https://api.github.com/repos/o/r/actions/workflows/w/dispatches", method="POST"
+    )
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/dispatch")
+    assert excinfo.value.code == 302
+
+    class RedirectingOpener:
+        def open(self, request, timeout=0):
+            raise urllib.error.HTTPError(request.full_url, 302, "refusing redirect", {}, None)
+
+    monkeypatch.setattr(api_client, "_no_redirect_opener", lambda: RedirectingOpener())
+    with pytest.raises(urllib.error.HTTPError):
+        api_client.post_github_api_no_content(
+            "/repos/o/r/actions/workflows/w/dispatches", "tok", {"ref": "main"}
+        )

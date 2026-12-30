@@ -18,6 +18,11 @@
 // check that passed on the same head, and nothing is pending or failing. Every stop names what held it.
 
 const PASSING_CONCLUSIONS = new Set(['success', 'neutral', 'skipped']);
+// Only a run that actually passed can excuse a cancelled duplicate. `skipped`
+// stays passing above because GitHub counts a standalone skipped check as
+// passing for merge state, but a skipped run never executed, so it cannot
+// prove the check passed on this head.
+const CANCEL_EXCUSING_CONCLUSIONS = new Set(['success', 'neutral']);
 
 const PR_QUERY = `
   query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
@@ -66,27 +71,66 @@ function classifyChecks(checkRuns, statuses) {
     groups.get(key).push(run);
   }
   for (const runs of groups.values()) {
-    runs.sort((a, b) => a.id - b.id);
     const name = runs[0].name;
-    const latest = runs[runs.length - 1];
     // Any unfinished run of the check is work still open on this head, whatever came after it.
     if (runs.some((run) => run.status !== 'completed')) {
       pending.push(name);
       continue;
     }
-    if (latest.conclusion !== 'cancelled') {
-      if (!PASSING_CONCLUSIONS.has(latest.conclusion)) failing.push(name);
+    // Runs sharing a name can come from distinct suites (workflows or
+    // triggering events). Judge each suite by its own latest non-cancelled
+    // run so a failing suite is never hidden by a later passing suite, and
+    // a cancelled-only suite is excused only when another suite of the same
+    // check actually passed on this head (#5930). Runs without check_suite
+    // metadata (older fixtures) share one suite, preserving prior behaviour.
+    const suites = new Map();
+    for (const run of runs) {
+      const suiteId = run.check_suite && run.check_suite.id;
+      const suiteKey = suiteId == null ? 'missing' : `suite:${suiteId}`;
+      if (!suites.has(suiteKey)) suites.set(suiteKey, []);
+      suites.get(suiteKey).push(run);
+    }
+    const suiteStates = [];
+    let hasExcusingPass = false;
+    for (const suiteRuns of suites.values()) {
+      suiteRuns.sort((a, b) => a.id - b.id);
+      const nonCancelled = suiteRuns.filter((run) => run.conclusion !== 'cancelled');
+      if (!nonCancelled.length) {
+        suiteStates.push({ kind: 'all-cancelled', cancelled: suiteRuns.length });
+        continue;
+      }
+      const effective = nonCancelled[nonCancelled.length - 1];
+      const cancelledAfter = suiteRuns.filter(
+        (run) => run.conclusion === 'cancelled' && run.id > effective.id,
+      ).length;
+      if (!PASSING_CONCLUSIONS.has(effective.conclusion)) {
+        suiteStates.push({ kind: 'failing', cancelledAfter: 0 });
+      } else if (CANCEL_EXCUSING_CONCLUSIONS.has(effective.conclusion)) {
+        hasExcusingPass = true;
+        suiteStates.push({ kind: 'passed', cancelledAfter });
+      } else {
+        suiteStates.push({ kind: 'skipped', cancelledAfter });
+      }
+    }
+    if (suiteStates.some((suite) => suite.kind === 'failing')) {
+      failing.push(name);
       continue;
     }
-    const effective = [...runs].reverse().find((run) => run.conclusion !== 'cancelled');
-    if (!effective) {
-      failing.push(`${name} (every run cancelled)`);
-    } else if (PASSING_CONCLUSIONS.has(effective.conclusion)) {
-      const cancelled = runs.filter((run) => run.id > effective.id).length;
-      cancelledDuplicates.push({ name, cancelled });
-    } else {
-      failing.push(name);
+    let excusedCancelled = 0;
+    let unexcused = null;
+    for (const suite of suiteStates) {
+      if (suite.kind === 'passed') {
+        excusedCancelled += suite.cancelledAfter;
+      } else if (suite.kind === 'all-cancelled') {
+        if (hasExcusingPass) excusedCancelled += suite.cancelled;
+        else unexcused = `${name} (every run cancelled)`;
+      } else if (suite.kind === 'skipped' && suite.cancelledAfter) {
+        if (hasExcusingPass) excusedCancelled += suite.cancelledAfter;
+        else unexcused = name;
+      }
     }
+    if (unexcused) failing.push(unexcused);
+    else if (excusedCancelled) cancelledDuplicates.push({ name, cancelled: excusedCancelled });
   }
   for (const status of statuses || []) {
     if (status.state === 'pending') pending.push(status.context);

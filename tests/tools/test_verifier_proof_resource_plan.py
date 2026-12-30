@@ -3,8 +3,10 @@
 import copy
 import hashlib
 import json
+import subprocess
 import sys
 import zipfile
+from pathlib import Path
 
 import pytest
 from tools import verifier_proof_resource_plan as planner
@@ -289,12 +291,13 @@ def test_sufficient_capture_manifest_omits_insufficient_blocker(packet, monkeypa
     assert "original-capture-insufficient" not in plan["blockers"]
 
 
-def test_cli_includes_diff_input_when_provided(packet, tmp_path, monkeypatch):
+def test_cli_includes_diff_input_when_provided(packet, tmp_path):
     inputs, records, paths, metadata_paths = packet
     context = tmp_path / "context.md"
     diff = tmp_path / "diff.txt"
     context.write_bytes(inputs["context"])
-    diff.write_bytes(b"diff bytes")
+    diff_bytes = b"-before\r\n+after\r\n"
+    diff.write_bytes(diff_bytes)
     inventory = tmp_path / "inventory.json"
     inventory.write_text(
         json.dumps(
@@ -306,11 +309,11 @@ def test_cli_includes_diff_input_when_provided(packet, tmp_path, monkeypatch):
         )
     )
     output = tmp_path / "plan.json"
-    monkeypatch.setattr(
-        sys,
-        "argv",
+    result = subprocess.run(
         [
-            "planner",
+            sys.executable,
+            "-m",
+            "tools.verifier_proof_resource_plan",
             "--context",
             str(context),
             "--diff",
@@ -320,18 +323,12 @@ def test_cli_includes_diff_input_when_provided(packet, tmp_path, monkeypatch):
             "--output",
             str(output),
         ],
+        cwd=Path(__file__).resolve().parents[2],
+        capture_output=True,
+        text=True,
+        check=False,
     )
-    captured: dict[str, bytes] = {}
-    real_build = planner.build_resource_plan
-
-    def build_resource_plan(inputs, *args, **kwargs):
-        captured.update(inputs)
-        return real_build(inputs, *args, **kwargs)
-
-    monkeypatch.setattr(planner, "build_resource_plan", build_resource_plan)
-    assert planner.main() == 0
-    assert captured["diff"] == b"diff bytes"
-    plan = json.loads(output.read_text())
-    planner.validate_resource_plan(
-        plan, {**inputs, "diff": b"diff bytes"}, records, paths, metadata_paths
-    )
+    assert result.returncode == 0, result.stderr
+    plan = json.loads(output.read_text(encoding="utf-8"))
+    range_ids = plan["capture_reassembly_contract"]["required_range_ids"]
+    assert f"diff:{hashlib.sha256(diff_bytes).hexdigest()}:0:{len(diff_bytes)}" in range_ids

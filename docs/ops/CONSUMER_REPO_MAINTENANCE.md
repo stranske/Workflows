@@ -1298,20 +1298,26 @@ promoted non-canaries use `sync/workflows-delivery`.
 |-------|---------|------------|
 | `converged` | The consumer matches the compiled plan. | No |
 | `covered` | A matching PR is open and its `created_at` age is within the lease. | No |
-| `pending_delivery` | Maint 68 last promoted within the lease and has yet to deliver the current plan. | If the uncovered clock exceeds the lease |
+| `pending_delivery` | Maint 68 has yet to deliver the current plan and the oldest undelivered source change is within the lease. When Git cannot establish the change time, the checker falls back to the last successful Maint 68 promotion. | If the cached uncovered clock exceeds the lease |
 | `stuck` | A matching PR is open past the lease, measured from `created_at`. | Yes |
 | `unknown` | A matching PR has no readable `created_at`. | Yes |
 | `blocked` | A comparison, lookup, or content error prevented classification. | Yes |
-| `untracked_drift` | No PR covers the drift. The checker ages it from the first Maint 68 delivery of the current plan. | Past the lease, or immediately if delivery history is unreadable or contains no recent delivery and the plan has never been delivered |
+| `untracked_drift` | No PR covers the drift, and Maint 68 already delivered the current plan, the undelivered change has exceeded the lease, or the checker lacks enough history to establish coverage. | Past the lease, or immediately if delivery history is unreadable or neither a source-change time nor a recent delivery is available for an undelivered plan |
+
+Before the first delivery of a plan, the checker uses the oldest undelivered
+source change for each consumer, regardless of the age of the last promotion.
+When it finds the source change, the report names the file and its commit time.
+After the first delivery, the checker uses that delivery time for the plan.
 
 Covered drift exits zero and stays out of alert comments. Fleet comparisons
 cache when each repository was first observed uncovered. That
 clock resets when the repo is `converged` or `covered`. The checker uses the
-earlier of this clock and the delivery anchor where both exist, so a later or
-scoped promotion cannot renew an expired lease. The run summary lists blocking
-and drainable repos. Blocking drift fails the comparison, and a blocking fleet
-comparison opens or refreshes one transient alert. A clean fleet comparison
-closes the alert. The report's `counts.unmeasured_create_only` is informational.
+earlier of this clock and the timestamp from source or delivery history where
+both exist, so a later or scoped promotion cannot renew an expired lease. The
+run summary lists blocking and drainable repos. Blocking drift fails the comparison.
+A blocking fleet comparison opens or refreshes one transient alert. A clean
+fleet comparison closes the alert. The report's
+`counts.unmeasured_create_only` is informational.
 
 ### Adding a New Consumer Repo
 
@@ -1689,9 +1695,7 @@ Validated fields for each sync entry:
 | `delivery` | `"copy"` or absent | Runtime-fetched files belong under `runtime_fetched`, not a copy section |
 | `requires` | list of manifest targets, optional | Transitive co-delivery dependencies for source-delta plans; targets must exist and cycles are rejected |
 
-**LMS pilot workflows.** Maint 68 selects the canonical [PR 46 contract](../../templates/consumer-repo/.github/workflows/pr-46-dependency-repair-contract.yml) and [Health 45 Guard](../../templates/consumer-repo/.github/workflows/agents-guard.yml) for `stranske/learning-management-system`. The [peer override directory](../../templates/consumer-repo/overrides/pr46-legacy/) supplies those two paths to the other 15 receivers. Its directory overlay preserves neighboring workflows. Both Guard sources declare the agent registry dependency.
-
-[LMS #894](https://github.com/stranske/learning-management-system/pull/894) delivered PR 46. Its [bot-only](https://github.com/stranske/learning-management-system/actions/runs/47193150198/job/144563940265) and [mixed-author](https://github.com/stranske/learning-management-system/actions/runs/47193105829/job/144563787496) runs exercised both outcomes. Health 45 has a separate acceptance check. After signed delivery, verify that an ordinary routing-label change on an unchanged PR head reaches the installed Event Hub and that the Guard publishes a new status ID and matching policy fingerprint on that head. Keep each peer override until the corresponding fleet rollout is authorized and its receiving scopes are reconciled.
+**Agents guard and PR 46 contract.** Every receiver gets the same [Health 45 Guard](../../templates/consumer-repo/.github/workflows/agents-guard.yml) and [PR 46 contract](../../templates/consumer-repo/.github/workflows/pr-46-dependency-repair-contract.yml). Both run on `pull_request_target`, including when a label is added or removed, so a routing-label change on an unchanged head produces a new guard result. The trial in learning-management-system that kept a second copy ended with #6559; the comparison is in [workflow decisions](../reports/workflow-decisions.md#one-version-of-the-two-receiver-checks-29-december-2026).
 
 For the reviewed LMS Health 45 source range `8048bdff..1cbb2e93`, start Maint 71 on the default branch with the ordinary `candidate` selector, the immutable source-delta handoff and `cleanup_branches=false`. Its native preview binds the one Guard file, the current receiving base, and all three canary policies. The ordinary signer advances the merged LMS #895 ref using its observed head. If publication was interrupted after signing, rerunning the same stage recovers the matching signed head. Maint 71 applies the usual seal, review, checks and commit authorization. A changed canary or receiver requires fresh qualification. [Source qualification](https://github.com/stranske/Workflows/actions/runs/47234426287)
 
@@ -1846,16 +1850,18 @@ writing canary PRs; Maint 71 dispatches `phase=promote` only after the persisted
 evidence is complete and every candidate exact head is prepared or safely
 recovered. Candidate PRs stay open. A successful promotion dispatches the
 `campaign` selector, which prepares the stable candidate and delivery PRs for
-the same plan across the entire registered non-admin fleet. Maint 71 emits a
-commit authorization only when every repository in the readiness set is
-exact-head ready or proven unchanged, then rechecks the authorized heads and
-merges the batch. The readiness set excludes a consumer whose GitHub Actions is
-disabled: it can never produce a
-Gate result, so Maint 71 records it as `consumer_actions_disabled` and the
-authorization leaves it out of the required set, lists it under `not_delivered`,
-and names it in the step summary (`owner=repository-owner;
-next=enable-consumer-actions`). An authorized batch with a non-empty
-`not_delivered` list is therefore a partial delivery, not fleet-wide readiness.
+the same plan across the entire registered non-admin fleet. Every configured
+canary must be exact-head ready, already merged for that plan, or proven
+unchanged. An open, unfinished non-canary delivery for that plan covers its
+repository in the preflight. Maint 71 lists it under `not_ready` with its
+current status and leaves it open to finish independently. A missing PR without
+verified no-change or merge evidence still blocks authorization. Maint 71
+rechecks each authorized head before merging it.
+
+A non-canary whose GitHub Actions is disabled cannot produce a Gate result.
+Maint 71 records it as `consumer_actions_disabled`, excludes it from the
+required set, lists it under `not_delivered`, and names it in the step summary
+(`owner=repository-owner; next=enable-consumer-actions`).
 The permission is read afresh on every pass and never cached, so a repository
 whose Actions is enabled again rejoins the next pass with no manual step. A
 permission that cannot be read does not exclude anything: the repository keeps
@@ -1873,6 +1879,10 @@ merged candidate and promote stale content. If no open candidate, current
 no-change evidence, or same-plan merged candidate exists, the evidence pass
 fails closed. The remediation is to rerun Maint 68 for the intended immutable
 full plan or source range, never to reuse an older evidence artifact. These
+Maint 68 reads its existing native plan artifact through
+[the scoped receipt helper](../../.github/scripts/consumer_sync/maint68_scoped_receipt.js),
+which verifies the plan ID, scope, and source commit before any receipt is
+trusted. These
 rules are enforced by [the sync run contract](../../.github/scripts/consumer_sync/sync_run_contract.js),
 [the Maint 71 merge helper](../../.github/scripts/consumer_sync/maint71_merge_sync_prs.js)
 and [the sync PR merge contract](../../.github/scripts/consumer_sync/sync_pr_merge_contract.js).

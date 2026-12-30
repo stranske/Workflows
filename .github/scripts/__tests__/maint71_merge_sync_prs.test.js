@@ -5700,7 +5700,7 @@ test('canary review routing resolves synced directory files and skips consumer-o
   const { parseManifestSyncedSourceEntries } = require('../consumer_sync/sync_pr_merge_contract');
   const manifestEntries = parseManifestSyncedSourceEntries(`
 scripts:
-  - source: overrides/pr46-legacy
+  - source: overrides/sample-pilot
     source_tree: template
     target: .github/workflows
     is_directory: true

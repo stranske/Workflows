@@ -25,11 +25,37 @@ async function resolveRecoveryHead(github, { owner, repo }, run, pr, core) {
   return '';
 }
 
+const { extractIssueNumberFromPull } = require('./source_context.js');
+const { upsertAnchoredComment } = require('./comment-dedupe.js');
+
 const BLOCKER_FAILED_CONCLUSIONS = new Set([
   'failure', 'cancelled', 'timed_out', 'action_required', 'startup_failure',
 ]);
 const MAX_FAILED_JOB_LOGS = 12;
+const MAX_BLOCKER_JOB_LOGS = 5;
+const BLOCKER_API_CALL_BUDGET = 18;
 const MAX_JOB_LOG_BYTES = 8 * 1024 * 1024;
+const GATE_BLOCKER_ANCHOR = /<!--\s*gate-blocker:([^>]*)-->/i;
+const GATE_BLOCKER_FALLBACK = '<!-- gate-blocker:';
+
+function coreRecordingOutputs(core) {
+  const recorded = {};
+  return new Proxy(core, {
+    get(target, prop) {
+      if (prop === 'setOutput') {
+        return (name, value) => {
+          recorded[name] = String(value ?? '');
+          return target.setOutput(name, value);
+        };
+      }
+      if (prop === 'getOutput') {
+        return (name) => (Object.prototype.hasOwnProperty.call(recorded, name) ? recorded[name] : '');
+      }
+      const value = target[prop];
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
 
 // Collect the records the "Why this pull request is not merged" section needs:
 // the masked log of each failed job (written to files, referenced by
@@ -37,7 +63,7 @@ const MAX_JOB_LOG_BYTES = 8 * 1024 * 1024;
 // and the pull request's mergeable state. Every lookup is best effort.
 async function collectBlockerData({
   github, owner, repo, headSha, prNumber, collected, core, logsDir,
-  excludedJobIds = null, selfJobName = '',
+  excludedJobIds = null, selfJobName = '', maxFailedJobLogs = MAX_FAILED_JOB_LOGS,
 }) {
   const gateJobIds = new Set(excludedJobIds || []);
   const failedJobs = [];
@@ -52,7 +78,8 @@ async function collectBlockerData({
 
   if (failedJobs.length && github.rest.actions?.downloadJobLogsForWorkflowRun) {
     fs.mkdirSync(logsDir, { recursive: true });
-    for (const job of failedJobs.slice(0, MAX_FAILED_JOB_LOGS)) {
+    const logLimit = Math.max(0, Number(maxFailedJobLogs) || MAX_FAILED_JOB_LOGS);
+    for (const job of failedJobs.slice(0, logLimit)) {
       try {
         const { data } = await github.rest.actions.downloadJobLogsForWorkflowRun({
           owner, repo, job_id: job.id,
@@ -131,6 +158,220 @@ async function collectBlockerData({
   core.setOutput('statuses', JSON.stringify(statuses));
   core.setOutput('checks', JSON.stringify(checks));
   core.setOutput('mergeable', JSON.stringify(mergeable));
+}
+
+async function collectBlockerFacts({
+  github, owner, repo, pull, core, apiBudget = BLOCKER_API_CALL_BUDGET,
+}) {
+  let calls = 0;
+  const budget = Math.max(1, Number(apiBudget) || BLOCKER_API_CALL_BUDGET);
+  const nextCall = async (label, fn) => {
+    if (calls >= budget) {
+      core.warning(`Blocker facts skipped ${label}: API budget (${budget}) exhausted.`);
+      return null;
+    }
+    calls += 1;
+    return fn();
+  };
+
+  const facts = { pr_files: null, source_issue: { read: false, reason: 'not read' } };
+  if (!pull || !pull.number) {
+    facts.source_issue = { read: false, reason: 'no pull request context' };
+    return facts;
+  }
+
+  const files = await nextCall('PR files', () => github.paginate(github.rest.pulls.listFiles, {
+    owner,
+    repo,
+    pull_number: pull.number,
+    per_page: 100,
+  }));
+  if (Array.isArray(files)) {
+    facts.pr_files = files
+      .map(file => (typeof file?.filename === 'string' ? file.filename : ''))
+      .filter(Boolean);
+  }
+
+  const issueNumber = extractIssueNumberFromPull(pull);
+  if (!issueNumber) {
+    facts.source_issue = { read: false, reason: 'no linked source issue on the pull request' };
+    return facts;
+  }
+
+  const issue = await nextCall('source issue', async () => {
+    const { data } = await github.rest.issues.get({
+      owner, repo, issue_number: issueNumber,
+    });
+    return data;
+  });
+  if (!issue) {
+    return facts;
+  }
+
+  facts.source_issue = {
+    read: true,
+    number: issueNumber,
+    state: String(issue.state || 'unknown'),
+  };
+  if (String(issue.state || '').toLowerCase() !== 'closed') {
+    return facts;
+  }
+
+  const timeline = await nextCall('source issue timeline', () => github.paginate(
+    github.rest.issues.listEventsForTimeline,
+    {
+      owner,
+      repo,
+      issue_number: issueNumber,
+      per_page: 100,
+    },
+  ));
+  if (Array.isArray(timeline)) {
+    const closedIndex = timeline.findLastIndex(event => event?.event === 'closed');
+    if (closedIndex >= 0) {
+      for (let index = closedIndex - 1; index >= 0; index -= 1) {
+        const event = timeline[index];
+        const sourceIssue = event?.source?.issue;
+        if (event?.event !== 'cross-referenced' || !sourceIssue?.pull_request || !sourceIssue.number) {
+          continue;
+        }
+        const pull = await nextCall(`closing PR #${sourceIssue.number}`, () => github.rest.pulls.get({
+          owner,
+          repo,
+          pull_number: sourceIssue.number,
+        }).then(response => response.data).catch(() => null));
+        if (pull?.merged_at) {
+          facts.source_issue.closed_by_pr = sourceIssue.number;
+        }
+        break;
+      }
+    }
+  }
+  return facts;
+}
+
+async function prepareGateBlockerPublish({ github: rawGithub, context, core }) {
+  let github;
+  try {
+    github = await ensureRateLimitWrapped({ github: rawGithub, core, env: process.env });
+  } catch (error) {
+    core?.warning?.(`Failed to wrap GitHub client: ${error.message} - using raw client`);
+    github = rawGithub;
+  }
+
+  const workflowRun = context.payload.workflow_run || {};
+  const gateConclusion = String(workflowRun.conclusion || '').toLowerCase();
+  const tracked = trackedGateContext(context, workflowRun);
+  process.env.BLOCKER_MAX_JOB_LOGS = String(MAX_BLOCKER_JOB_LOGS);
+  process.env.GATE_JOB_LOGS_DIR = process.env.GATE_JOB_LOGS_DIR || 'gate_job_logs';
+  const recordingCore = coreRecordingOutputs(core);
+  await discoverWorkflowRuns({ github, context: tracked, core: recordingCore });
+  const headSha = String(recordingCore.getOutput('head_sha') || workflowRun.head_sha || '').trim();
+  const prNumber = Number(recordingCore.getOutput('pr_number') || workflowRun.pull_requests?.[0]?.number || 0);
+  const collected = JSON.parse(recordingCore.getOutput('runs') || '[]');
+
+  await collectBlockerData({
+    github,
+    owner: context.repo.owner,
+    repo: context.repo.repo,
+    headSha,
+    prNumber: Number.isSafeInteger(prNumber) && prNumber > 0 ? prNumber : 0,
+    collected,
+    core: recordingCore,
+    logsDir: process.env.GATE_JOB_LOGS_DIR,
+    maxFailedJobLogs: MAX_BLOCKER_JOB_LOGS,
+  });
+  core.setOutput('runs', JSON.stringify(collected));
+
+  let pull = workflowRun.pull_requests?.[0] || null;
+  if ((!pull || !pull.body) && prNumber > 0 && github.rest.pulls?.get) {
+    try {
+      const { data } = await github.rest.pulls.get({
+        owner: context.repo.owner,
+        repo: context.repo.repo,
+        pull_number: prNumber,
+      });
+      pull = data;
+    } catch (error) {
+      core.warning(`Failed to load pull request #${prNumber} for blocker facts: ${error.message}`);
+    }
+  }
+
+  const facts = await collectBlockerFacts({
+    github,
+    owner: context.repo.owner,
+    repo: context.repo.repo,
+    pull,
+    core,
+    apiBudget: BLOCKER_API_CALL_BUDGET,
+  });
+
+  const gateVerdict = gateConclusion === 'success'
+    ? { state: 'success', description: 'Gate workflow succeeded.' }
+    : gateConclusion === 'failure'
+      ? { state: 'failure', description: 'Gate workflow failed.' }
+      : gateConclusion
+        ? { state: 'error', description: `Gate workflow concluded with ${gateConclusion}.` }
+        : null;
+
+  core.setOutput('gate_blocker_green', gateConclusion === 'success' ? 'true' : 'false');
+  core.setOutput('pr_files_json', JSON.stringify(facts.pr_files));
+  core.setOutput('source_issue_json', JSON.stringify(facts.source_issue));
+  if (gateVerdict) {
+    core.setOutput('gate_state', gateVerdict.state);
+    core.setOutput('gate_description', gateVerdict.description);
+  } else {
+    core.setOutput('gate_state', '');
+    core.setOutput('gate_description', '');
+  }
+}
+
+async function upsertGateBlockerComment({ github: rawGithub, context, core, prNumber, headSha, body }) {
+  const pr = Number(prNumber || 0);
+  const sha = String(headSha || '').trim();
+  const text = String(body || '').trim();
+  if (!pr || !sha) {
+    core.notice('Missing PR number or head SHA; skipping gate blocker comment update.');
+    return;
+  }
+
+  const marker = `<!-- gate-blocker: pr=${pr} head=${sha.slice(0, 12)} -->`;
+  if (!text || !text.includes('## Why this pull request is not merged')) {
+    const { owner, repo } = context.repo;
+    let github = rawGithub;
+    try {
+      github = await ensureRateLimitWrapped({ github: rawGithub, core, env: process.env });
+    } catch (error) {
+      core.warning(`Failed to wrap GitHub client: ${error.message}`);
+    }
+    const comments = await github.paginate(github.rest.issues.listComments, {
+      owner,
+      repo,
+      issue_number: pr,
+      per_page: 100,
+    });
+    const existing = comments.find(comment => GATE_BLOCKER_ANCHOR.test(comment?.body || ''));
+    if (existing?.id) {
+      await github.rest.issues.deleteComment({
+        owner,
+        repo,
+        comment_id: existing.id,
+      });
+      core.notice('Removed gate blocker comment because Gate is green.');
+    }
+    return;
+  }
+
+  context.payload.pull_request = { number: pr, head: { sha } };
+  await upsertAnchoredComment({
+    github: rawGithub,
+    context,
+    core,
+    prNumber: pr,
+    body: `${marker}\n${text}\n`,
+    anchorPattern: GATE_BLOCKER_ANCHOR,
+    fallbackMarker: GATE_BLOCKER_FALLBACK,
+  });
 }
 
 async function discoverWorkflowRuns({ github: rawGithub, context, core }) {
@@ -373,15 +614,6 @@ async function discoverWorkflowRuns({ github: rawGithub, context, core }) {
     context.payload.pull_request?.number || prFromPayload?.number || (boundDispatch ? dispatchPr : 0),
   );
   const validPr = Number.isSafeInteger(prNumber) && prNumber > 0 ? prNumber : 0;
-
-  if (process.env.GATE_BLOCKER_DATA === 'true') {
-    await collectBlockerData({
-      github, owner, repo, headSha, prNumber: validPr, collected, core,
-      logsDir: process.env.GATE_JOB_LOGS_DIR || 'gate_job_logs',
-      excludedJobIds: droppedJobIds,
-      selfJobName: excludedSelfJobName,
-    });
-  }
 
   core.setOutput('pr_number', validPr ? String(validPr) : '');
   core.setOutput('runs', JSON.stringify(collected));
@@ -1409,6 +1641,10 @@ function trackedGateContext(context, run) {
 module.exports = {
   trackedGateContext,
   discoverWorkflowRuns,
+  collectBlockerData,
+  prepareGateBlockerPublish,
+  upsertGateBlockerComment,
+  BLOCKER_API_CALL_BUDGET,
   propagateGateCommitStatus,
   resolveAutofixContext,
   inspectFailingJobs,

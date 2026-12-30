@@ -42,12 +42,13 @@ LEGACY_HELPER_SHA256 = "ba653f7e90af12b4f8651b6fb8ecb629b2703a1ed161f96f447b31db
 FORK_PUBLISHER_PATH = ".github/workflows/pr-00-gate-fork-status.yml"
 FORK_HELPER_PATH = ".github/scripts/gate-fork-status-publication.js"
 # Both audited workflow revisions use the same immutable publication helper.
-FORK_WORKFLOW_SHA256 = "a561b8155f5b7f2f375b9b665eeb9a4d5065127d578980ce1bcc41b1fde14859"
+FORK_WORKFLOW_SHA256 = "ebcf6f7b6bea7ae24feb77e46af19ea80b9c2bca741b51a7803d0e415c04053e"
 FORK_WORKFLOW_HASHES = (
     FORK_WORKFLOW_SHA256,
+    "a561b8155f5b7f2f375b9b665eeb9a4d5065127d578980ce1bcc41b1fde14859",
     "9ea99adebfe79ca9054d5e19e2fdcfe0b66afb39fb243ae296021c935920b43c",
 )
-FORK_HELPER_SHA256 = "32d42d358fcd342b7e896c120f9da021d6c18fdec5172aaa9d75382c93b75fd0"
+FORK_HELPER_SHA256 = "d93e2ec78fe5b16ae619482a7715873b6dffbce022ebbdb1eca029143e00bb90"
 
 # GitHub's supported pull_request and pull_request_target activity types:
 # https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request
