@@ -384,6 +384,20 @@ def test_parse_origin_owner_repo_accepts_https_and_ssh():
     )
 
 
+def test_local_origin_matches_repo_rejects_non_github_host(monkeypatch):
+    monkeypatch.setattr(
+        dispatch.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            args[0],
+            0,
+            "https://gitlab.com/stranske/Workflows.git",
+            "",
+        ),
+    )
+    assert dispatch._local_origin_matches_repo("stranske/Workflows") is False
+
+
 def test_local_origin_matches_repo_rejects_substring_collision(monkeypatch):
     monkeypatch.setattr(
         dispatch.subprocess,

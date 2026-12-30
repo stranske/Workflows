@@ -141,7 +141,13 @@ def _local_origin_matches_repo(repo: str) -> bool:
     origin = _parse_origin_owner_repo(proc.stdout.strip())
     if origin is None:
         return False
-    _host, owner, name = origin
+    host, owner, name = origin
+    server_url = os.environ.get("GITHUB_SERVER_URL", "")
+    target_host = (
+        (urlparse(server_url).hostname or "github.com").lower() if server_url else "github.com"
+    )
+    if host.lower() != target_host:
+        return False
     want_owner, want_name = repo.lower().split("/", 1)
     want_name = want_name.removesuffix(".git")
     return owner == want_owner and name == want_name
