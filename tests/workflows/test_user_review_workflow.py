@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
 import yaml
+from scripts import agent_model_table as amt
 
 ROOT = Path(__file__).resolve().parents[2]
 USER_REVIEW_WORKFLOW = ROOT / "templates/consumer-repo/.github/workflows/agents-user-review.yml"
@@ -17,6 +21,8 @@ MAINT_76_WORKFLOW = (
     ROOT / "templates/consumer-repo/.github/workflows/maint-76-claude-code-review.yml"
 )
 CODERABBIT_CONFIG = ROOT / "templates/consumer-repo/.coderabbit.yaml"
+MODEL_TABLE_RESOLVER = ROOT / "scripts/agent_model_table.py"
+MODEL_TABLE_JSON = ROOT / ".github/agents/model-table.json"
 
 _TOKEN_RE = re.compile(
     r"\s*(?:"
@@ -182,6 +188,127 @@ def _entry_jobs(jobs: dict[str, dict[str, Any]]) -> list[tuple[str, dict[str, An
     return [(job_id, job) for job_id, job in jobs.items() if not job.get("needs")]
 
 
+def _review_job_steps() -> dict[str, dict[str, Any]]:
+    steps = _load_workflow()["jobs"]["review"]["steps"]
+    return {str(step["id"]): step for step in steps if isinstance(step, dict) and step.get("id")}
+
+
+def _parse_github_output(text: str) -> dict[str, str]:
+    """Parse GitHub Actions $GITHUB_OUTPUT key=value and key<<DELIM blocks."""
+    outputs: dict[str, str] = {}
+    lines = text.splitlines()
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        if not line:
+            idx += 1
+            continue
+        if "<<" in line and ("=" not in line or line.index("<<") < line.index("=")):
+            key, delim = line.split("<<", 1)
+            idx += 1
+            value_lines: list[str] = []
+            while idx < len(lines) and lines[idx] != delim:
+                value_lines.append(lines[idx])
+                idx += 1
+            if idx >= len(lines):
+                raise ValueError(f"Unterminated GITHUB_OUTPUT block for {key!r}")
+            outputs[key] = "\n".join(value_lines)
+            idx += 1
+            continue
+        if "=" not in line:
+            raise ValueError(f"Unexpected GITHUB_OUTPUT line: {line!r}")
+        key, value = line.split("=", 1)
+        outputs[key] = value
+        idx += 1
+    return outputs
+
+
+def _run_model_table_step(
+    tmp_path: Path,
+    *,
+    checkout_outcome: str = "success",
+    table_content: str | None = None,
+    include_resolver: bool = True,
+) -> tuple[dict[str, str], str, subprocess.CompletedProcess[str]]:
+    """Execute the workflow's model_table bash step against a temp .workflows-lib fixture."""
+    model_table_step = _review_job_steps()["model_table"]
+    workspace = tmp_path / "workspace"
+    runner_temp = tmp_path / "runner_temp"
+    workspace.mkdir(parents=True, exist_ok=True)
+    runner_temp.mkdir(parents=True, exist_ok=True)
+
+    workflows_lib = workspace / ".workflows-lib"
+    if include_resolver:
+        resolver_dst = workflows_lib / "scripts" / "agent_model_table.py"
+        resolver_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(MODEL_TABLE_RESOLVER, resolver_dst)
+    if table_content is not None:
+        table_dst = workflows_lib / ".github" / "agents" / "model-table.json"
+        table_dst.parent.mkdir(parents=True, exist_ok=True)
+        table_dst.write_text(table_content, encoding="utf-8")
+
+    github_output = runner_temp / "model_table.output"
+    github_summary = runner_temp / "step_summary.md"
+    github_output.write_text("", encoding="utf-8")
+    github_summary.write_text("", encoding="utf-8")
+
+    completed = subprocess.run(
+        ["bash", "-c", str(model_table_step["run"])],
+        cwd=runner_temp,
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": os.environ["PATH"],
+            "CHECKOUT_OUTCOME": checkout_outcome,
+            "WORKSPACE_DIR": str(workspace),
+            "RUNNER_TEMP": str(runner_temp),
+            "GITHUB_OUTPUT": str(github_output),
+            "GITHUB_STEP_SUMMARY": str(github_summary),
+        },
+        check=False,
+    )
+    outputs = _parse_github_output(github_output.read_text(encoding="utf-8"))
+    summary = github_summary.read_text(encoding="utf-8")
+    return outputs, summary, completed
+
+
+def _run_claude_args_step(
+    tmp_path: Path, model_outputs: dict[str, str]
+) -> tuple[str, list[str], Path]:
+    """Execute the workflow's claude_args bash step fed with model_table GITHUB_OUTPUT."""
+    claude_args_step = _review_job_steps()["claude_args"]
+    runner_temp = tmp_path / "runner_temp"
+    runner_temp.mkdir(parents=True, exist_ok=True)
+
+    github_output = runner_temp / "claude_args.output"
+    github_output.write_text("", encoding="utf-8")
+
+    subprocess.run(
+        ["bash", "-c", str(claude_args_step["run"])],
+        cwd=runner_temp,
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": os.environ["PATH"],
+            "RUNNER_TEMP_DIR": str(runner_temp),
+            "MODEL": model_outputs.get("model", ""),
+            "MODEL_EFFORT": model_outputs.get("reasoning_effort", ""),
+            "MODEL_FALLBACK": model_outputs.get("fallback_model", ""),
+            "GITHUB_OUTPUT": str(github_output),
+        },
+        check=True,
+    )
+    outputs = _parse_github_output(github_output.read_text(encoding="utf-8"))
+    raw_args = outputs["claude_args"]
+    return raw_args, shlex.split(raw_args), runner_temp
+
+
+def _flag_value(tokens: list[str], flag: str) -> str:
+    idx = tokens.index(flag)
+    assert idx + 1 < len(tokens), f"Missing value after {flag}"
+    return tokens[idx + 1]
+
+
 def test_only_the_cap_notice_starts_a_runner() -> None:
     """Only CodeRabbit's rate-limit comment on a pull request may start a runner."""
     workflow = _load_workflow()
@@ -227,7 +354,7 @@ def test_only_the_cap_notice_starts_a_runner() -> None:
     assert _eval_gha_if(condition, cap_notice_issue) is False
 
 
-def test_review_job_cannot_write() -> None:
+def test_review_job_cannot_write(tmp_path: Path) -> None:
     """The job running claude-code-action has contents: read only and no write token."""
     workflow = _load_workflow()
     maint76 = _load_workflow(MAINT_76_WORKFLOW)
@@ -261,11 +388,29 @@ def test_review_job_cannot_write() -> None:
     checkout_steps = [
         step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@")
     ]
-    assert len(checkout_steps) == 1
-    checkout_with = checkout_steps[0].get("with", {})
-    assert checkout_with.get("ref") == "${{ needs.prepare.outputs.head_sha }}"
-    assert checkout_with.get("persist-credentials") is False
-    assert checkout_with.get("submodules") is False
+    assert len(checkout_steps) == 2
+
+    pr_checkout = next(
+        step
+        for step in checkout_steps
+        if step.get("name") == "Checkout PR head without credentials"
+    )
+    pr_checkout_with = pr_checkout.get("with", {})
+    assert pr_checkout_with.get("ref") == "${{ needs.prepare.outputs.head_sha }}"
+    assert pr_checkout_with.get("persist-credentials") is False
+    assert pr_checkout_with.get("submodules") is False
+
+    table_checkout = next(
+        step for step in checkout_steps if step.get("name") == "Checkout shared model table"
+    )
+    assert table_checkout.get("id") == "model_table_checkout"
+    assert table_checkout.get("continue-on-error") is True
+    table_with = table_checkout.get("with", {})
+    assert table_with.get("repository") == "stranske/Workflows"
+    assert table_with.get("ref") == "main"
+    assert table_with.get("path") == ".workflows-lib"
+    assert table_with.get("persist-credentials") is False
+    assert table_with.get("submodules") is False
 
     # Inline helper steps must run outside the untrusted PR checkout.
     for step in steps:
@@ -302,17 +447,20 @@ def test_review_job_cannot_write() -> None:
     claude_settings = json.loads(str(claude_with.get("settings", "{}")))
     assert claude_settings.get("disableAllHooks") is True
     assert claude_settings.get("enableAllProjectMcpServers") is False
+    assert claude_with.get("claude_args") == "${{ steps.claude_args.outputs.claude_args }}"
 
-    claude_args = str(claude_with.get("claude_args", ""))
-    assert "--tools Read,Grep,Glob" in claude_args
-    assert "--allowedTools Read,Grep,Glob" in claude_args
-    assert "--setting-sources user" in claude_args
-    assert """--mcp-config '{"mcpServers":{}}'""" in claude_args
-    assert "--strict-mcp-config" in claude_args
-    assert "--add-dir '${{ runner.temp }}/user-review-context'" in claude_args
-    assert "--disallowedTools" in claude_args
-    disallowed_segment = claude_args.split("--disallowedTools", 1)[1].split()[0]
-    disallowed_tools = set(disallowed_segment.split(","))
+    _, tokens, runner_temp = _run_claude_args_step(tmp_path, {})
+    assert "--" not in tokens
+    assert _flag_value(tokens, "--tools") == "Read,Grep,Glob"
+    assert _flag_value(tokens, "--allowedTools") == "Read,Grep,Glob"
+    assert _flag_value(tokens, "--setting-sources") == "user"
+    assert json.loads(_flag_value(tokens, "--mcp-config")) == {"mcpServers": {}}
+    assert "--strict-mcp-config" in tokens
+    assert _flag_value(tokens, "--add-dir") == f"{runner_temp}/user-review-context"
+    schema = json.loads(_flag_value(tokens, "--json-schema"))
+    assert schema["type"] == "object"
+    assert "points" in schema["properties"]
+    disallowed_tools = set(_flag_value(tokens, "--disallowedTools").split(","))
     for blocked_tool in (
         "Bash",
         "Edit",
@@ -464,3 +612,175 @@ new AsyncFunction('github', 'core', 'context', 'require', source)(github, core, 
 
     assert reason("someone-else") == "eligible"
     assert reason("github-actions[bot]") == "already_reviewed"
+
+
+def test_review_model_comes_from_the_model_table(tmp_path: Path) -> None:
+    """Resolve model_table -> claude_args end-to-end with real and modified tables."""
+    workflow = _load_workflow()
+    review_steps_list = workflow["jobs"]["review"]["steps"]
+    steps = _review_job_steps()
+
+    # PR-supplied .workflows-lib must be stripped after PR checkout and before shared checkout.
+    pr_checkout_idx = next(
+        idx
+        for idx, step in enumerate(review_steps_list)
+        if step.get("name") == "Checkout PR head without credentials"
+    )
+    strip_idx = next(
+        idx for idx, step in enumerate(review_steps_list) if step.get("id") == "strip-workflows-lib"
+    )
+    table_checkout_idx = next(
+        idx
+        for idx, step in enumerate(review_steps_list)
+        if step.get("id") == "model_table_checkout"
+    )
+    assert pr_checkout_idx < strip_idx < table_checkout_idx
+    workspace = tmp_path / "pr checkout"
+    pr_library = workspace / ".workflows-lib"
+    pr_library.mkdir(parents=True)
+    (pr_library / "untrusted.txt").touch()
+    tracked_file = workspace / "README.md"
+    tracked_file.touch()
+    runner_temp = tmp_path / "runner_temp"
+    runner_temp.mkdir()
+    strip_step = steps["strip-workflows-lib"]
+    assert strip_step.get("working-directory") == "${{ runner.temp }}"
+    assert strip_step["env"]["WORKSPACE_DIR"] == "${{ github.workspace }}"
+    subprocess.run(
+        ["bash", "-c", str(strip_step["run"])],
+        cwd=runner_temp,
+        env={**os.environ, "WORKSPACE_DIR": str(workspace)},
+        check=True,
+    )
+    assert not pr_library.exists()
+    assert tracked_file.is_file()
+
+    # Resolver runs isolated from runner.temp against WORKSPACE_DIR and CHECKOUT_OUTCOME.
+    model_table_step = steps["model_table"]
+    assert model_table_step.get("working-directory") == "${{ runner.temp }}"
+    model_table_env = model_table_step.get("env") or {}
+    assert model_table_env.get("WORKSPACE_DIR") == "${{ github.workspace }}"
+    assert model_table_env.get("CHECKOUT_OUTCOME") == "${{ steps.model_table_checkout.outcome }}"
+    resolve_run = str(model_table_step["run"])
+    assert "python3 -I" in resolve_run
+    assert "--agent claude --surface hosted --work-kind implement" in resolve_run
+
+    # claude_args wires outputs from model_table and passes serialized args to claude-code-action.
+    claude_args_step = steps["claude_args"]
+    assert claude_args_step.get("working-directory") == "${{ runner.temp }}"
+    claude_args_env = claude_args_step.get("env") or {}
+    assert claude_args_env.get("MODEL") == "${{ steps.model_table.outputs.model }}"
+    assert (
+        claude_args_env.get("MODEL_EFFORT") == "${{ steps.model_table.outputs.reasoning_effort }}"
+    )
+    assert (
+        claude_args_env.get("MODEL_FALLBACK") == "${{ steps.model_table.outputs.fallback_model }}"
+    )
+    assert steps["claude"]["with"]["claude_args"] == "${{ steps.claude_args.outputs.claude_args }}"
+
+    # Save model output persists model.txt and Post review threads passes reviewModel.
+    save_step = next(step for step in review_steps_list if step.get("name") == "Save model output")
+    assert (save_step.get("env") or {}).get(
+        "REVIEW_MODEL"
+    ) == "${{ steps.model_table.outputs.model }}"
+    assert "model.txt" in str(save_step["run"])
+
+    post_step = next(
+        step
+        for step in workflow["jobs"]["post-review"]["steps"]
+        if step.get("name") == "Post review threads"
+    )
+    assert (post_step.get("env") or {}).get("MODEL_FILE") == (
+        "${{ runner.temp }}/user-review-result/model.txt"
+    )
+    assert "reviewModel" in str(post_step["with"]["script"])
+
+    # 1. Execute model_table -> claude_args with the real repository model table.
+    table = amt.load_table(MODEL_TABLE_JSON)
+    expected = amt.resolve(table, "claude", "hosted", work_kind="implement")
+    assert expected["tier"] == "full"
+    assert expected["reasoning_effort"] == "high"
+
+    outputs, summary, completed = _run_model_table_step(
+        tmp_path / "valid",
+        checkout_outcome="success",
+        table_content=MODEL_TABLE_JSON.read_text(encoding="utf-8"),
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert outputs["model"] == expected["model"]
+    assert outputs["reasoning_effort"] == "high"
+    assert outputs["fallback_model"] == expected["fallback_model"]
+    assert expected["model"] in summary
+
+    raw_args, tokens, _ = _run_claude_args_step(tmp_path / "valid", outputs)
+    assert "--" not in tokens, f"Spurious '--' token found in claude_args: {raw_args!r}"
+    assert not raw_args.lstrip().startswith("-- ")
+    assert _flag_value(tokens, "--model") == expected["model"]
+    assert _flag_value(tokens, "--effort") == "high"
+    assert _flag_value(tokens, "--fallback-model") == expected["fallback_model"]
+    assert json.loads(_flag_value(tokens, "--mcp-config")) == {"mcpServers": {}}
+    assert json.loads(_flag_value(tokens, "--json-schema"))["type"] == "object"
+
+    # 2. Execute model_table -> claude_args with a modified model table and confirm both change.
+    modified = copy.deepcopy(table)
+    modified["providers"]["claude"]["models"]["full"] = "claude-opus-9-9"
+    modified["providers"]["claude"]["fallback"] = "claude-sonnet-9-9"
+    modified["providers"]["claude"]["effort"]["models"] = [
+        "claude-sonnet-9-9",
+        "claude-opus-9-9",
+    ]
+    modified["work_kinds"]["implement"]["effort"] = "max"
+
+    mod_outputs, _, mod_completed = _run_model_table_step(
+        tmp_path / "modified",
+        checkout_outcome="success",
+        table_content=json.dumps(modified),
+    )
+    assert mod_completed.returncode == 0, mod_completed.stderr
+    assert mod_outputs["model"] == "claude-opus-9-9"
+    assert mod_outputs["reasoning_effort"] == "max"
+    assert mod_outputs["fallback_model"] == "claude-sonnet-9-9"
+
+    mod_raw_args, mod_tokens, _ = _run_claude_args_step(tmp_path / "modified", mod_outputs)
+    assert "--" not in mod_tokens, f"Spurious '--' token found in claude_args: {mod_raw_args!r}"
+    assert _flag_value(mod_tokens, "--model") == "claude-opus-9-9"
+    assert _flag_value(mod_tokens, "--effort") == "max"
+    assert _flag_value(mod_tokens, "--fallback-model") == "claude-sonnet-9-9"
+
+
+def test_unreadable_table_still_reviews(tmp_path: Path) -> None:
+    """Missing/malformed table or failed checkout omits model flags, logs summary, and still reviews."""
+    steps = _review_job_steps()
+    assert steps["model_table_checkout"].get("continue-on-error") is True
+    assert "if" not in steps["claude"], "Claude review step must not be skipped on table fallback"
+
+    valid_table_text = MODEL_TABLE_JSON.read_text(encoding="utf-8")
+    scenarios = [
+        ("missing_table", "success", None, True),
+        ("malformed_table", "success", "{not valid json", True),
+        ("failed_checkout", "failure", valid_table_text, True),
+    ]
+
+    for name, checkout_outcome, table_content, include_resolver in scenarios:
+        case_dir = tmp_path / name
+        outputs, summary, completed = _run_model_table_step(
+            case_dir,
+            checkout_outcome=checkout_outcome,
+            table_content=table_content,
+            include_resolver=include_resolver,
+        )
+        assert completed.returncode == 0, f"{name}: resolver step must not fail: {completed.stderr}"
+        assert outputs.get("model", "") == "", f"{name}: unexpected model output {outputs}"
+        assert outputs.get("reasoning_effort", "") == "", f"{name}: unexpected effort output"
+        assert outputs.get("fallback_model", "") == "", f"{name}: unexpected fallback output"
+        assert "unpinned" in summary.lower(), f"{name}: fallback notice missing from summary"
+        assert "--model" in summary and "--effort" in summary and "--fallback-model" in summary
+
+        raw_args, tokens, _ = _run_claude_args_step(case_dir, outputs)
+        assert "--" not in tokens, f"{name}: spurious '--' token in claude_args: {raw_args!r}"
+        assert "--model" not in tokens, f"{name}: --model must be omitted on fallback"
+        assert "--effort" not in tokens, f"{name}: --effort must be omitted on fallback"
+        assert "--fallback-model" not in tokens, f"{name}: --fallback-model must be omitted"
+        assert _flag_value(tokens, "--tools") == "Read,Grep,Glob"
+        assert json.loads(_flag_value(tokens, "--mcp-config")) == {"mcpServers": {}}
+        assert json.loads(_flag_value(tokens, "--json-schema"))["type"] == "object"

@@ -1,0 +1,4 @@
+2026-12-28T07:20:00.0000000Z ##[group]Run python scripts/check_deliberate_break.py
+2026-12-28T07:20:00.1000000Z ##[36;1mpython scripts/check_deliberate_break.py
+2026-12-28T07:20:05.5000000Z {"break_file":"tools/post_ci_summary.py","reason":"deliberate break did not fail","test":"tests/tools/test_post_ci_summary.py::test_summary_names_first_error_for_failed_job","verdict":"FAIL_BROKEN"}
+2026-12-28T07:20:05.6000000Z ##[error]Process completed with exit code 1.

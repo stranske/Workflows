@@ -256,7 +256,7 @@ Reusable workflows with caller-facing `workflow_call` outputs:
 | `reusable-codex-run.yml` | `changes-made` | string (boolean-like) | Whether Codex made file changes. | `needs.codex.outputs.changes-made` |
 | `reusable-codex-run.yml` | `commit-sha` | string | SHA of the commit if changes were pushed. | `needs.codex.outputs.commit-sha` |
 | `reusable-codex-run.yml` | `files-changed` | string (number-like) | Number of files changed by Codex. | `needs.codex.outputs.files-changed` |
-| `reusable-codex-run.yml` | `push-outcome` | string enum | pushed, or workflow_file_refused when GitHub refused a .github/workflows/ file (push_agent_changes.py). | `needs.codex.outputs.push-outcome` |
+| `reusable-codex-run.yml` | `push-outcome` | string enum | pushed, workflow_file_refused, or workflow_merge_push_refused (push_agent_changes.py). | `needs.codex.outputs.push-outcome` |
 | `reusable-codex-run.yml` | `refused-files` | string (comma-separated) | Comma-separated workflow files GitHub refused to accept from the App. | `needs.codex.outputs.refused-files` |
 | `reusable-codex-run.yml` | `refusal-head-sha` | string | Verified delivery SHA a workflow-file refusal is bound to, or the exact rejected target head when nothing else was delivered. | `needs.codex.outputs.refusal-head-sha` |
 | `reusable-codex-run.yml` | `agent-execution-started` | string (boolean-like) | Whether the Run Codex step started. | `needs.codex.outputs.agent-execution-started` |
@@ -295,7 +295,7 @@ Reusable workflows with caller-facing `workflow_call` outputs:
 | `reusable-claude-run.yml` | `changes-made` | string (boolean-like) | Whether Claude made file changes. | `needs.claude.outputs.changes-made` |
 | `reusable-claude-run.yml` | `commit-sha` | string | SHA of the commit if changes were pushed. | `needs.claude.outputs.commit-sha` |
 | `reusable-claude-run.yml` | `files-changed` | string (number-like) | Number of files changed by Claude. | `needs.claude.outputs.files-changed` |
-| `reusable-claude-run.yml` | `push-outcome` | string enum | pushed, or workflow_file_refused when GitHub refused a .github/workflows/ file (push_agent_changes.py). | `needs.claude.outputs.push-outcome` |
+| `reusable-claude-run.yml` | `push-outcome` | string enum | pushed, workflow_file_refused, or workflow_merge_push_refused (push_agent_changes.py). | `needs.claude.outputs.push-outcome` |
 | `reusable-claude-run.yml` | `refused-files` | string (comma-separated) | Comma-separated workflow files GitHub refused to accept from the App. | `needs.claude.outputs.refused-files` |
 | `reusable-claude-run.yml` | `refusal-head-sha` | string | Verified delivery SHA a workflow-file refusal is bound to, or the exact rejected target head when nothing else was delivered. | `needs.claude.outputs.refusal-head-sha` |
 | `reusable-claude-run.yml` | `agent-execution-started` | string (boolean-like) | Whether the Run Claude step started. | `needs.claude.outputs.agent-execution-started` |

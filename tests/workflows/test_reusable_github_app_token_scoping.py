@@ -116,11 +116,14 @@ def _subprocess_env_without_empty_github_tokens() -> dict[str, str]:
     return env
 
 
+def _zizmor_cmd() -> list[str]:
+    zizmor = shutil.which("zizmor")
+    return [zizmor] if zizmor else ["pipx", "run", "zizmor"]
+
+
 def _zizmor_offline_sarif(scan_paths: list[Path]) -> dict:
     cmd = [
-        "pipx",
-        "run",
-        "zizmor",
+        *_zizmor_cmd(),
         "--offline",
         "--config",
         str(ZIZMOR_CONFIG),
@@ -256,11 +259,9 @@ def test_issue_scope_mint_step_inventory(workflow_name: str) -> None:
 
 
 def test_zizmor_offline_sarif_rejects_empty_gh_token() -> None:
-    """Acceptance zizmor must unset GH_TOKEN; an empty value makes pipx zizmor exit before SARIF."""
+    """Acceptance zizmor must unset GH_TOKEN; an empty value makes zizmor exit before SARIF."""
     cmd = [
-        "pipx",
-        "run",
-        "zizmor",
+        *_zizmor_cmd(),
         "--offline",
         "--config",
         str(ZIZMOR_CONFIG),
@@ -623,3 +624,37 @@ def test_consumer_pr_context_template_matches_source_mint_scopes() -> None:
         "permission-checks",
     ):
         assert source_mint["with"][key] == template_mint["with"][key]
+
+
+def test_agent_run_base_app_token_is_scoped_and_zizmor_clean() -> None:
+    """Issue #6667: agent-run-base app_token requests contents:write + pull-requests:read only."""
+    action_path = ROOT / ".github/actions/agent-run-base/action.yml"
+    action = yaml.safe_load(action_path.read_text(encoding="utf-8"))
+    app_token = next(step for step in action["runs"]["steps"] if step.get("id") == "app_token")
+    assert _uses_base(app_token) == CREATE_APP_TOKEN
+
+    with_inputs = app_token.get("with", {})
+    assert with_inputs.get("permission-contents") == "write"
+    assert with_inputs.get("permission-pull-requests") == "read"
+    assert "permission-workflows" not in with_inputs
+    assert "github.event.repository.name" in str(with_inputs.get("repositories", ""))
+
+    grants = json.loads(INSTALLATION_GRANTS_PATH.read_text(encoding="utf-8"))
+    family = _mint_app_family(app_token)
+    assert family == "WORKFLOWS_APP"
+    installation = grants[family]["permissions"]
+    for key, requested in with_inputs.items():
+        if not key.startswith("permission-"):
+            continue
+        scope = _github_permission_key(key)
+        granted = installation.get(scope)
+        assert granted is not None, f"{action_path}: {family} does not grant {scope!r}"
+        assert _permission_rank(requested) <= _permission_rank(granted)
+
+    sarif = _zizmor_offline_sarif([action_path])
+    github_app_errors = [
+        item
+        for item in sarif["runs"][0]["results"]
+        if item.get("ruleId") == "zizmor/github-app" and item.get("level") == "error"
+    ]
+    assert not github_app_errors, json.dumps(github_app_errors, indent=2)
