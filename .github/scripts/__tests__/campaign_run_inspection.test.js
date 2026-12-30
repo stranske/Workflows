@@ -105,6 +105,38 @@ test('gh run list selection keeps only the first three campaign runs in order', 
   assert.deepEqual(selectCampaignRuns(runs, 2).map((run) => run.id), [7, 5]);
 });
 
+test('selection skips campaign runs that have not completed yet', () => {
+  const runs = [
+    { databaseId: 12, displayTitle: 'Merge Sync PRs [campaign] newest', status: 'in_progress' },
+    { databaseId: 11, displayTitle: 'Merge Sync PRs [campaign] queued', status: 'queued' },
+    { databaseId: 10, displayTitle: 'Merge Sync PRs [campaign] done-1', status: 'completed' },
+    { databaseId: 9, displayTitle: 'Merge Sync PRs [campaign] done-2', status: 'completed' },
+    { databaseId: 8, displayTitle: 'Merge Sync PRs [campaign] done-3', status: 'completed' },
+    { databaseId: 7, displayTitle: 'Merge Sync PRs [campaign] done-4', status: 'completed' },
+  ];
+  assert.deepEqual(selectCampaignRuns(runs).map((run) => run.id), [10, 9, 8]);
+  // Lists without a status field (saved fixtures) keep every campaign run.
+  assert.deepEqual(
+    selectCampaignRuns(runs.map(({ status, ...run }) => run)).map((run) => run.id),
+    [12, 11, 10],
+  );
+});
+
+test('gh inspection tolerates a selected run whose log is unavailable', () => {
+  const runListText = JSON.stringify([
+    { databaseId: 21, displayTitle: 'Merge Sync PRs [campaign] no-log', status: 'completed' },
+    { databaseId: 20, displayTitle: 'Merge Sync PRs [campaign] good', status: 'completed' },
+  ]);
+  const result = evaluateGhCampaignInspection({
+    runListText,
+    canaries,
+    logsById: { 20: authorizedLog },
+  });
+  assert.deepEqual(result.selectedRunIds, [21, 20]);
+  assert.equal(result.acceptanceMet, true);
+  assert.equal(result.satisfyingRunId, 20);
+});
+
 test('gh inspection glue accepts REST-shaped lists and finds the satisfying run', () => {
   const held = 'Fleet commit preflight: x\nFleet commit remains held: plan mismatch';
   const runListText = JSON.stringify({

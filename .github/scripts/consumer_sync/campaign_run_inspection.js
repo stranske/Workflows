@@ -97,11 +97,15 @@ function isCampaignRun(run) {
 
 // `gh run list` returns newest first; keep that order and take the first
 // `limit` campaign-mode runs, skipping other selectors and scheduled passes.
+// A run that is still queued or in progress has no complete log to inspect,
+// so when the list carries a status it only counts once completed; older
+// completed campaign runs then fill the window instead of an unusable head.
 function selectCampaignRuns(runs = [], limit = 3) {
   const selected = [];
   for (const run of Array.isArray(runs) ? runs : []) {
     if (selected.length >= limit) break;
     if (!isCampaignRun(run)) continue;
+    if (run.status && String(run.status) !== 'completed') continue;
     selected.push({
       ...run,
       id: run.databaseId ?? run.id ?? run.run_id ?? null,
@@ -192,9 +196,16 @@ if (require.main === module) {
     const selected = selectCampaignRuns(parseGhRunList(listText), limit);
     const logsById = {};
     for (const run of selected) {
-      logsById[run.id] = execFileSync('gh', ['run', 'view', String(run.id), '--log'], {
-        encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
-      });
+      try {
+        logsById[run.id] = execFileSync('gh', ['run', 'view', String(run.id), '--log'], {
+          encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+        });
+      } catch (error) {
+        // One unavailable log (retention, a just-finished run) must not abort
+        // inspection of the remaining campaign runs; it reads as no evidence.
+        console.error(`warning: could not download log for run ${run.id}: ${error.message}`);
+        logsById[run.id] = '';
+      }
     }
     result = evaluateGhCampaignInspection({
       runListText: listText,
