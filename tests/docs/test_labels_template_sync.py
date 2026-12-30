@@ -169,7 +169,12 @@ def test_label_sync_inventory_docs_name_the_consumer_source() -> None:
         assert "templates/consumer-repo/docs/LABELS.md" in text, path
 
 
-def test_consumer_maintenance_doc_names_maint68_scoped_receipt() -> None:
+def test_registration_table_lists_maint68_scoped_receipt() -> None:
     doc = Path("docs/ops/CONSUMER_REPO_MAINTENANCE.md").read_text(encoding="utf-8")
-    assert "maint68_scoped_receipt.js" in doc
+    # Scope to the registration table itself: the helper is mentioned elsewhere
+    # in this doc, so a whole-doc substring check passes even when the table
+    # omits it (the hollow-test failure this guards against).
+    table = doc.split("#### Registration updates and checks", 1)[1].split("\n#### ", 1)[0]
+    rows = [line for line in table.splitlines() if line.startswith("|")]
+    assert any("maint68_scoped_receipt.js" in row for row in rows), rows
     assert Path(".github/scripts/consumer_sync/maint68_scoped_receipt.js").exists()
