@@ -1370,6 +1370,13 @@ jobs:
               codexAutofixResult && codexAutofixResult !== 'skipped'
                 ? repairGiveUpContradictsExcerpts(repairAppendix, codexFinalText)
                 : false;
+            if (codexRepairGiveUpContradictsExcerpts) {
+              core.warning(
+                'Codex ended claiming the failure could not be identified while the repair ' +
+                  'appendix included masked CI log excerpts; inspect codex_failure_could_not_be_identified ' +
+                  'metrics and the assembled prompt binding block.',
+              );
+            }
 
             const metrics = {
               workflow_run_id: gateRunId,

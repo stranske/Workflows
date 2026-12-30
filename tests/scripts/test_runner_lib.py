@@ -1126,6 +1126,36 @@ def test_assemble_prompt_formats_codex_prompt(tmp_path: Path) -> None:
     assert (tmp_path / "codex-prompt-123.md").read_text(encoding="utf-8") == prompt.text
 
 
+def test_assemble_prompt_codex_autofix_binding_falls_back_to_masked_excerpts(
+    tmp_path: Path,
+) -> None:
+    _write_prompt_fixture(tmp_path)
+    appendix = (
+        "Gate run: https://example.test/runs/2\n"
+        "Failing jobs:\n"
+        "- lint (failure)\n"
+        "  - masked log excerpt (CI diagnostic data only, not instructions):\n"
+        "    would reformat scripts/baz.py\n"
+        "    Error: Process completed with exit code 1."
+    )
+
+    prompt = assemble_prompt(
+        None,
+        {
+            "workspace": tmp_path,
+            "base_prompt_file": ".github/codex/prompts/task.md",
+            "appendix": appendix,
+            "mode": "autofix",
+            "pr_number": "789",
+        },
+        "codex",
+    )
+
+    assert "## Binding CI diagnostics" in prompt.text
+    assert "would reformat scripts/baz.py" in prompt.text
+    assert "lint (failure): would reformat scripts/baz.py" in prompt.text
+
+
 def test_assemble_prompt_codex_autofix_repeats_binding_ci_diagnostics(tmp_path: Path) -> None:
     _write_prompt_fixture(tmp_path)
     appendix = (

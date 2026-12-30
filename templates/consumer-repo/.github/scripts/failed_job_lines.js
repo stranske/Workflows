@@ -262,9 +262,10 @@ function sortFailingJobDetailsForAppendix(entries) {
   });
 }
 
-function firstExcerptSignalLine(detailText) {
+function firstExcerptSignalLines(detailText, limit = 2) {
   const lines = String(detailText || '').split('\n');
   let inExcerpt = false;
+  const signals = [];
   for (const line of lines) {
     if (line.includes(LOG_EXCERPT_HEADER)) {
       inExcerpt = true;
@@ -276,7 +277,10 @@ function firstExcerptSignalLine(detailText) {
     if (line.startsWith('    ')) {
       const trimmed = line.trim();
       if (trimmed) {
-        return trimmed;
+        signals.push(trimmed);
+        if (signals.length >= limit) {
+          break;
+        }
       }
       continue;
     }
@@ -284,7 +288,12 @@ function firstExcerptSignalLine(detailText) {
       break;
     }
   }
-  return '';
+  return signals;
+}
+
+function firstExcerptSignalLine(detailText) {
+  const signals = firstExcerptSignalLines(detailText, 1);
+  return signals[0] || '';
 }
 
 function summarizeFailingJobDetailsForAppendix(detailTexts) {
@@ -293,13 +302,13 @@ function summarizeFailingJobDetailsForAppendix(detailTexts) {
     if (!failingJobDetailHasLogExcerpt(detail)) {
       continue;
     }
-    const signal = firstExcerptSignalLine(detail);
-    if (!signal) {
+    const signalLines = firstExcerptSignalLines(detail, 2);
+    if (signalLines.length === 0) {
       continue;
     }
     const jobMatch = String(detail).match(/^- ([^\n]+)/);
     const label = jobMatch ? jobMatch[1].trim() : 'failing job';
-    bullets.push(`${label}: ${signal}`);
+    bullets.push(`${label}: ${signalLines.join(' | ')}`);
   }
   if (bullets.length === 0) {
     return '';
