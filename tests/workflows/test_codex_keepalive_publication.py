@@ -504,3 +504,70 @@ def test_final_publisher_definition_or_result_missing_fails_closed(publisher, br
     assert not calls
     assert outputs["changes-made"] == "false"
     assert outputs["commit-sha"] == ""
+
+
+@pytest.mark.parametrize("remote_advanced", [True, False], ids=["diverged", "fast-forward"])
+def test_post_filter_preserves_agent_merge_commit_and_merge_only_edits(publisher, remote_advanced):
+    _, final, local, bare, patch, env, _, _ = publisher
+    env["PUSH_CODEX_BRANCH"] = final["env"]["PUSH_CODEX_BRANCH"]
+    base_head = env["PR_HEAD"]
+
+    remote_head = base_head
+    if remote_advanced:
+        (local / "teammate.txt").write_text("concurrent change\n")
+        git(local, "add", "teammate.txt")
+        git(local, "commit", "-qm", "concurrent change")
+        remote_head = git(local, "rev-parse", "HEAD")
+        git(local, "push", "-q", str(bare), "HEAD:refs/heads/topic")
+        env["PR_HEAD"] = remote_head
+        git(local, "reset", "--hard", "-q", base_head)
+
+    git(local, "checkout", "-qb", "side", base_head)
+    (local / "side.txt").write_text("side branch work\n")
+    git(local, "add", "side.txt")
+    git(local, "commit", "-qm", "side branch commit")
+
+    git(local, "checkout", "-q", "topic")
+    git(local, "merge", "--no-ff", "--no-commit", "side")
+    (local / "merge_only.txt").write_text("merge-only edit\n")
+    patch.write_text("base\nmerge-only resolution\n")
+    git(local, "add", "merge_only.txt", "tracked.txt")
+    git(local, "commit", "-qm", "agent merge with merge-only edits")
+    merge_sha = git(local, "rev-parse", "HEAD")
+    assert len(git(local, "rev-list", "--parents", "-n1", merge_sha).split()) == 3
+
+    # Trigger the post-filter path: only a workflow artifact remains uncommitted.
+    (local / "codex-session.jsonl").write_text("local artifact\n")
+
+    result, calls, outputs = run_final(publisher)
+    assert result.returncode == 0, result.stderr
+    assert "::notice::No non-artifact changes to commit after filtering." in result.stdout
+    assert calls == ["read", "push"]
+    assert outputs["changes-made"] == "true"
+
+    pushed = git(bare, "rev-parse", "refs/heads/topic")
+    assert pushed == outputs["commit-sha"]
+    assert (
+        subprocess.run(
+            [GIT, "merge-base", "--is-ancestor", merge_sha, pushed],
+            cwd=bare,
+            capture_output=True,
+        ).returncode
+        == 0
+    ), "agent-created merge commit was dropped during sync before publish"
+    assert len(git(bare, "rev-list", "--parents", "-n1", merge_sha).split()) == 3
+    assert (
+        subprocess.run(
+            [GIT, "merge-base", "--is-ancestor", remote_head, pushed],
+            cwd=bare,
+            capture_output=True,
+        ).returncode
+        == 0
+    )
+    assert git(bare, "show", f"{pushed}:merge_only.txt") == "merge-only edit"
+    assert git(bare, "show", f"{pushed}:tracked.txt") == "base\nmerge-only resolution"
+    assert git(bare, "show", f"{pushed}:side.txt") == "side branch work"
+    if remote_advanced:
+        assert git(bare, "show", f"{pushed}:teammate.txt") == "concurrent change"
+    else:
+        assert pushed == merge_sha
