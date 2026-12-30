@@ -1835,6 +1835,73 @@ test('buildVerifierContext generic evidence uses comment proof during uncited ar
   assert.match(result.markdown, /Referenced workflow artifacts: \*\*omitted\*\*/);
 });
 
+const ARTIFACT_LIMIT_TAIL_SCAN_RE = /listedArtifacts\.slice\(i\)\.some\(item => unresolvedCitedArtifactIds\.has\(item\.id\)\)/;
+
+test('artifact limit inner-loop tail scan stays wired in agents_verifier_context', () => {
+  for (const file of [
+    path.join(__dirname, '../agents_verifier_context.js'),
+    path.join(__dirname, '../../../templates/consumer-repo/.github/scripts/agents_verifier_context.js'),
+  ]) {
+    assert.match(fs.readFileSync(file, 'utf8'), ARTIFACT_LIMIT_TAIL_SCAN_RE, file);
+  }
+});
+
+test('artifact limit tail scan marks later cited artifact IDs required at inner record bound', () => {
+  const listedArtifacts = [
+    { id: 17 },
+    { id: 18 },
+    { id: 999 },
+  ];
+  const unresolvedCitedArtifactIds = new Set([999]);
+  const i = 1;
+  const citedRun = false;
+  const required = citedRun || listedArtifacts.slice(i).some((item) => unresolvedCitedArtifactIds.has(item.id));
+  const onlyCurrent = citedRun || unresolvedCitedArtifactIds.has(listedArtifacts[i].id);
+  assert.equal(required, true);
+  assert.equal(onlyCurrent, false);
+});
+
+test('fetchVerifierEvidence artifact limit marks tail cited artifact_record failures required material', async () => {
+  const headSha = 'b'.repeat(40);
+  await withEnv('VERIFIER_EVIDENCE_ARTIFACT_LIMIT', '2', async () => {
+    const evidence = await fetchVerifierEvidence({
+      github: buildGithubStub({
+        runsForRepo: { [headSha]: [{ id: 321, head_sha: headSha }] },
+        artifactsByRun: { 321: [
+          { id: 17, name: 'first-proof', size_in_bytes: 120, expired: false },
+          { id: 18, name: 'second-proof', size_in_bytes: 120, expired: false },
+          { id: 999, name: 'cited-proof', size_in_bytes: 120, expired: false },
+        ] },
+        artifactDownloads: {
+          17: Buffer.from('zip bytes'),
+          18: Buffer.from('zip bytes'),
+          999: Buffer.from('zip bytes'),
+        },
+        comments: [{
+          id: 1,
+          body: 'Acceptance proof posted in this PR comment.',
+          user: { login: 'reviewer' },
+          html_url: 'https://github.com/octo/workflows/pull/700#issuecomment-1',
+        }],
+      }),
+      owner: 'octo',
+      repo: 'workflows',
+      pullNumber: 700,
+      pullRequestBody: `${commentOnlyAcceptancePrBody}\n\nEvidence: https://github.com/octo/workflows/actions/artifacts/999`,
+      associatedCommitShas: [headSha],
+      requiredEvidenceChannels: new Set(['comments']),
+      extractArtifactText() {
+        return { text: 'proof', entryCount: 1, truncated: false };
+      },
+    });
+    assert.equal(evidence.artifacts.status, 'unavailable');
+    assert.ok(evidence.diagnostics.failures.some((entry) =>
+      entry.channel === 'artifacts'
+      && entry.kind === 'artifact_record'
+      && entry.required_material === true));
+  });
+});
+
 test('buildVerifierContext artifact limit keeps tail artifact-id citation unavailable under comment-only acceptance', async () => {
   const headSha = 'b'.repeat(40);
   await withEnv('VERIFIER_EVIDENCE_ARTIFACT_LIMIT', '1', async () => {
