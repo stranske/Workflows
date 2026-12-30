@@ -2172,6 +2172,7 @@ jobs:
             scripts/state_fingerprint.py
             scripts/reference_packs.py
             .github/scripts/agent_registry.js
+            .github/scripts/formatter_first_gate_wait.js
             .github/agents/registry.yml
           sparse-checkout-cone-mode: false
 

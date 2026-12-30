@@ -107,6 +107,7 @@ async function runPrepare(lane, labels) {
     if (id === 'fs') return { ...fs, existsSync: () => true };
     if (id.endsWith('github-api-with-retry.js')) return retry;
     if (id.endsWith('agent_registry.js')) return require(path.join(ROOT, '.github/scripts/agent_registry.js'));
+    if (id.endsWith('formatter_first_gate_wait.js')) return require(path.join(ROOT, '.github/scripts/formatter_first_gate_wait.js'));
     return require(id);
   };
   const outputs = {};
