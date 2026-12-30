@@ -1,0 +1,13 @@
+2026-12-28T01:00:00.1000000Z ##[group]Run pytest tests/tools/test_widget.py
+2026-12-28T01:00:00.2000000Z python -m pytest tests/tools/test_widget.py -q
+2026-12-28T01:00:01.0000000Z FAILED tests/tools/test_widget.py::test_reports_expected_value
+2026-12-28T01:00:01.1000000Z E   AssertionError: widget mismatch in src/widgets/widget.py
+2026-12-28T01:00:01.2000000Z E   expected: 42
+2026-12-28T01:00:01.3000000Z E   actual: 7
+2026-12-28T01:00:01.3500000Z = widget mismatch details =
+2026-12-28T01:00:01.4000000Z =========================== short test summary info ============================
+2026-12-28T01:00:01.5000000Z FAILED tests/tools/test_widget.py::test_reports_expected_value - AssertionError: widget mismatch in src/widgets/widget.py
+2026-12-28T01:00:01.6000000Z =========================== 1 failed in 0.12s ===============================
+2026-12-28T01:00:02.0000000Z ##[group]Publish test results
+2026-12-28T01:00:02.1000000Z echo "publishing results from an unrelated step"
+2026-12-28T01:00:02.2000000Z ls artifacts/
