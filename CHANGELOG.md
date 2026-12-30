@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.70.5](https://github.com/stranske/Workflows/compare/v1.70.4...v1.70.5) (2026-12-30)
+
+
+### Bug Fixes
+
+* **autofix:** yield to formatter on lint-only Gate failures ([#6596](https://github.com/stranske/Workflows/issues/6596)) ([7fdfab2](https://github.com/stranske/Workflows/commit/7fdfab2d3c6c6432989bd4a1aaa14d8d210e134c))
+* finish stranske/Workflows[#6671](https://github.com/stranske/Workflows/issues/6671) (closer repair) ([#6706](https://github.com/stranske/Workflows/issues/6706)) ([bfb2a5d](https://github.com/stranske/Workflows/commit/bfb2a5d8b29ee94488204a0fd8ad1cff8aaa910d))
+* **gate:** migrate [#6672](https://github.com/stranske/Workflows/issues/6672) acceptance out of issue-numbered script ([#6698](https://github.com/stranske/Workflows/issues/6698)) ([#6701](https://github.com/stranske/Workflows/issues/6701)) ([edfac6e](https://github.com/stranske/Workflows/commit/edfac6e18b2e1803c39f598155f25598ffb6c6fb))
+* **model-pins:** read every model id in a declared fleet JSON file ([#6727](https://github.com/stranske/Workflows/issues/6727)) ([5ca34bc](https://github.com/stranske/Workflows/commit/5ca34bcf535c0eac715006016291f83cc50a62fa))
+
 ## [1.70.4](https://github.com/stranske/Workflows/compare/v1.70.3...v1.70.4) (2026-12-30)
 
 
