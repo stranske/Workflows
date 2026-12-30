@@ -26,13 +26,18 @@ Subcommands:
     run the pinned publisher again, so its guards apply to the retry. Shared by the pre-timeout
     watchdog and the final publisher. Prints the verified commit SHA on stdout. Exit 78: nothing
     but refused files changed.
+``count-unpushed``
+    Fetch the remote branch and distinguish three results: a commit count, "the branch does not
+    exist yet", and "could not be read". When the remote cannot be read, retry the fetch a limited
+    number of times; if it still fails, preserve the local commits as an artifact, print an error
+    naming them, and exit non-zero so the runner never reports "no change".
 
 Outputs (appended to ``$GITHUB_OUTPUT`` when set, each name prefixed by ``$PUSH_OUTPUT_PREFIX``):
 ``push-outcome`` (``pushed``, ``workflow_file_refused``, or ``workflow_merge_push_refused``),
 ``refused-files`` (comma-separated),
 ``refusal-head-sha`` (the verified delivery SHA, or for a refusal-only round the exact remote head
 the rejected push targeted), ``refused-patch``, ``refused-merge-bundle`` (unpushed commits when a
-merge must not be flattened), and ``commit-sha``.
+merge must not be flattened), ``commit-sha``, and ``unpushed-commits-artifact``.
 """
 
 from __future__ import annotations
@@ -45,6 +50,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 from pathlib import Path
@@ -82,12 +88,26 @@ SPLIT_REMAINING = 0
 SPLIT_NOT_REFUSAL = 2
 SPLIT_NOTHING_LEFT = 3
 
+COUNT_OK = "counted"
+COUNT_BRANCH_MISSING = "branch_missing"
+COUNT_UNREADABLE = "unreadable"
+UNPUSHED_ARTIFACT_DIR_NAME = "unpushed-commits"
+DEFAULT_FETCH_RETRY_SLEEP = 5.0
+MISSING_REF_RE = re.compile(r"couldn't find remote ref\b", re.IGNORECASE)
+_URL_CREDENTIALS_RE = re.compile(r"(https?://)[^/@\s]+@")
 # Match Codex keepalive publication: closed target, nothing to publish.
 EXIT_TARGET_PR_CLOSED = 78
 
 
 class PushError(RuntimeError):
     """A git step needed to publish the agent's work failed."""
+
+
+@dataclasses.dataclass(frozen=True)
+class UnpushedCount:
+    status: str
+    count: int | None
+    detail: str = ""
 
 
 @dataclasses.dataclass
@@ -105,7 +125,12 @@ def is_workflow_refusal(log: str) -> bool:
 
 def _git_env() -> dict[str, str]:
     # Every path handed to git here is a literal file name, never a glob.
-    return {**os.environ, "GIT_LITERAL_PATHSPECS": "1"}
+    # Pin message locale to C so git fetch diagnostics stay stable across runner locales.
+    return {**os.environ, "GIT_LITERAL_PATHSPECS": "1", "LC_MESSAGES": "C", "LANGUAGE": "C"}
+
+
+def _sanitize_git_output(text: str) -> str:
+    return _URL_CREDENTIALS_RE.sub(r"\1***@", text).strip()
 
 
 def _git(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -192,6 +217,215 @@ def fetch_remote_tip(remote: str, branch: str) -> str | None:
         return None
     proc = _git("rev-parse", "--verify", "FETCH_HEAD", check=False)
     return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def fetch_branch_status(remote: str, branch: str) -> tuple[str, str]:
+    """Fetch remote/branch and distinguish present, missing branch, and unreadable remote."""
+    proc = _git("fetch", remote, branch, check=False)
+    if proc.returncode == 0:
+        verify = _git("rev-parse", "--verify", "FETCH_HEAD", check=False)
+        if verify.returncode == 0:
+            return COUNT_OK, ""
+        return COUNT_UNREADABLE, "git fetch succeeded but FETCH_HEAD could not be resolved"
+    detail = _sanitize_git_output(f"{proc.stderr}\n{proc.stdout}")
+    if branch and MISSING_REF_RE.search(detail):
+        return COUNT_BRANCH_MISSING, detail
+    return COUNT_UNREADABLE, detail or f"git fetch exited with status {proc.returncode}"
+
+
+def _resolve_fetch_sleep(sleep_seconds: float | None) -> float:
+    if sleep_seconds is not None:
+        return sleep_seconds
+    raw = os.environ.get("PUSH_FETCH_RETRY_SLEEP", "").strip()
+    if raw:
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            pass
+    return DEFAULT_FETCH_RETRY_SLEEP
+
+
+def count_unpushed_commits(
+    remote: str,
+    branch: str,
+    *,
+    attempts: int = 3,
+    sleep_seconds: float | None = None,
+) -> UnpushedCount:
+    """Fetch ``branch`` from ``remote`` and count unpushed commits, retrying unreadable fetches.
+
+    Distinguishes three outcomes:
+    - ``COUNT_OK``: remote branch exists; ``count`` is commits in ``FETCH_HEAD..HEAD``.
+    - ``COUNT_BRANCH_MISSING``: remote answered that ``branch`` does not exist yet; ``count`` is
+      all commits reachable from ``HEAD``.
+    - ``COUNT_UNREADABLE``: the remote could not be read after ``attempts`` tries; ``count`` is
+      ``None``.
+    """
+    max_attempts = max(1, attempts)
+    delay = _resolve_fetch_sleep(sleep_seconds)
+    last_detail = ""
+    for attempt in range(1, max_attempts + 1):
+        status, detail = fetch_branch_status(remote, branch)
+        if status == COUNT_OK:
+            proc = _git("rev-list", "FETCH_HEAD..HEAD", "--count", check=False)
+            if proc.returncode == 0:
+                try:
+                    return UnpushedCount(COUNT_OK, int(proc.stdout.strip()))
+                except ValueError:
+                    last_detail = f"unexpected rev-list output: {proc.stdout.strip()!r}"
+            else:
+                last_detail = (
+                    _sanitize_git_output(proc.stderr) or "git rev-list FETCH_HEAD..HEAD failed"
+                )
+        elif status == COUNT_BRANCH_MISSING:
+            proc = _git("rev-list", "HEAD", "--count", check=False)
+            if proc.returncode != 0:
+                return UnpushedCount(
+                    COUNT_UNREADABLE,
+                    None,
+                    _sanitize_git_output(proc.stderr) or "git rev-list HEAD failed",
+                )
+            try:
+                return UnpushedCount(COUNT_BRANCH_MISSING, int(proc.stdout.strip()), detail)
+            except ValueError:
+                return UnpushedCount(
+                    COUNT_UNREADABLE,
+                    None,
+                    f"unexpected rev-list output: {proc.stdout.strip()!r}",
+                )
+        else:
+            last_detail = detail
+
+        print(
+            f"::warning::Failed to fetch '{branch}' to count unpushed commits "
+            f"(attempt {attempt}/{max_attempts}): {last_detail}",
+            file=sys.stderr,
+        )
+        if attempt < max_attempts and delay > 0:
+            time.sleep(attempt * delay)
+
+    return UnpushedCount(COUNT_UNREADABLE, None, last_detail)
+
+
+@dataclasses.dataclass(frozen=True)
+class _PreservedRange:
+    base_sha: str
+    summaries: list[str]
+    bundle_args: list[str]
+    patch_args: list[str]
+
+
+def _unpushed_commit_range(branch: str) -> _PreservedRange:
+    """Return the commit range metadata to bundle and format-patch for local commits."""
+    head_summary = _git("log", "-1", "--format=%H %s", "HEAD", check=False).stdout.strip()
+    candidate_refs = [f"refs/remotes/origin/{branch}"] if branch else []
+    candidate_refs.append("@{upstream}")
+    for ref in candidate_refs:
+        if _git("rev-parse", "--verify", "--quiet", ref, check=False).returncode != 0:
+            continue
+        merge_base = _git("merge-base", ref, "HEAD", check=False)
+        if merge_base.returncode != 0:
+            continue
+        base_sha = merge_base.stdout.strip()
+        if not base_sha:
+            continue
+        ahead = _git("rev-list", f"{base_sha}..HEAD", "--count", check=False)
+        if ahead.returncode == 0 and ahead.stdout.strip().isdigit():
+            ahead_count = int(ahead.stdout.strip())
+            if ahead_count > 0:
+                summaries = [
+                    line
+                    for line in _git(
+                        "log", "--format=%H %s", f"{base_sha}..HEAD", check=False
+                    ).stdout.splitlines()
+                    if line.strip()
+                ]
+                return _PreservedRange(
+                    base_sha=base_sha,
+                    summaries=summaries,
+                    bundle_args=["HEAD", f"^{base_sha}"],
+                    patch_args=[f"{base_sha}..HEAD"],
+                )
+            # HEAD matches or is behind the local tracking ref; keep only the tip commit so the
+            # bundle stays small.
+            parent = _git("rev-parse", "--verify", "--quiet", "HEAD^", check=False)
+            if parent.returncode == 0 and parent.stdout.strip():
+                parent_sha = parent.stdout.strip()
+                return _PreservedRange(
+                    base_sha=parent_sha,
+                    summaries=[head_summary] if head_summary else [],
+                    bundle_args=["HEAD", f"^{parent_sha}"],
+                    patch_args=[f"{parent_sha}..HEAD"],
+                )
+        break
+    return _PreservedRange(
+        base_sha="",
+        summaries=[head_summary] if head_summary else [],
+        bundle_args=["HEAD"],
+        patch_args=["--root", "-1", "HEAD"],
+    )
+
+
+def preserve_unpushed_commits(
+    branch: str, artifact_dir: Path, *, reason: str
+) -> tuple[str, list[str]]:
+    """Save local commits into ``artifact_dir`` as a bundle, patch, and receipt."""
+    head_sha = _git("rev-parse", "HEAD", check=False).stdout.strip()
+    preserved = _unpushed_commit_range(branch)
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+    bundle_path = artifact_dir / "unpushed-commits.bundle"
+    patch_path = artifact_dir / "unpushed-commits.patch"
+    receipt_path = artifact_dir / "receipt.txt"
+
+    bundle_note = "not created (no HEAD commit)"
+    if head_sha:
+        bundle_proc = _git(
+            "bundle", "create", str(bundle_path), *preserved.bundle_args, check=False
+        )
+        if bundle_proc.returncode == 0:
+            bundle_note = str(bundle_path)
+        else:
+            bundle_note = f"bundle failed: {_sanitize_git_output(bundle_proc.stderr)}"
+        patch_proc = subprocess.run(
+            ["git", "format-patch", "--stdout", *preserved.patch_args],
+            capture_output=True,
+            check=False,
+            env=_git_env(),
+        )
+        if patch_proc.returncode == 0 and patch_proc.stdout:
+            patch_path.write_bytes(patch_proc.stdout)
+
+    commit_lines = (
+        "\n".join(f"  - {entry}" for entry in preserved.summaries) or f"  - {head_sha or 'none'}"
+    )
+    if not head_sha:
+        base_line = "none"
+        recovery_cmd = "none (no HEAD commit)"
+    elif preserved.base_sha:
+        base_line = preserved.base_sha
+        recovery_cmd = (
+            f"git fetch unpushed-commits.bundle HEAD && "
+            f"git cherry-pick {preserved.base_sha}..FETCH_HEAD"
+        )
+    else:
+        base_line = "none (full history)"
+        recovery_cmd = "git fetch unpushed-commits.bundle HEAD && git cherry-pick HEAD..FETCH_HEAD"
+
+    receipt_path.write_text(
+        f"branch: {branch}\n"
+        f"base: {base_line}\n"
+        f"head: {head_sha or 'unknown'}\n"
+        f"bundle: {bundle_note}\n"
+        f"reason: {_sanitize_git_output(reason)}\n"
+        f"commits:\n{commit_lines}\n"
+        "\nRecovery:\n"
+        f"  {recovery_cmd}\n",
+        encoding="utf-8",
+    )
+    _write_outputs(unpushed_commits_artifact=str(artifact_dir))
+    return (
+        preserved.summaries[0] if preserved.summaries else head_sha or "HEAD"
+    ), preserved.summaries
 
 
 def sync_onto_remote(remote: str, branch: str) -> None:
@@ -934,6 +1168,62 @@ def _cmd_comment(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_count_unpushed(args: argparse.Namespace) -> int:
+    result = count_unpushed_commits(
+        args.remote,
+        args.branch,
+        attempts=args.attempts,
+        sleep_seconds=args.sleep_seconds,
+    )
+    if result.status == COUNT_OK:
+        if args.format == "json":
+            print(json.dumps({"status": result.status, "count": result.count, "detail": ""}))
+        else:
+            print(result.count)
+        return 0
+    if result.status == COUNT_BRANCH_MISSING:
+        print(
+            f"::notice::Remote branch '{args.branch}' does not exist yet; "
+            f"treating {result.count} local commit(s) as unpushed.",
+            file=sys.stderr,
+        )
+        if args.format == "json":
+            print(
+                json.dumps(
+                    {"status": result.status, "count": result.count, "detail": result.detail}
+                )
+            )
+        else:
+            print(result.count)
+        return 0
+
+    default_dir = os.environ.get("UNPUSHED_ARTIFACT_DIR") or str(
+        Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()) / UNPUSHED_ARTIFACT_DIR_NAME
+    )
+    artifact_dir = Path(args.artifact_dir or default_dir)
+    head_desc, commits = preserve_unpushed_commits(args.branch, artifact_dir, reason=result.detail)
+    commit_list = "; ".join(commits) if commits else head_desc
+    print(
+        f"::error::Could not fetch remote branch '{args.branch}' after {max(1, args.attempts)} "
+        f"attempt(s) to count unpushed commits ({result.detail}). Refusing to report no change; "
+        f"unpushed commit(s): {commit_list}. Preserved in {artifact_dir}.",
+        file=sys.stderr,
+    )
+    if args.format == "json":
+        print(
+            json.dumps(
+                {
+                    "status": result.status,
+                    "count": None,
+                    "detail": result.detail,
+                    "artifact_dir": str(artifact_dir),
+                    "commits": commits,
+                }
+            )
+        )
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -961,6 +1251,15 @@ def main(argv: list[str] | None = None) -> int:
     publish.add_argument("--require-publisher", action="store_true")
     publish.add_argument("--output-prefix", default="")
     publish.set_defaults(func=_cmd_publish)
+
+    count = sub.add_parser("count-unpushed")
+    count.add_argument("--remote", required=True)
+    count.add_argument("--branch", required=True)
+    count.add_argument("--attempts", type=int, default=3)
+    count.add_argument("--sleep-seconds", type=float, default=None)
+    count.add_argument("--artifact-dir", default="")
+    count.add_argument("--format", choices=["count", "json"], default="count")
+    count.set_defaults(func=_cmd_count_unpushed)
 
     comment = sub.add_parser("comment")
     comment.add_argument("--repo", required=True)

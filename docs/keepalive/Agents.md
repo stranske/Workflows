@@ -239,9 +239,10 @@ a 14-day search for new Actions bot PRs on orphan Cursor slug branches after
 protection described above remains active and is covered by
 `tests/workflows/test_cursor_run_no_agent_pr_creation.py`.
 
-To recover the historical checker and its tests, run from the root of a
-Workflows checkout with the repository's Python environment and pytest
-installed. Set `python_bin` to its absolute interpreter path.
+check_cursor_pr_outcome.py is not in the current tree; recover it from
+git history when you need the historical checker. From the root of a Workflows
+checkout with the repository's Python environment and pytest installed, set
+`python_bin` to its absolute interpreter path.
 
 ```bash
 python_bin="$PWD/.venv/bin/python"

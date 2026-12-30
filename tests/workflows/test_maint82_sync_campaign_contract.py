@@ -230,6 +230,7 @@ def test_due_delivery_dispatch_is_scoped_and_manual_admin_cannot_wake_it():
         [
             node,
             "--test",
+            "--test-isolation=none",
             "--test-reporter=tap",
             f"--test-name-pattern=^{re.escape(test_name)}$",
             ".github/scripts/__tests__/maint82_continuation_dispatch.test.js",

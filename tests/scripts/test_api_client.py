@@ -443,3 +443,26 @@ def test_client_handles_zero_backoff_default_parser_and_non_mapping_scope_header
 
     install_fake_requests(monkeypatch, FakeResponse(headers=None))
     assert api_client.fetch_oauth_scopes("tok") is None
+
+
+def test_post_github_api_no_content_rejects_redirect(monkeypatch: pytest.MonkeyPatch) -> None:
+    import urllib.error
+    import urllib.request
+
+    handler = api_client._NoRedirectHandler()
+    req = urllib.request.Request(
+        "https://api.github.com/repos/o/r/actions/workflows/w/dispatches", method="POST"
+    )
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/dispatch")
+    assert excinfo.value.code == 302
+
+    class RedirectingOpener:
+        def open(self, request, timeout=0):
+            raise urllib.error.HTTPError(request.full_url, 302, "refusing redirect", {}, None)
+
+    monkeypatch.setattr(api_client, "_no_redirect_opener", lambda: RedirectingOpener())
+    with pytest.raises(urllib.error.HTTPError):
+        api_client.post_github_api_no_content(
+            "/repos/o/r/actions/workflows/w/dispatches", "tok", {"ref": "main"}
+        )

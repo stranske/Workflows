@@ -339,6 +339,12 @@
       "provider": "openai",
       "checked_at": "2026-12-13",
       "url": "https://developers.openai.com/api/docs/models/gpt-6.2-sol"
+    },
+    {
+      "source_id": "anthropic-catalog-discovery-2026-12-28",
+      "provider": "anthropic",
+      "checked_at": "2026-12-28",
+      "url": "https://api.anthropic.com/v1/models?limit=1000"
     }
   ],
   "models": [
@@ -649,6 +655,36 @@
       }
     },
     {
+      "model_id": "claude-opus-5-6",
+      "native_capacity": {
+        "transport": "anthropic-messages",
+        "api_root": "https://api.anthropic.com",
+        "count_endpoint": "https://api.anthropic.com/v1/messages/count_tokens",
+        "input_limit_source": "models-api",
+        "max_context_tokens": 1000000,
+        "max_output_tokens": 128000,
+        "provenance": "anthropic-exact-model-api+opus-5-6-docs:2026-12-28",
+        "as_of": "2026-12-28",
+        "source_urls": [
+          "https://platform.claude.com/docs/en/models/opus-5-6/overview",
+          "https://platform.claude.com/docs/en/api/http/models"
+        ]
+      },
+      "provider": "anthropic",
+      "api": "chat",
+      "lifecycle": "current",
+      "positioning": "high-capability",
+      "source_ids": [
+        "anthropic-catalog-discovery-2026-12-28"
+      ],
+      "pricing": {
+        "currency": "USD",
+        "input_per_million_tokens": 4.0,
+        "output_per_million_tokens": 20.0,
+        "as_of": "2026-12-28"
+      }
+    },
+    {
       "model_id": "claude-opus-5",
       "provider": "anthropic",
       "api": "chat",
@@ -726,6 +762,36 @@
         "input_per_million_tokens": 2.0,
         "output_per_million_tokens": 10.0,
         "as_of": "2026-09-30"
+      }
+    },
+    {
+      "model_id": "claude-sonnet-5-6",
+      "native_capacity": {
+        "transport": "anthropic-messages",
+        "api_root": "https://api.anthropic.com",
+        "count_endpoint": "https://api.anthropic.com/v1/messages/count_tokens",
+        "input_limit_source": "models-api",
+        "max_context_tokens": 1000000,
+        "max_output_tokens": 128000,
+        "provenance": "anthropic-exact-model-api+sonnet-5-6-docs:2026-12-28",
+        "as_of": "2026-12-28",
+        "source_urls": [
+          "https://platform.claude.com/docs/en/models/sonnet-5-6/overview",
+          "https://platform.claude.com/docs/en/api/http/models"
+        ]
+      },
+      "provider": "anthropic",
+      "api": "chat",
+      "lifecycle": "current",
+      "positioning": "balanced",
+      "source_ids": [
+        "anthropic-catalog-discovery-2026-12-28"
+      ],
+      "pricing": {
+        "currency": "USD",
+        "input_per_million_tokens": 2.0,
+        "output_per_million_tokens": 10.0,
+        "as_of": "2026-12-28"
       }
     },
     {
@@ -1107,6 +1173,16 @@
       "status": "trial",
       "source_ids": [],
       "notes": "maint-89 corpus run 49055134880 (corpus_candidates openai:gpt-6.2-sol, corpus_adjudicator session): the production pair and gpt-6.2-sol on the same 18 judgeable recorded production inputs (16 Workflows, 2 Fine-Art-Archive; 11 PASS, 7 NON_PASS labels), rated by blind claude-opus-5-5 session adjudicators (18 applied, 0 rejected). Report status MEETS: inaccurate 0.111 (production pair 0.083), coverage 0.621 (0.599), usefulness 3.61 (3.61). Per judge: gpt-6.2-sol 16 accurate, 2 inaccurate (FAIL where CONCERNS was supported); gpt-6.1-sol 16 accurate, 1 partly inaccurate, 1 inaccurate; coverage 0.62 vs 0.56. Trial evidence on recorded inputs, not production use."
+    },
+    {
+      "evidence_id": "model-docs-2026-12-28",
+      "kind": "provider-catalog-review",
+      "measured_at": "2026-12-28",
+      "status": "catalog-only",
+      "source_ids": [
+        "anthropic-catalog-discovery-2026-12-28"
+      ],
+      "notes": "Maint 77 catalog baselines (anthropic checked_at 2026-12-28T05:27:38Z) list claude-sonnet-5-6 and claude-opus-5-6. Same-tier successors at the same list pricing as 5-5. Availability and pricing only; not workload quality evidence alone."
     }
   ]
 }

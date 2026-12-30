@@ -205,6 +205,7 @@ def test_stop_condition_refuses_failing_gate():
         [
             "node",
             "--test",
+            "--test-isolation=none",
             "--test-reporter=tap",
             f"--test-name-pattern=^{re.escape(test_name)}$",
             ".github/scripts/__tests__/keepalive-loop.test.js",

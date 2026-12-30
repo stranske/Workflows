@@ -1,0 +1,503 @@
+"""Maint 89 corpus trial dispatch helper."""
+
+from __future__ import annotations
+
+import base64
+import json
+import subprocess
+from urllib.error import HTTPError
+
+import pytest
+from tools import dispatch_verifier_corpus_trial as dispatch
+
+_REAL_LOAD_REGISTRY_AT_REF = dispatch.load_registry_at_ref
+
+
+@pytest.fixture(autouse=True)
+def _stable_production_judges(monkeypatch):
+    import json
+
+    import tools.verifier_shadow_corpus as corpus
+
+    monkeypatch.setattr(
+        corpus,
+        "production_judges",
+        lambda: [
+            {"provider": "openai", "model": "gpt-6.2-sol"},
+            {"provider": "anthropic", "model": "claude-sonnet-5-5"},
+        ],
+    )
+    monkeypatch.setattr(
+        dispatch,
+        "load_registry_at_ref",
+        lambda _ref, **_: json.loads(_registry_json()),
+    )
+
+
+def _registry_json() -> str:
+    return (
+        '{"selections": ['
+        '{"profile": "verifier-balanced", "provider": "openai", "model_id": "gpt-6.2-sol"},'
+        '{"profile": "verifier-balanced", "provider": "anthropic", "model_id": "claude-sonnet-5-5"}'
+        "]}"
+    )
+
+
+def test_build_gh_argv_defaults():
+    argv = dispatch.build_gh_argv(
+        ref="orch/issue-6490",
+        candidates="anthropic:claude-sonnet-5-6",
+        corpus_fresh=True,
+        adjudicator="session",
+    )
+    assert argv[:5] == [
+        "gh",
+        "workflow",
+        "run",
+        dispatch.WORKFLOW_TITLE,
+        "--ref",
+    ]
+    assert "orch/issue-6490" in argv
+    assert "-f" in argv and "corpus=true" in argv
+    assert "corpus_candidates=anthropic:claude-sonnet-5-6" in argv
+    assert "corpus_adjudicator=session" in argv
+    assert "corpus_fresh=true" in argv
+
+
+def test_build_gh_argv_accepts_multiple_candidates():
+    argv = dispatch.build_gh_argv(
+        ref="main",
+        candidates="anthropic:claude-sonnet-5-6,openai:gpt-6.2-sol",
+        corpus_fresh=False,
+        adjudicator="api",
+    )
+    joined = " ".join(argv)
+    assert "anthropic:claude-sonnet-5-6,openai:gpt-6.2-sol" in joined
+    assert "corpus_fresh=false" in joined
+    assert "corpus_adjudicator=api" in joined
+
+
+def test_build_gh_argv_rejects_bad_candidate():
+    with pytest.raises(ValueError, match="invalid candidate"):
+        dispatch.build_gh_argv(
+            ref="main",
+            candidates="anthropic claude-sonnet-5-6",
+            corpus_fresh=True,
+            adjudicator="session",
+        )
+
+
+def test_dispatch_dry_run_prints_command(capsys):
+    rc = dispatch.dispatch(
+        ["gh", "workflow", "run", "Maint 89", "--ref", "x", "-f", "corpus=true"],
+        dry_run=True,
+    )
+    assert rc == 0
+    out = capsys.readouterr().out.strip()
+    assert out.startswith("gh workflow run")
+
+
+def test_main_dry_run(capsys):
+    rc = dispatch.main(
+        [
+            "--ref",
+            "orch/issue-6490",
+            "--candidates",
+            "anthropic:claude-sonnet-5-6",
+            "--dry-run",
+        ]
+    )
+    assert rc == 0
+    assert "corpus_candidates=anthropic:claude-sonnet-5-6" in capsys.readouterr().out
+
+
+def test_main_missing_gh(monkeypatch):
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setattr(dispatch.shutil, "which", lambda _name: None)
+    rc = dispatch.main(
+        ["--ref", "main", "--candidates", "anthropic:claude-sonnet-5-6"],
+    )
+    assert rc == 2
+
+
+def test_workflow_dispatch_inputs():
+    inputs = dispatch.workflow_dispatch_inputs(
+        candidates="anthropic:claude-sonnet-5-6",
+        corpus_fresh=True,
+        adjudicator="session",
+    )
+    assert inputs == {
+        "corpus": "true",
+        "corpus_candidates": "anthropic:claude-sonnet-5-6",
+        "corpus_adjudicator": "session",
+        "corpus_fresh": "true",
+    }
+
+
+def test_dispatch_via_api_dry_run(capsys):
+    rc = dispatch.dispatch_via_github_api(
+        repo="stranske/Workflows",
+        ref="orch/issue-6490",
+        inputs=dispatch.workflow_dispatch_inputs(
+            candidates="anthropic:claude-sonnet-5-6",
+            corpus_fresh=True,
+            adjudicator="session",
+        ),
+        token="test-token",
+        dry_run=True,
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "POST" in out and "orch/issue-6490" in out
+
+
+def test_main_via_api_when_gh_missing(monkeypatch):
+    monkeypatch.setattr(dispatch.shutil, "which", lambda _name: None)
+    monkeypatch.setenv("GITHUB_TOKEN", "tok")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "stranske/Workflows")
+    calls: list[dict[str, object]] = []
+
+    def fake_api(**kwargs):
+        calls.append(kwargs)
+        return 0
+
+    monkeypatch.setattr(dispatch, "dispatch_via_github_api", fake_api)
+    rc = dispatch.main(
+        [
+            "--ref",
+            "orch/issue-6490",
+            "--candidates",
+            "anthropic:claude-sonnet-5-6",
+        ]
+    )
+    assert rc == 0
+    assert calls[0]["repo"] == "stranske/Workflows"
+    assert calls[0]["ref"] == "orch/issue-6490"
+
+
+def test_validate_corpus_dispatch_rejects_production_overlap(monkeypatch):
+    import json
+
+    monkeypatch.setattr(
+        dispatch,
+        "load_registry_at_ref",
+        lambda _ref, **_: json.loads(_registry_json()),
+    )
+    with pytest.raises(ValueError, match="already in the production pair"):
+        dispatch.validate_corpus_dispatch("anthropic:claude-sonnet-5-5", "orch/issue-6490")
+
+
+def test_validate_corpus_dispatch_accepts_incumbent_pair(monkeypatch):
+    import json
+
+    monkeypatch.setattr(
+        dispatch,
+        "load_registry_at_ref",
+        lambda _ref, **_: json.loads(_registry_json()),
+    )
+    dispatch.validate_corpus_dispatch("anthropic:claude-sonnet-5-6", "orch/issue-6490")
+
+
+def test_print_runbook_includes_promotion_step(capsys):
+    rc = dispatch.main(
+        [
+            "--ref",
+            "orch/issue-6490",
+            "--candidates",
+            "anthropic:claude-sonnet-5-6",
+            "--print-runbook",
+        ]
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "apply_verifier_corpus_registry_promotion.py" in out
+    assert "claude-sonnet-5-6" in out
+    assert "orch/issue-6490" in out
+
+
+def test_main_skip_preflight_skips_registry_check(monkeypatch):
+    monkeypatch.setattr(dispatch.shutil, "which", lambda _name: "/usr/bin/gh")
+
+    def boom(*_a, **_k):
+        raise AssertionError("validate_corpus_dispatch should not run")
+
+    monkeypatch.setattr(dispatch, "validate_corpus_dispatch", boom)
+    monkeypatch.setattr(
+        dispatch.subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(a[0], 0),
+    )
+    rc = dispatch.main(
+        [
+            "--ref",
+            "orch/issue-6490",
+            "--candidates",
+            "anthropic:claude-sonnet-5-6",
+            "--skip-preflight",
+        ]
+    )
+    assert rc == 0
+
+
+def test_main_value_error_exit(monkeypatch):
+    monkeypatch.setattr(dispatch.shutil, "which", lambda _name: "/usr/bin/gh")
+    monkeypatch.setattr(
+        dispatch,
+        "validate_corpus_dispatch",
+        lambda *_a, **_k: (_ for _ in ()).throw(ValueError("bad candidates")),
+    )
+    rc = dispatch.main(
+        ["--ref", "main", "--candidates", "anthropic:claude-sonnet-5-6"],
+    )
+    assert rc == 2
+
+
+def test_dispatch_via_api_http_error(monkeypatch):
+    def boom(*_a, **_k):
+        raise HTTPError("https://api.github.com", 500, "err", {}, None)
+
+    monkeypatch.setattr(dispatch, "post_github_api_no_content", boom)
+    rc = dispatch.dispatch_via_github_api(
+        repo="stranske/Workflows",
+        ref="main",
+        inputs={"corpus": "true"},
+        token="tok",
+        dry_run=False,
+    )
+    assert rc == 1
+
+
+def test_openai_runbook_promotion_provider(capsys):
+    rc = dispatch.main(
+        [
+            "--ref",
+            "orch/issue-6490",
+            "--candidates",
+            "openai:gpt-6.3-astra",
+            "--print-runbook",
+        ]
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "--provider openai" in out
+    assert "--model-id gpt-6.3-astra" in out
+
+
+def test_load_registry_at_ref_prefers_github_api(monkeypatch):
+    registry = json.loads(_registry_json())
+    calls: list[tuple[str, str]] = []
+
+    def fake_request(method: str, path: str, token: str | None = None, **_kw):
+        assert method == "GET"
+        calls.append((path, token or ""))
+        encoded = base64.b64encode(_registry_json().encode()).decode()
+        return {"type": "file", "encoding": "base64", "content": encoded}
+
+    monkeypatch.setattr(dispatch, "load_registry_at_ref", _REAL_LOAD_REGISTRY_AT_REF)
+    monkeypatch.setattr(dispatch, "request_json_once", fake_request)
+    loaded = dispatch.load_registry_at_ref(
+        "orch/issue-6490",
+        repo="stranske/Workflows",
+        token="tok",
+    )
+    assert loaded == registry
+    assert calls[0][0].startswith("/repos/stranske/Workflows/contents/config/model_registry.json")
+    assert "ref=orch%2Fissue-6490" in calls[0][0]
+    assert calls[0][1] == "tok"
+
+
+def test_load_registry_at_ref_tokenless_uses_git_fetch(monkeypatch):
+    registry = json.loads(_registry_json())
+    monkeypatch.setattr(dispatch, "load_registry_at_ref", _REAL_LOAD_REGISTRY_AT_REF)
+
+    def fake_fetch(*, repo: str, ref: str):
+        assert repo == "stranske/Workflows"
+        assert ref == "main"
+        return registry
+
+    monkeypatch.setattr(dispatch, "_load_registry_after_git_fetch", fake_fetch)
+    loaded = dispatch.load_registry_at_ref("main", repo="stranske/Workflows", token="")
+    assert loaded == registry
+
+
+def test_load_registry_at_ref_without_repo_uses_git_show(monkeypatch):
+    registry = json.loads(_registry_json())
+    monkeypatch.setattr(dispatch, "load_registry_at_ref", _REAL_LOAD_REGISTRY_AT_REF)
+    monkeypatch.setattr(dispatch, "_load_registry_via_git_show", lambda ref: registry)
+    loaded = dispatch.load_registry_at_ref("orch/issue-6490", repo="", token="")
+    assert loaded == registry
+
+
+def test_load_registry_at_ref_repo_api_failure_skips_unverified_git_show(monkeypatch):
+    monkeypatch.setattr(dispatch, "load_registry_at_ref", _REAL_LOAD_REGISTRY_AT_REF)
+
+    def fail_show(_ref: str):
+        raise AssertionError("unverified local git show must not run when repo is set")
+
+    monkeypatch.setattr(dispatch, "_load_registry_via_git_show", fail_show)
+
+    def boom(*_a, **_k):
+        raise HTTPError("https://api.github.com/", 404, "missing", hdrs=None, fp=None)
+
+    monkeypatch.setattr(dispatch, "request_json_once", boom)
+    with pytest.raises(ValueError, match=r"^cannot load") as excinfo:
+        dispatch.load_registry_at_ref("main", repo="stranske/Workflows", token="tok")
+    message = str(excinfo.value)
+    assert "GitHub API" in message
+
+
+def test_load_registry_at_ref_repo_fetch_failure_raises_cannot_load(monkeypatch):
+    monkeypatch.setattr(dispatch, "load_registry_at_ref", _REAL_LOAD_REGISTRY_AT_REF)
+
+    def fail_fetch(*, repo: str, ref: str):
+        raise ValueError(f"git fetch origin {ref!r} failed: nope")
+
+    monkeypatch.setattr(dispatch, "_load_registry_after_git_fetch", fail_fetch)
+    with pytest.raises(ValueError, match=r"^cannot load") as excinfo:
+        dispatch.load_registry_at_ref("main", repo="stranske/Workflows", token="")
+    assert "git fetch origin 'main' failed: nope" in str(excinfo.value)
+
+
+def test_load_registry_at_ref_local_git_show_failure_raises_cannot_load(monkeypatch):
+    monkeypatch.setattr(dispatch, "load_registry_at_ref", _REAL_LOAD_REGISTRY_AT_REF)
+
+    def fail_show(_ref: str):
+        raise ValueError("git show failed locally")
+
+    monkeypatch.setattr(dispatch, "_load_registry_via_git_show", fail_show)
+    with pytest.raises(ValueError, match=r"^cannot load") as excinfo:
+        dispatch.load_registry_at_ref("main", repo="", token="")
+    assert "git show failed locally" in str(excinfo.value)
+
+
+def test_parse_origin_owner_repo_accepts_https_and_ssh():
+    assert dispatch._parse_origin_owner_repo("https://github.com/stranske/Workflows.git") == (
+        "github.com",
+        "stranske",
+        "workflows",
+    )
+    assert dispatch._parse_origin_owner_repo("git@github.com:stranske/Workflows.git") == (
+        "github.com",
+        "stranske",
+        "workflows",
+    )
+
+
+def test_local_origin_matches_repo_rejects_non_github_host(monkeypatch):
+    monkeypatch.setattr(
+        dispatch.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            args[0],
+            0,
+            "https://gitlab.com/stranske/Workflows.git",
+            "",
+        ),
+    )
+    assert dispatch._local_origin_matches_repo("stranske/Workflows") is False
+
+
+def test_local_origin_matches_repo_rejects_substring_collision(monkeypatch):
+    monkeypatch.setattr(
+        dispatch.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            args[0],
+            0,
+            "https://github.com/acme-mirror/Workflows-tools.git",
+            "",
+        ),
+    )
+    assert dispatch._local_origin_matches_repo("acme/Workflows") is False
+
+
+def test_load_registry_from_github_api_rejects_non_file(monkeypatch):
+    monkeypatch.setattr(dispatch, "load_registry_at_ref", _REAL_LOAD_REGISTRY_AT_REF)
+    monkeypatch.setattr(
+        dispatch,
+        "request_json_once",
+        lambda *_a, **_k: {"type": "dir", "encoding": "base64", "content": ""},
+    )
+    with pytest.raises(ValueError, match="not a file"):
+        dispatch.load_registry_from_github_api(
+            repo="stranske/Workflows",
+            ref="main",
+            token="tok",
+        )
+
+
+def test_validate_corpus_dispatch_uses_remote_registry(monkeypatch):
+    import json as json_mod
+
+    seen: dict[str, str] = {}
+
+    def fake_load_ref(ref: str, *, repo: str = "", token: str = ""):
+        seen["ref"] = ref
+        seen["repo"] = repo
+        seen["token"] = token
+        return json_mod.loads(_registry_json())
+
+    monkeypatch.setattr(dispatch, "load_registry_at_ref", fake_load_ref)
+    dispatch.validate_corpus_dispatch(
+        "anthropic:claude-sonnet-5-6",
+        "orch/issue-6490",
+        repo="stranske/Workflows",
+        token="gh",
+    )
+    assert seen == {
+        "ref": "orch/issue-6490",
+        "repo": "stranske/Workflows",
+        "token": "gh",
+    }
+
+
+def test_main_preflight_passes_dispatch_repo(monkeypatch):
+    seen: dict[str, str] = {}
+
+    def capture(candidates: str, ref: str, *, repo: str = "", token: str = ""):
+        seen["candidates"] = candidates
+        seen["ref"] = ref
+        seen["repo"] = repo
+        seen["token"] = token
+
+    monkeypatch.setattr(dispatch, "validate_corpus_dispatch", capture)
+    monkeypatch.setattr(dispatch.shutil, "which", lambda _name: None)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.setenv("GITHUB_TOKEN", "tok")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "stranske/Workflows")
+    monkeypatch.setattr(dispatch, "dispatch_via_github_api", lambda **_kw: 0)
+    rc = dispatch.main(
+        [
+            "--ref",
+            "orch/issue-6490",
+            "--candidates",
+            "anthropic:claude-sonnet-5-6",
+            "--via-api",
+        ]
+    )
+    assert rc == 0
+    assert seen["repo"] == "stranske/Workflows"
+    assert seen["token"] == "tok"
+
+
+def test_main_invokes_gh(monkeypatch):
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, check=False):  # noqa: ARG001
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(dispatch.shutil, "which", lambda _name: "/usr/bin/gh")
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+    rc = dispatch.main(
+        [
+            "--ref",
+            "orch/issue-6490",
+            "--candidates",
+            "anthropic:claude-sonnet-5-6",
+        ]
+    )
+    assert rc == 0
+    assert calls[0][0] == "gh"
+    assert "corpus_fresh=true" in calls[0]

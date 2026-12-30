@@ -178,6 +178,69 @@ def test_replay_merged_pr_skips_push_and_preserves_artifact(tmp_path: Path, monk
     assert bundle.is_file()
 
 
+def test_preserved_delivery_restores_every_kind_of_work(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(cwd: Path, *args: str) -> str:
+        command = ["git", "-c", "core.hooksPath=/dev/null", *args]
+        return subprocess.check_output(command, cwd=cwd, text=True)
+
+    git(repo, "init", "-q", "-b", "main")
+    for key, value in (("user.name", "a"), ("user.email", "a@example.invalid")):
+        git(repo, "config", key, value)
+    for name in ("committed.txt", "staged.txt", "unstaged.txt"):
+        (repo / name).write_text("base\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "base")
+    start = git(repo, "rev-parse", "HEAD").strip()
+    restored = tmp_path / "restored"
+    git(tmp_path, "clone", "-q", str(repo), str(restored))
+
+    (repo / "committed.txt").write_text("committed\n", encoding="utf-8")
+    git(repo, "commit", "-qam", "agent")
+    (repo / "staged.txt").write_text("staged\n", encoding="utf-8")
+    (repo / "staged.bin").write_bytes(bytes(range(256)))
+    git(repo, "add", "staged.txt", "staged.bin")
+    (repo / "unstaged.txt").write_text("unstaged\n", encoding="utf-8")
+    (repo / "new dir").mkdir()
+    (repo / "new dir/untracked file.bin").write_bytes(b"\x00\xff\n")
+
+    subprocess.run(
+        ["bash", str(ROOT / "scripts/runner_lib/preserve_blocked_delivery.sh")],
+        cwd=repo,
+        env={
+            **os.environ,
+            "START_SHA": start,
+            "RECOVERY_ARTIFACT": "blocked-1-1",
+            "GITHUB_OUTPUT": str(tmp_path / "out"),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+            "RUNNER_TEMP": str(tmp_path),
+        },
+        check=True,
+        capture_output=True,
+    )
+
+    saved = tmp_path / "blocked-delivery"
+    git(restored, "fetch", "-q", str(saved / "commits.bundle"), "HEAD")
+    git(restored, "reset", "-q", "--hard", "FETCH_HEAD")
+    git(restored, "apply", "--index", str(saved / "staged.patch"))
+    git(restored, "apply", str(saved / "unstaged.patch"))
+    subprocess.run(["tar", "-xzf", str(saved / "untracked.tar.gz")], cwd=restored, check=True)
+
+    def contents(root: Path) -> dict[str, bytes]:
+        files = (path for path in root.rglob("*") if path.is_file())
+        return {
+            str(path.relative_to(root)): path.read_bytes()
+            for path in files
+            if ".git" not in path.relative_to(root).parts
+        }
+
+    assert contents(restored) == contents(repo)
+    assert git(restored, "write-tree") == git(repo, "write-tree")
+    assert git(restored, "status", "--porcelain") == git(repo, "status", "--porcelain")
+
+
 def test_replay_open_pr_pushes_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     remote = tmp_path / "remote.git"
     work = tmp_path / "work"

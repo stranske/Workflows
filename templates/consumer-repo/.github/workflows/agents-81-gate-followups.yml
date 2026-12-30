@@ -2256,6 +2256,7 @@ jobs:
       head_sha: ${{ steps.evaluate.outputs.head_sha }}
       appendix: ${{ steps.evaluate.outputs.appendix }}
       stop_reason: ${{ steps.evaluate.outputs.stop_reason }}
+      formatter_first_waited_ms: ${{ steps.evaluate.outputs.formatter_first_waited_ms }}
       attempts: ${{ steps.evaluate.outputs.attempts }}
       max_attempts: ${{ steps.evaluate.outputs.max_attempts }}
       trigger_reason: ${{ steps.evaluate.outputs.trigger_reason }}
@@ -2284,6 +2285,8 @@ jobs:
             scripts/state_fingerprint.py
             scripts/reference_packs.py
             .github/scripts/agent_registry.js
+            .github/scripts/formatter_first_gate_wait.js
+            .github/scripts/failed_job_lines.js
             .github/agents/registry.yml
           sparse-checkout-cone-mode: false
 
@@ -2390,6 +2393,7 @@ jobs:
               agent_type: '',
               has_high_privilege: 'false',
               stop_reason: '',
+              formatter_first_waited_ms: '',
               attempts: '0',
               max_attempts: '3',
               trigger_reason: 'unknown',
@@ -2522,6 +2526,50 @@ jobs:
               per_page: 100,
             });
 
+            const {
+              failedJobNamesFromGateJobs,
+              maybeWaitForFormatterFirst,
+            } = require('./.github/scripts/formatter_first_gate_wait.js');
+            const earlyFailedJobNames = failedJobNamesFromGateJobs(jobs, isFailure);
+            if (earlyFailedJobNames.length === 0) {
+              return stop('Gate has no failing jobs', 'no_failing_jobs');
+            }
+            const formatterWait = await maybeWaitForFormatterFirst({
+              github,
+              withRetry,
+              paginateWithRetry,
+              core,
+              fs,
+              owner,
+              repo,
+              prNumber,
+              headSha,
+              gateWorkflowId: run.workflow_id,
+              failedJobNames: earlyFailedJobNames,
+              isLocalLoopOwned,
+              isAgentsPaused,
+              process,
+            });
+            if (formatterWait) {
+              outputs.formatter_first_waited_ms = String(formatterWait.waited_ms);
+              if (formatterWait.hit) {
+                return stop('formatter pushed a fix and a new Gate started', 'formatter_first');
+              }
+              if (formatterWait.eligibility_stop) {
+                const reason =
+                  formatterWait.eligibility_stop === 'autofix_disabled'
+                    ? 'autofix disabled for this pull request'
+                    : formatterWait.eligibility_stop === 'pr_not_open_after_wait'
+                      ? 'pull request no longer eligible after formatter wait'
+                      : formatterWait.eligibility_stop === 'local_loop'
+                        ? 'agents:local-loop owns this pull request'
+                        : formatterWait.eligibility_stop === 'agents_paused'
+                          ? 'agents:paused halts agent activity on this pull request'
+                          : 'could not revalidate pull request eligibility after formatter wait';
+                return stop(reason, formatterWait.eligibility_stop);
+              }
+            }
+
             // Count failed Gate executions, not unrelated follow-up workflow runs.
             const workflowFile = run.workflow_id;
             // Reduce attempts for auto-escalated PRs (they weren't agent-initiated)
@@ -2612,44 +2660,91 @@ jobs:
             outputs.attempts = String(attemptCount);
             outputs.max_attempts = String(maxAttempts);
 
+            const {
+              buildRepairAppendixLines,
+              decodeJobLogBuffer,
+              decorateFailingJobDetail,
+              isFailingJobStep,
+              isSummaryJobName,
+              sortFailedJobsForLogProcessing,
+              sortFailingJobDetailsForAppendix,
+              summarizeFailingJobDetailsForAppendix,
+            } = require('./.github/scripts/failed_job_lines.js');
+
             const failingJobs = [];
+            const failedJobNames = [];
             let triggerJob = null;
             let triggerStep = null;
-            for (const job of jobs) {
-              const conclusion = (job.conclusion || job.status || '').toLowerCase();
-              if (!isFailure(conclusion)) {
-                continue;
-              }
+            let nonSummaryLogJobsFetched = 0;
+            const failedJobsForAppendix = sortFailedJobsForLogProcessing(
+              jobs.filter((job) =>
+                isFailure((job.conclusion || job.status || '').toLowerCase())
+              )
+            );
+            for (const job of failedJobsForAppendix) {
 
               const failingSteps =
                 Array.isArray(job.steps)
                   ? job.steps
-                      .filter((step) => {
-                        const stepConclusion = (step.conclusion || step.status || '').toLowerCase();
-                        return isFailure(stepConclusion);
-                      })
+                      .filter((step) => isFailingJobStep(step))
                         .map((step) =>
                           `${step.name} (${step.conclusion || step.status || 'unknown'})`
                         )
                   : [];
 
-              const detailLines = [`- ${job.name} (${job.conclusion || job.status || 'unknown'})`];
+              let detailLines = [`- ${job.name} (${job.conclusion || job.status || 'unknown'})`];
               if (failingSteps.length > 0) {
                 detailLines.push(`  - steps: ${failingSteps.join('; ')}`);
               }
+              failedJobNames.push(String(job.name || ''));
+
+              if (!isSummaryJobName(job.name) && nonSummaryLogJobsFetched < 3) {
+                nonSummaryLogJobsFetched += 1;
+                if (!job.id) {
+                  detailLines = decorateFailingJobDetail(detailLines, {
+                    logError: 'log download unavailable',
+                  });
+                } else {
+                  // # best-effort: job log download only augments the repair appendix; gate followups proceed with job/step names.
+                  try {
+                    const { data } = await withRetry((client) =>
+                      client.rest.actions.downloadJobLogsForWorkflowRun({
+                        owner,
+                        repo,
+                        job_id: job.id,
+                      })
+                    );
+                    detailLines = decorateFailingJobDetail(detailLines, {
+                      logText: decodeJobLogBuffer(data),
+                    });
+                  } catch (error) {
+                    detailLines = decorateFailingJobDetail(detailLines, {
+                      logError: error.message,
+                    });
+                  }
+                }
+              }
               failingJobs.push(detailLines.join('\n'));
 
-              if (!triggerJob) {
+              if (!triggerJob && !isSummaryJobName(job.name)) {
                 triggerJob = job;
                 const failingStep = Array.isArray(job.steps)
-                  ? job.steps.find((step) => {
-                      const stepConclusion = (step.conclusion || step.status || '').toLowerCase();
-                      return isFailure(stepConclusion);
-                    })
+                  ? job.steps.find((step) => isFailingJobStep(step))
                   : null;
                 triggerStep = failingStep || null;
               }
             }
+
+            if (!triggerJob && failedJobsForAppendix.length > 0) {
+              triggerJob = failedJobsForAppendix[0];
+              const failingStep = Array.isArray(triggerJob.steps)
+                ? triggerJob.steps.find((step) => isFailingJobStep(step))
+                : null;
+              triggerStep = failingStep || null;
+            }
+
+            const orderedFailingJobs = sortFailingJobDetailsForAppendix(failingJobs);
+            const failureSignals = summarizeFailingJobDetailsForAppendix(orderedFailingJobs);
 
             const inferTriggerReason = (job, step) => {
               const text = [job?.name, step?.name]
@@ -2674,25 +2769,21 @@ jobs:
             outputs.trigger_job = triggerJob?.name || triggerJob?.id || '';
             outputs.trigger_step = triggerStep?.name || '';
 
-            const appendixLines = [
-              `Gate run: ${run.html_url || run.id}`,
-              `Conclusion: ${run.conclusion || run.status || 'unknown'}`,
-              `PR: #${prNumber}`,
-              `Head SHA: ${headSha}`,
-              `Autofix attempts for this head: ${attemptCount} / ${maxAttempts}`,
-              `Gate runs examined: ${gateRunsById.size}; gate attempts examined: ${gateAttemptsExamined}; attempts with failing jobs: ${attemptsWithFailingJobs}`,
-              'Fix scope: src/, tests/, tools/, scripts/, agents/, templates/, .github/',
-            ];
+            outputs.appendix = buildRepairAppendixLines({
+              metadataLines: [
+                `Gate run: ${run.html_url || run.id}`,
+                `Conclusion: ${run.conclusion || run.status || 'unknown'}`,
+                `PR: #${prNumber}`,
+                `Head SHA: ${headSha}`,
+                `Autofix attempts for this head: ${attemptCount} / ${maxAttempts}`,
+                `Gate runs examined: ${gateRunsById.size}; gate attempts examined: ${gateAttemptsExamined}; attempts with failing jobs: ${attemptsWithFailingJobs}`,
+                'Fix scope: src/, tests/, tools/, scripts/, agents/, templates/, .github/',
+              ],
+              failureSignals,
+              failingJobDetails: orderedFailingJobs,
+            }).join('\n');
 
-            if (failingJobs.length > 0) {
-              appendixLines.push('Failing jobs:', ...failingJobs);
-            } else {
-              appendixLines.push('Failing jobs: none reported.');
-            }
-
-            outputs.appendix = appendixLines.join('\n');
-
-            if (failingJobs.length === 0) {
+            if (orderedFailingJobs.length === 0) {
               return stop('Gate has no failing jobs', 'no_failing_jobs');
             }
 

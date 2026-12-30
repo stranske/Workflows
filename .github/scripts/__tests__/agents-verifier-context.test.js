@@ -1682,6 +1682,386 @@ test('buildVerifierContext preserves exact-head artifacts when PR comment retrie
   removeVerifierDiffArtifacts(result);
 });
 
+const artifactOnlyAcceptancePrBody = [
+  '# Summary',
+  'Artifact-only acceptance classifier exercise.',
+  '',
+  '## Tasks',
+  '- [ ] Upload workflow artifact proof',
+  '',
+  '## Acceptance Criteria',
+  '- [ ] Evidence must be uploaded as a workflow artifact.',
+].join('\n');
+
+test('buildVerifierContext omits unavailable optional comment retrieval when only artifacts are required', async () => {
+  const headSha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const { core, result } = await buildEvidenceContext({
+    prBody: artifactOnlyAcceptancePrBody,
+    commentError: new Error('secondary rate limit'),
+    runsForRepo: { [headSha]: [{ id: 321, head_sha: headSha }] },
+    artifactsByRun: { 321: [{ id: 17, name: 'head-proof', size_in_bytes: 120, expired: false }] },
+    artifactDownloads: { 17: Buffer.from('zip bytes') },
+  }, {
+    extractArtifactText() {
+      return { text: 'artifact-only proof', entryCount: 1, truncated: false };
+    },
+  });
+  assert.equal(core.outputs.evidence_status, 'present');
+  assert.match(result.markdown, /PR comments: \*\*omitted\*\*/);
+  assert.match(result.markdown, /Referenced workflow artifacts: \*\*present\*\*/);
+  assert.equal(
+    result.sourceCoverage.acceptance_evidence_sources.find((source) => source.source === 'comments')?.status,
+    'omitted',
+  );
+  removeVerifierDiffArtifacts(result);
+});
+
+test('buildVerifierContext keeps selected comment retrieval unavailable when only artifacts are required', async () => {
+  const material = JSON.stringify([
+    { kind: 'comment', url: 'https://github.com/octo/workflows/pull/700#issuecomment-81' },
+  ]);
+  await withEnv('VERIFICATION_MATERIAL', material, async () => {
+    const evidence = await fetchVerifierEvidence({
+      github: buildGithubStub(), owner: 'octo', repo: 'workflows', pullNumber: 700,
+      pullRequestBody: artifactOnlyAcceptancePrBody, requiredEvidenceChannels: new Set(['artifacts']),
+    });
+    assert.equal(evidence.comments.status, 'unavailable');
+    assert.match(evidence.comments.reason, /Required comment unavailable/);
+    assert.equal(evidence.status, 'unavailable');
+    const comment = {
+      id: 81, html_url: 'https://github.com/octo/workflows/pull/700#issuecomment-81',
+      issue_url: 'https://api.github.com/repos/octo/workflows/issues/700',
+      user: { login: 'octo', id: 1 }, body: 'original selected proof',
+      created_at: '2026-10-02T00:00:00Z', updated_at: '2026-10-02T00:00:00Z',
+    };
+    const changed = await fetchVerifierEvidence({
+      github: buildGithubStub({
+        requiredCommentsById: { 81: comment },
+        comments: [{ ...comment, body: 'changed selected proof' }],
+      }),
+      owner: 'octo', repo: 'workflows', pullNumber: 700,
+      pullRequestBody: artifactOnlyAcceptancePrBody, requiredEvidenceChannels: new Set(['artifacts']),
+    });
+    assert.equal(changed.comments.status, 'unavailable');
+    assert.match(changed.comments.reason, /required comment changed during collection/);
+    assert.equal(changed.status, 'unavailable');
+    await assert.rejects(
+      buildEvidenceContext({ prBody: artifactOnlyAcceptancePrBody }, { mode: 'evaluate' }),
+      /Required verification comment is absent, ambiguous or incomplete/,
+    );
+  });
+});
+
+test('buildVerifierContext keeps comment retrieval unavailable when comments are required', async () => {
+  const headSha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const commentRequiredBody = [
+    '# Summary',
+    'Comment-required classifier exercise.',
+    '',
+    '## Tasks',
+    '- [ ] Post PR comment proof',
+    '',
+    '## Acceptance Criteria',
+    '- [ ] Evidence must be posted in a PR comment.',
+  ].join('\n');
+  const { core, result } = await buildEvidenceContext({
+    prBody: commentRequiredBody,
+    commentError: new Error('secondary rate limit'),
+    runsForRepo: { [headSha]: [{ id: 321, head_sha: headSha }] },
+    artifactsByRun: { 321: [{ id: 17, name: 'head-proof', size_in_bytes: 120, expired: false }] },
+    artifactDownloads: { 17: Buffer.from('zip bytes') },
+  }, {
+    extractArtifactText() {
+      return { text: 'ignored artifact body', entryCount: 1, truncated: false };
+    },
+  });
+  assert.equal(core.outputs.evidence_status, 'unavailable');
+  assert.match(result.markdown, /PR comments: \*\*unavailable\*\*/);
+  removeVerifierDiffArtifacts(result);
+});
+
+const commentOnlyAcceptancePrBody = [
+  '# Summary',
+  'Comment-required optional artifact handling exercise.',
+  '',
+  '## Tasks',
+  '- [ ] Post PR comment proof',
+  '',
+  '## Acceptance Criteria',
+  '- [ ] Evidence must be posted in a PR comment.',
+].join('\n');
+
+test('buildVerifierContext keeps cited artifact retrieval and archive failures unavailable when only comments are required', async () => {
+  for (const [artifactDownloads, failure] of [
+    [{}, /missing artifact download 17/],
+    [{ 17: Buffer.from('invalid ZIP') }, /artifact retrieval failed for run 321/],
+  ]) {
+    const { core, result } = await buildEvidenceContext({
+      prBody: commentOnlyAcceptancePrBody + '\n\nEvidence: https://github.com/octo/workflows/actions/runs/321',
+      artifactsByRun: { 321: [{ id: 17, name: 'cited-proof', size_in_bytes: 120, expired: false }] },
+      artifactDownloads,
+    });
+    try {
+      assert.match(result.markdown, /Referenced workflow artifacts: \*\*unavailable\*\*/);
+      assert.match(result.markdown, failure);
+      assert.equal(core.outputs.evidence_status, 'unavailable');
+    } finally {
+      removeVerifierDiffArtifacts(result);
+    }
+  }
+});
+
+test('fetchVerifierEvidence and buildVerifierContext keep artifact API URL citations without a run ID unavailable when exact-head run discovery returns HTTP 503', async () => {
+  const headSha = 'b'.repeat(40);
+  const mergeSha = 'c'.repeat(40);
+  const serviceUnavailable = Object.assign(new Error('Service Unavailable'), { status: 503 });
+  const commentRecord = {
+    id: 1,
+    body: 'Verified output posted in PR comment.',
+    user: { login: 'reviewer' },
+    html_url: 'https://github.com/octo/workflows/pull/700#issuecomment-1',
+  };
+  const citedBodies = [
+    `${commentOnlyAcceptancePrBody}\n\nEvidence: https://api.github.com/repos/octo/workflows/actions/artifacts/17`,
+    `${commentOnlyAcceptancePrBody}\n\n## Evidence\n- https://api.github.com/repos/octo/workflows/actions/artifacts/17/zip`,
+  ];
+  const templateModule = require('../../../templates/consumer-repo/.github/scripts/agents_verifier_context.js');
+  for (const [label, impl] of [
+    ['root', { fetchVerifierEvidence, buildVerifierContext }],
+    [
+      'template',
+      {
+        fetchVerifierEvidence: templateModule.fetchVerifierEvidence,
+        buildVerifierContext: (options) => templateModule.buildVerifierContext({
+          ...options,
+          fetchLocalDiff: options.fetchLocalDiff || (() => options.github?.__testDiffText || ''),
+        }),
+      },
+    ],
+  ]) {
+    for (const prBody of citedBodies) {
+      const evidence = await impl.fetchVerifierEvidence({
+        github: buildGithubStub({
+          comments: [commentRecord],
+          listWorkflowRunsForRepoError: serviceUnavailable,
+        }),
+        owner: 'octo',
+        repo: 'workflows',
+        pullNumber: 700,
+        pullRequestBody: prBody,
+        associatedCommitShas: [headSha],
+        requiredEvidenceChannels: new Set(['comments']),
+      });
+      assert.equal(evidence.artifacts.status, 'unavailable', `${label}: artifact status`);
+      assert.equal(evidence.artifacts.complete, false, `${label}: artifact complete`);
+      assert.equal(evidence.status, 'unavailable', `${label}: overall status`);
+      assert.ok(
+        evidence.diagnostics.failures.some(
+          (entry) => entry.channel === 'artifacts' && entry.kind === 'run_transport' && entry.required_material === true,
+        ),
+        `${label}: run_transport failure should link to unresolved cited artifact`,
+      );
+    }
+
+    const partialUnresolved = await impl.fetchVerifierEvidence({
+      github: buildGithubStub({
+        comments: [commentRecord],
+        runsByWorkflow: {},
+        listWorkflowRunsHook: async ({ head_sha: sha }) => {
+          if (sha === mergeSha) throw serviceUnavailable;
+          return { data: { workflow_runs: [{ id: 321, head_sha: headSha }] }, headers: {} };
+        },
+        artifactsByRun: {
+          321: [{ id: 18, name: 'other-proof', size_in_bytes: 120, expired: false }],
+        },
+        artifactDownloads: { 18: Buffer.from('zip bytes') },
+      }),
+      owner: 'octo',
+      repo: 'workflows',
+      pullNumber: 700,
+      pullRequestBody: citedBodies[0],
+      associatedCommitShas: [headSha, mergeSha],
+      workflows: ['ci.yml'],
+      requiredEvidenceChannels: new Set(['comments']),
+      extractArtifactText: () => ({ text: 'other artifact', entryCount: 1, truncated: false }),
+    });
+    assert.equal(partialUnresolved.artifacts.status, 'unavailable', `${label}: partial outage unresolved`);
+    assert.equal(partialUnresolved.artifacts.complete, false, `${label}: partial outage complete`);
+    assert.equal(partialUnresolved.status, 'unavailable', `${label}: partial outage overall`);
+
+    const partialResolved = await impl.fetchVerifierEvidence({
+      github: buildGithubStub({
+        comments: [commentRecord],
+        runsByWorkflow: {},
+        listWorkflowRunsHook: async ({ head_sha: sha }) => {
+          if (sha === mergeSha) throw serviceUnavailable;
+          return { data: { workflow_runs: [{ id: 321, head_sha: headSha }] }, headers: {} };
+        },
+        artifactsByRun: {
+          321: [{ id: 17, name: 'cited-proof', size_in_bytes: 120, expired: false }],
+        },
+        artifactDownloads: { 17: Buffer.from('zip bytes') },
+      }),
+      owner: 'octo',
+      repo: 'workflows',
+      pullNumber: 700,
+      pullRequestBody: citedBodies[0],
+      associatedCommitShas: [headSha, mergeSha],
+      workflows: ['ci.yml'],
+      requiredEvidenceChannels: new Set(['comments']),
+      extractArtifactText: () => ({ text: 'cited artifact proof', entryCount: 1, truncated: false }),
+    });
+    assert.equal(partialResolved.artifacts.status, 'omitted', `${label}: resolved citation not blocked by unrelated SHA outage`);
+    assert.equal(partialResolved.artifacts.complete, true, `${label}: resolved citation complete`);
+    assert.equal(partialResolved.status, 'present', `${label}: resolved citation overall status`);
+    assert.equal(partialResolved.artifacts.records.length, 1, `${label}: cited artifact captured`);
+    assert.ok(
+      !partialResolved.diagnostics.failures.some((entry) => entry.required_material === true),
+      `${label}: unrelated SHA outage should not be marked required_material once cited artifact is resolved`,
+    );
+
+    const classifierCmd = `${process.env.PYTHON || 'python3'} ${path.resolve(
+      __dirname,
+      '../../../scripts/verifier/classify_collector_required_channels.py',
+    )}`;
+    await withEnv('VERIFIER_EVIDENCE_CLASSIFIER', classifierCmd, async () => {
+      const { core, result } = await buildEvidenceContext(
+        {
+          prBody: citedBodies[0],
+          comments: [commentRecord],
+          listWorkflowRunsForRepoError: serviceUnavailable,
+        },
+        {},
+        impl.buildVerifierContext,
+      );
+      try {
+        assert.ok(
+          !core.warnings.some((warning) => warning.includes('classification unavailable')),
+          `${label}: classifier should execute without falling back`,
+        );
+        assert.equal(core.outputs.evidence_status, 'unavailable', `${label}: buildVerifierContext evidence_status`);
+        assert.match(result.markdown, /Referenced workflow artifacts: \*\*unavailable\*\*/);
+        assert.equal(
+          result.sourceCoverage.acceptance_evidence_sources.find((source) => source.source === 'artifacts')?.status,
+          'unavailable',
+        );
+      } finally {
+        removeVerifierDiffArtifacts(result);
+      }
+    });
+  }
+});
+
+test('buildVerifierContext generic evidence uses comment proof during uncited artifact outage', async () => {
+  const genericBody = [
+    '# Summary',
+    'Generic evidence exercise.',
+    '',
+    '## Tasks',
+    '- [ ] Provide generic evidence proof',
+    '',
+    '## Acceptance Criteria',
+    '- [ ] Provide evidence of the fix.',
+  ].join('\n');
+  const { core, result } = await buildEvidenceContext({
+    prBody: genericBody,
+    comments: [{ id: 1, body: 'Generic proof supplied in this comment.', user: { login: 'reviewer' }, html_url: 'https://github.com/o/r/pull/1#issuecomment-1' }],
+    listWorkflowRunsForRepoError: new Error('secondary rate limit'),
+  });
+  assert.equal(core.outputs.evidence_status, 'present');
+  assert.match(result.markdown, /Referenced workflow artifacts: \*\*omitted\*\*/);
+});
+
+test('buildVerifierContext artifact limit keeps artifact-only citation beyond record limit unavailable', async () => {
+  await withEnv('VERIFIER_EVIDENCE_ARTIFACT_LIMIT', '1', async () => {
+    const { core, result } = await buildEvidenceContext({
+      prBody: artifactOnlyAcceptancePrBody + '\n\nEvidence: https://github.com/octo/workflows/actions/runs/321/artifacts/999',
+      runsForRepo: { ['b'.repeat(40)]: [{ id: 321, head_sha: 'b'.repeat(40) }] },
+      artifactsByRun: { 321: [
+        { id: 17, name: 'first-proof', size_in_bytes: 120, expired: false },
+        { id: 999, name: 'cited-proof', size_in_bytes: 120, expired: false },
+      ] },
+      artifactDownloads: { 17: Buffer.from('zip bytes'), 999: Buffer.from('zip bytes') },
+    }, { extractArtifactText() { return { text: 'proof', entryCount: 1, truncated: false }; } });
+    try {
+      assert.equal(core.outputs.evidence_status, 'unavailable');
+      assert.match(result.markdown, /Referenced workflow artifacts: \*\*unavailable\*\*/);
+    } finally { removeVerifierDiffArtifacts(result); }
+  });
+});
+
+test('buildVerifierContext collector retains selected artifact retrieval and integrity failures when only comments are required', async () => {
+  const headSha = 'b'.repeat(40);
+  const artifact = { id: 17, name: 'selected-proof', size_in_bytes: 120, expired: false };
+  const material = JSON.stringify([{ kind: 'artifact_member', run_id: 321, artifact_id: 17, path: 'proof.txt' }]);
+  await withEnv('VERIFICATION_MATERIAL', material, async () => {
+    for (const [artifacts, artifactDownloads, failure] of [
+      [[], {}, 'artifact_transport'],
+      [[artifact], {}, 'retrieval'],
+      [[{ ...artifact, digest: `sha256:${'0'.repeat(64)}` }], { 17: Buffer.from('substituted bytes') }, 'archive_integrity'],
+    ]) {
+      const evidence = await fetchVerifierEvidence({
+        github: buildGithubStub({
+          workflowRunsById: { 321: { id: 321, head_sha: headSha } },
+          artifactsByRun: { 321: artifacts },
+          artifactDownloads,
+        }),
+        owner: 'octo', repo: 'workflows', pullNumber: 700,
+        pullRequestBody: commentOnlyAcceptancePrBody, associatedCommitShas: [headSha],
+        requiredEvidenceChannels: new Set(['comments']),
+      });
+      assert.equal(evidence.artifacts.status, 'unavailable');
+      assert.equal(evidence.status, 'unavailable');
+      assert.ok(evidence.diagnostics.failures.some(entry =>
+        entry.kind === failure && entry.run_id === 321 && entry.artifact_id === 17));
+    }
+  });
+});
+
+test('buildVerifierContext omits optional artifact availability failures while preserving blocking provenance and expired failures', async () => {
+  const headSha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const commentRequiredBody = commentOnlyAcceptancePrBody;
+
+  const availabilityOnly = await buildEvidenceContext({
+    prBody: commentRequiredBody,
+    comments: [{ id: 1, body: 'Verified output posted in PR comment.', user: { login: 'reviewer' }, html_url: 'https://github.com/o/r/pull/1#issuecomment-1' }],
+    listWorkflowRunsForRepoError: new Error('secondary rate limit'),
+  });
+  assert.equal(availabilityOnly.core.outputs.evidence_status, 'present');
+  assert.match(availabilityOnly.result.markdown, /Referenced workflow artifacts: \*\*omitted\*\*/);
+  removeVerifierDiffArtifacts(availabilityOnly.result);
+
+  const uncitedDownloadFailure = await buildEvidenceContext({
+    prBody: commentRequiredBody,
+    runsForRepo: { [headSha]: [{ id: 321, head_sha: headSha }] },
+    artifactsByRun: { 321: [{ id: 17, name: 'uncited-proof', size_in_bytes: 120, expired: false }] },
+  });
+  assert.equal(uncitedDownloadFailure.core.outputs.evidence_status, 'present');
+  assert.match(uncitedDownloadFailure.result.markdown, /Referenced workflow artifacts: \*\*omitted\*\*/);
+  assert.match(uncitedDownloadFailure.result.markdown, /missing artifact download 17/);
+  removeVerifierDiffArtifacts(uncitedDownloadFailure.result);
+
+  const provenanceFailure = await buildEvidenceContext({
+    prBody: commentRequiredBody,
+    comments: [{ id: 1, body: 'Verified output posted in PR comment.', user: { login: 'reviewer' }, html_url: 'https://github.com/o/r/pull/1#issuecomment-1' }],
+    runsForRepo: { [headSha]: [{ id: 654, head_sha: 'dddddddddddddddddddddddddddddddddddddddd' }] },
+    artifactsByRun: { 654: [{ id: 18, size_in_bytes: 20, expired: false }] },
+  });
+  assert.equal(provenanceFailure.core.outputs.evidence_status, 'unavailable');
+  assert.match(provenanceFailure.result.markdown, /Referenced workflow artifacts: \*\*unavailable\*\*/);
+  removeVerifierDiffArtifacts(provenanceFailure.result);
+
+  const expiredFailure = await buildEvidenceContext({
+    prBody: commentRequiredBody,
+    comments: [{ id: 1, body: 'Verified output posted in PR comment.', user: { login: 'reviewer' }, html_url: 'https://github.com/o/r/pull/1#issuecomment-1' }],
+    runsForRepo: { [headSha]: [{ id: 321, head_sha: headSha }] },
+    artifactsByRun: { 321: [{ id: 17, name: 'expired-proof', size_in_bytes: 120, expired: true }] },
+  });
+  assert.equal(expiredFailure.core.outputs.evidence_status, 'unavailable');
+  assert.match(expiredFailure.result.markdown, /Referenced workflow artifacts: \*\*unavailable\*\*/);
+  removeVerifierDiffArtifacts(expiredFailure.result);
+});
+
 test('buildVerifierContext fails closed when workflow discovery returns a different head SHA', async () => {
   const headSha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
   const { core, result } = await buildEvidenceContext({
