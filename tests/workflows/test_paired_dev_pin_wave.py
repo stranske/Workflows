@@ -43,6 +43,22 @@ def _git_show_paths(ref: str, *paths: str) -> list[Path]:
     return out
 
 
+def _commit_available(ref: str, *, repo: Path = REPO_ROOT) -> bool:
+    """Whether `ref` is in the checkout; any Git failure other than absence raises."""
+    probe = subprocess.run(
+        ["git", "-C", str(repo), "cat-file", "-e", ref],
+        capture_output=True,
+        text=True,
+    )
+    # Plain absence exits 1 silently. A failed lazy fetch in a partial clone also exits 1,
+    # but says why.
+    if probe.returncode not in (0, 1) or (probe.returncode == 1 and probe.stderr.strip()):
+        raise AssertionError(
+            f"git cat-file -e {ref} failed with exit code {probe.returncode}: {probe.stderr.strip()}"
+        )
+    return probe.returncode == 0
+
+
 def _nested_sha256(paths: list[Path]) -> str:
     """Match maint-52 `sha256sum … | sha256sum | cut -d' ' -f1`."""
     proc = subprocess.run(
@@ -398,9 +414,36 @@ def test_maint52_sync_artifact_upload_and_download_names_are_paired() -> None:
     }
 
 
+def test_commit_available_separates_absent_commits_from_git_errors(tmp_path: Path) -> None:
+    head = subprocess.check_output(
+        ["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"], text=True
+    ).strip()
+    assert _commit_available(head)
+    assert not _commit_available("0123456789" * 4)
+    with pytest.raises(AssertionError, match="exit code 128"):
+        _commit_available(head, repo=tmp_path / "not-a-repository")
+
+
+def test_commit_available_raises_when_a_partial_clone_cannot_fetch(tmp_path: Path) -> None:
+    partial = tmp_path / "partial"
+    subprocess.run(["git", "init", "-q", str(partial)], check=True)
+    for key, value in {
+        "core.repositoryformatversion": "1",
+        "extensions.partialClone": "origin",
+        "remote.origin.url": (tmp_path / "missing-remote").as_uri(),
+        "remote.origin.promisor": "true",
+        "remote.origin.partialclonefilter": "blob:none",
+    }.items():
+        subprocess.run(["git", "-C", str(partial), "config", key, value], check=True)
+    with pytest.raises(AssertionError, match="git cat-file -e"):
+        _commit_available("0123456789" * 4, repo=partial)
+
+
 def test_legacy_frozen_source_wave_hash_red_then_fixed() -> None:
     """Pre-pairing source commits must keep the two-input hash; four-input hash is invalid."""
     legacy = LEGACY_PAIRING_SOURCE_SHA
+    if not _commit_available(legacy):
+        pytest.skip(f"{legacy} not available (shallow clone or missing ref)")
     for rel in PAIRED_WAVE_HASH_INPUTS[2:]:
         assert not _object_exists_at(legacy, rel), f"unexpected {rel} at legacy source {legacy}"
 

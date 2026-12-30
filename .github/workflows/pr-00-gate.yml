@@ -117,7 +117,7 @@ jobs:
       coverage: ${{ steps.python_ci_toggles.outputs.coverage || 'true' }}
       cache: ${{ steps.python_ci_toggles.outputs.cache || 'true' }}
       pytest_markers: >-
-        ${{ steps.python_ci_toggles.outputs.pytest_markers || 'not quarantine and not slow' }}
+        ${{ steps.python_ci_toggles.outputs.pytest_markers || 'not quarantine and not slow and not requires_network' }}
       workflow_changed: >-
         ${{ steps.classify.outputs.is-workflow-change
         || steps.diff.outputs.workflow_changed
@@ -192,10 +192,10 @@ jobs:
 
           if RUN_CORE:
               lint = format_check = typecheck = coverage = cache = True
-              pytest_markers = 'not quarantine and not slow'
+              pytest_markers = 'not quarantine and not slow and not requires_network'
           else:
               lint = format_check = typecheck = coverage = cache = False
-              pytest_markers = 'not quarantine and not slow'
+              pytest_markers = 'not quarantine and not slow and not requires_network'
 
           def to_str(flag: bool) -> str:
               return 'true' if flag else 'false'
@@ -302,7 +302,7 @@ jobs:
       coverage-python-version: '3.14'
       python-versions: '["3.13", "3.14", "3.15"]'
       pytest-workers: '4'
-      marker: "not quarantine and not slow"
+      marker: "not quarantine and not slow and not requires_network"
       pytest_markers: ${{ needs.detect.outputs.pytest_markers }}
       lint: ${{ needs.detect.outputs.lint == 'true' }}
       format_check: ${{ needs.detect.outputs.format_check == 'true' }}
@@ -351,7 +351,7 @@ jobs:
       primary-python-version: '3.14'
       python-versions: '["3.13", "3.14", "3.15"]'
       pytest-workers: '4'
-      marker: "not quarantine and not slow"
+      marker: "not quarantine and not slow and not requires_network"
       pytest_markers: ${{ needs.detect.outputs.pytest_markers }}
       lint: false
       format_check: false
@@ -756,6 +756,14 @@ jobs:
           python scripts/check_gate_diff_quality.py
           --base "refs/remotes/upstream/${GATE_BASE_REF}"
           --head HEAD
+      - name: Run changed tests in a depth-1 checkout
+        env:
+          GATE_BASE_REF: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).base.ref }}
+        run: >-
+          python scripts/check_gate_changed_tests_shallow.py
+          --base "refs/remotes/upstream/${GATE_BASE_REF}"
+          --head HEAD
+          --pytest-markers "not quarantine and not slow and not requires_network"
       - name: Check Gate detect-job output baseline
         run: >-
           python scripts/gate_detect_output_diff.py
