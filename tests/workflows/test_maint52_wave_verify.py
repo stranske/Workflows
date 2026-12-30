@@ -70,6 +70,8 @@ def test_evaluate_live_wave_fixture_52060180450_still_fails_acceptance() -> None
 
 
 @pytest.mark.integration
+@pytest.mark.slow
+@pytest.mark.requires_network
 def test_task1_live_maint52_wave_via_github_actions_api() -> None:
     """Same evidence as ``gh run list`` + ``gh run view --json jobs`` (public REST)."""
     try:

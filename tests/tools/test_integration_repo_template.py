@@ -12,6 +12,8 @@ from packaging.specifiers import SpecifierSet
 from tools.integration_repo import WORKFLOW_PLACEHOLDER, render_integration_repo
 
 
+@pytest.mark.slow
+@pytest.mark.requires_network
 def test_integration_template_installs_and_tests(tmp_path: Path) -> None:
     destination = tmp_path / "consumer"
     workflow_ref = "owner/repo/.github/workflows/reusable-10-ci-python.yml@ref"
