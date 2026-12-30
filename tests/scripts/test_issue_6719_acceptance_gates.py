@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import shlex
 import subprocess
 import sys
@@ -39,10 +38,11 @@ _NESTED_GATE_PYTEST_ARGS = ("-o", "addopts=", "-p", "no:unraisableexception")
 
 
 def _gate_subprocess_env() -> dict[str, str]:
-    env = {**os.environ, "PYTEST_ADDOPTS": ""}
-    for key in _GATE_SUBPROCESS_ENV_KEYS_TO_DROP:
-        env.pop(key, None)
-    return env
+    from scripts.gate_coverage_target_comparison_acceptance import (
+        _gate_subprocess_env as canonical_env,
+    )
+
+    return canonical_env()
 
 
 def _run_documented_gate(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:

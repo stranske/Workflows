@@ -140,6 +140,14 @@ def _set_checkbox(line: str, checked: bool) -> str:
 def _gate_subprocess_env(env: dict[str, str] | None = None) -> dict[str, str]:
     gate_env = {**os.environ, **(env or {})}
     gate_env["PYTEST_ADDOPTS"] = ""
+    repo_root = str(_REPO_ROOT)
+    existing = gate_env.get("PYTHONPATH", "")
+    if existing:
+        parts = [part for part in existing.split(os.pathsep) if part]
+        if repo_root not in parts:
+            gate_env["PYTHONPATH"] = os.pathsep.join([repo_root, *parts])
+    else:
+        gate_env["PYTHONPATH"] = repo_root
     for key in _GATE_SUBPROCESS_ENV_KEYS_TO_DROP:
         gate_env.pop(key, None)
     return gate_env

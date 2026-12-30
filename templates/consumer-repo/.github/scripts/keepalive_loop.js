@@ -63,7 +63,7 @@ async function persistCanonicalAcceptanceBodiesIfNeeded({ github, context, core,
       ], {
         encoding: 'utf8',
         timeout: 120000,
-        env: { ...process.env, PYTHONPATH: REPO_ROOT },
+        env: acceptanceSubprocessEnv(),
       }, (error, output, stderr) => {
         if (error) {
           reject(new Error(
