@@ -35,6 +35,22 @@ from scripts.runner_lib.acceptance_gate import (
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
+# Keep nested gate subprocesses isolated from xdist parent workers (issue #6130 / #6358).
+_GATE_SUBPROCESS_ENV_KEYS_TO_DROP = (
+    "PYTEST_XDIST_WORKER",
+    "PYTEST_XDIST_WORKER_COUNT",
+    "PYTEST_XDIST_TESTRUNUID",
+)
+
+_NESTED_GATE_PYTEST_ARGS = ("-o", "addopts=", "-p", "no:unraisableexception")
+
+
+def _gate_subprocess_env() -> dict[str, str]:
+    env = {**os.environ, "PYTEST_ADDOPTS": ""}
+    for key in _GATE_SUBPROCESS_ENV_KEYS_TO_DROP:
+        env.pop(key, None)
+    return env
+
 
 def _run_documented_gate(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     """Run a documented ``pytest ...`` gate with the active interpreter."""
@@ -42,6 +58,8 @@ def _run_documented_gate(command: str, env: dict[str, str]) -> subprocess.Comple
     if not command.startswith(prefix):
         raise ValueError(f"expected pytest gate command, got: {command!r}")
     args = shlex.split(command[len(prefix) :])
+    if "no:unraisableexception" not in args:
+        args = [*_NESTED_GATE_PYTEST_ARGS, *args]
     return subprocess.run(
         [sys.executable, "-m", "pytest", *args],
         cwd=REPO_ROOT,
@@ -86,7 +104,7 @@ def test_issue_6358_legacy_acceptance_yields_no_deterministic_gates() -> None:
 
 def test_issue_6358_documented_gate_commands_pass() -> None:
     """Keepalive runs the same pytest commands named in ISSUE_6358_ACCEPTANCE_CRITERIA."""
-    gate_env = {**os.environ, "PYTEST_ADDOPTS": ""}
+    gate_env = _gate_subprocess_env()
     for gate in (MONTHLY_EXTEND_GATE, DELIBERATE_BREAK_GATE):
         completed = _run_documented_gate(gate, gate_env)
         assert completed.returncode == 0, gate
@@ -100,7 +118,7 @@ def test_issue_6358_legacy_acceptance_resolves_to_passing_regression_gates() -> 
         MONTHLY_EXTEND_GATE,
         DELIBERATE_BREAK_GATE,
     ]
-    gate_env = {**os.environ, "PYTEST_ADDOPTS": ""}
+    gate_env = _gate_subprocess_env()
     for command in commands:
         completed = _run_documented_gate(command.command, gate_env)
         assert completed.returncode == 0, command.command
