@@ -74,10 +74,23 @@ def _github_error_message(detail: Any) -> str:
 
 
 def _header_number(headers: Any, name: str) -> float | None:
-    try:
-        return float(headers.get(name))
-    except (AttributeError, TypeError, ValueError):
+    if not headers:
         return None
+    try:
+        value = headers.get(name)
+    except AttributeError:
+        return None
+    if value is None and hasattr(headers, "items"):
+        target = name.lower()
+        for key, candidate in headers.items():
+            if str(key).lower() == target:
+                value = candidate
+                break
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if math.isfinite(parsed) else None
 
 
 def _is_throttled(status_code: int, detail: Any, headers: Any) -> bool:
@@ -236,6 +249,7 @@ class GitHub:
         self._ensure_can_read(method, path)
         max_attempts = 3 if method == "GET" else 1
         url = f"{api_client.GITHUB_API}{path}"
+        backfill = self._blocks_backfill_reads(method, path)
         if self._session is None:
             try:
                 response = api_client._request_response(
@@ -247,11 +261,14 @@ class GitHub:
                     max_attempts=max_attempts,
                 )
             except RuntimeError as exc:
-                if self._is_rate_limit_error(exc) and self._blocks_backfill_reads(method, path):
+                if self._is_rate_limit_error(exc) and backfill:
                     self.backfill_halted = True
                 raise
             if response.status_code >= 400:
                 raise RuntimeError(f"GitHub API error {response.status_code}: {response.text}")
+            remaining = _header_number(getattr(response, "headers", None), "X-RateLimit-Remaining")
+            if backfill and remaining is not None and remaining <= CHECKPOINT_QUOTA_RESERVE:
+                self.backfill_halted = True
             if response.status_code == 204:
                 return None
             return response.json() if parse_json else response.text
@@ -266,7 +283,6 @@ class GitHub:
             headers["Authorization"] = f"Bearer {self.token}"
         transport = self._session
         request_error = api_client.requests.RequestException if api_client.requests else Exception
-        backfill = self._blocks_backfill_reads(method, path)
         attempt = 1
         throttle_waits = 0
         while True:
@@ -328,7 +344,9 @@ class GitHub:
     @staticmethod
     def _is_rate_limit_error(exc: RuntimeError) -> bool:
         message = str(exc)
-        return message.startswith("GitHub API error 403:") and "rate limit" in message.lower()
+        return message.startswith("GitHub API error 429:") or (
+            message.startswith("GitHub API error 403:") and "rate limit" in message.lower()
+        )
 
     def optional(self, path: str) -> Any:
         try:
@@ -407,7 +425,21 @@ def _valid_run_summary(summary: dict, identity: dict) -> bool:
         return False
     # v1 stored finished metrics, which cannot be recomputed when the cutoff moves.
     jobs = summary.get("jobs")
-    return summary.get("schema") == RUN_SUMMARY_SCHEMA and isinstance(jobs, list) and bool(jobs)
+    return (
+        summary.get("schema") == RUN_SUMMARY_SCHEMA
+        and isinstance(jobs, list)
+        and bool(jobs)
+        and all(
+            isinstance(item, dict)
+            and isinstance(item.get("name"), str)
+            and item.get("conclusion") in {"success", "failure", "timed_out"}
+            and isinstance(item.get("started_at"), str)
+            and bool(item.get("started_at"))
+            and isinstance(item.get("completed_at"), str)
+            and bool(item.get("completed_at"))
+            for item in jobs
+        )
+    )
 
 
 def _metrics_from_executed_jobs(
@@ -939,7 +971,7 @@ def load_report(api: GitHub) -> tuple[dict, str | None]:
     data = api.request_contents_metadata(meta_path)
     sha = data["sha"]
     encoded = data.get("content")
-    if isinstance(encoded, str) and encoded.strip():
+    if isinstance(encoded, str) and encoded.strip() and data.get("encoding", "base64") == "base64":
         text = base64.b64decode(encoded).decode()
     else:
         text = api.request_text("GET", meta_path)

@@ -128,8 +128,8 @@ fingerprint_refreshed = 2026-11-29
 [pair.21]
 main = .github/workflows/pr-46-dependency-repair-contract.yml
 template = templates/consumer-repo/.github/workflows/pr-46-dependency-repair-contract.yml
-diff_sha256 = a5b654d730def487163b6605b62be2c21820cb98aed83b247f464d0c31f7dc2e
-divergence = Reviewed 2026-12-29 (#6559), one receiver version. Root resolves its own dependency pull requests after the Gate and on a timer; every receiver runs the shared contract on pull_request_target, so the result appears on the pull request it judged. The learning-management-system trial copy and the peer override are gone.
+diff_sha256 = 6728356ff47415ef06a399808ca50e892336340605eb53beb86b481de28da533
+divergence = Promotion-marker routing (#6687): the receiver checks the marker prefix with the resolver's whitespace rule before reporting missing labels or calling the shared contract. The root keeps its separate resolver. Prior: Reviewed 2026-12-29 (#6559), one receiver version. Root resolves its own dependency pull requests after the Gate and on a timer; every receiver runs the shared contract on pull_request_target, so the result appears on the pull request it judged. The learning-management-system trial copy and the peer override are gone.
 divergence_reviewed = 2026-12-29
 fingerprint_refreshed = 2026-12-29
 

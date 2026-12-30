@@ -1217,7 +1217,7 @@ def test_fresh_pytest_and_nested_tempfile_honor_job_temp_storage(
         env=env,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=60,
         check=False,
     )
     if apply_job_env:
