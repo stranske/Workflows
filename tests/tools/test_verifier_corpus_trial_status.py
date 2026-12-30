@@ -116,7 +116,8 @@ def test_evaluate_status_adjudication_pending_without_token(tmp_path: Path, monk
         run_id=None,
         token="",
     )
-    assert phase == "adjudication_pending"
+    assert phase == "missing_token"
+    assert status.phase_exit_code(phase) == 2
     assert details["run_id"] == "52540827258"
     assert details["report_probe"] == "missing_token"
 
@@ -353,6 +354,33 @@ def test_evaluate_status_zero_adjudicated_runs_never_incomplete(tmp_path: Path, 
         )
         assert phase != "adjudication_incomplete", report_status
         assert details.get("adjudicated_runs") == 0
+
+    for adj in (0, None):
+
+        def meets_probe_factory(adj_runs: int | None):
+            def probe(**kwargs):  # noqa: ARG001
+                return status.CandidateReportProbe("MEETS", adj_runs, "ok")
+
+            return probe
+
+        monkeypatch.setattr(
+            status,
+            "report_candidate_status",
+            meets_probe_factory(adj),
+        )
+        phase, _details = status.evaluate_status(
+            repo="stranske/Workflows",
+            branch="main",
+            candidate="anthropic:claude-sonnet-5-6",
+            model_id="claude-sonnet-5-6",
+            registry_path=registry,
+            profile="verifier-balanced",
+            provider="anthropic",
+            run_id=None,
+            token="tok",
+        )
+        assert phase != "meets_ready", adj
+        assert phase == "adjudication_pending", adj
 
 
 def test_report_candidate_status_cleans_temp_dir(tmp_path: Path, monkeypatch):

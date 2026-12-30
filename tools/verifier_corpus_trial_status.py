@@ -264,11 +264,15 @@ def evaluate_status(
         details["run_created_at"] = run_meta.get("created_at")
 
     if probe.reason == "missing_token":
-        return "adjudication_pending", details
+        return "missing_token", details
     if probe.reason != "ok":
         return "report_unavailable", details
 
-    if probe.status == "MEETS":
+    if (
+        probe.status == "MEETS"
+        and probe.adjudicated_runs is not None
+        and probe.adjudicated_runs > 0
+    ):
         return "meets_ready", details
     if (
         probe.adjudicated_runs is not None
