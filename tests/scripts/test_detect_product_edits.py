@@ -554,7 +554,13 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
     issues_file.write_text(json.dumps([issue]), encoding="utf-8")
     gh = tmp_path / "gh"
     gh.write_text(
-        '#!/bin/sh\n[ "$1 $2" = "issue list" ] || exit 1\ncat upstream-issues.json\n',
+        "#!/bin/sh\n"
+        'case "$1 $2" in\n'
+        '    "issue list") cat upstream-issues.json ;;\n'
+        "    \"issue view\") printf '%s\\n' '{\"comments\": []}' ;;\n"
+        '    "issue comment") cat > /dev/null ;;\n'
+        "    *) exit 1 ;;\n"
+        "esac\n",
         encoding="utf-8",
     )
     gh.chmod(0o755)
