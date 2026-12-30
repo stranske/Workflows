@@ -2,20 +2,25 @@
 
 from __future__ import annotations
 
+import importlib.util
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
+from typing import Any
 
 import yaml
-from scripts import check_durable_tracker_liveness
+from scripts import api_client, check_durable_tracker_liveness
 from scripts.check_durable_tracker_liveness import tracker_doc_workflows
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
 TRACKER_DOC = Path("docs/ops/DURABLE_TRACKING_ISSUES.md")
 LIVENESS_CONFIG = Path("config/durable_tracker_liveness.yml")
 HEALTH_71 = Path(".github/workflows/health-71-sync-health-check.yml")
 
 EXPECTED_TRACKERS = {
     ("stranske/Workflows", "agents-weekly-metrics.yml"): (2211, 336),
-    ("stranske/Counter_Risk", "agents-weekly-metrics.yml"): (499, 336),
     ("stranske/Inv-Man-Intake", "agents-weekly-metrics.yml"): (330, 336),
     ("stranske/Pension-Data", "agents-weekly-metrics.yml"): (343, 336),
     ("stranske/Workflows", "maint-82-sync-dependency-campaign.yml"): (3926, 1),
@@ -934,6 +939,456 @@ def test_api_failure_propagates_instead_of_looking_healthy(monkeypatch) -> None:
         assert "403" in str(exc)
     else:  # pragma: no cover
         raise AssertionError("expected the API failure to propagate")
+
+
+def _load_issue_format_module() -> Any:
+    script_path = REPO_ROOT / ".github" / "scripts" / "issue_format.py"
+    spec = importlib.util.spec_from_file_location("durable_tracker_issue_format", script_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _install_fake_issue_store(monkeypatch) -> dict[str, Any]:
+    """Stateful in-memory GitHub issue store backed by api_client monkeypatches."""
+    state: dict[str, Any] = {
+        "next_number": 7001,
+        "issues": [],
+        "created": [],
+        "closed": [],
+        "comments": [],
+    }
+
+    def fake_fetch_issues(
+        repo: str,
+        _token: str,
+        *,
+        labels: list[str] | None,
+        page: int,
+        per_page: int = 100,
+        **_kwargs: Any,
+    ) -> list[dict[str, Any]]:
+        if page > 1:
+            return []
+        required = set(labels or [])
+        return [
+            issue
+            for issue in state["issues"]
+            if issue["repo"] == repo
+            and issue["state"] == "open"
+            and required.issubset(set(issue["labels"]))
+        ]
+
+    def fake_create_issue(
+        repo: str,
+        _token: str,
+        title: str,
+        body: str | None,
+        labels: list[str] | None,
+        **_kwargs: Any,
+    ) -> dict[str, Any]:
+        issue = {
+            "number": state["next_number"],
+            "repo": repo,
+            "title": title,
+            "body": body or "",
+            "labels": list(labels or []),
+            "state": "open",
+        }
+        state["next_number"] += 1
+        state["issues"].append(issue)
+        state["created"].append(issue)
+        return issue
+
+    def fake_create_issue_comment(
+        repo: str,
+        issue_number: int,
+        _token: str,
+        body: str,
+        **_kwargs: Any,
+    ) -> dict[str, Any]:
+        entry = {"repo": repo, "issue": issue_number, "body": body}
+        state["comments"].append(entry)
+        return entry
+
+    def fake_request_json(
+        method: str,
+        url: str,
+        _token: str | None,
+        payload: dict[str, Any] | None,
+        **_kwargs: Any,
+    ) -> dict[str, Any]:
+        assert method == "PATCH"
+        issue_number = int(url.rstrip("/").rsplit("/", 1)[-1])
+        for issue in state["issues"]:
+            if issue["number"] == issue_number:
+                issue["state"] = str((payload or {}).get("state") or "closed")
+                state["closed"].append(issue_number)
+                return issue
+        raise AssertionError(f"unknown issue {issue_number}")
+
+    monkeypatch.setattr(api_client, "fetch_issues", fake_fetch_issues)
+    monkeypatch.setattr(api_client, "create_issue", fake_create_issue)
+    monkeypatch.setattr(api_client, "create_issue_comment", fake_create_issue_comment)
+    monkeypatch.setattr(api_client, "_request_json", fake_request_json)
+    return state
+
+
+def test_one_unreadable_repository_does_not_hide_the_others(monkeypatch, capsys) -> None:
+    """A 404 on one repository must not stop evaluation or commenting on later entries."""
+    entries = [
+        {
+            "workflow": "agents-weekly-metrics.yml",
+            "issue": 499,
+            "repo": "stranske/Unreadable",
+            "max_age_hours": 336,
+            "durable": True,
+        },
+        {
+            "workflow": "health-40-repo-selfcheck.yml",
+            "issue": 3218,
+            "repo": "stranske/Workflows",
+            "max_age_hours": 192,
+            "durable": True,
+        },
+    ]
+    coverage = {(entry["repo"], entry["workflow"]) for entry in entries}
+    monkeypatch.setattr(check_durable_tracker_liveness, "_load_config", lambda: entries)
+    monkeypatch.setattr(
+        check_durable_tracker_liveness, "_documented_liveness_workflows", lambda: coverage
+    )
+    monkeypatch.setattr(check_durable_tracker_liveness, "tracker_doc_workflows", lambda: coverage)
+    monkeypatch.setattr(check_durable_tracker_liveness, "_github_token", lambda: "token")
+
+    def fake_gh_api(path: str, _token: str) -> dict[str, Any]:
+        if "repos/stranske/Unreadable/" in path:
+            raise RuntimeError("GitHub API error 404: {'message': 'Not Found'}")
+        return {
+            "workflow_runs": [
+                {
+                    "conclusion": "success",
+                    "created_at": "2026-12-01T00:00:00Z",
+                    "html_url": "https://github.com/stranske/Workflows/actions/runs/999",
+                    "event": "schedule",
+                }
+            ]
+        }
+
+    monkeypatch.setattr(check_durable_tracker_liveness, "_gh_api", fake_gh_api)
+    monkeypatch.setattr(check_durable_tracker_liveness, "_hours_since", lambda _ts: 400.0)
+    posted: list[tuple[str, int, str]] = []
+    monkeypatch.setattr(
+        check_durable_tracker_liveness,
+        "_comment_on_tracker",
+        lambda repo, issue, body, _token: posted.append((repo, issue, body)),
+    )
+    _install_fake_issue_store(monkeypatch)
+
+    exit_code = check_durable_tracker_liveness.main(
+        ["--repo", "stranske/Workflows", "--comment-on-failure"]
+    )
+    captured = capsys.readouterr()
+
+    assert exit_code == 1
+    assert "agents-weekly-metrics.yml\tnot read\t" in captured.out
+    assert "health-40-repo-selfcheck.yml\tUNHEALTHY\t" in captured.out
+    assert "healthy 0, unhealthy 1, not read 1" in captured.out
+    assert [(repo, issue) for repo, issue, _body in posted] == [("stranske/Workflows", 3218)]
+
+
+def test_unread_entry_is_never_healthy(monkeypatch, capsys) -> None:
+    """With 404 for one repository and fresh runs for the rest, return 3 and print `not read 1`."""
+    entries = [
+        {
+            "workflow": "agents-weekly-metrics.yml",
+            "issue": 499,
+            "repo": "stranske/Unreadable",
+            "max_age_hours": 336,
+            "durable": True,
+        },
+        {
+            "workflow": "health-40-repo-selfcheck.yml",
+            "issue": 3218,
+            "repo": "stranske/Workflows",
+            "max_age_hours": 192,
+            "durable": True,
+        },
+        {
+            "workflow": "health-84-langsmith-observability.yml",
+            "issue": 3123,
+            "repo": "stranske/Workflows",
+            "max_age_hours": 48,
+            "durable": True,
+        },
+    ]
+    coverage = {(entry["repo"], entry["workflow"]) for entry in entries}
+    monkeypatch.setattr(check_durable_tracker_liveness, "_load_config", lambda: entries)
+    monkeypatch.setattr(
+        check_durable_tracker_liveness, "_documented_liveness_workflows", lambda: coverage
+    )
+    monkeypatch.setattr(check_durable_tracker_liveness, "tracker_doc_workflows", lambda: coverage)
+    monkeypatch.setattr(check_durable_tracker_liveness, "_github_token", lambda: "token")
+
+    def fake_gh_api(path: str, _token: str) -> dict[str, Any]:
+        if "repos/stranske/Unreadable/" in path:
+            raise RuntimeError("GitHub API error 404: {'message': 'Not Found'}")
+        return {
+            "workflow_runs": [
+                {
+                    "conclusion": "success",
+                    "created_at": "2026-12-28T00:00:00Z",
+                    "html_url": "https://github.com/stranske/Workflows/actions/runs/1000",
+                    "event": "schedule",
+                }
+            ]
+        }
+
+    monkeypatch.setattr(check_durable_tracker_liveness, "_gh_api", fake_gh_api)
+    monkeypatch.setattr(check_durable_tracker_liveness, "_hours_since", lambda _ts: 2.0)
+
+    results = check_durable_tracker_liveness.evaluate_trackers("stranske/Workflows", "token")
+    assert results[0]["healthy"] is None
+    assert "not read" in results[0]["reason"]
+    assert "404" in results[0]["error"]
+    assert results[1]["healthy"] is True
+    assert results[2]["healthy"] is True
+
+    exit_code = check_durable_tracker_liveness.main(["--repo", "stranske/Workflows"])
+    captured = capsys.readouterr()
+
+    assert exit_code == 3
+    assert "not read 1" in captured.out
+    assert "healthy 2, unhealthy 0, not read 1" in captured.out
+
+
+def test_unread_notice_opens_once_and_closes(monkeypatch, capsys) -> None:
+    """A 404 on two days opens one issue, a used-up limit opens none, and all-read closes it."""
+    entries = [
+        {
+            "workflow": "agents-weekly-metrics.yml",
+            "issue": 499,
+            "repo": "stranske/Unreadable",
+            "max_age_hours": 336,
+            "durable": True,
+        },
+        {
+            "workflow": "health-40-repo-selfcheck.yml",
+            "issue": 3218,
+            "repo": "stranske/Workflows",
+            "max_age_hours": 192,
+            "durable": True,
+        },
+    ]
+    coverage = {(entry["repo"], entry["workflow"]) for entry in entries}
+    monkeypatch.setattr(check_durable_tracker_liveness, "_load_config", lambda: entries)
+    monkeypatch.setattr(
+        check_durable_tracker_liveness, "_documented_liveness_workflows", lambda: coverage
+    )
+    monkeypatch.setattr(check_durable_tracker_liveness, "tracker_doc_workflows", lambda: coverage)
+    monkeypatch.setattr(check_durable_tracker_liveness, "_github_token", lambda: "token")
+    monkeypatch.setattr(check_durable_tracker_liveness, "_hours_since", lambda _ts: 1.0)
+
+    mode = {"unreadable": "404"}
+
+    def fake_gh_api(path: str, _token: str) -> dict[str, Any]:
+        if "repos/stranske/Unreadable/" in path:
+            if mode["unreadable"] == "404":
+                raise RuntimeError("GitHub API error 404: {'message': 'Not Found'}")
+            if mode["unreadable"] == "rate_limit":
+                raise RuntimeError("GitHub API error 403: {'message': 'API rate limit exceeded'}")
+        return {
+            "workflow_runs": [
+                {
+                    "conclusion": "success",
+                    "created_at": "2026-12-28T00:00:00Z",
+                    "html_url": "https://github.com/stranske/Workflows/actions/runs/1001",
+                    "event": "schedule",
+                }
+            ]
+        }
+
+    monkeypatch.setattr(check_durable_tracker_liveness, "_gh_api", fake_gh_api)
+    store = _install_fake_issue_store(monkeypatch)
+
+    # Used-up rate limit opens no issue and only prints.
+    mode["unreadable"] = "rate_limit"
+    assert (
+        check_durable_tracker_liveness.main(
+            ["--repo", "stranske/Workflows", "--comment-on-failure"]
+        )
+        == 3
+    )
+    rate_limit_output = capsys.readouterr()
+    assert store["created"] == []
+    assert "not read 1" in rate_limit_output.out
+    assert "rate limit" in rate_limit_output.err.lower()
+
+    # Day 1 with 404 opens exactly one issue with priority:low and without automated.
+    mode["unreadable"] = "404"
+    assert (
+        check_durable_tracker_liveness.main(
+            ["--repo", "stranske/Workflows", "--comment-on-failure"]
+        )
+        == 3
+    )
+    capsys.readouterr()
+    assert len(store["created"]) == 1
+    opened = store["created"][0]
+    assert opened["labels"] == ["priority:low"]
+    assert "automated" not in opened["labels"]
+    assert check_durable_tracker_liveness.UNREAD_NOTICE_MARKER in opened["body"]
+    assert "stranske/Unreadable" in opened["body"]
+    assert "agents-weekly-metrics.yml" in opened["body"]
+
+    issue_format = _load_issue_format_module()
+    validation = issue_format.validate(opened["body"], repo_root=REPO_ROOT)
+    assert validation.ok, validation.as_markdown()
+
+    # Day 2 with the same 404 does not open a second issue.
+    assert (
+        check_durable_tracker_liveness.main(
+            ["--repo", "stranske/Workflows", "--comment-on-failure"]
+        )
+        == 3
+    )
+    capsys.readouterr()
+    assert len(store["created"]) == 1
+    assert store["closed"] == []
+
+    # First run in which every entry is read closes the open notice and returns 0.
+    mode["unreadable"] = "ok"
+    assert (
+        check_durable_tracker_liveness.main(
+            ["--repo", "stranske/Workflows", "--comment-on-failure"]
+        )
+        == 0
+    )
+    recovered_output = capsys.readouterr()
+    assert "unhealthy 0, not read 0" in recovered_output.out
+    assert store["closed"] == [opened["number"]]
+    assert opened["state"] == "closed"
+
+
+def test_comment_unhealthy_trackers_skips_unread_and_continues_after_refusal(
+    monkeypatch, capsys
+) -> None:
+    """Unread entries get no comment; a refused comment is printed and does not block later ones."""
+    posted: list[tuple[str, int]] = []
+
+    def fake_comment(repo: str, issue: int, _body: str, _token: str) -> None:
+        if issue == 101:
+            raise subprocess.CalledProcessError(1, ["gh", "issue", "comment"])
+        posted.append((repo, issue))
+
+    monkeypatch.setattr(check_durable_tracker_liveness, "_comment_on_tracker", fake_comment)
+
+    check_durable_tracker_liveness.comment_unhealthy_trackers(
+        [
+            {
+                "repo": "stranske/Unreadable",
+                "issue": 99,
+                "workflow": "unread.yml",
+                "healthy": None,
+                "reason": "not read: 404",
+            },
+            {
+                "repo": "stranske/Workflows",
+                "issue": 100,
+                "workflow": "healthy.yml",
+                "healthy": True,
+            },
+            {
+                "repo": "stranske/Refused",
+                "issue": 101,
+                "workflow": "refused.yml",
+                "healthy": False,
+                "max_age_hours": 24,
+            },
+            {
+                "repo": "stranske/Workflows",
+                "issue": 102,
+                "workflow": "still-commented.yml",
+                "healthy": False,
+                "max_age_hours": 24,
+            },
+        ],
+        "token",
+    )
+    captured = capsys.readouterr()
+
+    assert posted == [("stranske/Workflows", 102)]
+    assert "stranske/Refused#101" in captured.err
+    assert "refused.yml" in captured.err
+
+
+def test_persistent_unread_error_classification() -> None:
+    """404, 401, and non-rate-limit 403 open notices; rate limits and 5xx do not."""
+    is_persistent = check_durable_tracker_liveness._is_persistent_unread_error
+
+    assert is_persistent("GitHub API error 404: {'message': 'Not Found'}") is True
+    assert is_persistent("GitHub API error 401: {'message': 'Bad credentials'}") is True
+    assert (
+        is_persistent("GitHub API error 403: {'message': 'Resource not accessible by integration'}")
+        is True
+    )
+    assert is_persistent("GitHub API error 403: {'message': 'API rate limit exceeded'}") is False
+    assert (
+        is_persistent(
+            "GitHub API error 403: {'message': 'You have exceeded a secondary rate limit'}"
+        )
+        is False
+    )
+    assert is_persistent("GitHub API error 429: Too Many Requests") is False
+    assert is_persistent("GitHub API error 502: Bad Gateway") is False
+
+
+def test_health_71_tracker_liveness_summary_prints_counts_and_unread_entries(tmp_path) -> None:
+    """Health 71 step summary prints the counts line and names unreadable entries."""
+    workflow = yaml.safe_load(HEALTH_71.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["check-sync-health"]["steps"]
+    liveness_step = next(step for step in steps if step.get("id") == "tracker_liveness")
+    summary_step = next(step for step in steps if step.get("name") == "Tracker liveness summary")
+
+    assert liveness_step.get("continue-on-error") is True
+    assert "FYI comments were posted on the affected tracker issue(s)" not in summary_step["run"]
+
+    checker_output = tmp_path / "tracker-liveness.out"
+    unread_item = {
+        "repo": "stranske/Unreadable",
+        "workflow": "agents-weekly-metrics.yml",
+        "issue": 499,
+        "healthy": None,
+        "reason": "not read: GitHub API error 404: Not Found",
+        "error": "GitHub API error 404: Not Found",
+    }
+    checker_output.write_text(
+        f"agents-weekly-metrics.yml\tnot read\t{unread_item!r}\n"
+        "Summary: healthy 9, unhealthy 0, not read 1\n",
+        encoding="utf-8",
+    )
+    summary_file = tmp_path / "summary.md"
+
+    result = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", summary_step["run"]],
+        env={
+            **os.environ,
+            "GITHUB_STEP_SUMMARY": str(summary_file),
+            "TRACKER_LIVENESS_STATUS": "not_read",
+            "TRACKER_LIVENESS_OUTPUT": str(checker_output),
+        },
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    summary_text = summary_file.read_text(encoding="utf-8")
+    assert "Summary: healthy 9, unhealthy 0, not read 1" in summary_text
+    assert "stranske/Unreadable" in summary_text
+    assert "agents-weekly-metrics.yml" in summary_text
+    assert "GitHub API error 404: Not Found" in summary_text
 
 
 # --- Fleet-wide dead scheduled workflow detection (#6446) ----------------

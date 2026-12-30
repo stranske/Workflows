@@ -12,6 +12,9 @@ const PREVIEW_UPLOAD = 'Upload no-impact source delta evidence';
 const PREVIEW_PROOF = 'Qualify exact default heads, dependencies and required checks';
 const PREVIEW_ADMISSION = 'Require exact default-branch no-impact preview';
 const PREVIEW_WORKFLOWS = new Set([
+  // Write sync result artifact records skipped sync and job failures as sync_failed (#6428).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '88c3028ee3b0756812c5ab7c0f947de228016445fe4540bb4f57ef16205d32f0',
   // Partial sync failures still hand off to Maint 71 when any repository delivered (#6428).
   // Summary outputs and continue-delivery gating only; preview admission, source resolution,
   // read-only jobs, and artifact publication are unchanged.
@@ -155,6 +158,9 @@ function proveEmptyCanaryProjection({ workflow, config, phase, plan, entry, conf
 // initial validation. An inserted checkout/effect step must not preserve this
 // positive exclusion proof merely by leaving the initial checks unchanged.
 const SOURCE_WORKFLOWS = new Set([
+  // Write sync result artifact records skipped sync and job failures as sync_failed (#6428).
+  // Immutable source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '88c3028ee3b0756812c5ab7c0f947de228016445fe4540bb4f57ef16205d32f0',
   // Partial sync failures still hand off to Maint 71 when any repository delivered (#6428).
   // Summary run-report outputs, failure naming, and continue-delivery gating only; immutable source
   // resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
