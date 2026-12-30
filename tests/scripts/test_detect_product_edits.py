@@ -46,8 +46,10 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout
 
 
-def _workflows_repo(tmp_path: Path, source_path: str = SOURCE) -> Path:
-    """A Workflows checkout whose source path has versions V1 then V2."""
+def _workflows_repo(
+    tmp_path: Path, source_path: str = SOURCE, *, versions: tuple[str, str] = (V1, V2)
+) -> Path:
+    """A Workflows checkout with two committed versions of the source path."""
     repo = tmp_path / "workflows"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
@@ -55,7 +57,7 @@ def _workflows_repo(tmp_path: Path, source_path: str = SOURCE) -> Path:
     _git(repo, "config", "user.name", "test")
     source = repo / source_path
     source.parent.mkdir(parents=True)
-    for message, text in (("v1", V1), ("v2", V2)):
+    for message, text in zip(("v1", "v2"), versions, strict=True):
         source.write_text(text, encoding="utf-8")
         _git(repo, "add", source_path)
         _git(repo, "commit", "-q", "-m", message)
@@ -87,7 +89,7 @@ def _seed_maint68_workflows(repo: Path) -> None:
     _git(repo, "commit", "-q", "-m", "maint68 helpers")
 
 
-def _run_maint68_copy(tmp_path: Path, plan: dict) -> Path:
+def _run_maint68_copy(tmp_path: Path, plan: dict, *, repo: str = "stranske/Example") -> Path:
     root = Path(__file__).resolve().parents[2]
     (tmp_path / "manifest.json").write_text(json.dumps(plan), encoding="utf-8")
     (tmp_path / ".product-edit-tools").symlink_to(root, target_is_directory=True)
@@ -97,11 +99,12 @@ def _run_maint68_copy(tmp_path: Path, plan: dict) -> Path:
         cwd=tmp_path,
         env={
             **os.environ,
-            "CURRENT_REPO": "stranske/Example",
+            "CURRENT_REPO": repo,
             "DRY_RUN": "false",
             "FORCE": "false",
             "PLAN_SCOPE": "full",
             "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "step_summary"),
         },
         capture_output=True,
         text=True,
@@ -517,6 +520,76 @@ def _issue_for_conflict(source: str, consumer: str, diff: str, *, number: int = 
         ],
     )
     return {"number": number, "title": dpe.ISSUE_TITLE_PREFIX + source, "body": body}
+
+
+def test_maint_68_replaces_recorded_deliberate_break_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = "scripts/check_deliberate_break.py"
+    consumer = "stranske/Portable-Alpha-Extension-Model"
+    base = "def _infer_break_file():\n    return 'base'\n\ndef main():\n    return _infer_break_file()\n"
+    product_text = base.replace("return 'base'", "return 'consumer'")
+    workflows_text = base.replace(
+        "return 'base'",
+        "candidates = ('test', 'implementation')\n"
+        "    return next(path for path in candidates if path != 'test')",
+    )
+    repo = _workflows_repo(tmp_path, source, versions=(base, workflows_text))
+    _seed_maint68_workflows(repo)
+    consumer_root = tmp_path / "consumer"
+    target = consumer_root / source
+    target.parent.mkdir(parents=True)
+    target.write_text(product_text, encoding="utf-8")
+    _git(consumer_root, "init", "-q")
+    _git(consumer_root, "add", source)
+    _git(
+        consumer_root,
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "consumer edit",
+    )
+    assert dpe.detect(repo, source, target).status == dpe.EDITED
+
+    diff = dpe.upstream_diff(base, product_text, source)
+    issue = _issue_for_conflict(source, consumer, diff)
+    (tmp_path / "upstream-issues.json").write_text(json.dumps([issue]), encoding="utf-8")
+    gh = tmp_path / "gh"
+    gh.write_text(
+        '#!/bin/sh\n[ "$1 $2" = "issue list" ] || exit 1\ncat upstream-issues.json\n',
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join((str(tmp_path), os.environ["PATH"])))
+
+    manifest = repo / ".github/sync-manifest.yml"
+    manifest.parent.mkdir()
+    manifest.write_text(
+        yaml.safe_dump(
+            {"version": 1, "scripts": [{"source": source, "description": "Deliberate-break check"}]}
+        ),
+        encoding="utf-8",
+    )
+    _run_maint68_copy(tmp_path, compile_manifest(manifest).to_plan(), repo=consumer)
+
+    record = json.loads((tmp_path / "product_edits.json").read_text(encoding="utf-8"))
+    assert record["product_edit_checked"] == [source]
+    (edit,) = record["product_edits"]
+    assert edit["target"] == source
+    assert edit["action"] == dpe.ACTION_REPLACED
+    assert edit["upstream_issue"] == str(issue["number"])
+    plan = dpe.plan_upstream_issues([{"repo": consumer, **record}], [issue])
+    assert plan["close"] == []
+    (updated_issue,) = plan["upsert"]
+    assert updated_issue["number"] == issue["number"]
+    assert diff.rstrip() in updated_issue["body"]
+
+    args = ["detect", "--workflows", str(repo), "--source", source, "--target", str(target)]
+    assert dpe.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == dpe.NOT_EDITED
 
 
 def test_python_except_bracket_style_difference_is_copied(tmp_path: Path) -> None:
