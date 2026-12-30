@@ -78,7 +78,13 @@ _FIX_REPLY_RE = re.compile(
     re.IGNORECASE,
 )
 
-_NEGATED_FIX_PREFIX_RE = re.compile(r"\b(?:not|never|nothing|no|won['’]?t)\b[^.!?;\n]*$", re.I)
+_NEGATED_FIX_PREFIX_RE = re.compile(
+    r"\b(?:not|never|nothing|no|won['’]?t|"
+    r"(?:is|are|was|were|has|have|had|do|does|did|ca|could|would|should)n['’]t)"
+    r"(?:[ \t]+(?:be|been|being|is|are|was|were|has|have|had|yet|actually|"
+    r"already|needs?[ \t]+to))*[ \t]+\Z",
+    re.I,
+)
 
 _MACHINE_MARKER_TOKEN_RE = re.compile(
     r"^[a-zA-Z0-9][a-zA-Z0-9.]*[-_:][a-zA-Z0-9._-]+(?::[a-zA-Z0-9._-]+)*(?:$|\s)"
@@ -438,10 +444,9 @@ def _is_machine_reply(body: str) -> bool:
 def _classify_reply(reply: str) -> str:
     if _EXPLICIT_WRONG_REPLY_RE.search(reply):
         return "wrong"
-    # Intended or expected behavior can describe what a preceding fix restores.
-    behavior = _BEHAVIOR_REPLY_RE.search(reply)
-    if behavior is not None:
-        for fix in _FIX_REPLY_RE.finditer(reply, 0, behavior.start()):
+    # Intended or expected behavior can describe what an affirmative fix restores.
+    if _BEHAVIOR_REPLY_RE.search(reply):
+        for fix in _FIX_REPLY_RE.finditer(reply):
             if not _NEGATED_FIX_PREFIX_RE.search(reply[: fix.start()]):
                 return "fix"
         return "wrong"
