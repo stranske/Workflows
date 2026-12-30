@@ -2056,6 +2056,27 @@ def test_find_dead_schedules_excludes_actions_off_disabled_and_marks_not_read(
     assert "dead 0" in summary
 
 
+def test_find_dead_schedules_repo_scheduled_runs_404_marks_not_read(monkeypatch) -> None:
+    """Repository-wide /actions/runs 404 must not count as an empty successful scan."""
+    api = _SavedFleetApi()
+    repo = "stranske/Unreadable-Runs"
+    api.add_repo(repo)
+    api.failed_runs[repo] = RuntimeError("GitHub API error 404: {'message': 'Not Found'}")
+    api.install(monkeypatch)
+
+    result = check_durable_tracker_liveness.find_dead_schedules(
+        repos=[repo],
+        token="test-token",
+        now=_NOW,
+    )
+
+    assert result["dead"] == []
+    assert len(result["not_read"]) == 1
+    assert result["not_read"][0]["repo"] == repo
+    assert "404" in result["not_read"][0]["error"]
+    assert repo not in result["repos_scanned"]
+
+
 def test_fleet_repositories_includes_registered_consumers_and_workflows() -> None:
     repos = check_durable_tracker_liveness._fleet_repositories("stranske/Workflows")
     assert "stranske/Workflows" in repos

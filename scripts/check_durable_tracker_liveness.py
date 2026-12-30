@@ -802,6 +802,8 @@ def _fetch_scheduled_runs_for_status(
             payload = _gh_api(path, token)
         except Exception as exc:
             if _is_not_found_error(exc):
+                if page == 1 and not runs:
+                    raise
                 return runs
             raise
         batch = payload.get("workflow_runs")
