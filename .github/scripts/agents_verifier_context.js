@@ -2072,12 +2072,15 @@ async function fetchVerifierEvidence({
         failRunArtifact(`artifact_${listing.failure}`, artifacts.reason, undefined,
           citedRun || unresolvedCitedArtifactIds.size > 0);
       }
-      for (const artifact of listedArtifacts) {
+      for (let i = 0; i < listedArtifacts.length; i += 1) {
+        const artifact = listedArtifacts[i];
         const isSelected=selectedArtifactIds.has(artifact.id);
         if ((!artifactSelectors.length || !isSelected) && inspectedArtifacts >= artifactLimit) {
           artifactIncomplete = true;
           failRunArtifact('artifact_record', 'global artifact record bound', artifact.id,
-            citedRun || unresolvedCitedArtifactIds.has(artifact.id));
+            citedRun || (!artifactSelectors.length
+              ? listedArtifacts.slice(i).some(item => unresolvedCitedArtifactIds.has(item.id))
+              : unresolvedCitedArtifactIds.has(artifact.id)));
           if (!artifactSelectors.length) break;
           continue;
         }

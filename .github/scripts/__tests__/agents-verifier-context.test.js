@@ -263,10 +263,14 @@ const buildGithubStub = ({
         }
         return { data: { workflow_runs: runsByWorkflow[workflowId] || [] } };
       },
-      async listWorkflowRunArtifacts({ run_id: runId }) {
+      async listWorkflowRunArtifacts({ run_id: runId, page = 1, per_page: perPage = 100 }) {
         if (artifactListError) throw artifactListError;
         if (artifactListResponse) return artifactListResponse;
-        return { data: { artifacts: artifactsByRun[runId] || [] }, headers: {} };
+        const all = artifactsByRun[runId] || [];
+        const start = (page - 1) * perPage;
+        const artifacts = all.slice(start, start + perPage);
+        const headers = start + artifacts.length < all.length ? { link: '<next>; rel="next"' } : {};
+        return { data: { total_count: all.length, artifacts }, headers };
       },
       async downloadArtifact({ artifact_id: artifactId }) {
         if (!(artifactId in artifactDownloads)) throw new Error(`missing artifact download ${artifactId}`);
@@ -1829,6 +1833,36 @@ test('buildVerifierContext generic evidence uses comment proof during uncited ar
   });
   assert.equal(core.outputs.evidence_status, 'present');
   assert.match(result.markdown, /Referenced workflow artifacts: \*\*omitted\*\*/);
+});
+
+test('buildVerifierContext artifact limit keeps tail artifact-id citation unavailable under comment-only acceptance', async () => {
+  const headSha = 'b'.repeat(40);
+  await withEnv('VERIFIER_EVIDENCE_ARTIFACT_LIMIT', '1', async () => {
+    const { core, result } = await buildEvidenceContext({
+      prBody: commentOnlyAcceptancePrBody + '\n\nEvidence: https://github.com/octo/workflows/actions/artifacts/999',
+      comments: [{
+        id: 1,
+        body: 'Acceptance proof posted in this PR comment.',
+        user: { login: 'reviewer' },
+        html_url: 'https://github.com/octo/workflows/pull/700#issuecomment-1',
+      }],
+      runsForRepo: { [headSha]: [{ id: 321, head_sha: headSha }] },
+      artifactsByRun: { 321: [
+        { id: 17, name: 'first-proof', size_in_bytes: 120, expired: false },
+        { id: 18, name: 'second-proof', size_in_bytes: 120, expired: false },
+        { id: 999, name: 'cited-proof', size_in_bytes: 120, expired: false },
+      ] },
+      artifactDownloads: {
+        17: Buffer.from('zip bytes'),
+        18: Buffer.from('zip bytes'),
+        999: Buffer.from('zip bytes'),
+      },
+    }, { extractArtifactText() { return { text: 'proof', entryCount: 1, truncated: false }; } });
+    try {
+      assert.equal(core.outputs.evidence_status, 'unavailable');
+      assert.match(result.markdown, /Referenced workflow artifacts: \*\*unavailable\*\*/);
+    } finally { removeVerifierDiffArtifacts(result); }
+  });
 });
 
 test('buildVerifierContext artifact limit keeps artifact-only citation beyond record limit unavailable', async () => {
