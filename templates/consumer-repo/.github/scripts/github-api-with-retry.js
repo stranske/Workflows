@@ -188,16 +188,48 @@ function isRateLimitError(error) {
   return Number.isFinite(remaining) && remaining <= 0;
 }
 
+function hasRetryAfterHeader(headers) {
+  const raw = headers['retry-after'];
+  if (raw === undefined || raw === null) {
+    return false;
+  }
+  const trimmed = String(raw).trim();
+  if (!trimmed) {
+    return false;
+  }
+  if (/^\d+$/.test(trimmed)) {
+    return true;
+  }
+  return Number.isFinite(Date.parse(trimmed));
+}
+
 function isSecondaryRateLimitError(error) {
   if (!error) {
     return false;
   }
   const status = error.status || error?.response?.status;
-  if (status !== 403) {
+  if (status !== 403 && status !== 429) {
     return false;
   }
-  const message = String(error.message || error?.response?.data?.message || '').toLowerCase();
-  return message.includes('secondary rate limit') || message.includes('abuse');
+  const message = [error.message, error?.response?.data?.message]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  if (message.includes('secondary rate limit') || message.includes('abuse')) {
+    return true;
+  }
+  if (status === 429) {
+    const headers = normaliseHeaders(error?.response?.headers || error?.headers);
+    const remaining = parseInt(headers['x-ratelimit-remaining'], 10);
+    if (Number.isFinite(remaining) && remaining > 0) {
+      return true;
+    }
+    const isPrimaryExhausted = Number.isFinite(remaining) && remaining <= 0;
+    if (hasRetryAfterHeader(headers) && !isPrimaryExhausted && !message.includes('api rate limit exceeded')) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isIntegrationPermissionError(error) {
