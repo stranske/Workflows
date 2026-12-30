@@ -170,7 +170,6 @@ jobs:
         id: discover
         uses: actions/github-script@v9
         env:
-          GATE_BLOCKER_DATA: 'true'
           GATE_JOB_LOGS_DIR: ${{ runner.temp }}/gate_job_logs
         with:
           script: |

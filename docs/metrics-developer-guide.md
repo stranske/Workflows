@@ -9,7 +9,8 @@ emitting per-repo NDJSON to updating aggregation, dashboards, and tests.
 2. `scripts/aggregate_repo_metrics.py` combines per-repo logs into a single
    NDJSON file and writes a summary JSON.
 3. `scripts/metrics_dashboard_generator.py` reads the combined NDJSON and
-   produces a markdown dashboard (default: `docs/metrics/WEEKLY_DASHBOARD.md`).
+   generates a Markdown dashboard at the path selected by `--output` or
+   `output_path`. The examples below write `weekly-dashboard.md`.
 
 ## Metric record format
 
@@ -57,7 +58,8 @@ enough numeric observations for trend charts.
 - The aggregate step writes:
   - Combined NDJSON: `combined-repo-metrics.ndjson`
   - Summary JSON: `repo-metrics-summary.json`
-- The dashboard generator writes `docs/metrics/WEEKLY_DASHBOARD.md` by default.
+- The dashboard generator writes markdown to the path you pass via `--output` or
+  `output_path` (see `scripts/metrics_dashboard_generator.py` for the default).
 
 ## Adding a new metric
 
@@ -87,7 +89,7 @@ Example config:
 ```json
 {
   "metrics_path": "combined-repo-metrics.ndjson",
-  "output_path": "docs/metrics/WEEKLY_DASHBOARD.md",
+  "output_path": "weekly-dashboard.md",
   "numeric_fields": ["duration_ms", "success_rate", "failed_jobs"],
   "thresholds": {
     "success_rate": {"ok": 98, "warn": 95, "higher_is_better": true},
@@ -150,7 +152,7 @@ python scripts/aggregate_repo_metrics.py --repos owner/repo --metrics-dir repo-m
   --output combined-repo-metrics.ndjson --summary-output repo-metrics-summary.json \
   --numeric-field duration_ms
 python scripts/metrics_dashboard_generator.py --path combined-repo-metrics.ndjson \
-  --output docs/metrics/WEEKLY_DASHBOARD.md --fields duration_ms
+  --output weekly-dashboard.md --fields duration_ms
 python scripts/langsmith_fleet.py tests/fixtures/langsmith_fleet/valid.ndjson \
   --summary --format markdown
 ```

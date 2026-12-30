@@ -26,13 +26,18 @@ Subcommands:
     run the pinned publisher again, so its guards apply to the retry. Shared by the pre-timeout
     watchdog and the final publisher. Prints the verified commit SHA on stdout. Exit 78: nothing
     but refused files changed.
+``count-unpushed``
+    Fetch the remote branch and distinguish three results: a commit count, "the branch does not
+    exist yet", and "could not be read". When the remote cannot be read, retry the fetch a limited
+    number of times; if it still fails, preserve the local commits as an artifact, print an error
+    naming them, and exit non-zero so the runner never reports "no change".
 
 Outputs (appended to ``$GITHUB_OUTPUT`` when set, each name prefixed by ``$PUSH_OUTPUT_PREFIX``):
 ``push-outcome`` (``pushed``, ``workflow_file_refused``, or ``workflow_merge_push_refused``),
 ``refused-files`` (comma-separated),
 ``refusal-head-sha`` (the verified delivery SHA, or for a refusal-only round the exact remote head
 the rejected push targeted), ``refused-patch``, ``refused-merge-bundle`` (unpushed commits when a
-merge must not be flattened), and ``commit-sha``.
+merge must not be flattened), ``commit-sha``, and ``unpushed-commits-artifact``.
 """
 
 from __future__ import annotations
@@ -45,9 +50,20 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
+import urllib.error
 from pathlib import Path
 from typing import Any
+
+# The runners start this file by path from inside another repository, which can have its own
+# ``scripts`` package. Put this checkout first, wherever it already sits on the path (#6633).
+_REPO_ROOT = str(Path(__file__).resolve().parents[1])
+if _REPO_ROOT in sys.path:
+    sys.path.remove(_REPO_ROOT)
+sys.path.insert(0, _REPO_ROOT)
+
+from scripts.api_client import request_json_once  # noqa: E402
 
 WORKFLOW_DIR = ".github/workflows/"
 PATCH_NAME = "refused-workflow-files.patch"
@@ -72,9 +88,26 @@ SPLIT_REMAINING = 0
 SPLIT_NOT_REFUSAL = 2
 SPLIT_NOTHING_LEFT = 3
 
+COUNT_OK = "counted"
+COUNT_BRANCH_MISSING = "branch_missing"
+COUNT_UNREADABLE = "unreadable"
+UNPUSHED_ARTIFACT_DIR_NAME = "unpushed-commits"
+DEFAULT_FETCH_RETRY_SLEEP = 5.0
+MISSING_REF_RE = re.compile(r"couldn't find remote ref\b", re.IGNORECASE)
+_URL_CREDENTIALS_RE = re.compile(r"(https?://)[^/@\s]+@")
+# Match Codex keepalive publication: closed target, nothing to publish.
+EXIT_TARGET_PR_CLOSED = 78
+
 
 class PushError(RuntimeError):
     """A git step needed to publish the agent's work failed."""
+
+
+@dataclasses.dataclass(frozen=True)
+class UnpushedCount:
+    status: str
+    count: int | None
+    detail: str = ""
 
 
 @dataclasses.dataclass
@@ -92,7 +125,12 @@ def is_workflow_refusal(log: str) -> bool:
 
 def _git_env() -> dict[str, str]:
     # Every path handed to git here is a literal file name, never a glob.
-    return {**os.environ, "GIT_LITERAL_PATHSPECS": "1"}
+    # Pin message locale to C so git fetch diagnostics stay stable across runner locales.
+    return {**os.environ, "GIT_LITERAL_PATHSPECS": "1", "LC_MESSAGES": "C", "LANGUAGE": "C"}
+
+
+def _sanitize_git_output(text: str) -> str:
+    return _URL_CREDENTIALS_RE.sub(r"\1***@", text).strip()
 
 
 def _git(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -179,6 +217,215 @@ def fetch_remote_tip(remote: str, branch: str) -> str | None:
         return None
     proc = _git("rev-parse", "--verify", "FETCH_HEAD", check=False)
     return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def fetch_branch_status(remote: str, branch: str) -> tuple[str, str]:
+    """Fetch remote/branch and distinguish present, missing branch, and unreadable remote."""
+    proc = _git("fetch", remote, branch, check=False)
+    if proc.returncode == 0:
+        verify = _git("rev-parse", "--verify", "FETCH_HEAD", check=False)
+        if verify.returncode == 0:
+            return COUNT_OK, ""
+        return COUNT_UNREADABLE, "git fetch succeeded but FETCH_HEAD could not be resolved"
+    detail = _sanitize_git_output(f"{proc.stderr}\n{proc.stdout}")
+    if branch and MISSING_REF_RE.search(detail):
+        return COUNT_BRANCH_MISSING, detail
+    return COUNT_UNREADABLE, detail or f"git fetch exited with status {proc.returncode}"
+
+
+def _resolve_fetch_sleep(sleep_seconds: float | None) -> float:
+    if sleep_seconds is not None:
+        return sleep_seconds
+    raw = os.environ.get("PUSH_FETCH_RETRY_SLEEP", "").strip()
+    if raw:
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            pass
+    return DEFAULT_FETCH_RETRY_SLEEP
+
+
+def count_unpushed_commits(
+    remote: str,
+    branch: str,
+    *,
+    attempts: int = 3,
+    sleep_seconds: float | None = None,
+) -> UnpushedCount:
+    """Fetch ``branch`` from ``remote`` and count unpushed commits, retrying unreadable fetches.
+
+    Distinguishes three outcomes:
+    - ``COUNT_OK``: remote branch exists; ``count`` is commits in ``FETCH_HEAD..HEAD``.
+    - ``COUNT_BRANCH_MISSING``: remote answered that ``branch`` does not exist yet; ``count`` is
+      all commits reachable from ``HEAD``.
+    - ``COUNT_UNREADABLE``: the remote could not be read after ``attempts`` tries; ``count`` is
+      ``None``.
+    """
+    max_attempts = max(1, attempts)
+    delay = _resolve_fetch_sleep(sleep_seconds)
+    last_detail = ""
+    for attempt in range(1, max_attempts + 1):
+        status, detail = fetch_branch_status(remote, branch)
+        if status == COUNT_OK:
+            proc = _git("rev-list", "FETCH_HEAD..HEAD", "--count", check=False)
+            if proc.returncode == 0:
+                try:
+                    return UnpushedCount(COUNT_OK, int(proc.stdout.strip()))
+                except ValueError:
+                    last_detail = f"unexpected rev-list output: {proc.stdout.strip()!r}"
+            else:
+                last_detail = (
+                    _sanitize_git_output(proc.stderr) or "git rev-list FETCH_HEAD..HEAD failed"
+                )
+        elif status == COUNT_BRANCH_MISSING:
+            proc = _git("rev-list", "HEAD", "--count", check=False)
+            if proc.returncode != 0:
+                return UnpushedCount(
+                    COUNT_UNREADABLE,
+                    None,
+                    _sanitize_git_output(proc.stderr) or "git rev-list HEAD failed",
+                )
+            try:
+                return UnpushedCount(COUNT_BRANCH_MISSING, int(proc.stdout.strip()), detail)
+            except ValueError:
+                return UnpushedCount(
+                    COUNT_UNREADABLE,
+                    None,
+                    f"unexpected rev-list output: {proc.stdout.strip()!r}",
+                )
+        else:
+            last_detail = detail
+
+        print(
+            f"::warning::Failed to fetch '{branch}' to count unpushed commits "
+            f"(attempt {attempt}/{max_attempts}): {last_detail}",
+            file=sys.stderr,
+        )
+        if attempt < max_attempts and delay > 0:
+            time.sleep(attempt * delay)
+
+    return UnpushedCount(COUNT_UNREADABLE, None, last_detail)
+
+
+@dataclasses.dataclass(frozen=True)
+class _PreservedRange:
+    base_sha: str
+    summaries: list[str]
+    bundle_args: list[str]
+    patch_args: list[str]
+
+
+def _unpushed_commit_range(branch: str) -> _PreservedRange:
+    """Return the commit range metadata to bundle and format-patch for local commits."""
+    head_summary = _git("log", "-1", "--format=%H %s", "HEAD", check=False).stdout.strip()
+    candidate_refs = [f"refs/remotes/origin/{branch}"] if branch else []
+    candidate_refs.append("@{upstream}")
+    for ref in candidate_refs:
+        if _git("rev-parse", "--verify", "--quiet", ref, check=False).returncode != 0:
+            continue
+        merge_base = _git("merge-base", ref, "HEAD", check=False)
+        if merge_base.returncode != 0:
+            continue
+        base_sha = merge_base.stdout.strip()
+        if not base_sha:
+            continue
+        ahead = _git("rev-list", f"{base_sha}..HEAD", "--count", check=False)
+        if ahead.returncode == 0 and ahead.stdout.strip().isdigit():
+            ahead_count = int(ahead.stdout.strip())
+            if ahead_count > 0:
+                summaries = [
+                    line
+                    for line in _git(
+                        "log", "--format=%H %s", f"{base_sha}..HEAD", check=False
+                    ).stdout.splitlines()
+                    if line.strip()
+                ]
+                return _PreservedRange(
+                    base_sha=base_sha,
+                    summaries=summaries,
+                    bundle_args=["HEAD", f"^{base_sha}"],
+                    patch_args=[f"{base_sha}..HEAD"],
+                )
+            # HEAD matches or is behind the local tracking ref; keep only the tip commit so the
+            # bundle stays small.
+            parent = _git("rev-parse", "--verify", "--quiet", "HEAD^", check=False)
+            if parent.returncode == 0 and parent.stdout.strip():
+                parent_sha = parent.stdout.strip()
+                return _PreservedRange(
+                    base_sha=parent_sha,
+                    summaries=[head_summary] if head_summary else [],
+                    bundle_args=["HEAD", f"^{parent_sha}"],
+                    patch_args=[f"{parent_sha}..HEAD"],
+                )
+        break
+    return _PreservedRange(
+        base_sha="",
+        summaries=[head_summary] if head_summary else [],
+        bundle_args=["HEAD"],
+        patch_args=["--root", "-1", "HEAD"],
+    )
+
+
+def preserve_unpushed_commits(
+    branch: str, artifact_dir: Path, *, reason: str
+) -> tuple[str, list[str]]:
+    """Save local commits into ``artifact_dir`` as a bundle, patch, and receipt."""
+    head_sha = _git("rev-parse", "HEAD", check=False).stdout.strip()
+    preserved = _unpushed_commit_range(branch)
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+    bundle_path = artifact_dir / "unpushed-commits.bundle"
+    patch_path = artifact_dir / "unpushed-commits.patch"
+    receipt_path = artifact_dir / "receipt.txt"
+
+    bundle_note = "not created (no HEAD commit)"
+    if head_sha:
+        bundle_proc = _git(
+            "bundle", "create", str(bundle_path), *preserved.bundle_args, check=False
+        )
+        if bundle_proc.returncode == 0:
+            bundle_note = str(bundle_path)
+        else:
+            bundle_note = f"bundle failed: {_sanitize_git_output(bundle_proc.stderr)}"
+        patch_proc = subprocess.run(
+            ["git", "format-patch", "--stdout", *preserved.patch_args],
+            capture_output=True,
+            check=False,
+            env=_git_env(),
+        )
+        if patch_proc.returncode == 0 and patch_proc.stdout:
+            patch_path.write_bytes(patch_proc.stdout)
+
+    commit_lines = (
+        "\n".join(f"  - {entry}" for entry in preserved.summaries) or f"  - {head_sha or 'none'}"
+    )
+    if not head_sha:
+        base_line = "none"
+        recovery_cmd = "none (no HEAD commit)"
+    elif preserved.base_sha:
+        base_line = preserved.base_sha
+        recovery_cmd = (
+            f"git fetch unpushed-commits.bundle HEAD && "
+            f"git cherry-pick {preserved.base_sha}..FETCH_HEAD"
+        )
+    else:
+        base_line = "none (full history)"
+        recovery_cmd = "git fetch unpushed-commits.bundle HEAD && git cherry-pick HEAD..FETCH_HEAD"
+
+    receipt_path.write_text(
+        f"branch: {branch}\n"
+        f"base: {base_line}\n"
+        f"head: {head_sha or 'unknown'}\n"
+        f"bundle: {bundle_note}\n"
+        f"reason: {_sanitize_git_output(reason)}\n"
+        f"commits:\n{commit_lines}\n"
+        "\nRecovery:\n"
+        f"  {recovery_cmd}\n",
+        encoding="utf-8",
+    )
+    _write_outputs(unpushed_commits_artifact=str(artifact_dir))
+    return (
+        preserved.summaries[0] if preserved.summaries else head_sha or "HEAD"
+    ), preserved.summaries
 
 
 def sync_onto_remote(remote: str, branch: str) -> None:
@@ -386,6 +633,11 @@ def _run_publisher(
             return 79, "", "::error::Codex publisher definition is unavailable.\n"
         if operation == "verify":
             return 0, "", ""
+        repo = os.environ.get("GITHUB_REPOSITORY", "")
+        token = os.environ.get("PUSH_TOKEN", "")
+        blocked = assert_open_target_pr_for_push(repo, pr_number, token)
+        if blocked:
+            return blocked, "", ""
         proc = _git("push", remote, f"HEAD:{branch}", check=False)
         log = f"{proc.stdout}{proc.stderr}"
         if proc.returncode != 0:
@@ -527,6 +779,185 @@ def _gh(*args: str, stdin: str | None = None) -> str:
     return proc.stdout
 
 
+def _transient_pr_lookup_error(exc: BaseException) -> bool:
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in (429,) or exc.code >= 500
+    return not isinstance(exc, PushError)
+
+
+def lookup_target_pull(
+    repo: str,
+    pr_number: int,
+    token: str,
+    *,
+    attempts: int = 3,
+    delay_ms: int = 2000,
+) -> dict[str, Any]:
+    """Read pull request state with the push token; retry transient failures."""
+    owner, _, name = repo.partition("/")
+    if not owner or not name:
+        raise PushError(f"invalid repository {repo!r}")
+    path = f"/repos/{owner}/{name}/pulls/{pr_number}"
+    last: BaseException | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            pull = request_json_once("GET", path, token)
+            if not isinstance(pull, dict):
+                raise PushError("PR lookup returned unexpected payload")
+            return pull
+        except urllib.error.HTTPError as exc:
+            last = exc
+            if exc.code == 404:
+                raise PushError(f"target PR #{pr_number} not found") from exc
+            transient = _transient_pr_lookup_error(exc)
+        except Exception as exc:  # noqa: BLE001 — network errors are transient here
+            last = exc
+            transient = _transient_pr_lookup_error(exc)
+        if attempt >= attempts or not transient:
+            message = str(last) if last else "PR lookup failed"
+            raise PushError(
+                f"target PR lookup failed after {attempt} attempt(s): {message}"
+            ) from last
+        print(
+            f"::warning::Target PR lookup attempt {attempt} failed: {last}; retrying.",
+            file=sys.stderr,
+        )
+        time.sleep((delay_ms * attempt) / 1000.0)
+    raise PushError("target PR lookup failed")  # pragma: no cover
+
+
+def target_pr_state(pull: dict[str, Any]) -> str:
+    state = str(pull.get("state") or "").lower()
+    if state == "open":
+        return "open"
+    if state == "closed":
+        return "closed"
+    return "unknown"
+
+
+def _rev_list_shas(start_sha: str, end: str = "HEAD") -> list[str]:
+    if not start_sha:
+        return []
+    proc = _git("rev-list", "--reverse", f"{start_sha}..{end}", check=False)
+    if proc.returncode != 0:
+        return []
+    return [line for line in proc.stdout.splitlines() if line.strip()]
+
+
+def _extract_issue_number_from_pull(pull: dict[str, Any]) -> int | None:
+    root = Path(os.environ.get("GITHUB_WORKSPACE", "."))
+    script = root / ".github/scripts/source_context.js"
+    if not script.is_file():
+        lib = root / ".workflows-lib/.github/scripts/source_context.js"
+        script = lib if lib.is_file() else script
+    if not script.is_file():
+        return None
+    payload = json.dumps(pull)
+    proc = subprocess.run(
+        [
+            "node",
+            "-e",
+            "const { extractIssueNumberFromPull } = require(process.argv[1]); "
+            "const value = extractIssueNumberFromPull(JSON.parse(process.argv[2])); "
+            "process.stdout.write(value == null ? '' : String(value));",
+            str(script),
+            payload,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    try:
+        return int(proc.stdout.strip())
+    except ValueError:
+        return None
+
+
+def _gh_with_token(token: str, *args: str, stdin: str | None = None) -> str:
+    env = {**os.environ, "GH_TOKEN": token, "GITHUB_TOKEN": token}
+    proc = subprocess.run(
+        ["gh", *args], input=stdin, capture_output=True, text=True, check=False, env=env
+    )
+    if proc.returncode != 0:
+        raise PushError(f"gh {' '.join(args[:2])} failed: {proc.stderr.strip()}")
+    return proc.stdout
+
+
+def _issue_has_marker(repo: str, issue_number: int, token: str, marker: str) -> bool:
+    listing = _gh_with_token(
+        token,
+        "api",
+        "--paginate",
+        f"repos/{repo}/issues/{issue_number}/comments",
+        "--jq",
+        ".[].body",
+    )
+    return marker in listing
+
+
+def build_blocked_delivery_notice(
+    *,
+    outcome: str,
+    pr_number: int,
+    run_url: str,
+    recovery_artifact: str,
+    shas: list[str],
+    marker: str,
+) -> str:
+    lines = [
+        marker,
+        outcome,
+        "",
+        f"Target PR: #{pr_number}",
+        f"Run: {run_url}",
+        "",
+        "Unpushed commits created during this run:",
+        *([f"- `{sha}`" for sha in shas] if shas else ["- None."]),
+        "",
+        f"Recovery artifact: `{recovery_artifact}` "
+        "(commits bundle, staged/unstaged patches, untracked files).",
+    ]
+    return "\n".join(lines)
+
+
+def notify_blocked_delivery(
+    repo: str,
+    pull: dict[str, Any],
+    *,
+    token: str,
+    body: str,
+    marker: str,
+) -> None:
+    issue_number = _extract_issue_number_from_pull(pull)
+    if not issue_number:
+        print(
+            "::warning::No unambiguous source issue; unpushed commits retained in the run summary.",
+            file=sys.stderr,
+        )
+        return
+    try:
+        if _issue_has_marker(repo, issue_number, token, marker):
+            return
+        _gh_with_token(
+            token,
+            "api",
+            "--method",
+            "POST",
+            f"repos/{repo}/issues/{issue_number}/comments",
+            "--input",
+            "-",
+            stdin=json.dumps({"body": body}),
+        )
+    except PushError as exc:
+        print(
+            f"::warning::Source issue #{issue_number} notification failed: {exc}; "
+            "evidence retained in the run summary.",
+            file=sys.stderr,
+        )
+
+
 def upsert_comment(repo: str, pr_number: str, body: str) -> str:
     """Edit the existing refused-files comment, or create it once."""
     listing = _gh(
@@ -602,6 +1033,110 @@ def _cmd_split(args: argparse.Namespace) -> int:
     return SPLIT_REMAINING
 
 
+def _cmd_check_target_pr(args: argparse.Namespace) -> int:
+    token = os.environ.get("PUSH_TOKEN", "")
+    _write_outputs(push_allowed="false", target_pr_state="unknown")
+    raw = (args.pr_number or "").strip()
+    if not raw.isdigit() or int(raw) <= 0:
+        print(
+            "::notice::skipped: no target PR; blocking=no_target_pr drainable=none", file=sys.stderr
+        )
+        _write_outputs(target_pr_state="no_target", push_allowed="true")
+        return 0
+    if not token:
+        print("::error::PUSH_TOKEN is required to read the target PR state.", file=sys.stderr)
+        return 1
+    pr_number = int(raw)
+    try:
+        pull = lookup_target_pull(
+            args.repo,
+            pr_number,
+            token,
+            attempts=args.attempts,
+            delay_ms=args.delay_ms,
+        )
+    except PushError as exc:
+        print(
+            f"::warning::{exc}; blocking=target_pr_unknown drainable=next_run",
+            file=sys.stderr,
+        )
+        _write_outputs(target_pr_state="unknown")
+        return 1
+    state = target_pr_state(pull)
+    if state == "open":
+        print("::notice::blocking=none drainable=push_existing_pr", file=sys.stderr)
+        _write_outputs(push_allowed="true", target_pr_state="open")
+        return 0
+    if state != "closed":
+        print(f"::error::Target PR #{pr_number} has unknown state {state!r}.", file=sys.stderr)
+        _write_outputs(target_pr_state="unknown")
+        return 1
+    outcome = "skipped: target PR merged/closed mid-run"
+    _write_outputs(push_allowed="false", target_pr_state="closed", outcome=outcome)
+    print(
+        f"::notice::{outcome}; blocking=target_pr_closed drainable=source_issue_comment",
+        file=sys.stderr,
+    )
+    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+    run_id = os.environ.get("GITHUB_RUN_ID", "0")
+    marker = f"<!-- {args.marker_prefix}:{pr_number}:{run_id} -->"
+    shas = _rev_list_shas(args.start_sha)
+    run_url = f"{server}/{args.repo}/actions/runs/{run_id}"
+    body = build_blocked_delivery_notice(
+        outcome=outcome,
+        pr_number=pr_number,
+        run_url=run_url,
+        recovery_artifact=args.recovery_artifact,
+        shas=shas,
+        marker=marker,
+    )
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        Path(summary_path).write_text(body, encoding="utf-8")
+    notify_blocked_delivery(args.repo, pull, token=token, body=body, marker=marker)
+    return 0
+
+
+def assert_open_target_pr_for_push(
+    repo: str,
+    pr_number: str,
+    token: str,
+    *,
+    attempts: int = 3,
+    delay_ms: int = 2000,
+) -> int:
+    """Publisher helper: return 0 when open, EXIT_TARGET_PR_CLOSED when closed, 1 when unknown."""
+    raw = pr_number.strip()
+    if not raw.isdigit() or int(raw) <= 0:
+        return 0
+    if not token:
+        print("::error::PUSH_TOKEN is required to read the target PR state.", file=sys.stderr)
+        return 79
+    try:
+        pull = lookup_target_pull(repo, int(raw), token, attempts=attempts, delay_ms=delay_ms)
+    except PushError as exc:
+        print(f"::error::{exc}", file=sys.stderr)
+        return 79
+    state = target_pr_state(pull)
+    if state == "open":
+        return 0
+    if state == "closed":
+        print("::notice::Target PR is closed; skipping branch publication.", file=sys.stderr)
+        return EXIT_TARGET_PR_CLOSED
+    print("::error::Publication requires a known open PR state.", file=sys.stderr)
+    return 79
+
+
+def _cmd_assert_open_target_pr(args: argparse.Namespace) -> int:
+    return assert_open_target_pr_for_push(
+        args.repo,
+        args.pr_number,
+        os.environ.get("PUSH_TOKEN", ""),
+        attempts=args.attempts,
+        delay_ms=args.delay_ms,
+    )
+
+
 def _cmd_comment(args: argparse.Namespace) -> int:
     patch_path = Path(args.patch_file)
     files = [path for path in args.files.split(",") if path]
@@ -633,6 +1168,62 @@ def _cmd_comment(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_count_unpushed(args: argparse.Namespace) -> int:
+    result = count_unpushed_commits(
+        args.remote,
+        args.branch,
+        attempts=args.attempts,
+        sleep_seconds=args.sleep_seconds,
+    )
+    if result.status == COUNT_OK:
+        if args.format == "json":
+            print(json.dumps({"status": result.status, "count": result.count, "detail": ""}))
+        else:
+            print(result.count)
+        return 0
+    if result.status == COUNT_BRANCH_MISSING:
+        print(
+            f"::notice::Remote branch '{args.branch}' does not exist yet; "
+            f"treating {result.count} local commit(s) as unpushed.",
+            file=sys.stderr,
+        )
+        if args.format == "json":
+            print(
+                json.dumps(
+                    {"status": result.status, "count": result.count, "detail": result.detail}
+                )
+            )
+        else:
+            print(result.count)
+        return 0
+
+    default_dir = os.environ.get("UNPUSHED_ARTIFACT_DIR") or str(
+        Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()) / UNPUSHED_ARTIFACT_DIR_NAME
+    )
+    artifact_dir = Path(args.artifact_dir or default_dir)
+    head_desc, commits = preserve_unpushed_commits(args.branch, artifact_dir, reason=result.detail)
+    commit_list = "; ".join(commits) if commits else head_desc
+    print(
+        f"::error::Could not fetch remote branch '{args.branch}' after {max(1, args.attempts)} "
+        f"attempt(s) to count unpushed commits ({result.detail}). Refusing to report no change; "
+        f"unpushed commit(s): {commit_list}. Preserved in {artifact_dir}.",
+        file=sys.stderr,
+    )
+    if args.format == "json":
+        print(
+            json.dumps(
+                {
+                    "status": result.status,
+                    "count": None,
+                    "detail": result.detail,
+                    "artifact_dir": str(artifact_dir),
+                    "commits": commits,
+                }
+            )
+        )
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -661,6 +1252,15 @@ def main(argv: list[str] | None = None) -> int:
     publish.add_argument("--output-prefix", default="")
     publish.set_defaults(func=_cmd_publish)
 
+    count = sub.add_parser("count-unpushed")
+    count.add_argument("--remote", required=True)
+    count.add_argument("--branch", required=True)
+    count.add_argument("--attempts", type=int, default=3)
+    count.add_argument("--sleep-seconds", type=float, default=None)
+    count.add_argument("--artifact-dir", default="")
+    count.add_argument("--format", choices=["count", "json"], default="count")
+    count.set_defaults(func=_cmd_count_unpushed)
+
     comment = sub.add_parser("comment")
     comment.add_argument("--repo", required=True)
     comment.add_argument("--pr-number", required=True)
@@ -671,6 +1271,23 @@ def main(argv: list[str] | None = None) -> int:
     comment.add_argument("--artifact", default="refused-workflow-files")
     comment.add_argument("--outcome", default="")
     comment.set_defaults(func=_cmd_comment)
+
+    check_pr = sub.add_parser("check-target-pr")
+    check_pr.add_argument("--repo", required=True)
+    check_pr.add_argument("--pr-number", default="")
+    check_pr.add_argument("--start-sha", default="")
+    check_pr.add_argument("--recovery-artifact", default="blocked-delivery")
+    check_pr.add_argument("--marker-prefix", default="agent-target-closed")
+    check_pr.add_argument("--attempts", type=int, default=3)
+    check_pr.add_argument("--delay-ms", type=int, default=2000)
+    check_pr.set_defaults(func=_cmd_check_target_pr)
+
+    assert_open = sub.add_parser("assert-open-target-pr")
+    assert_open.add_argument("--repo", required=True)
+    assert_open.add_argument("--pr-number", required=True)
+    assert_open.add_argument("--attempts", type=int, default=3)
+    assert_open.add_argument("--delay-ms", type=int, default=2000)
+    assert_open.set_defaults(func=_cmd_assert_open_target_pr)
 
     args = parser.parse_args(argv)
     return int(args.func(args))

@@ -6,6 +6,48 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.70.0](https://github.com/stranske/Workflows/compare/v1.69.0...v1.70.0) (2026-12-30)
+
+
+### Features
+
+* **autofix:** attach masked CI log excerpts to repair prompts ([#6476](https://github.com/stranske/Workflows/issues/6476)) ([#6593](https://github.com/stranske/Workflows/issues/6593)) ([5da4efa](https://github.com/stranske/Workflows/commit/5da4efa5f66a44be1c023294e3639bec6a321b71))
+* **verifier:** extract stdlib evidence-channel grammar and omit uncited optional failures ([#6673](https://github.com/stranske/Workflows/issues/6673)) ([97dfb3e](https://github.com/stranske/Workflows/commit/97dfb3e85d660d55aba0ed4a1b66b7ab07eb5354))
+
+
+### Bug Fixes
+
+* finish stranske/Workflows[#6448](https://github.com/stranske/Workflows/issues/6448) (closer repair) ([#6630](https://github.com/stranske/Workflows/issues/6630)) ([473713c](https://github.com/stranske/Workflows/commit/473713c800595d885d06d5d18e1e78c6afe9af32))
+* **gate:** close network-guard Black failure and shallow [#6614](https://github.com/stranske/Workflows/issues/6614) probes ([#6465](https://github.com/stranske/Workflows/issues/6465)) ([#6691](https://github.com/stranske/Workflows/issues/6691)) ([2f0bc2d](https://github.com/stranske/Workflows/commit/2f0bc2d491a9aab0293c3ad9ac4207247c14f961))
+* **health-71:** include timed_out and timeout-cancelled runs in dead-schedule detection ([#6685](https://github.com/stranske/Workflows/issues/6685)) ([#6688](https://github.com/stranske/Workflows/issues/6688)) ([b07e08e](https://github.com/stranske/Workflows/commit/b07e08e0c250788715fcc8ad1e50cd322d86376f))
+* **health-85:** durable Gate run summaries for CI time budget ([#6684](https://github.com/stranske/Workflows/issues/6684)) ([#6690](https://github.com/stranske/Workflows/issues/6690)) ([2af6a25](https://github.com/stranske/Workflows/commit/2af6a25bb5e46175f9f5efbdb1d82031a5639918))
+* **health-86:** look up watched workflow by file path, not run title ([#6616](https://github.com/stranske/Workflows/issues/6616)) ([2cdf5b7](https://github.com/stranske/Workflows/commit/2cdf5b7155c246a84cb8464c875b51c5399d626f))
+* **runners:** scope agent-run-base app_token and clear WORKFLOWS_TOKEN ([#6667](https://github.com/stranske/Workflows/issues/6667)) ([#6670](https://github.com/stranske/Workflows/issues/6670)) ([824a1eb](https://github.com/stranske/Workflows/commit/824a1ebbb30586b82cc2a9d7b4f742a150d2f03d))
+
+## [1.69.0](https://github.com/stranske/Workflows/compare/v1.68.1...v1.69.0) (2026-12-30)
+
+
+### Features
+
+* **gate-blocker:** publish stuck-PR facts from Gate followups ([#6437](https://github.com/stranske/Workflows/issues/6437)) ([#6466](https://github.com/stranske/Workflows/issues/6466)) ([f94df23](https://github.com/stranske/Workflows/commit/f94df23f95b978299d63a918da84b36b5d739d44))
+
+
+### Bug Fixes
+
+* **autofix:** retry unproductive root-loop completions without a new commit ([#6618](https://github.com/stranske/Workflows/issues/6618)) ([82c93b3](https://github.com/stranske/Workflows/commit/82c93b3b99c5f60fe0cb41748dde09457759b5cb))
+* classify late user-review fixes before wrong replies ([#6656](https://github.com/stranske/Workflows/issues/6656)) ([ed16866](https://github.com/stranske/Workflows/commit/ed16866ebfdedd81b9e8f1cc3f92f07f15fbeeb7))
+* **cursor:** use push token when pre-push PR lookup hits rate limits ([#6475](https://github.com/stranske/Workflows/issues/6475)) ([#6592](https://github.com/stranske/Workflows/issues/6592)) ([4c8277a](https://github.com/stranske/Workflows/commit/4c8277af8a3b524cf132c003aa2ae60225c66eed))
+* finish canary stuck-delivery incompleteness guards ([#6539](https://github.com/stranske/Workflows/issues/6539)) ([#6649](https://github.com/stranske/Workflows/issues/6649)) ([e72ccca](https://github.com/stranske/Workflows/commit/e72cccaad3a32e10446cd86482343b06b5593505))
+* finish stranske/Workflows[#6426](https://github.com/stranske/Workflows/issues/6426) (closer repair) ([#6650](https://github.com/stranske/Workflows/issues/6650)) ([c4c2bae](https://github.com/stranske/Workflows/commit/c4c2bae53fcbbbbd1425cfe5305b54be5fa6fa60))
+* **gate:** pass bounded NEEDS_RESULTS instead of toJSON(needs) ([#6639](https://github.com/stranske/Workflows/issues/6639)) ([#6644](https://github.com/stranske/Workflows/issues/6644)) ([24f4a63](https://github.com/stranske/Workflows/commit/24f4a639313fdef89055e7a69be5a7b41b4796ea))
+* **health-71:** isolate unreadable tracker repos and report unread counts ([#6500](https://github.com/stranske/Workflows/issues/6500)) ([#6598](https://github.com/stranske/Workflows/issues/6598)) ([3cc7103](https://github.com/stranske/Workflows/commit/3cc7103ff3095a7971b46b0c8c85f07dde0f18da))
+* **maint-68:** require verified open campaign PR for expected_plan_id and refresh_key cadence checks ([#6657](https://github.com/stranske/Workflows/issues/6657)) ([#6661](https://github.com/stranske/Workflows/issues/6661)) ([3319bd0](https://github.com/stranske/Workflows/commit/3319bd07703a208382097903b6ab1981e514e73c))
+* **renovate:** give npm and cargo lock refreshes their own pull request ([#6654](https://github.com/stranske/Workflows/issues/6654)) ([859b669](https://github.com/stranske/Workflows/commit/859b6697bb5a783d3e275162c8e35b197ccafe0f))
+* **retry:** classify HTTP 429 secondary rate limits ([#6641](https://github.com/stranske/Workflows/issues/6641)) ([#6648](https://github.com/stranske/Workflows/issues/6648)) ([3f51029](https://github.com/stranske/Workflows/commit/3f51029c22b9759cb96ab746ed473058030e5d61))
+* **runners:** skip push when target PR is closed ([#6555](https://github.com/stranske/Workflows/issues/6555)) ([#6613](https://github.com/stranske/Workflows/issues/6613)) ([f505f15](https://github.com/stranske/Workflows/commit/f505f1537364e6f01d2ee3c8b8d952e2859ef59a))
+* **runners:** stop dropping commits on failed fetch or agents/*.md edits ([#6619](https://github.com/stranske/Workflows/issues/6619)) ([ed8d131](https://github.com/stranske/Workflows/commit/ed8d1314563140f660ba0e5255076b97eb66c972))
+* **verifier:** optional evidence gaps must not withhold verdicts ([#6419](https://github.com/stranske/Workflows/issues/6419)) ([#6472](https://github.com/stranske/Workflows/issues/6472)) ([e586e55](https://github.com/stranske/Workflows/commit/e586e55d029385bd0aad678dadc5972a107663da))
+
 ## [1.68.1](https://github.com/stranske/Workflows/compare/v1.68.0...v1.68.1) (2026-12-29)
 
 

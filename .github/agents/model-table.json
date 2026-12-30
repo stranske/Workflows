@@ -47,15 +47,15 @@
       "role": "primary",
       "models": {
         "cheap": "claude-haiku-5-5",
-        "mid": "claude-sonnet-5-5",
-        "full": "claude-opus-5-5",
-        "frontier": "claude-opus-5-5"
+        "mid": "claude-sonnet-5-6",
+        "full": "claude-opus-5-6",
+        "frontier": "claude-opus-5-6"
       },
-      "fallback": "claude-sonnet-5-5",
+      "fallback": "claude-sonnet-5-6",
       "effort": {
         "flag": "--effort",
         "levels": ["low", "medium", "high", "xhigh", "max"],
-        "models": ["claude-sonnet-5-5", "claude-opus-5-5"]
+        "models": ["claude-sonnet-5-6", "claude-opus-5-6"]
       }
     },
     "gemini": {

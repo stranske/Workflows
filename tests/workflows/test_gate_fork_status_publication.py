@@ -310,6 +310,22 @@ def test_fork_gate_status_upgrades_pending_status_bound_to_same_run_url():
     assert outcome["writes"][0]["target_url"] == "https://example.test/runs/9"
 
 
+def test_fork_gate_status_replaces_terminal_status_bound_to_same_run_url():
+    """A rerun keeps the run URL; its changed final verdict must not replay-suppress."""
+    for stale_state in ("failure", "error"):
+        outcome = _publish_scenario(bound_state=stale_state)
+        assert outcome["result"]["state"] == "success", outcome
+        assert len(outcome["writes"]) == 1, outcome
+        assert outcome["writes"][0]["state"] == "success", outcome
+
+
+def test_same_repo_leaves_bound_status_alone_when_state_differs_from_final_verdict():
+    for differing_state in ("failure", "error", "pending"):
+        outcome = _publish_scenario(same_repo=True, bound_state=differing_state)
+        assert outcome["result"]["state"] == "success", outcome
+        assert outcome["writes"] == [], outcome
+
+
 def test_publish_bound_commit_status_revalidates_after_rate_limit_wait():
     source = f"""
 const helper = require({json.dumps(str(HELPER))});

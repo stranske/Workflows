@@ -83,6 +83,20 @@ def test_no_step_can_skip_the_comparison_inside_a_running_job() -> None:
     assert "health-68-last-compared" not in text
 
 
+def test_check_drift_exports_cross_repo_read_tokens_before_compare() -> None:
+    """Fleet compare must export PAT/app tokens, not only the default GITHUB_TOKEN."""
+    data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    steps = data["jobs"]["check-drift"]["steps"]
+    compare_index = next(i for i, step in enumerate(steps) if step.get("name") == COMPARE_STEP)
+    setup = next(step for step in steps if str(step.get("uses", "")).endswith("setup-api-client"))
+    setup_index = steps.index(setup)
+    assert setup_index < compare_index
+    inputs = setup.get("with") or {}
+    assert inputs.get("service_bot_pat") == "${{ secrets.SERVICE_BOT_PAT }}"
+    assert inputs.get("owner_pr_pat") == "${{ secrets.OWNER_PR_PAT }}"
+    assert "DRIFT_TOKEN:" not in WORKFLOW.read_text(encoding="utf-8")
+
+
 def test_comparison_reads_the_drain_history() -> None:
     data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     steps = data["jobs"]["check-drift"]["steps"]
@@ -365,6 +379,14 @@ def test_health_68_issue_publish_job_is_split() -> None:
     assert "includeAutomatedLabel: false" in Path(
         ".github/scripts/consumer_sync/consumer_sync_canary_stuck_issue.js"
     ).read_text(encoding="utf-8")
+
+
+def test_health_68_canary_stuck_delivery_skips_reconcile_without_drift_report() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    canary_section = text.split("canary-stuck-delivery:", 1)[1].split("resolve-drift:", 1)[0]
+    assert "consumer-sync-drift-report.json" in canary_section
+    assert "fs.existsSync(reportPath)" in canary_section
+    assert "skipping canary stuck-delivery reconciliation" in canary_section
 
 
 def test_health_68_closes_only_after_an_executed_clean_comparison() -> None:
