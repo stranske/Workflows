@@ -135,7 +135,7 @@ def _is_placeholder_marker_field(value: str) -> bool:
     if not text.startswith("..."):
         return False
     suffix = text[3:].strip("`'\"").strip()
-    return suffix in {"", ".", "`.", "`."}
+    return suffix in {"", ".", "`."}
 
 
 def _is_documentation_marker_template(
