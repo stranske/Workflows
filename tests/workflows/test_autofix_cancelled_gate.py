@@ -214,6 +214,14 @@ const requireStub = (name) => {
     CONTROL_AGENT_KEYS: ['needs-attention', 'rate-limited', 'retry'],
     NON_ROUTING_AGENT_KEYS: new Set(['auto', 'needs-attention', 'rate-limited', 'retry']),
     resolveAutofixAgent: () => ({eligible: true, agentKey: 'codex', reason: 'eligible'})};
+  if (name.endsWith('formatter_first_gate_wait.js')) return {
+    // Boundary stub: this suite's jobs are never lint-only, so the real
+    // helper would return null here; name collection stays faithful so the
+    // no-failing-jobs stop still comes from the shipped script.
+    failedJobNamesFromGateJobs: (jobs, isFailure) => (jobs || [])
+      .filter((job) => isFailure((job.conclusion || job.status || '').toLowerCase()))
+      .map((job) => String(job.name || '')),
+    maybeWaitForFormatterFirst: async () => null};
   if (name.endsWith('failed_job_lines.js')) {
     return rootRequire('./.github/scripts/failed_job_lines.js');
   }
