@@ -983,9 +983,12 @@ def _run_needs_verdict_step(
 ) -> dict[str, str]:
     output_file = tmp_path / "needs_verdict.out"
     output_file.write_text("", encoding="utf-8")
+    needs_results = "\n".join(
+        f"{job_name}={payload.get('result', '')}" for job_name, payload in needs_payload.items()
+    )
     env = {
         **os.environ,
-        "NEEDS_JSON": json.dumps(needs_payload),
+        "NEEDS_RESULTS": needs_results,
         "GITHUB_OUTPUT": str(output_file),
     }
     completed = subprocess.run(
@@ -1023,7 +1026,14 @@ def test_any_failed_job_makes_gate_fail(
     verdict_idx, verdict_step = verdict_matches[0]
     verdict_env = verdict_step.get("env")
     assert isinstance(verdict_env, dict)
-    assert verdict_env.get("NEEDS_JSON") == "${{ toJSON(needs) }}"
+    assert "NEEDS_JSON" not in verdict_env
+    expected_lines = [f"{job}=${{{{ needs.{job}.result }}}}" for job in needs_jobs]
+    actual_lines = [
+        line.strip()
+        for line in str(verdict_env.get("NEEDS_RESULTS", "")).splitlines()
+        if line.strip()
+    ]
+    assert actual_lines == expected_lines
 
     docs_only_idx = next(idx for idx, step in enumerate(steps) if step.get("id") == "docs_only")
     summarize_idx = next(idx for idx, step in enumerate(steps) if step.get("id") == "summarize")

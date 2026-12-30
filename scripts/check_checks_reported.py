@@ -48,7 +48,7 @@ FORK_WORKFLOW_HASHES = (
     "a561b8155f5b7f2f375b9b665eeb9a4d5065127d578980ce1bcc41b1fde14859",
     "9ea99adebfe79ca9054d5e19e2fdcfe0b66afb39fb243ae296021c935920b43c",
 )
-FORK_HELPER_SHA256 = "fbefa8e875bb84d793b56ad0f10da80c8e3233b617ee843a09f8aa8074a92feb"
+FORK_HELPER_SHA256 = "d93e2ec78fe5b16ae619482a7715873b6dffbce022ebbdb1eca029143e00bb90"
 
 # GitHub's supported pull_request and pull_request_target activity types:
 # https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request

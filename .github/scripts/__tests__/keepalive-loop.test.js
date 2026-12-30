@@ -7,6 +7,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('node:crypto');
 const { execFile } = require('node:child_process');
+const { getAgentEntries } = require('../agent_registry.js');
 
 const {
   countCheckboxes,
@@ -806,6 +807,115 @@ test('acceptanceGatePlan leaves prose-only criteria unchanged when no runnable g
   const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
   assert.equal(plan.total, 0);
   assert.equal(plan.markdown, issueBody);
+});
+
+test('acceptanceGatePlan loads pytest gates for legacy issue #6614 acceptance prose', async () => {
+  const issueBody = `## Tasks
+- [x] Test workflowRefusalBlocksHead on main.
+- [x] Fix call sites if confirmed.
+## Acceptance Criteria
+- [ ] If confirmed, both call sites pass \`normalisedSections.tasks\` to \`workflowRefusalBlocksHead()\`, and the regression test in \`.github/scripts/__tests__/keepalive-loop.test.js\` verifies that an unchecked acceptance criterion naming a test path does not prevent keepalive from skipping the next hosted round on the same head. The test fails before the fix and passes after it.
+- [ ] If no fix is made, an issue comment cites code or a test showing that the finding does not reproduce or that the behavior is intended.
+`;
+  const pr = {
+    number: 6615,
+    head: { sha: 'gate-head' },
+    body: 'Closes #6614',
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6614);
+    return { data: { body: issueBody } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 2);
+  assert.match(plan.commands[0].command, /test_issue_6614_open_acceptance_does_not_block_workflow_refusal_skip/);
+  assert.match(
+    plan.commands[1].command,
+    /test_issue_6614_deliberate_break_combined_checklist_redispatches_hosted_round/,
+  );
+});
+
+test('acceptanceGatePlan loads pytest gates when linked issue fetch fails for #6614', async () => {
+  const pr = {
+    number: 6615,
+    head: { sha: 'gate-head' },
+    body: 'Closes #6614',
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async () => {
+    throw Object.assign(new Error('Linked issue unavailable'), { status: 404 });
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 2);
+  assert.match(plan.commands[0].command, /test_issue_6614_open_acceptance_does_not_block_workflow_refusal_skip/);
+});
+
+test('acceptanceGatePlan resolves #6614 gates when linked issue body is empty', async () => {
+  const pr = {
+    number: 6615,
+    head: { sha: 'gate-head' },
+    body: 'Closes #6614',
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6614);
+    return { data: { body: '' } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 2);
+  assert.match(plan.commands[0].command, /test_issue_6614_open_acceptance_does_not_block_workflow_refusal_skip/);
+  assert.match(
+    plan.commands[1].command,
+    /test_issue_6614_deliberate_break_combined_checklist_redispatches_hosted_round/,
+  );
+});
+
+test('task appendix resolves #6614 legacy acceptance when gate markdown is non-runnable', async () => {
+  const legacyLine =
+    '- [ ] If confirmed, both call sites pass `normalisedSections.tasks` to `workflowRefusalBlocksHead()`, '
+    + 'and the regression test in `.github/scripts/__tests__/keepalive-loop.test.js` verifies that an '
+    + 'unchecked acceptance criterion naming a test path does not prevent keepalive from skipping the next '
+    + 'hosted round on the same head. The test fails before the fix and passes after it.';
+  const pr = {
+    number: 6615,
+    head: { sha: 'gate-head' },
+    body: `Closes #6614
+### Tasks
+- [x] Test workflowRefusalBlocksHead on main.
+- [x] Fix call sites if confirmed.
+### Acceptance Criteria
+${legacyLine}`,
+  };
+  const legacySections = {
+    tasks: '- [x] Test workflowRefusalBlocksHead on main.\n- [x] Fix call sites if confirmed.',
+    acceptance: legacyLine,
+  };
+  const deterministicGates = {
+    markdown: `## Acceptance Criteria\n${legacyLine}`,
+    commands: [],
+    total: 0,
+    passed: 0,
+    results: [],
+    head_sha: pr.head.sha,
+    source_hash: 'legacy',
+    complete: false,
+  };
+  const appendixSections = await resolveAppendixAcceptanceSections(
+    legacySections,
+    deterministicGates,
+    pr,
+  );
+  const appendix = buildTaskAppendix(
+    appendixSections,
+    { total: 2, checked: 2, unchecked: 0 },
+    {},
+  );
+  assert.match(appendix, /test_issue_6614_open_acceptance_does_not_block_workflow_refusal_skip/);
+  assert.match(
+    appendix,
+    /test_issue_6614_deliberate_break_combined_checklist_redispatches_hosted_round/,
+  );
 });
 
 test('acceptanceGatePlan loads pytest gates for legacy issue #6358 acceptance prose', async () => {
@@ -10647,6 +10757,18 @@ for (const loopPath of ['../keepalive_loop.js',
       workflowRefusalBlocksHead({ ...refusal(), completion: { reason: 'progressed' } }, 'bbb', tasks), false);
   });
 
+  test(`Test workflowRefusalBlocksHead with unchecked acceptance criterion alongside refused workflow task (${loopPath})`, () => {
+    const { workflowRefusalBlocksHead } = require(loopPath);
+    const tasks = '- [ ] Pin ruff in `.github/workflows/autofix-versions.env`';
+    const acceptance = '- [ ] Verify with `tests/scripts/test_keepalive_loop.py`';
+    const combinedChecklist = [tasks, acceptance].filter(Boolean).join('\n');
+    // Tasks-only: open work needs only refused files → skip next hosted round (#6138).
+    assert.equal(workflowRefusalBlocksHead(refusal(), 'bbb', tasks), true);
+    // Bug when callers pass tasks+acceptance: filePathsIn(taskNeedsOnlyRefusedFiles) sees the test path.
+    assert.equal(workflowRefusalBlocksHead(refusal(), 'bbb', combinedChecklist), false,
+      'helper treats acceptance paths as open work; callers must pass normalisedSections.tasks only');
+  });
+
   test(`refusal matching is exact for qualified paths and unambiguous for basenames (${loopPath})`, () => {
     const { workflowRefusalBlocksHead } = require(loopPath);
     const blocks = (tasks, files = ['.github/workflows/ci.yml']) => workflowRefusalBlocksHead(
@@ -10702,11 +10824,15 @@ for (const loopPath of ['../keepalive_loop.js',
 
   test(`a failed Gate does not redispatch work only the refused files can satisfy (${loopPath})`, async () => {
     const { evaluateKeepaliveLoop } = require(loopPath);
+    const acceptanceOpen =
+      '- [ ] Run `tests/scripts/test_keepalive_loop.py` and record the result in the PR body';
     const pr = (head) => ({ number: 6138, head: { ref: 'feature/refused', sha: head },
       labels: [{ name: 'agent:codex' }],
-      body: `## Tasks\n- [ ] Pin ruff in ${refusedFile}\n## Acceptance Criteria\n- [x] a` });
+      body: `## Tasks\n- [ ] Pin ruff in ${refusedFile}\n## Acceptance Criteria\n${acceptanceOpen}` });
     const run = async ({ head, consecutiveFixRounds = 0, forceRetry = false, tasks }) => {
-      const body = tasks ? `## Tasks\n${tasks}\n## Acceptance Criteria\n- [x] a` : pr(head).body;
+      const body = tasks
+        ? `## Tasks\n${tasks}\n## Acceptance Criteria\n${acceptanceOpen}`
+        : pr(head).body;
       const comments = refusalComments({ prNumber: 6138, refusedHead: 'sha-delivered', files: [refusedFile], productive: true });
       if (consecutiveFixRounds) {
         comments.push({ id: 33, body: formatStateComment({ trace: '', iteration: 3,
@@ -10753,34 +10879,70 @@ for (const loopPath of ['../keepalive_loop.js',
   });
 }
 
-test('classifyCompletion covers provider quota, HTTP 429, failure and clean success', () => {
-  const { classifyCompletion } = require('../keepalive_loop.js');
-  assert.equal(classifyCompletion("You've hit your usage limit. Try again at 9:01 PM", 1), 'rate_limited');
-  assert.equal(classifyCompletion('Cursor request failed: HTTP 429 Too Many Requests', 1), 'rate_limited');
-  assert.equal(classifyCompletion('provider quota exceeded', 0), 'rate_limited');
-  assert.equal(classifyCompletion('Rate limit exceeded', 1), 'rate_limited');
-  assert.equal(classifyCompletion('', 429), 'rate_limited');
-  assert.equal(classifyCompletion('Unexpected crash', 1), 'failed');
-  assert.equal(classifyCompletion('Finished implementing the task', 0), 'progressed');
-  assert.equal(classifyCompletion('', 0), 'no_progress');
-  assert.equal(classifyCompletion('Implemented quota reporting', 0, true), 'progressed');
-  assert.equal(classifyCompletion('Documented rate limit behavior', 0), 'progressed');
-  assert.equal(classifyCompletion('rate limits exceeded', 1), 'rate_limited');
-  // Muse's spent subscription window (Trend_Model_Project#6304, 2026-12-10), as the runner now summarises it.
-  assert.equal(classifyCompletion('agent loop failed: model failed: API error 429 [request_id=910f617a-9310-48c3-a32c-e6d15574a6d8]: Subscription quota exhausted. Your usage window resets at 2026-12-14T00:00:00Z. (rate_limit_error)', 1), 'rate_limited');
-  assert.equal(classifyCompletion('Subscription quota exhausted.', 1), 'rate_limited');
-  assert.equal(classifyCompletion('usage limits exceeded', 1), 'rate_limited');
-  assert.equal(classifyCompletion('quota exceeded', 1, true), 'progressed');
-});
-
-for (const loopPath of [
+const keepaliveLoopPaths = [
   '../keepalive_loop.js',
   '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js',
-]) {
+];
+
+test('classifyCompletion covers every hosted agent limit message', () => {
+  const limitMessages = {
+    codex: ["You've hit your usage limit. Try again at 9:01 PM"],
+    claude: [
+      "You've hit your session limit",
+      'You’ve hit your session limit',
+      "You've hit your weekly limit",
+      'You’ve hit your weekly limit',
+    ],
+    cursor: ['Cursor request failed: HTTP 429 Too Many Requests'],
+    gemini: ['Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 6m25s.'],
+    // Muse's spent subscription window (Trend_Model_Project#6304, 2026-12-10).
+    muse: ['agent loop failed: model failed: API error 429 [request_id=910f617a-9310-48c3-a32c-e6d15574a6d8]: Subscription quota exhausted. Your usage window resets at 2026-12-14T00:00:00Z. (rate_limit_error)'],
+  };
+  const registryPath = path.resolve(__dirname, '../../agents/registry.yml');
+  for (const { key, config } of getAgentEntries({ registryPath })) {
+    if (config.enabled !== false) {
+      assert.ok(Object.hasOwn(limitMessages, key) && limitMessages[key].length > 0,
+        `Missing limit message for enabled agent: ${key}`);
+    }
+  }
+
+  for (const loopPath of keepaliveLoopPaths) {
+    const { classifyCompletion } = require(loopPath);
+    for (const [agent, outputs] of Object.entries(limitMessages)) {
+      for (const output of outputs) {
+        assert.equal(classifyCompletion(output, 1), 'rate_limited', `${loopPath} (${agent}): ${output}`);
+      }
+    }
+  }
+});
+
+test('classifyCompletion covers provider quota, HTTP 429, failure and clean success', () => {
+  for (const loopPath of keepaliveLoopPaths) {
+    const { classifyCompletion } = require(loopPath);
+    assert.equal(classifyCompletion('provider quota exceeded', 0), 'rate_limited');
+    assert.equal(classifyCompletion('Rate limit exceeded', 1), 'rate_limited');
+    assert.equal(classifyCompletion('', 429), 'rate_limited');
+    assert.equal(classifyCompletion('Unexpected crash', 1), 'failed');
+    assert.equal(classifyCompletion('Finished implementing the task', 0), 'progressed');
+    assert.equal(classifyCompletion('', 0), 'no_progress');
+    assert.equal(classifyCompletion('Implemented quota reporting', 0, true), 'progressed');
+    assert.equal(classifyCompletion('Documented what happens when the quota reached its limit', 0), 'progressed');
+    assert.equal(classifyCompletion('Documented rate limit behavior', 0), 'progressed');
+    assert.equal(classifyCompletion('Documented the RESOURCE_EXHAUSTED response', 0), 'progressed');
+    assert.equal(classifyCompletion('rate limits exceeded', 1), 'rate_limited');
+    assert.equal(classifyCompletion('Subscription quota exhausted.', 1), 'rate_limited');
+    assert.equal(classifyCompletion('usage limits exceeded', 1), 'rate_limited');
+    assert.equal(classifyCompletion('quota exceeded', 1, true), 'progressed');
+  }
+});
+
+for (const loopPath of keepaliveLoopPaths) {
   test(`exit-zero quota classification yields to actual productivity (${loopPath})`, () => {
     const { classifyCompletion } = require(loopPath);
     for (const output of [
       "You've hit your usage limit. Try again at 9:01 PM",
+      "You've hit your session limit",
+      'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 6m25s.',
       'Cursor request failed: HTTP 429 Too Many Requests',
       'Implemented regressions for "provider quota exceeded" and "HTTP 429" responses.',
     ]) {
@@ -11949,4 +12111,74 @@ Run node script.js
 ##[error]Rate limit exceeded
 `;
   assert.equal(logContainsRateLimit(mixedLog), true);
+});
+
+test('a task that names a folder is not ticked by a file of the same name elsewhere', async () => {
+  // Regression test for #6422: keepalive should not tick a task naming src/config.md
+  // when the change is in docs/config.md (different folder, same basename).
+  // A task naming only config.md should still be ticked by docs/config.md.
+  const commits = [
+    { sha: 'abc123', commit: { message: 'docs: some unrelated change' } },
+  ];
+  const files = [
+    { filename: 'docs/config.md' },
+  ];
+
+  const github = {
+    rest: {
+      repos: {
+        async compareCommits() {
+          return { data: { commits } };
+        },
+      },
+      pulls: {
+        async listFiles() {
+          return { data: files };
+        },
+      },
+    },
+  };
+
+  // Task with folder path should NOT match docs/config.md
+  const taskWithFolder = `
+- [ ] Fix src/config.md
+- [ ] Other task
+`;
+
+  const resultWithFolder = await analyzeTaskCompletion({
+    github,
+    context: { repo: { owner: 'test', repo: 'repo' } },
+    prNumber: 1,
+    baseSha: 'base123',
+    headSha: 'head456',
+    taskText: taskWithFolder,
+    core: buildCore(),
+  });
+
+  const configTaskWithFolder = resultWithFolder.matches.find(m =>
+    m.task.includes('src/config.md')
+  );
+  assert.strictEqual(configTaskWithFolder, undefined,
+    'Task naming src/config.md should NOT match change in docs/config.md');
+
+  // Task with bare filename SHOULD match docs/config.md
+  const taskBareName = `
+- [ ] Fix config.md
+- [ ] Other task
+`;
+
+  const resultBareName = await analyzeTaskCompletion({
+    github,
+    context: { repo: { owner: 'test', repo: 'repo' } },
+    prNumber: 1,
+    baseSha: 'base123',
+    headSha: 'head456',
+    taskText: taskBareName,
+    core: buildCore(),
+  });
+
+  const configTaskBareName = resultBareName.matches.find(m =>
+    m.task.includes('config.md')
+  );
+  assert.ok(configTaskBareName, 'Task naming config.md should match change in docs/config.md');
 });

@@ -12,6 +12,14 @@ function headMarker(headSha) {
   return `<!-- user-review-head:${headSha} -->`;
 }
 
+function modelMarker(reviewModel) {
+  const model = typeof reviewModel === 'string' ? reviewModel.trim() : '';
+  if (!model) {
+    return '';
+  }
+  return `<!-- user-review-model:${model} -->`;
+}
+
 function isPublishedUserReview(entry) {
   const login = (entry && entry.user && entry.user.login) || '';
   const body = (entry && entry.body) || '';
@@ -264,6 +272,7 @@ async function postUserReview({
   pullNumber,
   headSha,
   rawOutput,
+  reviewModel = '',
   files = [],
   log = console.log,
 }) {
@@ -290,7 +299,12 @@ async function postUserReview({
   }
 
   const { points } = validation;
-  const tagBlock = `${USER_REVIEW_MARKER}\n${headMarker(headSha)}`;
+  const tagParts = [USER_REVIEW_MARKER, headMarker(headSha)];
+  const modelTag = modelMarker(reviewModel);
+  if (modelTag) {
+    tagParts.push(modelTag);
+  }
+  const tagBlock = tagParts.join('\n');
 
   if (points.length === 0) {
     const body = `No problems found.\n\n${tagBlock}`;
@@ -372,6 +386,7 @@ module.exports = {
   formatPointBody,
   hasExistingReviewForHead,
   headMarker,
+  modelMarker,
   nearestLine,
   normalizePath,
   parsePatchRightLines,

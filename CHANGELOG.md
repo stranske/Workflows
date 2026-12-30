@@ -6,6 +6,44 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.69.0](https://github.com/stranske/Workflows/compare/v1.68.1...v1.69.0) (2026-12-30)
+
+
+### Features
+
+* **gate-blocker:** publish stuck-PR facts from Gate followups ([#6437](https://github.com/stranske/Workflows/issues/6437)) ([#6466](https://github.com/stranske/Workflows/issues/6466)) ([f94df23](https://github.com/stranske/Workflows/commit/f94df23f95b978299d63a918da84b36b5d739d44))
+
+
+### Bug Fixes
+
+* **autofix:** retry unproductive root-loop completions without a new commit ([#6618](https://github.com/stranske/Workflows/issues/6618)) ([82c93b3](https://github.com/stranske/Workflows/commit/82c93b3b99c5f60fe0cb41748dde09457759b5cb))
+* classify late user-review fixes before wrong replies ([#6656](https://github.com/stranske/Workflows/issues/6656)) ([ed16866](https://github.com/stranske/Workflows/commit/ed16866ebfdedd81b9e8f1cc3f92f07f15fbeeb7))
+* **cursor:** use push token when pre-push PR lookup hits rate limits ([#6475](https://github.com/stranske/Workflows/issues/6475)) ([#6592](https://github.com/stranske/Workflows/issues/6592)) ([4c8277a](https://github.com/stranske/Workflows/commit/4c8277af8a3b524cf132c003aa2ae60225c66eed))
+* finish canary stuck-delivery incompleteness guards ([#6539](https://github.com/stranske/Workflows/issues/6539)) ([#6649](https://github.com/stranske/Workflows/issues/6649)) ([e72ccca](https://github.com/stranske/Workflows/commit/e72cccaad3a32e10446cd86482343b06b5593505))
+* finish stranske/Workflows[#6426](https://github.com/stranske/Workflows/issues/6426) (closer repair) ([#6650](https://github.com/stranske/Workflows/issues/6650)) ([c4c2bae](https://github.com/stranske/Workflows/commit/c4c2bae53fcbbbbd1425cfe5305b54be5fa6fa60))
+* **gate:** pass bounded NEEDS_RESULTS instead of toJSON(needs) ([#6639](https://github.com/stranske/Workflows/issues/6639)) ([#6644](https://github.com/stranske/Workflows/issues/6644)) ([24f4a63](https://github.com/stranske/Workflows/commit/24f4a639313fdef89055e7a69be5a7b41b4796ea))
+* **health-71:** isolate unreadable tracker repos and report unread counts ([#6500](https://github.com/stranske/Workflows/issues/6500)) ([#6598](https://github.com/stranske/Workflows/issues/6598)) ([3cc7103](https://github.com/stranske/Workflows/commit/3cc7103ff3095a7971b46b0c8c85f07dde0f18da))
+* **maint-68:** require verified open campaign PR for expected_plan_id and refresh_key cadence checks ([#6657](https://github.com/stranske/Workflows/issues/6657)) ([#6661](https://github.com/stranske/Workflows/issues/6661)) ([3319bd0](https://github.com/stranske/Workflows/commit/3319bd07703a208382097903b6ab1981e514e73c))
+* **renovate:** give npm and cargo lock refreshes their own pull request ([#6654](https://github.com/stranske/Workflows/issues/6654)) ([859b669](https://github.com/stranske/Workflows/commit/859b6697bb5a783d3e275162c8e35b197ccafe0f))
+* **retry:** classify HTTP 429 secondary rate limits ([#6641](https://github.com/stranske/Workflows/issues/6641)) ([#6648](https://github.com/stranske/Workflows/issues/6648)) ([3f51029](https://github.com/stranske/Workflows/commit/3f51029c22b9759cb96ab746ed473058030e5d61))
+* **runners:** skip push when target PR is closed ([#6555](https://github.com/stranske/Workflows/issues/6555)) ([#6613](https://github.com/stranske/Workflows/issues/6613)) ([f505f15](https://github.com/stranske/Workflows/commit/f505f1537364e6f01d2ee3c8b8d952e2859ef59a))
+* **runners:** stop dropping commits on failed fetch or agents/*.md edits ([#6619](https://github.com/stranske/Workflows/issues/6619)) ([ed8d131](https://github.com/stranske/Workflows/commit/ed8d1314563140f660ba0e5255076b97eb66c972))
+* **verifier:** optional evidence gaps must not withhold verdicts ([#6419](https://github.com/stranske/Workflows/issues/6419)) ([#6472](https://github.com/stranske/Workflows/issues/6472)) ([e586e55](https://github.com/stranske/Workflows/commit/e586e55d029385bd0aad678dadc5972a107663da))
+
+## [1.68.1](https://github.com/stranske/Workflows/compare/v1.68.0...v1.68.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **agents-guard:** preserve foreign blocking statuses on shared commit SHA ([#6588](https://github.com/stranske/Workflows/issues/6588)) ([#6631](https://github.com/stranske/Workflows/issues/6631)) ([5b380ac](https://github.com/stranske/Workflows/commit/5b380ac2b15415515809bbfea9376297017d2c83))
+* **keepalive:** require full path match when task names a folder path ([#6567](https://github.com/stranske/Workflows/issues/6567)) ([0f721d6](https://github.com/stranske/Workflows/commit/0f721d6868b157a158360244b7878e3b6eff3d0b))
+* **maint-82:** don't spend recovery retry while Gate is red ([#6627](https://github.com/stranske/Workflows/issues/6627)) ([7d5b2de](https://github.com/stranske/Workflows/commit/7d5b2de40dd52a5ea943e6411ccad37836cb3848))
+* **product_user_session:** direct CLI ImportError with foreign scripts/ on PYTHONPATH ([#6633](https://github.com/stranske/Workflows/issues/6633)) ([#6634](https://github.com/stranske/Workflows/issues/6634)) ([424a35e](https://github.com/stranske/Workflows/commit/424a35e3bfac85125e1e60101ce07dd2d3de3ba2))
+* **source-context:** honour negation before repository-qualified references ([#6636](https://github.com/stranske/Workflows/issues/6636)) ([#6638](https://github.com/stranske/Workflows/issues/6638)) ([c6f564c](https://github.com/stranske/Workflows/commit/c6f564c27e364939beab2b4969b4ec20ccc9957d))
+* **sync:** record pre-sync Maint 68 failures as sync_failed ([#6428](https://github.com/stranske/Workflows/issues/6428)) ([#6487](https://github.com/stranske/Workflows/issues/6487)) ([58b8410](https://github.com/stranske/Workflows/commit/58b84108f0064759856b24654540b560278dc250))
+* **tests:** drop the [#6614](https://github.com/stranske/Workflows/issues/6614) test that needs a commit missing from main ([#6646](https://github.com/stranske/Workflows/issues/6646)) ([0276319](https://github.com/stranske/Workflows/commit/0276319e327737534fea628d6e713c0e61e949f2))
+* **verifier:** ignore release and automation PRs in open-sibling check ([#6626](https://github.com/stranske/Workflows/issues/6626)) ([#6629](https://github.com/stranske/Workflows/issues/6629)) ([b67da27](https://github.com/stranske/Workflows/commit/b67da2705c5f2c3cb50a58bd7ef4c3fe6dc1fa35))
+
 ## [1.68.0](https://github.com/stranske/Workflows/compare/v1.67.1...v1.68.0) (2026-12-29)
 
 

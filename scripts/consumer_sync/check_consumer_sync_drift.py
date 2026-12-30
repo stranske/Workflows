@@ -2399,6 +2399,7 @@ def build_canary_delivery_watch(
     remediation_states: dict[str, dict[str, object]],
     open_sync_prs: list[dict[str, object]],
     sync_pr_lookup_errors: list[str],
+    global_errors: list[str],
     expected_branch: str,
     current_plan_id: str,
     now: datetime,
@@ -2429,7 +2430,8 @@ def build_canary_delivery_watch(
         age = now - created if created is not None else None
         age_hours = int(age.total_seconds() // 3600) if age is not None else None
         past_limit = age is not None and age > CANARY_DELIVERY_MAX_AGE
-        open_threads = int(pr.get("open_review_thread_count") or 0)
+        raw_thread_count = pr.get("open_review_thread_count")
+        open_threads = None if raw_thread_count is None else int(raw_thread_count)
         entries.append(
             {
                 "repo": repo,
@@ -2442,18 +2444,29 @@ def build_canary_delivery_watch(
         )
     past_limit_entries = [item for item in entries if item.get("past_limit") is True]
     with_open_thread = [
-        item for item in past_limit_entries if int(item.get("open_review_thread_count") or 0) > 0
+        item
+        for item in past_limit_entries
+        if isinstance(item.get("open_review_thread_count"), (int, float))
+        and item["open_review_thread_count"] > 0
     ]
+    canary_lookup_errors = sorted(
+        item for item in sync_pr_lookup_errors if item.split(":", 1)[0] in candidate_repos
+    )
+    watch_lookup_errors = sorted([*canary_lookup_errors, *global_errors])
     return {
         "max_age_hours": int(CANARY_DELIVERY_MAX_AGE.total_seconds() // 3600),
         "pull_requests": entries,
         "past_limit_count": len(past_limit_entries),
         "past_limit_with_open_thread_count": len(with_open_thread),
+        "lookup_errors": watch_lookup_errors,
+        "complete": not canary_lookup_errors and not global_errors,
     }
 
 
 def canary_delivery_watch_line(watch: dict[str, object]) -> str:
-    if not isinstance(watch, dict) or not watch.get("pull_requests"):
+    if not isinstance(watch, dict) or not watch:
+        return ""
+    if "max_age_hours" not in watch and "pull_requests" not in watch:
         return ""
     return (
         f"Canary delivery watch: {watch.get('past_limit_count', 0)} past the "
@@ -2528,6 +2541,7 @@ def build_report(
         remediation_states=remediation_states,
         open_sync_prs=open_sync_prs,
         sync_pr_lookup_errors=sync_pr_lookup_errors,
+        global_errors=global_errors,
         expected_branch=expected_branch,
         current_plan_id=current_plan_id,
         now=current_time,
