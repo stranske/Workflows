@@ -695,6 +695,11 @@ def _normalize_workflow_file(workflow_path: str) -> str:
     return Path(workflow_path.strip()).name
 
 
+def dead_schedule_issue_title(workflow_file: str) -> str:
+    """Return the exact title used for Health 71 dead-schedule issues."""
+    return f"Scheduled workflow `{_normalize_workflow_file(workflow_file)}` is failing every run"
+
+
 def dead_schedule_marker(workflow_file: str) -> str:
     """Hidden HTML marker placed in dead-schedule issues to prevent duplicates."""
     return (
@@ -710,6 +715,65 @@ def extract_dead_schedule_workflow(body: str | None) -> str | None:
         return None
     match = _DEAD_SCHEDULE_MARKER_RE.search(body)
     return _normalize_workflow_file(match.group(1)) if match else None
+
+
+def _extract_leading_dead_schedule_workflow(body: str | None) -> str | None:
+    """Return the workflow filename only when ``body`` begins with a dead-schedule marker."""
+    if not isinstance(body, str) or not body.strip():
+        return None
+    first_line = body.lstrip().splitlines()[0].strip()
+    match = _DEAD_SCHEDULE_MARKER_RE.fullmatch(first_line)
+    if not match:
+        return None
+    raw_workflow = match.group(1)
+    normalized = _normalize_workflow_file(raw_workflow)
+    if not normalized or raw_workflow != normalized:
+        return None
+    return normalized
+
+
+def _authenticated_actor_login(token: str) -> str:
+    """Return the GitHub login authenticated by ``token``."""
+    payload = _gh_api("user", token)
+    login = payload.get("login") if isinstance(payload, dict) else None
+    if not isinstance(login, str) or not login.strip():
+        raise ValueError("authenticated GitHub user response missing 'login'")
+    return login.strip()
+
+
+def _verified_health_71_dead_schedule_workflow(
+    issue: dict[str, Any],
+    *,
+    authenticated_login: str,
+) -> str | None:
+    """Return the workflow filename only when ``issue`` has verified Health 71 ownership.
+
+    An editable issue-body marker alone cannot prove Health 71 ownership for
+    closures executed with ``OWNER_PR_PAT``. Verification requires:
+    1. Immutable issue creator ``user.login`` matches the authenticated actor
+       and ``performed_via_github_app`` is absent/None.
+    2. The body starts with the exact Health 71 dead-schedule marker line
+       (not a quoted marker embedded in prose or a code fence).
+    3. The issue title matches Health 71's exact title for that same workflow.
+    """
+    expected_login = authenticated_login.strip()
+    if not expected_login:
+        return None
+    user = issue.get("user")
+    creator_login = user.get("login") if isinstance(user, dict) else None
+    if not isinstance(creator_login, str) or not creator_login.strip():
+        return None
+    if creator_login.strip().casefold() != expected_login.casefold():
+        return None
+    if issue.get("performed_via_github_app") is not None:
+        return None
+    wf_file = _extract_leading_dead_schedule_workflow(issue.get("body"))
+    if wf_file is None:
+        return None
+    title = issue.get("title")
+    if not isinstance(title, str) or title.strip() != dead_schedule_issue_title(wf_file):
+        return None
+    return wf_file
 
 
 def _utc_now() -> datetime:
@@ -1238,7 +1302,7 @@ def build_dead_schedule_issue(
     threshold_days = int(entry.get("threshold_days") or DEAD_SCHEDULE_OTHER_NO_SUCCESS_DAYS)
     marker = dead_schedule_marker(wf_file)
 
-    title = f"Scheduled workflow `{wf_file}` is failing every run"
+    title = dead_schedule_issue_title(wf_file)
     body = (
         f"{marker}\n\n"
         "## Why\n\n"
@@ -1284,8 +1348,14 @@ def _list_dead_schedule_issues(
     *,
     state: str = "open",
     since: str | None = None,
+    authenticated_login: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Return issues in ``repo`` with ``state`` carrying a dead-schedule hidden marker."""
+    """Return issues in ``repo`` with ``state`` that have verified Health 71 ownership."""
+    actor_login = (
+        authenticated_login.strip()
+        if isinstance(authenticated_login, str) and authenticated_login.strip()
+        else _authenticated_actor_login(token)
+    )
     matched: list[dict[str, Any]] = []
     page = 1
     while True:
@@ -1301,9 +1371,14 @@ def _list_dead_schedule_issues(
         for issue in batch:
             if not isinstance(issue, dict) or "pull_request" in issue:
                 continue
-            wf_file = extract_dead_schedule_workflow(issue.get("body"))
+            wf_file = _verified_health_71_dead_schedule_workflow(
+                issue,
+                authenticated_login=actor_login,
+            )
             if wf_file is None:
                 continue
+            user = issue.get("user")
+            creator_login = str(user["login"]).strip() if isinstance(user, dict) else ""
             matched.append(
                 {
                     "repo": repo,
@@ -1312,6 +1387,8 @@ def _list_dead_schedule_issues(
                     "state": str(issue.get("state") or state),
                     "created_at": str(issue.get("created_at") or ""),
                     "html_url": issue.get("html_url"),
+                    "creator_login": creator_login,
+                    "verified_health_71_owner": True,
                 }
             )
         if len(batch) < 100:
@@ -1323,9 +1400,16 @@ def _list_dead_schedule_issues(
 def _list_open_dead_schedule_issues(
     repo: str,
     token: str,
+    *,
+    authenticated_login: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Return open issues in ``repo`` carrying a dead-schedule hidden marker."""
-    return _list_dead_schedule_issues(repo, token, state="open")
+    """Return open issues in ``repo`` with verified Health 71 dead-schedule ownership."""
+    return _list_dead_schedule_issues(
+        repo,
+        token,
+        state="open",
+        authenticated_login=authenticated_login,
+    )
 
 
 def manage_dead_schedules(
@@ -1357,16 +1441,41 @@ def manage_dead_schedules(
     open_issues_by_repo: dict[str, list[dict[str, Any]]] = {}
     closed_issues_since_today_by_repo: dict[str, list[dict[str, Any]]] = {}
     issue_list_unreadable: set[str] = set()
-    for repo in scan["repos_scanned"]:
+    authenticated_login: str | None = None
+    if scan["repos_scanned"]:
         try:
-            open_issues_by_repo[repo] = _list_dead_schedule_issues(repo, auth, state="open")
+            authenticated_login = _authenticated_actor_login(auth)
+        except Exception as exc:
+            not_read.append(
+                {
+                    "repo": current_repo,
+                    "workflow": None,
+                    "error": f"unable to verify Health 71 actor identity: {exc}",
+                }
+            )
+            issue_list_unreadable.update(scan["repos_scanned"])
+
+    for repo in scan["repos_scanned"]:
+        if authenticated_login is None:
+            continue
+        try:
+            open_issues_by_repo[repo] = _list_dead_schedule_issues(
+                repo,
+                auth,
+                state="open",
+                authenticated_login=authenticated_login,
+            )
         except Exception as exc:
             not_read.append({"repo": repo, "workflow": None, "error": str(exc)})
             issue_list_unreadable.add(repo)
             continue
         try:
             closed_issues_since_today_by_repo[repo] = _list_dead_schedule_issues(
-                repo, auth, state="closed", since=day_start_iso
+                repo,
+                auth,
+                state="closed",
+                since=day_start_iso,
+                authenticated_login=authenticated_login,
             )
         except Exception as exc:
             not_read.append({"repo": repo, "workflow": None, "error": str(exc)})
@@ -1450,6 +1559,13 @@ def manage_dead_schedules(
                         )
 
             if close_reason is not None:
+                if (
+                    authenticated_login is None
+                    or issue.get("verified_health_71_owner") is not True
+                    or str(issue.get("creator_login") or "").casefold()
+                    != authenticated_login.casefold()
+                ):
+                    continue
                 if not dry_run:
                     try:
                         api_client.close_issue(repo, issue["number"], auth)

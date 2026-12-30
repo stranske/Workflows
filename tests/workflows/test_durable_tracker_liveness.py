@@ -1458,6 +1458,7 @@ class _SavedFleetApi:
     """In-memory fixture reproducing saved GitHub REST API answers."""
 
     def __init__(self) -> None:
+        self.authenticated_user: dict[str, object] | Exception = {"login": "stranske"}
         self.permissions: dict[str, dict[str, object] | Exception] = {}
         self.failed_runs: dict[str, list[dict[str, object]] | Exception] = {}
         self.workflows: dict[tuple[str, str], dict[str, object] | Exception] = {}
@@ -1506,6 +1507,11 @@ class _SavedFleetApi:
 
     def gh_api(self, path: str, _token: str | None = None) -> dict[str, object]:
         self.get_paths.append(path)
+
+        if path == "user":
+            if isinstance(self.authenticated_user, Exception):
+                raise self.authenticated_user
+            return self.authenticated_user
 
         perm_match = re.fullmatch(r"repos/([^/]+/[^/]+)/actions/permissions", path)
         if perm_match:
@@ -1648,12 +1654,19 @@ class _SavedFleetApi:
         number = self._next_issue_number
         self._next_issue_number += 1
         now_iso = _NOW.isoformat().replace("+00:00", "Z")
+        actor_login = (
+            str(self.authenticated_user.get("login") or "stranske")
+            if isinstance(self.authenticated_user, dict)
+            else "stranske"
+        )
         issue = {
             "number": number,
             "state": "open",
             "title": title,
             "body": body or "",
             "labels": list(labels or []),
+            "user": {"login": actor_login},
+            "performed_via_github_app": None,
             "created_at": now_iso,
             "updated_at": now_iso,
             "html_url": f"https://github.com/{repo}/issues/{number}",
@@ -2157,8 +2170,10 @@ def test_manage_dead_schedules_closes_on_good_run_after_open_only(monkeypatch) -
     marker = check_durable_tracker_liveness.dead_schedule_marker("nightly.yml")
     existing_issue = {
         "number": 42,
-        "title": "Scheduled workflow `nightly.yml` is failing every run",
+        "title": check_durable_tracker_liveness.dead_schedule_issue_title("nightly.yml"),
         "body": f"{marker}\n\nbody",
+        "user": {"login": "stranske"},
+        "performed_via_github_app": None,
         "created_at": opened_at,
         "html_url": f"https://github.com/{repo}/issues/42",
     }
@@ -2209,14 +2224,20 @@ def test_manage_dead_schedules_closes_when_workflow_switched_off_or_file_gone(
         issues=[
             {
                 "number": 71,
-                "title": "disabled workflow",
+                "title": check_durable_tracker_liveness.dead_schedule_issue_title(
+                    "disabled-wf.yml"
+                ),
                 "body": check_durable_tracker_liveness.dead_schedule_marker("disabled-wf.yml"),
+                "user": {"login": "stranske"},
+                "performed_via_github_app": None,
                 "created_at": _iso_ago(days=3),
             },
             {
                 "number": 72,
-                "title": "deleted workflow",
+                "title": check_durable_tracker_liveness.dead_schedule_issue_title("gone-wf.yml"),
                 "body": check_durable_tracker_liveness.dead_schedule_marker("gone-wf.yml"),
+                "user": {"login": "stranske"},
+                "performed_via_github_app": None,
                 "created_at": _iso_ago(days=3),
             },
         ],
@@ -2324,8 +2345,10 @@ def test_manage_dead_schedules_counts_closed_same_day_alerts_toward_daily_budget
         {
             "number": 401,
             "state": "closed",
-            "title": "Old closed dead-schedule alert",
+            "title": check_durable_tracker_liveness.dead_schedule_issue_title("old-wf.yml"),
             "body": check_durable_tracker_liveness.dead_schedule_marker("old-wf.yml"),
+            "user": {"login": "stranske"},
+            "performed_via_github_app": None,
             "created_at": _iso_ago(days=1),
             "updated_at": _NOW.isoformat().replace("+00:00", "Z"),
         }
@@ -2555,6 +2578,189 @@ def test_generated_dead_schedule_issue_passes_issue_format_cli(tmp_path) -> None
         check=False,
     )
     assert result_consumer.returncode == 0, result_consumer.stdout + result_consumer.stderr
+
+
+def test_manage_dead_schedules_refuses_to_close_unowned_or_forged_marker_issues(
+    monkeypatch,
+) -> None:
+    """Issues without verified Health 71 ownership must never be closed via OWNER_PR_PAT."""
+    api = _SavedFleetApi()
+    repo = "stranske/Trend_Model_Project"
+    gone_marker = check_durable_tracker_liveness.dead_schedule_marker("gone-wf.yml")
+    gone_title = check_durable_tracker_liveness.dead_schedule_issue_title("gone-wf.yml")
+
+    api.add_repo(
+        repo,
+        failed_runs=[],
+        issues=[
+            # 1. Forged by an external/different user with exact title + leading marker.
+            {
+                "number": 101,
+                "title": gone_title,
+                "body": f"{gone_marker}\n\nforged by external user",
+                "user": {"login": "mallory"},
+                "performed_via_github_app": None,
+                "created_at": _iso_ago(days=3),
+            },
+            # 2. Missing user metadata (fail-closed).
+            {
+                "number": 102,
+                "title": gone_title,
+                "body": f"{gone_marker}\n\nmissing author",
+                "created_at": _iso_ago(days=3),
+            },
+            # 3. Same login, but opened via an unrelated GitHub App.
+            {
+                "number": 103,
+                "title": gone_title,
+                "body": f"{gone_marker}\n\nopened via app",
+                "user": {"login": "stranske"},
+                "performed_via_github_app": {"slug": "some-other-app"},
+                "created_at": _iso_ago(days=3),
+            },
+            # 4. Same login, unrelated title (e.g. human bug report quoting marker).
+            {
+                "number": 104,
+                "title": "Bug report discussing Health 71 marker",
+                "body": f"{gone_marker}\n\nSee marker above.",
+                "user": {"login": "stranske"},
+                "performed_via_github_app": None,
+                "created_at": _iso_ago(days=3),
+            },
+            # 5. Same login + matching title, but marker is quoted mid-body, not leading.
+            {
+                "number": 105,
+                "title": gone_title,
+                "body": f"Investigating issue:\n```html\n{gone_marker}\n```\n",
+                "user": {"login": "stranske"},
+                "performed_via_github_app": None,
+                "created_at": _iso_ago(days=3),
+            },
+            # 6. Path-traversal / non-normalized workflow name in marker.
+            {
+                "number": 106,
+                "title": gone_title,
+                "body": "<!-- health-71:dead-schedule:workflow=../gone-wf.yml -->\n\nbody",
+                "user": {"login": "stranske"},
+                "performed_via_github_app": None,
+                "created_at": _iso_ago(days=3),
+            },
+            # 7. Genuine Health 71 issue (control): must still be closed.
+            {
+                "number": 107,
+                "title": gone_title,
+                "body": f"{gone_marker}\n\n## Why\n",
+                "user": {"login": "stranske"},
+                "performed_via_github_app": None,
+                "created_at": _iso_ago(days=3),
+            },
+        ],
+    )
+    api.add_workflow(repo, "gone-wf.yml", state="active", exists=False)
+    api.install(monkeypatch)
+
+    report = check_durable_tracker_liveness.manage_dead_schedules(
+        repos=[repo], token="test-token", now=_NOW
+    )
+
+    assert [item["number"] for item in report["closed"]] == [107]
+    assert api.closed_issues == [(repo, 107)]
+    assert [comment[1] for comment in api.comments] == [107]
+
+
+def test_manage_dead_schedules_forged_marker_cannot_suppress_open_or_consume_budget(
+    monkeypatch,
+) -> None:
+    """Forged dead-schedule markers from other authors must not block alerts or eat budget."""
+    api = _SavedFleetApi()
+    repo = "stranske/Manager-Database"
+    now_iso = _NOW.isoformat().replace("+00:00", "Z")
+    forged_issues = [
+        {
+            "number": 200 + idx,
+            "title": check_durable_tracker_liveness.dead_schedule_issue_title(wf_name),
+            "body": check_durable_tracker_liveness.dead_schedule_marker(wf_name),
+            "user": {"login": "external-attacker"},
+            "performed_via_github_app": None,
+            "created_at": now_iso,
+            "updated_at": now_iso,
+        }
+        for idx, wf_name in enumerate(["nightly.yml", "fake-a.yml", "fake-b.yml"], start=1)
+    ]
+    api.add_repo(
+        repo,
+        failed_runs=[
+            _sched_run(803, "nightly.yml", _iso_ago(days=1), repo=repo),
+            _sched_run(802, "nightly.yml", _iso_ago(days=2), repo=repo),
+            _sched_run(801, "nightly.yml", _iso_ago(days=3), repo=repo),
+        ],
+        issues=forged_issues,
+    )
+    api.add_workflow(
+        repo,
+        "nightly.yml",
+        last_good=[
+            _sched_run(800, "nightly.yml", _iso_ago(days=20), conclusion="success", repo=repo)
+        ],
+    )
+    api.install(monkeypatch)
+
+    report = check_durable_tracker_liveness.manage_dead_schedules(
+        repos=[repo], token="test-token", now=_NOW
+    )
+
+    assert api.closed_issues == []
+    assert len(report["opened"]) == 1
+    assert report["opened"][0]["workflow"] == "nightly.yml"
+    assert len(api.created_issues) == 1
+
+
+def test_manage_dead_schedules_fails_closed_when_actor_identity_unreadable(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    """When GET /user fails, Health 71 must neither close nor blindly open issues."""
+    api = _SavedFleetApi()
+    repo = "stranske/Trend_Model_Project"
+    api.authenticated_user = RuntimeError("GitHub API error 403: Resource not accessible")
+    api.add_repo(
+        repo,
+        failed_runs=[
+            _sched_run(902, "broken.yml", _iso_ago(days=1), repo=repo),
+            _sched_run(901, "broken.yml", _iso_ago(days=2), repo=repo),
+        ],
+        issues=[
+            {
+                "number": 301,
+                "title": check_durable_tracker_liveness.dead_schedule_issue_title("gone-wf.yml"),
+                "body": check_durable_tracker_liveness.dead_schedule_marker("gone-wf.yml"),
+                "user": {"login": "stranske"},
+                "performed_via_github_app": None,
+                "created_at": _iso_ago(days=3),
+            }
+        ],
+    )
+    api.add_workflow(repo, "broken.yml", state="active", exists=True, last_good=[])
+    api.add_workflow(repo, "gone-wf.yml", state="active", exists=False)
+    api.install(monkeypatch)
+    monkeypatch.setattr(check_durable_tracker_liveness, "_utc_now", lambda: _NOW)
+    monkeypatch.setattr(
+        check_durable_tracker_liveness,
+        "_fleet_repositories",
+        lambda _current="stranske/Workflows": [repo],
+    )
+    monkeypatch.setenv("GH_TOKEN", "owner-pat-fixture")
+    summary_file = tmp_path / "summary.md"
+
+    exit_code = check_durable_tracker_liveness.main(
+        ["--dead-schedules", "--summary-file", str(summary_file)]
+    )
+    captured = capsys.readouterr()
+
+    assert exit_code == 1
+    assert api.closed_issues == []
+    assert api.created_issues == []
+    assert "unable to verify Health 71 actor identity" in summary_file.read_text(encoding="utf-8")
+    assert "1 fleet read(s) or write(s) refused" in captured.err
 
 
 def test_health_71_wires_dead_schedules_with_owner_pat_and_no_continue_on_error() -> None:
