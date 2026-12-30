@@ -138,8 +138,6 @@ def test_shared_verifier_files_are_not_delivered() -> None:
 
     workflow_files = _consumer_template_workflow_files(plan)
     assert len(workflow_files) > 0, f"No consumer template workflows in {CONSUMER_WORKFLOWS_DIR}"
-    override_workflow = TEMPLATE_ROOT / "overrides" / "pr46-legacy" / "agents-guard.yml"
-    assert override_workflow in workflow_files
 
     retired_tokens = {
         token

@@ -58,6 +58,20 @@ PROTECTED_RESOLUTIONS = {
     ".github/renovate.json",
     "SECURITY.md",
 }
+WORKFLOW_DIR = ".github/workflows/"
+_SENSITIVE_BASENAMES = frozenset(
+    {
+        ".env",
+        ".env.local",
+        ".env.production",
+        "credentials.json",
+        "secrets.json",
+        "secrets.yml",
+        "secrets.yaml",
+    }
+)
+_SENSITIVE_EXTENSIONS = (".pem", ".key", ".p12", ".pfx", ".keystore", ".jks")
+_SENSITIVE_DIR_NAMES = frozenset({"secrets", "credentials", "private"})
 
 
 def is_artifact(path: str) -> bool:
@@ -110,6 +124,48 @@ def require_text(content: bytes, name: str) -> None:
         raise SystemExit(f"Refusing non-text conflict resolution: {name!r}")
 
 
+def is_sensitive_credential_path(name: str) -> bool:
+    path = Path(name)
+    if path.name in _SENSITIVE_BASENAMES:
+        return True
+    if path.suffix.lower() in _SENSITIVE_EXTENSIONS:
+        return True
+    return any(part in _SENSITIVE_DIR_NAMES for part in path.parts)
+
+
+def _main_ref() -> str | None:
+    for ref in ("refs/heads/main", "refs/remotes/origin/main", "main", "origin/main"):
+        proc = subprocess.run(
+            ["git", "rev-parse", "--verify", ref],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            env={**os.environ, "GIT_LITERAL_PATHSPECS": "1"},
+        )
+        if proc.returncode == 0:
+            return proc.stdout.decode().strip()
+    return None
+
+
+def resolution_matches_main(name: str) -> bool:
+    tip = _main_ref()
+    if tip is None:
+        return False
+    path = Path(name)
+    if not path.is_file():
+        return False
+    show = subprocess.run(
+        ["git", "show", f"{tip}:{name}"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        check=False,
+        env={**os.environ, "GIT_LITERAL_PATHSPECS": "1"},
+    )
+    if show.returncode != 0:
+        return False
+    return path.read_bytes() == show.stdout
+
+
 def find_conflict_marker_line(content: bytes, marker_size: int) -> int | None:
     """Return the 1-based line number of an unresolved conflict marker, or None."""
     # Reject full conflict blocks as well as lone opening, closing, or diff3 base
@@ -125,12 +181,12 @@ def find_conflict_marker_line(content: bytes, marker_size: int) -> int | None:
 
 def validate_resolutions(names: set[str]) -> None:
     for name in sorted(names):
-        if (
-            is_artifact(name)
-            or name in PROTECTED_RESOLUTIONS
-            or name.startswith(".github/workflows/")
-            or any(word in name.lower() for word in ("secret", "token", "credential"))
-        ):
+        if is_artifact(name) or name in PROTECTED_RESOLUTIONS:
+            raise SystemExit(f"Refusing excluded conflict resolution: {name!r}")
+        if name.startswith(WORKFLOW_DIR):
+            if not resolution_matches_main(name):
+                raise SystemExit(f"Refusing excluded conflict resolution: {name!r}")
+        elif is_sensitive_credential_path(name):
             raise SystemExit(f"Refusing excluded conflict resolution: {name!r}")
         path = Path(name)
         if any(part.is_symlink() for part in (path, *path.parents)):

@@ -1459,5 +1459,13 @@ test('closing keyword extraction does not bridge across newlines in changelog se
       [...implementation.extractClosingIssueNumbersFromText('Closes stranske/Workflows#6533', { repository: 'stranske/Workflows' })],
       [6533],
     );
+    assert.deepEqual(
+      [...implementation.extractClosingIssueNumbersFromText('Does not close stranske/Workflows#123', { repository: 'stranske/Workflows' })],
+      [],
+    );
+    assert.deepEqual(
+      [...implementation.extractClosingIssueNumbersFromText('Will not fix stranske/Workflows#123\nCloses stranske/Workflows#456', { repository: 'stranske/Workflows' })],
+      [456],
+    );
   }
 });

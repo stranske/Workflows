@@ -455,6 +455,123 @@ jobs:
             );
           '
 
+      - name: Strip any PR-supplied .workflows-lib
+        id: strip-workflows-lib
+        working-directory: ${{ runner.temp }}
+        env:
+          WORKSPACE_DIR: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          : "${WORKSPACE_DIR:?}"
+          rm -rf "${WORKSPACE_DIR}/.workflows-lib"
+
+      - name: Checkout shared model table
+        id: model_table_checkout
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: stranske/Workflows
+          ref: main
+          path: .workflows-lib
+          sparse-checkout: |
+            scripts/agent_model_table.py
+            .github/agents/model-table.json
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+
+      - name: Resolve pinned model from shared table
+        id: model_table
+        working-directory: ${{ runner.temp }}
+        env:
+          CHECKOUT_OUTCOME: ${{ steps.model_table_checkout.outcome }}
+          WORKSPACE_DIR: ${{ github.workspace }}
+        run: |
+          set -uo pipefail
+          # One table for hosted and local runs (stranske/Workflows@main). A missing or
+          # unreadable table never blocks the review: Claude runs unpinned and the job
+          # summary records the fallback.
+          resolver="${WORKSPACE_DIR}/.workflows-lib/scripts/agent_model_table.py"
+          table="${WORKSPACE_DIR}/.workflows-lib/.github/agents/model-table.json"
+          resolved="${RUNNER_TEMP:-/tmp}/model-table-claude.txt"
+          if [ "${CHECKOUT_OUTCOME:-}" = "success" ] && [ -f "$resolver" ] && [ -f "$table" ] && \
+              python3 -I "$resolver" resolve \
+                --agent claude --surface hosted --work-kind implement \
+                --table "$table" > "$resolved"; then
+            model="$(sed -n 's/^model=//p' "$resolved")"
+            effort="$(sed -n 's/^reasoning_effort=//p' "$resolved")"
+            kind="$(sed -n 's/^work_kind=//p' "$resolved")"
+            source="$(sed -n 's/^work_kind_source=//p' "$resolved")"
+            fallback="$(sed -n 's/^fallback_model=//p' "$resolved")"
+            if [ -n "$model" ]; then
+              cat "$resolved" >> "$GITHUB_OUTPUT"
+              echo "Pinned model: ${model} (work kind ${kind} via ${source}; effort ${effort:-none}; fallback ${fallback:-none})"
+              {
+                echo "## User review pinned model"
+                echo ""
+                echo "- Model: \`${model}\`"
+                echo "- Work kind: \`${kind}\` (${source})"
+                echo "- Reasoning effort: \`${effort:-none}\`"
+                echo "- Fallback: \`${fallback:-none}\`"
+              } >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::warning::Shared model table resolved an empty model; running user review unpinned without --model, --effort, or --fallback-model."
+              {
+                echo "## User review model fallback"
+                echo ""
+                echo "Shared model table resolved an empty model."
+                echo "Running Claude user review unpinned without \`--model\`, \`--effort\`, or \`--fallback-model\`."
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          else
+            echo "::warning::Shared model table unavailable or unreadable; running user review unpinned without --model, --effort, or --fallback-model."
+            {
+              echo "## User review model fallback"
+              echo ""
+              echo "Shared model table was unavailable or unreadable (checkout outcome: \`${CHECKOUT_OUTCOME:-unknown}\`)."
+              echo "Running Claude user review unpinned without \`--model\`, \`--effort\`, or \`--fallback-model\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assemble Claude args
+        id: claude_args
+        working-directory: ${{ runner.temp }}
+        env:
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+          MODEL: ${{ steps.model_table.outputs.model }}
+          MODEL_EFFORT: ${{ steps.model_table.outputs.reasoning_effort }}
+          MODEL_FALLBACK: ${{ steps.model_table.outputs.fallback_model }}
+        run: |
+          set -euo pipefail
+          args=(
+            --max-turns 12
+            --tools "Read,Grep,Glob"
+            --allowedTools "Read,Grep,Glob"
+            --disallowedTools "Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Agent,Task,Skill"
+            --setting-sources user
+            --mcp-config '{"mcpServers":{}}'
+            --strict-mcp-config
+            --add-dir "${RUNNER_TEMP_DIR}/user-review-context"
+            --json-schema '{"type":"object","properties":{"points":{"type":"array","maxItems":5,"items":{"type":"object","properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":1},"input":{"type":"string"},"outcome":{"type":"string"},"rule":{"type":"string"}},"required":["path","line","input","outcome","rule"],"additionalProperties":false}}},"required":["points"],"additionalProperties":false}'
+          )
+          if [ -n "${MODEL:-}" ]; then
+            args+=(--model "$MODEL")
+          fi
+          if [ -n "${MODEL_EFFORT:-}" ]; then
+            args+=(--effort "$MODEL_EFFORT")
+          fi
+          if [ -n "${MODEL_FALLBACK:-}" ]; then
+            args+=(--fallback-model "$MODEL_FALLBACK")
+          fi
+          serialized="$(python3 -I -c 'import shlex,sys; print(shlex.join(sys.argv[1:]))' "${args[@]}")"
+          delim="CLAUDE_ARGS_EOF_$(node -e 'process.stdout.write(require("node:crypto").randomBytes(12).toString("hex"))')"
+          {
+            printf 'claude_args<<%s\n' "$delim"
+            printf '%s\n' "$serialized"
+            printf '%s\n' "$delim"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Run Claude read-only user review
         id: claude
         continue-on-error: true
@@ -469,16 +586,7 @@ jobs:
           # Block hooks via settings and block project MCP/config loading via --setting-sources user
           # plus --strict-mcp-config with an empty --mcp-config so no PR code runs.
           settings: '{"disableAllHooks":true,"enableAllProjectMcpServers":false}'
-          claude_args: >-
-            --max-turns 12
-            --tools Read,Grep,Glob
-            --allowedTools Read,Grep,Glob
-            --disallowedTools Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Agent,Task,Skill
-            --setting-sources user
-            --mcp-config '{"mcpServers":{}}'
-            --strict-mcp-config
-            --add-dir '${{ runner.temp }}/user-review-context'
-            --json-schema '{"type":"object","properties":{"points":{"type":"array","maxItems":5,"items":{"type":"object","properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":1},"input":{"type":"string"},"outcome":{"type":"string"},"rule":{"type":"string"}},"required":["path","line","input","outcome","rule"],"additionalProperties":false}}},"required":["points"],"additionalProperties":false}'
+          claude_args: ${{ steps.claude_args.outputs.claude_args }}
           prompt: ${{ steps.load-prompt.outputs.prompt }}
 
       - name: Save model output
@@ -486,6 +594,7 @@ jobs:
         env:
           STRUCTURED_OUTPUT: ${{ steps.claude.outputs.structured_output }}
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          REVIEW_MODEL: ${{ steps.model_table.outputs.model }}
           OUT_DIR: ${{ runner.temp }}/user-review-result
         run: |
           node -e '
@@ -511,6 +620,11 @@ jobs:
               }
             }
             fs.writeFileSync(path.join(outDir, "review.json"), output, "utf8");
+            fs.writeFileSync(
+              path.join(outDir, "model.txt"),
+              (process.env.REVIEW_MODEL || "").trim(),
+              "utf8",
+            );
           '
 
       - name: Upload review output
@@ -566,6 +680,7 @@ jobs:
         env:
           CONTEXT_FILE: ${{ runner.temp }}/user-review-context/context.json
           REVIEW_FILE: ${{ runner.temp }}/user-review-result/review.json
+          MODEL_FILE: ${{ runner.temp }}/user-review-result/model.txt
         with:
           script: |
             const fs = require('node:fs');
@@ -574,6 +689,9 @@ jobs:
             const reviewContext = JSON.parse(fs.readFileSync(process.env.CONTEXT_FILE, 'utf8'));
             const rawOutput = fs.existsSync(process.env.REVIEW_FILE)
               ? fs.readFileSync(process.env.REVIEW_FILE, 'utf8')
+              : '';
+            const reviewModel = fs.existsSync(process.env.MODEL_FILE)
+              ? fs.readFileSync(process.env.MODEL_FILE, 'utf8').trim()
               : '';
 
             const result = await postUserReview({
@@ -584,6 +702,7 @@ jobs:
               pullNumber: reviewContext.pr_number,
               headSha: reviewContext.head_sha,
               rawOutput,
+              reviewModel,
               files: reviewContext.files || [],
               log: (message) => core.info(message),
             });
