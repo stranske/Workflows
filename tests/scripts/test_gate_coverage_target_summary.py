@@ -149,23 +149,46 @@ def test_recorded_pr6327_head_matches_advisory_panel_reduction() -> None:
     assert report["overturns_advisory_finding"] is False
 
 
-def test_recorded_main_does_not_meet_issue_6301_reduction_from_merge_parent() -> None:
-    """origin/main after #6327 regressed versus merge parent on sync drift and post_ci_summary."""
-    parent = gate_targets.summarize_coverage(
-        _coverage_payload(
-            {
-                "scripts/consumer_sync/check_consumer_sync_drift.py": (30, 9),
-                "tools/post_ci_summary.py": (1, 2),
-            }
-        )
-    )
-    main_head = gate_targets.summarize_coverage(
-        _coverage_payload(
-            {
-                "scripts/consumer_sync/check_consumer_sync_drift.py": (143, 114),
-                "tools/post_ci_summary.py": (29, 19),
-            }
-        )
-    )
+def test_recorded_origin_main_python314_gate_target_counts() -> None:
+    """Hosted-equivalent Gate on origin/main (edfac6e18) measured 2026-12-30."""
+    main_counts = {
+        "scripts/consumer_sync/check_consumer_sync_drift.py": (143, 114),
+        "tools/coverage_guard.py": (0, 0),
+        "tools/evaluate_model_benchmark.py": (0, 0),
+        "scripts/check_docs_drift.py": (0, 0),
+        "tools/langchain_client.py": (0, 0),
+        "tools/post_ci_summary.py": (29, 19),
+        "tools/check_model_registry_freshness.py": (0, 0),
+    }
+    main = gate_targets.summarize_coverage(_coverage_payload(main_counts))
+    assert main.missing_units == 305
+
+
+def test_recorded_main_vs_merge_parent_reduction_reproduces_shortfall() -> None:
+    """Merge parent cb2fb37f8 vs origin/main edfac6e18 — same Gate suite, seven targets."""
+    parent_counts = {
+        "scripts/consumer_sync/check_consumer_sync_drift.py": (30, 9),
+        "tools/coverage_guard.py": (0, 0),
+        "tools/evaluate_model_benchmark.py": (0, 0),
+        "scripts/check_docs_drift.py": (1, 2),
+        "tools/langchain_client.py": (3, 2),
+        "tools/post_ci_summary.py": (1, 2),
+        "tools/check_model_registry_freshness.py": (1, 1),
+    }
+    main_counts = {
+        "scripts/consumer_sync/check_consumer_sync_drift.py": (143, 114),
+        "tools/coverage_guard.py": (0, 0),
+        "tools/evaluate_model_benchmark.py": (0, 0),
+        "scripts/check_docs_drift.py": (0, 0),
+        "tools/langchain_client.py": (0, 0),
+        "tools/post_ci_summary.py": (29, 19),
+        "tools/check_model_registry_freshness.py": (0, 0),
+    }
+    parent = gate_targets.summarize_coverage(_coverage_payload(parent_counts))
+    main_head = gate_targets.summarize_coverage(_coverage_payload(main_counts))
     report = gate_targets.compare_summaries(parent, main_head)
+    assert report["baseline_missing_units"] == 52
+    assert report["final_missing_units"] == 305
+    assert report["reduction_units"] == -253
+    assert report["overturns_advisory_finding"] is False
     assert report["reduction_units"] < gate_targets.ISSUE_6301_REQUIRED_REDUCTION
