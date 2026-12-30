@@ -525,15 +525,13 @@ def _issue_for_conflict(source: str, consumer: str, diff: str, *, number: int = 
 def test_maint_68_replaces_recorded_deliberate_break_conflict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    root = Path(__file__).resolve().parents[2]
     source = "scripts/check_deliberate_break.py"
+    template = root / "templates/consumer-repo" / source
     consumer = "stranske/Portable-Alpha-Extension-Model"
     base = "def _infer_break_file():\n    return 'base'\n\ndef main():\n    return _infer_break_file()\n"
     product_text = base.replace("return 'base'", "return 'consumer'")
-    workflows_text = base.replace(
-        "return 'base'",
-        "candidates = ('test', 'implementation')\n"
-        "    return next(path for path in candidates if path != 'test')",
-    )
+    workflows_text = (root / source).read_text(encoding="utf-8")
     repo = _workflows_repo(tmp_path, source, versions=(base, workflows_text))
     _seed_maint68_workflows(repo)
     consumer_root = tmp_path / "consumer"
@@ -565,12 +563,14 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
     gh.chmod(0o755)
     monkeypatch.setenv("PATH", os.pathsep.join((str(tmp_path), os.environ["PATH"])))
 
+    current_manifest = yaml.safe_load(
+        (root / ".github/sync-manifest.yml").read_text(encoding="utf-8")
+    )
+    (entry,) = [entry for entry in current_manifest["scripts"] if entry["source"] == source]
     manifest = repo / ".github/sync-manifest.yml"
     manifest.parent.mkdir()
     manifest.write_text(
-        yaml.safe_dump(
-            {"version": 1, "scripts": [{"source": source, "description": "Deliberate-break check"}]}
-        ),
+        yaml.safe_dump({"version": current_manifest["version"], "scripts": [entry]}),
         encoding="utf-8",
     )
     _run_maint68_copy(tmp_path, compile_manifest(manifest).to_plan(), repo=consumer)
@@ -589,7 +589,10 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
 
     args = ["detect", "--workflows", str(repo), "--source", source, "--target", str(target)]
     assert dpe.main(args) == 0
-    assert json.loads(capsys.readouterr().out)["status"] == dpe.NOT_EDITED
+    result = json.loads(capsys.readouterr().out)
+    template_match = dpe.detect(repo, source, template)
+    assert result["status"] == template_match.status == dpe.NOT_EDITED
+    assert result["base_blob"] == template_match.base_blob
 
 
 def test_python_except_bracket_style_difference_is_copied(tmp_path: Path) -> None:
