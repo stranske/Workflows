@@ -34,6 +34,7 @@ VERDICT_HOLLOW = "FAIL_HOLLOW"
 VERDICT_BROKEN = "FAIL_BROKEN"
 VERDICT_SKIPPED = "SKIPPED"
 
+MARKER_HINT_TEMPLATE = "deliberate-break: test=... test-file=... break-file=..."
 MARKER_RE = re.compile(
     r"(?:<!--\s*)?deliberate-break:\s*(?P<body>.*?)(?:\s*-->)?$",
     re.IGNORECASE,
@@ -1555,6 +1556,27 @@ def verify_spec(
     enforce_tamper: bool = True,
     pr_body: str | None = None,
 ) -> dict[str, object]:
+    result = _verify_spec(
+        spec, base=base, head=head, cwd=cwd, enforce_tamper=enforce_tamper, pr_body=pr_body
+    )
+    if result["verdict"] != VERDICT_PASS:
+        marker = (
+            f"deliberate-break: test={shlex.quote(spec.test_id)} "
+            f"test-file={shlex.quote(spec.test_file)} break-file={shlex.quote(spec.break_file)}"
+        )
+        result["marker_hint"] = marker if marker.isprintable() else MARKER_HINT_TEMPLATE
+    return result
+
+
+def _verify_spec(
+    spec: DeliberateBreakSpec,
+    *,
+    base: str,
+    head: str,
+    cwd: Path | None,
+    enforce_tamper: bool,
+    pr_body: str | None,
+) -> dict[str, object]:
     repo = cwd or Path.cwd()
     test_path = repo / spec.test_file
     if not test_path.is_file():
@@ -1844,7 +1866,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-tamper-check", action="store_true")
     args = parser.parse_args(argv)
 
-    spec = None
     try:
         if args.pr_body_file:
             body = Path(args.pr_body_file).read_text(encoding="utf-8")
@@ -1872,15 +1893,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     passed = result["verdict"] == VERDICT_PASS
     if not passed:
-        marker_hint = "deliberate-break: test=... test-file=... break-file=..."
-        if spec is not None:
-            marker = (
-                f"deliberate-break: test={shlex.quote(spec.test_id)} "
-                f"test-file={shlex.quote(spec.test_file)} break-file={shlex.quote(spec.break_file)}"
-            )
-            if marker.isprintable():
-                marker_hint = marker
-        result["marker_hint"] = marker_hint
+        marker_hint = result.setdefault("marker_hint", MARKER_HINT_TEMPLATE)
         print(
             "Add or update the explicit marker in the PR description with the intended "
             "test and source file.",
