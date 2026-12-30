@@ -167,7 +167,7 @@ on:
         description: 'Number of files changed by Muse'
         value: ${{ jobs.muse.outputs.files-changed }}
       push-outcome:
-        description: 'pushed, or workflow_file_refused when GitHub refused a .github/workflows/ file (push_agent_changes.py)'
+        description: 'pushed, workflow_file_refused, or workflow_merge_push_refused (push_agent_changes.py)'
         value: ${{ jobs.muse.outputs.push-outcome }}
       refused-files:
         description: 'Comma-separated workflow files GitHub refused to accept from the App'
@@ -1218,17 +1218,22 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload refused workflow files
-        if: always() && steps.commit.outputs.push-outcome == 'workflow_file_refused'
+        if: >-
+          always() && (steps.commit.outputs.push-outcome == 'workflow_file_refused' ||
+          steps.commit.outputs.push-outcome == 'workflow_merge_push_refused')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           retention-days: 30
           name: refused-workflow-files-${{ inputs.pr_number || github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/refused-workflow-files.patch
+          path: |
+            ${{ runner.temp }}/refused-workflow-files.patch
+            ${{ runner.temp }}/refused-unpushed-commits.bundle
           if-no-files-found: ignore
 
       - name: Report refused workflow files on the PR
         if: >-
-          always() && steps.commit.outputs.push-outcome == 'workflow_file_refused' &&
+          always() && (steps.commit.outputs.push-outcome == 'workflow_file_refused' ||
+          steps.commit.outputs.push-outcome == 'workflow_merge_push_refused') &&
           inputs.pr_number != ''
         continue-on-error: true
         env:
@@ -1238,12 +1243,13 @@ jobs:
           HEAD_SHA: ${{ steps.commit.outputs.refusal-head-sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           ARTIFACT: refused-workflow-files-${{ inputs.pr_number || github.run_id }}-${{ github.run_attempt }}
+          PUSH_OUTCOME: ${{ steps.commit.outputs.push-outcome }}
         run: |
           python3 .workflows-lib/scripts/push_agent_changes.py comment \
             --repo "$GITHUB_REPOSITORY" --pr-number "$PR_NUMBER" \
             --patch-file "${{ runner.temp }}/refused-workflow-files.patch" \
             --files "$REFUSED_FILES" --head-sha "$HEAD_SHA" \
-            --run-url "$RUN_URL" --artifact "$ARTIFACT"
+            --run-url "$RUN_URL" --artifact "$ARTIFACT" --outcome "$PUSH_OUTCOME"
 
       - name: Upload Muse output
         if: always()
