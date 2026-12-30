@@ -44,6 +44,7 @@ def test_missing_test_never_launches_the_command(tmp_path, helper):
         "verdict": "FAIL_BROKEN",
         "reason": "test-file-missing",
         "test_file": "missing.py",
+        "marker_hint": "deliberate-break: test=missing-test test-file=missing.py break-file=app.py",
     }
     assert not marker.exists()
 
@@ -84,6 +85,7 @@ def test_real_head_timeout_stops_before_base_archive(tmp_path, monkeypatch, help
         "reason": "command-timeout",
         "command": list(command),
         "timeout": 0.25,
+        "marker_hint": "deliberate-break: test=timeout-proof test-file=test_proof.txt break-file=app.py",
     }
 
 
@@ -142,6 +144,7 @@ def test_real_base_timeout_is_broken_and_cleans_private_archive(tmp_path, monkey
         "reason": "command-timeout",
         "command": list(command),
         "timeout": 5,
+        "marker_hint": "deliberate-break: test=base-timeout-proof test-file=test_proof.txt break-file=phase.txt",
     }
     assert started.read_text() == "proof/base"
     assert len(extracted) == 1

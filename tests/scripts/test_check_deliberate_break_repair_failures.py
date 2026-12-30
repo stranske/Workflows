@@ -175,6 +175,7 @@ def _exercise_base_dependency_failure(tmp_path, monkeypatch, helper, *, reporter
             "reason": "dependency-import-failed",
             "detail": "private dependency repair failed",
             "cause": "private wheel storage unavailable",
+            "marker_hint": "deliberate-break: test=repair-proof test-file=proof.txt break-file=phase.txt",
         }
         assert repairs == [True]
         assert reported_errors == [dependency_error]
