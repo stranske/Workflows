@@ -46,8 +46,6 @@ const ACCEPTANCE_GATE_SCRIPT = path.resolve(__dirname, '../../scripts/runner_lib
 async function resolveAcceptanceMarkdown(markdown, issueNumber) {
   if (!issueNumber) return markdown;
   const body = markdown || '';
-  const commands = await extractAcceptanceCommands(body);
-  if (commands.length > 0) return markdown;
   const stdout = await new Promise((resolve, reject) => {
     const child = execFile(process.env.PYTHON || 'python3', [
       ACCEPTANCE_GATE_SCRIPT, '--resolve-markdown', '--issue', String(issueNumber),
@@ -2426,8 +2424,6 @@ async function resolveAppendixAcceptanceSections(normalisedSections, determinist
   const issueNumber = extractIssueNumberFromPull(pr);
   if (!issueNumber || !merged?.acceptance) return merged;
   if (!fs.existsSync(ACCEPTANCE_GATE_SCRIPT)) return merged;
-  const acceptanceCommands = await extractAcceptanceCommands(merged.acceptance);
-  if (acceptanceCommands.length > 0) return merged;
   const resolved = await resolveAcceptanceMarkdown(
     `### Acceptance Criteria\n${merged.acceptance}`,
     issueNumber,
