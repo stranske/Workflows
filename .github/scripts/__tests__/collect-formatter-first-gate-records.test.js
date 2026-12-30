@@ -2,9 +2,15 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { execFile } = require('node:child_process');
+const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const path = require('node:path');
+const { promisify } = require('node:util');
 const {
   collectFormatterFirstRecords,
-  findAutofixRunForGate,
+  collectFormatterFirstRecordsLive,
+  createOctokitSources,
   mapJobsFromApi,
 } = require('../../../scripts/collect_formatter_first_gate_records.js');
 const { measureFormatterFirst } = require('../../../scripts/formatter_first_effect.js');
@@ -16,15 +22,95 @@ const job = (name, conclusion, steps = []) => ({
   steps,
 });
 
-test('findAutofixRunForGate picks the first workflow_run after the Gate completes', () => {
-  const gate = { id: 10, head_sha: 'a'.repeat(40), updated_at: '2026-12-30T12:00:00Z' };
-  const runs = [
-    { id: 1, event: 'workflow_run', head_sha: gate.head_sha, created_at: '2026-12-30T11:59:50Z' },
-    { id: 2, event: 'workflow_run', head_sha: gate.head_sha, created_at: '2026-12-30T12:00:05Z' },
-    { id: 3, event: 'workflow_run', head_sha: gate.head_sha, created_at: '2026-12-30T12:05:00Z' },
-    { id: 4, event: 'workflow_dispatch', head_sha: gate.head_sha, created_at: '2026-12-30T12:01:00Z' },
-  ];
-  assert.equal(findAutofixRunForGate(gate, runs)?.id, 2);
+async function metricsArchive(t, gateId) {
+  const directory = mkdtempSync(path.join(tmpdir(), 'formatter-first-metrics-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const file = 'autofix-metrics.ndjson';
+  writeFileSync(path.join(directory, file), JSON.stringify({ workflow_run_id: gateId }) + '\n');
+  const { stdout } = await promisify(execFile)('zip', ['-q', '-', file], {
+    cwd: directory, encoding: 'buffer',
+  });
+  return stdout;
+}
+
+const gate = { id: 10, head_sha: 'a'.repeat(40), updated_at: '2026-12-30T12:00:00Z' };
+const since = '2026-12-30T11:00:00Z';
+
+function actionsClient({ candidateRuns, archives, gateInventory }) {
+  const actions = {
+    getWorkflow: async ({ workflow_id: file }) => ({
+      data: { id: file === 'pr-00-gate.yml' ? 100 : 200 },
+    }),
+    listWorkflowRuns: async (params) => {
+      if (params.workflow_id === 100) {
+        assert.equal(params.status, 'failure');
+        assert.equal(params.created, '>=2026-12-30T11:00:00.000Z');
+        return { data: gateInventory ?? { workflow_runs: [gate], total_count: 1 } };
+      }
+      assert.equal(params.workflow_id, 200);
+      assert.equal(params.event, 'workflow_run');
+      assert.equal(params.created, '2026-12-30T11:59:55.000Z..2026-12-30T12:15:00.000Z');
+      assert.equal(params.head_sha, undefined);
+      return { data: { workflow_runs: candidateRuns } };
+    },
+    listWorkflowRunArtifacts: async ({ run_id: runId, name }) => {
+      assert.equal(name, 'agents-autofix-metrics');
+      return { data: { artifacts: archives.has(runId) ? [{ id: runId, name, expired: false }] : [] } };
+    },
+    downloadArtifact: async ({ artifact_id: artifactId, archive_format: format }) => {
+      assert.equal(format, 'zip');
+      return { data: archives.get(artifactId) };
+    },
+    listJobsForWorkflowRun: async ({ run_id: runId }) => {
+      if (runId === gate.id) {
+        return { data: { jobs: [job('Python CI / lint-format', 'failure'), job('summary', 'failure')] } };
+      }
+      assert.equal(runId, 31);
+      return { data: { jobs: [job('Prepare autofix context', 'success')] } };
+    },
+  };
+  return {
+    rest: { actions },
+    paginate: async (method, params) => {
+      const { data } = await method(params);
+      return data.workflow_runs ?? data.jobs;
+    },
+  };
+}
+
+test('live collection uses the metrics Gate ID when nearby workflow runs overlap', async (t) => {
+  const octokit = actionsClient({
+    candidateRuns: [
+      { id: 29, head_sha: gate.head_sha },
+      { id: 30, head_sha: gate.head_sha },
+      { id: 31, head_sha: 'b'.repeat(40) },
+    ],
+    archives: new Map([[30, await metricsArchive(t, '11')], [31, await metricsArchive(t, '10')]]),
+  });
+  const records = await collectFormatterFirstRecordsLive(octokit, 'owner', 'repo', { since });
+  assert.equal(records[0].autofix_run_id, 31);
+  assert.deepEqual(measureFormatterFirst(records).sample, [{ gate_run_id: 10, agent_started: false }]);
+});
+
+test('live collection leaves missing or ambiguous Gate associations unknown', async (t) => {
+  const archive = await metricsArchive(t, '10');
+  const candidateRuns = [{ id: 30 }, { id: 31 }];
+  for (const archives of [
+    new Map([[30, Buffer.from('invalid archive')]]),
+    new Map([[30, archive], [31, archive]]),
+  ]) {
+    const sources = createOctokitSources(actionsClient({ candidateRuns, archives }), 'owner', 'repo');
+    assert.equal(await sources.getAutofixRunsForGate(gate), null);
+  }
+});
+
+test('live collection requires a rollout timestamp and a complete run inventory', async () => {
+  const octokit = actionsClient({ gateInventory: { workflow_runs: [gate], total_count: 2 } });
+  await assert.rejects(collectFormatterFirstRecordsLive(octokit, 'owner', 'repo'), /rollout timestamp/);
+  await assert.rejects(
+    collectFormatterFirstRecordsLive(octokit, 'owner', 'repo', { since }),
+    /inventory is incomplete/,
+  );
 });
 
 test('collectFormatterFirstRecords stops after ten formatter-only Gates in order', async () => {
@@ -48,7 +134,10 @@ test('collectFormatterFirstRecords stops after ten formatter-only Gates in order
   const records = await collectFormatterFirstRecords({
     gateRuns,
     getGateJobs: async (gateRun) => jobsForGate(gateRun),
-    getAutofixRunsForGate: async () => null,
+    getAutofixRunsForGate: async (gateRun) => {
+      assert.ok(gateRun.id >= 100, 'mixed failures need no autofix evidence');
+      return null;
+    },
     getAutofixJobs: async () => [],
   });
 

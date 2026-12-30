@@ -2,6 +2,7 @@
 'use strict';
 
 const path = require('node:path');
+const { readRetainedArchive } = require('../.github/scripts/verifier_pending_execution.js');
 const {
   isFormatterOnlyFailure,
   measureFormatterFirst,
@@ -12,6 +13,8 @@ const DEFAULT_GATE_WORKFLOW = 'pr-00-gate.yml';
 const DEFAULT_AUTOFIX_WORKFLOW = 'agents-autofix-loop.yml';
 const DEFAULT_MAX_PAGES = 25;
 const AUTOFIX_MATCH_WINDOW_MS = 15 * 60 * 1000;
+const AUTOFIX_METRICS_ARTIFACT = 'agents-autofix-metrics';
+const AUTOFIX_METRICS_FILE = 'autofix-metrics.ndjson';
 
 function mapJobsFromApi(jobs) {
   return (jobs || []).map((job) => ({
@@ -26,22 +29,32 @@ function mapJobsFromApi(jobs) {
   }));
 }
 
-function findAutofixRunForGate(gateRun, autofixRuns) {
-  if (!gateRun?.updated_at || !Array.isArray(autofixRuns) || !autofixRuns.length) {
+async function readAutofixGateId(octokit, owner, repo, runId) {
+  const { data } = await octokit.rest.actions.listWorkflowRunArtifacts({
+    owner, repo, run_id: runId, name: AUTOFIX_METRICS_ARTIFACT,
+  });
+  const artifacts = data.artifacts.filter(({ name, expired }) =>
+    name === AUTOFIX_METRICS_ARTIFACT && !expired);
+  if (artifacts.length !== 1) return null;
+
+  let archive;
+  try {
+    ({ data: archive } = await octokit.rest.actions.downloadArtifact({
+      owner, repo, artifact_id: artifacts[0].id, archive_format: 'zip',
+    }));
+  } catch (error) {
+    // An artifact can expire between the inventory and download requests.
+    if (error.status === 404 || error.status === 410) return null;
+    throw error;
+  }
+
+  try {
+    const files = readRetainedArchive(Buffer.from(archive), { maxEntries: 1, maxBytes: 65536 });
+    const bytes = files.get(AUTOFIX_METRICS_FILE);
+    return bytes ? JSON.parse(bytes.toString('utf8'))?.workflow_run_id : null;
+  } catch {
     return null;
   }
-  const gateMs = new Date(gateRun.updated_at).getTime();
-  if (Number.isNaN(gateMs)) return null;
-
-  const candidates = autofixRuns.filter((run) => {
-    if (run.event && run.event !== 'workflow_run') return false;
-    if (gateRun.head_sha && run.head_sha && run.head_sha !== gateRun.head_sha) return false;
-    const createdMs = new Date(run.created_at).getTime();
-    if (Number.isNaN(createdMs)) return false;
-    return createdMs >= gateMs - 5000 && createdMs <= gateMs + AUTOFIX_MATCH_WINDOW_MS;
-  });
-  candidates.sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
-  return candidates[0] || null;
 }
 
 /**
@@ -66,21 +79,20 @@ async function collectFormatterFirstRecords(sources, options = {}) {
 
   for (const gateRun of gateRuns) {
     const gateJobs = mapJobsFromApi(await getGateJobs(gateRun));
-    let autofixJobs = null;
-    if (typeof getAutofixRunsForGate === 'function') {
-      const autofixRun = await getAutofixRunsForGate(gateRun);
-      if (autofixRun) {
-        autofixJobs = mapJobsFromApi(await getAutofixJobs(autofixRun));
-      }
-    }
+    const formatterOnly = isFormatterOnlyFailure(gateJobs);
+    const autofixRun = formatterOnly && getAutofixRunsForGate
+      ? await getAutofixRunsForGate(gateRun)
+      : null;
+    const autofixJobs = autofixRun ? mapJobsFromApi(await getAutofixJobs(autofixRun)) : null;
 
     records.push({
       gate_run_id: gateRun.id,
+      autofix_run_id: autofixRun?.id ?? null,
       gate_jobs: gateJobs,
       autofix_jobs: autofixJobs,
     });
 
-    if (isFormatterOnlyFailure(gateJobs)) {
+    if (formatterOnly) {
       formatterOnlyCount += 1;
       if (stopAfterSample && formatterOnlyCount >= SAMPLE_SIZE) {
         break;
@@ -103,29 +115,35 @@ async function resolveWorkflowNumericId(octokit, owner, repo, workflowFile) {
 async function listFailedGateRunsChronological(octokit, owner, repo, options) {
   const {
     gateWorkflowFile = DEFAULT_GATE_WORKFLOW,
-    since = '',
+    since,
     maxPages = DEFAULT_MAX_PAGES,
   } = options;
+  const rolloutTime = Date.parse(since);
+  if (!Number.isFinite(rolloutTime)) {
+    throw new Error('Provide the formatter-first rollout timestamp with --since.');
+  }
   const workflowId = await resolveWorkflowNumericId(octokit, owner, repo, gateWorkflowFile);
   const collected = [];
 
   for (let page = 1; page <= maxPages; page += 1) {
-    const params = {
+    const { data } = await octokit.rest.actions.listWorkflowRuns({
       owner,
       repo,
       workflow_id: workflowId,
-      status: 'completed',
+      status: 'failure',
+      created: `>=${new Date(rolloutTime).toISOString()}`,
       per_page: 100,
       page,
-    };
-    if (since) {
-      params.created = `>=${since}`;
+    });
+    if (data.total_count >= 1000 || data.total_count > maxPages * 100) {
+      throw new Error('The GitHub run inventory cannot cover the full period since rollout.');
     }
-    const { data } = await octokit.rest.actions.listWorkflowRuns(params);
-    const batch = (data.workflow_runs || []).filter((run) => run.conclusion === 'failure');
-    collected.push(...batch);
-    if (!data.workflow_runs?.length || data.workflow_runs.length < 100) {
+    collected.push(...data.workflow_runs);
+    if (collected.length === data.total_count) {
       break;
+    }
+    if (data.workflow_runs.length < 100 || page === maxPages) {
+      throw new Error('The GitHub run inventory is incomplete.');
     }
   }
 
@@ -146,37 +164,38 @@ function createOctokitSources(octokit, owner, repo, options = {}) {
     return autofixWorkflowIdPromise;
   };
 
+  const getRunJobs = (run) => octokit.paginate(octokit.rest.actions.listJobsForWorkflowRun, {
+    owner, repo, run_id: run.id, per_page: 100,
+  });
+
   return {
-    getGateJobs: async (gateRun) => {
-      const { data } = await octokit.rest.actions.listJobsForWorkflowRun({
-        owner,
-        repo,
-        run_id: gateRun.id,
-        per_page: 100,
-      });
-      return data.jobs || [];
-    },
+    getGateJobs: getRunJobs,
     getAutofixRunsForGate: async (gateRun) => {
-      const workflowId = await autofixWorkflowId();
-      const { data } = await octokit.rest.actions.listWorkflowRuns({
+      const gateCompleted = Date.parse(gateRun.updated_at);
+      if (Number.isNaN(gateCompleted)) return null;
+      const from = new Date(gateCompleted - 5000).toISOString();
+      const through = new Date(gateCompleted + AUTOFIX_MATCH_WINDOW_MS).toISOString();
+      // The time window finds candidates. The metrics artifact supplies the
+      // upstream run ID, which the follow-up's own commit cannot identify.
+      const candidateRuns = await octokit.paginate(octokit.rest.actions.listWorkflowRuns, {
         owner,
         repo,
-        workflow_id: workflowId,
-        head_sha: gateRun.head_sha,
+        workflow_id: await autofixWorkflowId(),
         event: 'workflow_run',
-        per_page: 30,
-      });
-      return findAutofixRunForGate(gateRun, data.workflow_runs || []);
-    },
-    getAutofixJobs: async (autofixRun) => {
-      const { data } = await octokit.rest.actions.listJobsForWorkflowRun({
-        owner,
-        repo,
-        run_id: autofixRun.id,
+        status: 'completed',
+        created: `${from}..${through}`,
         per_page: 100,
       });
-      return data.jobs || [];
+      let match = null;
+      for (const run of candidateRuns) {
+        const gateId = await readAutofixGateId(octokit, owner, repo, run.id);
+        if (gateId !== gateRun.id && gateId !== String(gateRun.id)) continue;
+        if (match) return null;
+        match = run;
+      }
+      return match;
     },
+    getAutofixJobs: getRunJobs,
   };
 }
 
@@ -249,7 +268,6 @@ module.exports = {
   collectFormatterFirstRecords,
   collectFormatterFirstRecordsLive,
   createOctokitSources,
-  findAutofixRunForGate,
   listFailedGateRunsChronological,
   mapJobsFromApi,
 };
