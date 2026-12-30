@@ -1,8 +1,8 @@
 {
-  "baseline_nodes": 379,
-  "candidate_nodes": 387,
-  "baseline_pass": 379,
-  "candidate_pass": 387,
+  "baseline_nodes": 385,
+  "candidate_nodes": 393,
+  "baseline_pass": 385,
+  "candidate_pass": 393,
   "added_nodes": [
     [
       "tests.scripts.test_check_deliberate_break_shebang_rejection",
@@ -52,26 +52,26 @@
   "universes_identical": true,
   "universes": {
     "scripts/check_deliberate_break.py": {
-      "baseline_statements": 940,
-      "candidate_statements": 940,
-      "baseline_branches": 466,
-      "candidate_branches": 466,
-      "statement_universe": 940,
-      "candidate_statement_universe": 940,
-      "branch_universe": 466,
-      "candidate_branch_universe": 466,
+      "baseline_statements": 962,
+      "candidate_statements": 962,
+      "baseline_branches": 474,
+      "candidate_branches": 474,
+      "statement_universe": 962,
+      "candidate_statement_universe": 962,
+      "branch_universe": 474,
+      "candidate_branch_universe": 474,
       "statements_identical": true,
       "branches_identical": true
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "baseline_statements": 940,
-      "candidate_statements": 940,
-      "baseline_branches": 466,
-      "candidate_branches": 466,
-      "statement_universe": 940,
-      "candidate_statement_universe": 940,
-      "branch_universe": 466,
-      "candidate_branch_universe": 466,
+      "baseline_statements": 962,
+      "candidate_statements": 962,
+      "baseline_branches": 474,
+      "candidate_branches": 474,
+      "statement_universe": 962,
+      "candidate_statement_universe": 962,
+      "branch_universe": 474,
+      "candidate_branch_universe": 474,
       "statements_identical": true,
       "branches_identical": true
     }
@@ -85,76 +85,76 @@
       "removed_lines": [],
       "added_branches": [
         [
-          901,
-          908
+          946,
+          953
         ]
       ],
       "removed_branches": []
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
       "added_lines": [
-        841,
-        842,
-        844,
-        847,
-        848,
-        854,
-        900,
-        901
+        886,
+        887,
+        889,
+        892,
+        893,
+        899,
+        945,
+        946
       ],
       "removed_lines": [],
       "added_branches": [
         [
-          843,
-          844
+          888,
+          889
         ],
         [
-          853,
-          854
+          898,
+          899
         ],
         [
-          899,
-          900
+          944,
+          945
         ],
         [
-          901,
-          908
+          946,
+          953
         ]
       ],
       "removed_branches": []
     }
   },
   "baseline_totals": {
-    "covered_lines": 1407,
-    "num_statements": 1880,
-    "percent_covered": 71.55049786628734,
-    "percent_covered_display": "72",
-    "missing_lines": 473,
+    "covered_lines": 1502,
+    "num_statements": 1924,
+    "percent_covered": 74.86072423398329,
+    "percent_covered_display": "75",
+    "missing_lines": 422,
     "excluded_lines": 0,
-    "percent_statements_covered": 74.84042553191489,
-    "percent_statements_covered_display": "75",
-    "num_branches": 932,
-    "num_partial_branches": 99,
-    "covered_branches": 605,
-    "missing_branches": 327,
-    "percent_branches_covered": 64.91416309012875,
-    "percent_branches_covered_display": "65"
+    "percent_statements_covered": 78.06652806652806,
+    "percent_statements_covered_display": "78",
+    "num_branches": 948,
+    "num_partial_branches": 110,
+    "covered_branches": 648,
+    "missing_branches": 300,
+    "percent_branches_covered": 68.35443037974683,
+    "percent_branches_covered_display": "68"
   },
   "candidate_totals": {
-    "covered_lines": 1415,
-    "num_statements": 1880,
-    "percent_covered": 72.01280227596017,
-    "percent_covered_display": "72",
-    "missing_lines": 465,
+    "covered_lines": 1510,
+    "num_statements": 1924,
+    "percent_covered": 75.3133704735376,
+    "percent_covered_display": "75",
+    "missing_lines": 414,
     "excluded_lines": 0,
-    "percent_statements_covered": 75.26595744680851,
-    "percent_statements_covered_display": "75",
-    "num_branches": 932,
-    "num_partial_branches": 96,
-    "covered_branches": 610,
-    "missing_branches": 322,
-    "percent_branches_covered": 65.45064377682404,
-    "percent_branches_covered_display": "65"
+    "percent_statements_covered": 78.48232848232848,
+    "percent_statements_covered_display": "78",
+    "num_branches": 948,
+    "num_partial_branches": 107,
+    "covered_branches": 653,
+    "missing_branches": 295,
+    "percent_branches_covered": 68.88185654008439,
+    "percent_branches_covered_display": "69"
   },
   "expected_added_nodes": [
     [
@@ -1694,6 +1694,26 @@
       ],
       [
         "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_fallback_prefers_non_test_python_implementation_over_named_test_node[root]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_fallback_prefers_non_test_python_implementation_over_named_test_node[template]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_fallback_preserves_workflow_yaml_contract_and_text_mutation_precedence[root]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_fallback_preserves_workflow_yaml_contract_and_text_mutation_precedence[template]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
         "test_fallback_selects_the_implementation_target[root-blank-target]",
         "passed"
       ],
@@ -1710,6 +1730,16 @@
       [
         "tests.scripts.test_check_deliberate_break_fallback_target_selection",
         "test_fallback_selects_the_implementation_target[template-yaml-target]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_fallback_skips_test_paths_before_implementation_and_keeps_test_named_scripts[root]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_fallback_skips_test_paths_before_implementation_and_keeps_test_named_scripts[template]",
         "passed"
       ],
       [
@@ -3591,6 +3621,26 @@
       ],
       [
         "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_fallback_prefers_non_test_python_implementation_over_named_test_node[root]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_fallback_prefers_non_test_python_implementation_over_named_test_node[template]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_fallback_preserves_workflow_yaml_contract_and_text_mutation_precedence[root]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_fallback_preserves_workflow_yaml_contract_and_text_mutation_precedence[template]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
         "test_fallback_selects_the_implementation_target[root-blank-target]",
         "passed"
       ],
@@ -3607,6 +3657,16 @@
       [
         "tests.scripts.test_check_deliberate_break_fallback_target_selection",
         "test_fallback_selects_the_implementation_target[template-yaml-target]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_fallback_skips_test_paths_before_implementation_and_keeps_test_named_scripts[root]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_fallback_skips_test_paths_before_implementation_and_keeps_test_named_scripts[template]",
         "passed"
       ],
       [

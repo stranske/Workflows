@@ -1,27 +1,27 @@
 {
   "role": "Current matched comparison for the input bytes in input-bindings.json. summary.json, proof.tar.gz, path-lookup/, and replay-validation/ are historical receipts for earlier bytes. They are not this comparison.",
-  "check_date": "2026-12-29",
-  "cwd": "/home/runner/work/Workflows/Workflows",
+  "check_date": "2026-12-30",
+  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6676__closer",
   "interpreter": {
-    "path": "/opt/hostedtoolcache/Python/3.14.11/x64/bin/python",
-    "version": "3.14.11 (main, Dec  9 2026, 00:29:10) [GCC 15.2.0]",
-    "literal_anaconda_available": false
+    "path": "/opt/anaconda3/bin/python",
+    "version": "3.12.2 | packaged by conda-forge | (main, Feb 16 2024, 20:54:21) [Clang 16.0.6 ]",
+    "literal_anaconda_available": true
   },
   "commands": {
     "baseline": {
       "exit": 0,
-      "duration_seconds": 127.507
+      "duration_seconds": 158.055
     },
     "candidate": {
       "exit": 0,
-      "duration_seconds": 130.74
+      "duration_seconds": 155.759
     }
   },
   "comparison": {
-    "baseline_nodes": 379,
-    "candidate_nodes": 387,
-    "baseline_pass": 379,
-    "candidate_pass": 387,
+    "baseline_nodes": 385,
+    "candidate_nodes": 393,
+    "baseline_pass": 385,
+    "candidate_pass": 393,
     "added_nodes": [
       [
         "tests.scripts.test_check_deliberate_break_shebang_rejection",
@@ -71,26 +71,26 @@
     "universes_identical": true,
     "universes": {
       "scripts/check_deliberate_break.py": {
-        "baseline_statements": 940,
-        "candidate_statements": 940,
-        "baseline_branches": 466,
-        "candidate_branches": 466,
-        "statement_universe": 940,
-        "candidate_statement_universe": 940,
-        "branch_universe": 466,
-        "candidate_branch_universe": 466,
+        "baseline_statements": 962,
+        "candidate_statements": 962,
+        "baseline_branches": 474,
+        "candidate_branches": 474,
+        "statement_universe": 962,
+        "candidate_statement_universe": 962,
+        "branch_universe": 474,
+        "candidate_branch_universe": 474,
         "statements_identical": true,
         "branches_identical": true
       },
       "templates/consumer-repo/scripts/check_deliberate_break.py": {
-        "baseline_statements": 940,
-        "candidate_statements": 940,
-        "baseline_branches": 466,
-        "candidate_branches": 466,
-        "statement_universe": 940,
-        "candidate_statement_universe": 940,
-        "branch_universe": 466,
-        "candidate_branch_universe": 466,
+        "baseline_statements": 962,
+        "candidate_statements": 962,
+        "baseline_branches": 474,
+        "candidate_branches": 474,
+        "statement_universe": 962,
+        "candidate_statement_universe": 962,
+        "branch_universe": 474,
+        "candidate_branch_universe": 474,
         "statements_identical": true,
         "branches_identical": true
       }
@@ -104,76 +104,76 @@
         "removed_lines": [],
         "added_branches": [
           [
-            901,
-            908
+            946,
+            953
           ]
         ],
         "removed_branches": []
       },
       "templates/consumer-repo/scripts/check_deliberate_break.py": {
         "added_lines": [
-          841,
-          842,
-          844,
-          847,
-          848,
-          854,
-          900,
-          901
+          886,
+          887,
+          889,
+          892,
+          893,
+          899,
+          945,
+          946
         ],
         "removed_lines": [],
         "added_branches": [
           [
-            843,
-            844
+            888,
+            889
           ],
           [
-            853,
-            854
+            898,
+            899
           ],
           [
-            899,
-            900
+            944,
+            945
           ],
           [
-            901,
-            908
+            946,
+            953
           ]
         ],
         "removed_branches": []
       }
     },
     "baseline_totals": {
-      "covered_lines": 1407,
-      "num_statements": 1880,
-      "percent_covered": 71.55049786628734,
-      "percent_covered_display": "72",
-      "missing_lines": 473,
+      "covered_lines": 1502,
+      "num_statements": 1924,
+      "percent_covered": 74.86072423398329,
+      "percent_covered_display": "75",
+      "missing_lines": 422,
       "excluded_lines": 0,
-      "percent_statements_covered": 74.84042553191489,
-      "percent_statements_covered_display": "75",
-      "num_branches": 932,
-      "num_partial_branches": 99,
-      "covered_branches": 605,
-      "missing_branches": 327,
-      "percent_branches_covered": 64.91416309012875,
-      "percent_branches_covered_display": "65"
+      "percent_statements_covered": 78.06652806652806,
+      "percent_statements_covered_display": "78",
+      "num_branches": 948,
+      "num_partial_branches": 110,
+      "covered_branches": 648,
+      "missing_branches": 300,
+      "percent_branches_covered": 68.35443037974683,
+      "percent_branches_covered_display": "68"
     },
     "candidate_totals": {
-      "covered_lines": 1415,
-      "num_statements": 1880,
-      "percent_covered": 72.01280227596017,
-      "percent_covered_display": "72",
-      "missing_lines": 465,
+      "covered_lines": 1510,
+      "num_statements": 1924,
+      "percent_covered": 75.3133704735376,
+      "percent_covered_display": "75",
+      "missing_lines": 414,
       "excluded_lines": 0,
-      "percent_statements_covered": 75.26595744680851,
-      "percent_statements_covered_display": "75",
-      "num_branches": 932,
-      "num_partial_branches": 96,
-      "covered_branches": 610,
-      "missing_branches": 322,
-      "percent_branches_covered": 65.45064377682404,
-      "percent_branches_covered_display": "65"
+      "percent_statements_covered": 78.48232848232848,
+      "percent_statements_covered_display": "78",
+      "num_branches": 948,
+      "num_partial_branches": 107,
+      "covered_branches": 653,
+      "missing_branches": 295,
+      "percent_branches_covered": 68.88185654008439,
+      "percent_branches_covered_display": "69"
     },
     "expected_added_nodes": [
       [
@@ -1713,6 +1713,26 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_fallback_prefers_non_test_python_implementation_over_named_test_node[root]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_fallback_prefers_non_test_python_implementation_over_named_test_node[template]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_fallback_preserves_workflow_yaml_contract_and_text_mutation_precedence[root]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_fallback_preserves_workflow_yaml_contract_and_text_mutation_precedence[template]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
           "test_fallback_selects_the_implementation_target[root-blank-target]",
           "passed"
         ],
@@ -1729,6 +1749,16 @@
         [
           "tests.scripts.test_check_deliberate_break_fallback_target_selection",
           "test_fallback_selects_the_implementation_target[template-yaml-target]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_fallback_skips_test_paths_before_implementation_and_keeps_test_named_scripts[root]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_fallback_skips_test_paths_before_implementation_and_keeps_test_named_scripts[template]",
           "passed"
         ],
         [
@@ -3610,6 +3640,26 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_fallback_prefers_non_test_python_implementation_over_named_test_node[root]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_fallback_prefers_non_test_python_implementation_over_named_test_node[template]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_fallback_preserves_workflow_yaml_contract_and_text_mutation_precedence[root]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_fallback_preserves_workflow_yaml_contract_and_text_mutation_precedence[template]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
           "test_fallback_selects_the_implementation_target[root-blank-target]",
           "passed"
         ],
@@ -3626,6 +3676,16 @@
         [
           "tests.scripts.test_check_deliberate_break_fallback_target_selection",
           "test_fallback_selects_the_implementation_target[template-yaml-target]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_fallback_skips_test_paths_before_implementation_and_keeps_test_named_scripts[root]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_fallback_skips_test_paths_before_implementation_and_keeps_test_named_scripts[template]",
           "passed"
         ],
         [
@@ -4048,12 +4108,12 @@
   },
   "input_sha256": {
     "scripts/check_deliberate_break.py": {
-      "sha256": "9ecc614bbc41ba700e0ab9c448c4608ecfcd608752dd7fbb3df29ca2844effc6",
-      "bytes": 66487
+      "sha256": "7546beced434137dede6668c3174fbee83d31332c60a96082d8b44a9c9f12954",
+      "bytes": 67841
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "9ecc614bbc41ba700e0ab9c448c4608ecfcd608752dd7fbb3df29ca2844effc6",
-      "bytes": 66487
+      "sha256": "7546beced434137dede6668c3174fbee83d31332c60a96082d8b44a9c9f12954",
+      "bytes": 67841
     },
     "tests/scripts/test_check_deliberate_break.py": {
       "sha256": "a72da4b67fb36d6427e25428302f9222ba598a965912ab8645c66c761e63bbe5",
@@ -4064,8 +4124,8 @@
       "bytes": 7687
     },
     "tests/scripts/test_check_deliberate_break_fallback_target_selection.py": {
-      "sha256": "11338b76f87682bc26f236d5e98c329682641695bf3ce8689abbac4122d962d3",
-      "bytes": 12519
+      "sha256": "7cf6b4fb66b6d4fe8fc7bacddc7903a0483bed2a7fb602344f143f684ecb49d1",
+      "bytes": 16462
     },
     "tests/scripts/test_check_deliberate_break_head_launch.py": {
       "sha256": "9ddaeb3f4b923679335de449703d58773ca7e502765952a5cac4f3ee2d2edf44",
@@ -4159,12 +4219,12 @@
       "bytes": 2652
     },
     "scripts/check_deliberate_break.py": {
-      "sha256": "9ecc614bbc41ba700e0ab9c448c4608ecfcd608752dd7fbb3df29ca2844effc6",
-      "bytes": 66487
+      "sha256": "7546beced434137dede6668c3174fbee83d31332c60a96082d8b44a9c9f12954",
+      "bytes": 67841
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "9ecc614bbc41ba700e0ab9c448c4608ecfcd608752dd7fbb3df29ca2844effc6",
-      "bytes": 66487
+      "sha256": "7546beced434137dede6668c3174fbee83d31332c60a96082d8b44a9c9f12954",
+      "bytes": 67841
     },
     "tests/scripts/test_check_deliberate_break_shebang_rejection.py": {
       "sha256": "e1a4ad6a51b8a29075e63a1ba67c3a294cd438a07abf27595d26d7f40e1ab89a",
@@ -4177,9 +4237,9 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "433b42f77fc6734b983bbcb97811ec6df66b359690035c917c3cb5b015c89bcf",
-    "bytes": 67501,
+    "sha256": "7470910e4ae2b09556095dcee26896079970135a0044d9c46331f645fd9ad508",
+    "bytes": 69986,
     "verified_manifest_members": 19,
-    "manifest_sha256": "ba21f69a5fcc79ab615d6000b78e025078cc226b65f9b5b761e73667577126f4"
+    "manifest_sha256": "13c4c9d589776fc187c9d27cac7e3f3a3f02bf8a61b72a8bbf6e95b7493594d9"
   }
 }

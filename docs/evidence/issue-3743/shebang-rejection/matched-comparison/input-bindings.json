@@ -1,11 +1,11 @@
 {
   "scripts/check_deliberate_break.py": {
-    "sha256": "9ecc614bbc41ba700e0ab9c448c4608ecfcd608752dd7fbb3df29ca2844effc6",
-    "bytes": 66487
+    "sha256": "7546beced434137dede6668c3174fbee83d31332c60a96082d8b44a9c9f12954",
+    "bytes": 67841
   },
   "templates/consumer-repo/scripts/check_deliberate_break.py": {
-    "sha256": "9ecc614bbc41ba700e0ab9c448c4608ecfcd608752dd7fbb3df29ca2844effc6",
-    "bytes": 66487
+    "sha256": "7546beced434137dede6668c3174fbee83d31332c60a96082d8b44a9c9f12954",
+    "bytes": 67841
   },
   "tests/scripts/test_check_deliberate_break.py": {
     "sha256": "a72da4b67fb36d6427e25428302f9222ba598a965912ab8645c66c761e63bbe5",
@@ -16,8 +16,8 @@
     "bytes": 7687
   },
   "tests/scripts/test_check_deliberate_break_fallback_target_selection.py": {
-    "sha256": "11338b76f87682bc26f236d5e98c329682641695bf3ce8689abbac4122d962d3",
-    "bytes": 12519
+    "sha256": "7cf6b4fb66b6d4fe8fc7bacddc7903a0483bed2a7fb602344f143f684ecb49d1",
+    "bytes": 16462
   },
   "tests/scripts/test_check_deliberate_break_head_launch.py": {
     "sha256": "9ddaeb3f4b923679335de449703d58773ca7e502765952a5cac4f3ee2d2edf44",
