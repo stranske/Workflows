@@ -144,6 +144,44 @@ def test_sound_passes(tmp_path, monkeypatch) -> None:
     assert "base_stderr" in result
 
 
+@pytest.mark.parametrize("skip_phase", ["head", "base"])
+@pytest.mark.parametrize("quiet_flag", [None, "-q", "-qq"], ids=["default", "quiet", "very-quiet"])
+def test_skipped_on_this_runner(tmp_path, skip_phase, quiet_flag) -> None:
+    _init_repo(tmp_path)
+    _write_app(tmp_path, 0)
+    base = _commit(tmp_path, "base behavior")
+    _write_app(tmp_path, 1)
+    skip_value = 1 if skip_phase == "head" else 0
+    (tmp_path / "test_app.py").write_text(
+        "import pytest\n"
+        "import app\n\n"
+        "@pytest.mark.parametrize('control', [True, False])\n"
+        "def test_value(control):\n"
+        "    if control:\n"
+        "        return\n"
+        f"    if app.value() == {skip_value}:\n"
+        "        pytest.skip('requires the macOS sandbox')\n"
+        "    assert app.value() == 1\n",
+        encoding="utf-8",
+    )
+    _commit(tmp_path, "candidate test")
+    test_id = "test_app.py::test_value"
+    command = ""
+    if quiet_flag:
+        test_id += "[False]"
+        command = f' command="python -m pytest {quiet_flag} {test_id}"'
+    spec = parse_deliberate_break_spec(
+        f"deliberate-break: test={test_id} test-file=test_app.py break-file=app.py{command}"
+    )
+    assert spec is not None
+
+    result = verify_spec(spec, base=base, cwd=tmp_path, enforce_tamper=False)
+
+    assert result["reason"] == "test-skipped-on-this-runner"
+    assert result["verdict"] == VERDICT_BROKEN
+    assert result["phase"] == skip_phase
+
+
 def test_new_test_file_absent_on_base_skips_base_archive_rerun(tmp_path, monkeypatch) -> None:
     """Regression: a newly added test file must not run the named node against base archive."""
     repo = tmp_path / "repo"
@@ -564,6 +602,25 @@ def test_issue_acceptance_wording_is_supported() -> None:
     assert spec.break_file == "scripts/check_deliberate_break.py"
 
 
+@pytest.mark.parametrize(
+    "break_line",
+    [
+        "take the exception for `/dev/null` out of `src/example.py`",
+        "revert `../other.py`, then revert `src/example.py`",
+        "revert `src/../../other.py`, then revert `src/example.py`",
+    ],
+)
+def test_break_file_outside_the_repository(break_line) -> None:
+    spec = parse_deliberate_break_spec(
+        "## Acceptance Criteria\n"
+        "- [ ] Named test: `tests/test_example.py::test_example`.\n"
+        f"- [ ] Deliberate-break: {break_line}.\n"
+    )
+
+    assert spec is not None
+    assert spec.break_file == "src/example.py"
+
+
 def test_issue_acceptance_named_test_precedes_harness_description() -> None:
     spec = parse_deliberate_break_spec(
         "## Acceptance Criteria\n\n"
@@ -651,15 +708,7 @@ def _load_consumer_deliberate_break_helpers() -> dict[str, object]:
         Path(__file__).resolve().parents[2]
         / "templates/consumer-repo/scripts/check_deliberate_break.py"
     )
-    consumer_source = consumer_path.read_text(encoding="utf-8")
-    namespace: dict[str, object] = {"re": __import__("re")}
-    extract_start = consumer_source.index("_PYTEST_NODE_IN_BACKTICKS_RE = re.compile")
-    extract_end = consumer_source.index("\ndef _fallback_marker", extract_start)
-    exec(consumer_source[extract_start:extract_end], namespace, namespace)
-    infer_start = consumer_source.index("def _infer_break_file")
-    infer_end = consumer_source.index("\ndef parse_deliberate_break_spec", infer_start)
-    exec(consumer_source[infer_start:infer_end], namespace, namespace)
-    return namespace
+    return runpy.run_path(str(consumer_path))
 
 
 def test_consumer_template_fallback_test_name_matches_main_parser() -> None:
@@ -2634,7 +2683,11 @@ def test_any_non_passing_verdict_exits_non_zero(tmp_path, monkeypatch, capsys, v
     monkeypatch.setenv("PR_BODY", MARKER)
     _stub_verdict(monkeypatch, verdict)
     assert deliberate_break.main([]) == 1
-    capsys.readouterr()
+    result = json.loads(capsys.readouterr().out)
+    assert result["marker_hint"] == (
+        "deliberate-break: test=tests/test_app.py::test_value "
+        "test-file=tests/test_app.py break-file=app.py"
+    )
 
 
 def test_the_verdict_reaches_the_workflow_output(tmp_path, monkeypatch, capsys):

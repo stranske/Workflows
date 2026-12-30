@@ -381,6 +381,10 @@ def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | 
         stem, sep, ext = name.rpartition(".")
         return bool(sep and stem and ext)
 
+    def _is_repo_relative_path(path: str) -> bool:
+        candidate = PurePosixPath(path.replace("\\", "/"))
+        return not candidate.is_absolute() and ".." not in candidate.parts
+
     def _candidate_paths(text: str) -> list[str]:
         paths: list[str] = []
         for path in re.findall(r"`([^`]+)`", text):
@@ -392,6 +396,8 @@ def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | 
             if re.search(r"\s", normalized):
                 continue
             path_only = normalized.split(":", 1)[0]
+            if not _is_repo_relative_path(path_only):
+                continue
             if "/" in path_only or path_only.endswith((".py", ".yml", ".yaml", ".js")):
                 paths.append(path_only)
         return paths
@@ -421,9 +427,9 @@ def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | 
     )
     if text_mutation:
         implementation_paths = [
-            str(path)
+            path
             for path in re.findall(r"`(src/[^`:]+\.py)(?::[^`]+)?`", markdown)
-            if "/" in path and not path.endswith("test_")
+            if _is_repo_relative_path(path)
         ]
         metric_paths = [path for path in implementation_paths if "metric_facts" in path]
         if metric_paths:
@@ -485,8 +491,8 @@ def parse_deliberate_break_spec(markdown: str) -> DeliberateBreakSpec | None:
 
 def _pytest_command(test_id: str) -> tuple[str, ...]:
     # This is a named-test proof, not a whole-suite coverage or plugin invocation.
-    # Keep repository configuration (including pythonpath), but clear addopts.
-    return (sys.executable, "-m", "pytest", test_id, "-o", "addopts=", "-q")
+    # Clear addopts and enable verbose reporting so skipped cases carry a node ID.
+    return (sys.executable, "-m", "pytest", test_id, "-o", "addopts=", "-v")
 
 
 def _supported_pyyaml_version(installed_version: str | None) -> bool:
@@ -1040,9 +1046,9 @@ _COLLECTION_ERROR_RE = re.compile(
 
 
 _TEST_RESULT_RE = re.compile(r"""(?mx)
-    ^(?:(?P<summary_status>PASSED|FAILED)\s+(?P<summary_tail>.+)
+    ^(?:(?P<summary_status>PASSED|FAILED|SKIPPED)\s+(?P<summary_tail>.+)
       |(?P<verbose_node>.+)\s+
-       (?P<verbose_status>PASSED|FAILED)(?:\s+\[\s*\d+%\])?\s*)$
+       (?P<verbose_status>PASSED|FAILED|SKIPPED)(?:\ \(.*\))?(?:\s+\[\s*\d+%\])?\s*)$
     """)
 
 
@@ -1096,6 +1102,22 @@ def _pytest_results_from_output(*streams: str | None) -> list[tuple[str, str]]:
         if node is not None and "::" in node:
             results.append((status, node))
     return results
+
+
+def _pytest_test_was_skipped(run: subprocess.CompletedProcess[str], selected: str) -> bool:
+    results = _pytest_results_from_output(run.stdout, run.stderr)
+    if results:
+        return any(
+            status == "SKIPPED" and _pytest_node_id_matches_selected(selected, node)
+            for status, node in results
+        )
+    # Quiet commands can omit node IDs and, with -qq, the final summary.
+    output = (run.stdout or "").strip()
+    summary = output.rpartition("\n")[2].strip("= ")
+    return run.returncode == 0 and bool(
+        re.fullmatch(r"\d+ skipped(?:, \d+ (?:deselected|warnings?))* in \d+(?:\.\d+)?s", summary)
+        or re.fullmatch(r"s+\s+\[100%\]", output)
+    )
 
 
 def _pytest_reported_no_collectors_for_selected(
@@ -1605,6 +1627,16 @@ def verify_spec(
             detail=str(wrapped.error),
         )
 
+    is_pytest = _is_pytest_command(spec.command)
+    if is_pytest and _pytest_test_was_skipped(head_run, spec.test_id):
+        return _json_result(
+            VERDICT_BROKEN,
+            reason="test-skipped-on-this-runner",
+            phase="head",
+            test_id=spec.test_id,
+            stdout=head_run.stdout,
+            stderr=head_run.stderr,
+        )
     if head_run.returncode != 0:
         # "The test could not be collected" and "the test ran and failed" are different facts,
         # and reporting them under one reason made the gate unactionable: Deliverable-Render #20
@@ -1615,7 +1647,7 @@ def verify_spec(
             _missing_module_from_pytest_output(
                 head_run.stdout, head_run.stderr, executed_test_id=spec.test_id
             )
-            if _is_pytest_command(spec.command)
+            if is_pytest
             else None
         )
         if missing is not None:
@@ -1710,6 +1742,15 @@ def verify_spec(
             detail=str(exc),
         )
 
+    if is_pytest and _pytest_test_was_skipped(base_run, spec.test_id):
+        return _json_result(
+            VERDICT_BROKEN,
+            reason="test-skipped-on-this-runner",
+            phase="base",
+            test_id=spec.test_id,
+            base_stdout=base_run.stdout,
+            base_stderr=base_run.stderr,
+        )
     if base_run.returncode == 0:
         return _json_result(
             VERDICT_HOLLOW,
@@ -1728,7 +1769,7 @@ def verify_spec(
         _missing_module_from_pytest_output(
             base_run.stdout, base_run.stderr, executed_test_id=spec.test_id
         )
-        if _is_pytest_command(spec.command)
+        if is_pytest
         else None
     )
     new_head_pass_fields = {
@@ -1771,7 +1812,7 @@ def verify_spec(
         status == "FAILED" and _pytest_node_id_matches_selected(spec.test_id, node)
         for status, node in _pytest_results_from_output(base_output)
     )
-    if _is_pytest_command(spec.command) and (base_run.returncode != 1 or unexecuted_collection):
+    if is_pytest and (base_run.returncode != 1 or unexecuted_collection):
         return _json_result(
             VERDICT_BROKEN,
             reason="base-test-did-not-run",
@@ -1824,9 +1865,15 @@ def main(argv: list[str] | None = None) -> int:
         enforce_tamper=not args.no_tamper_check,
         pr_body=body,
     )
+    passed = result["verdict"] == VERDICT_PASS
+    if not passed:
+        result["marker_hint"] = (
+            f"deliberate-break: test={shlex.quote(spec.test_id)} "
+            f"test-file={shlex.quote(spec.test_file)} break-file={shlex.quote(spec.break_file)}"
+        )
     _write_github_output(verdict=str(result["verdict"]))
     print(json.dumps(result, sort_keys=True))
-    return 0 if result["verdict"] == VERDICT_PASS else 1
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":
