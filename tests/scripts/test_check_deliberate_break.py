@@ -73,7 +73,9 @@ def test_explicit_marker_prefers_custom_command_over_stale_pytest_fallback() -> 
         "test-file=.github/scripts/__tests__/keepalive-loop.test.js "
         "break-file=.github/scripts/keepalive_loop.js -->"
     )
-    body = f"### Tasks\n- [x] stale <!-- {stale_task_marker} -->\n{ISSUE_6642_PR_ACCEPTANCE_CRITERIA}"
+    body = (
+        f"### Tasks\n- [x] stale <!-- {stale_task_marker} -->\n{ISSUE_6642_PR_ACCEPTANCE_CRITERIA}"
+    )
     spec = parse_deliberate_break_spec(body)
     assert spec is not None
     assert spec.command[0] == "node"
