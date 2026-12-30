@@ -18,7 +18,6 @@ import sys
 from pathlib import Path
 
 import pytest
-
 from scripts.runner_lib.acceptance_gate import (
     Command,
     extract_commands,
@@ -36,6 +35,7 @@ def _git_ref_available(ref: str) -> bool:
         check=False,
     )
     return completed.returncode == 0
+
 
 _REGISTRATION_GATE = (
     "python -m pytest tests/docs/test_labels_template_sync.py::"
@@ -122,8 +122,30 @@ def test_issue_6671_legacy_acceptance_no_gates() -> None:
     assert extract_commands(ISSUE_6671_LEGACY_ACCEPTANCE_NO_GATES) == []
 
 
-def test_issue_6671_legacy_acceptance_resolves_to_passing_gates() -> None:
+def test_issue_6671_legacy_acceptance_no_gates_resolves_to_passing_gates() -> None:
     resolved = resolve_acceptance_markdown(ISSUE_6671_LEGACY_ACCEPTANCE_NO_GATES, 6671)
+    commands = extract_commands(resolved)
+    assert [command.command for command in commands] == [
+        _REGISTRATION_GATE,
+        _CORE_LABELS_GATE,
+        _SYNC_LABEL_GUARD,
+        _OPERATOR_LINKS_GATE,
+    ]
+    gate_env = {**os.environ, "PYTEST_ADDOPTS": ""}
+    for command in commands:
+        completed = subprocess.run(
+            command.command,
+            cwd=REPO_ROOT,
+            shell=True,
+            check=False,
+            env=gate_env,
+        )
+        assert completed.returncode == 0, command.command
+
+
+def test_issue_6671_legacy_acceptance_resolves_to_passing_gates() -> None:
+    """Partial legacy gates (2/4) must upgrade to the full canonical gate set."""
+    resolved = resolve_acceptance_markdown(ISSUE_6671_LEGACY_ACCEPTANCE_CRITERIA, 6671)
     commands = extract_commands(resolved)
     assert [command.command for command in commands] == [
         _REGISTRATION_GATE,
