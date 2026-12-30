@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 import yaml
 from scripts.consumer_sync import detect_product_edits as dpe
+from scripts.scope_consumer_sync_plan import changed_paths_for_range, select_plan
 from scripts.sync_manifest_compiler import compile_manifest
 
 SOURCE = "docs/contracts/example.md"
@@ -47,7 +48,11 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 def _workflows_repo(
-    tmp_path: Path, source_path: str = SOURCE, *, versions: tuple[str, str] = (V1, V2)
+    tmp_path: Path,
+    source_path: str = SOURCE,
+    *,
+    versions: tuple[str, str] = (V1, V2),
+    seed_maint68: bool = False,
 ) -> Path:
     """A Workflows checkout with two committed versions of the source path."""
     repo = tmp_path / "workflows"
@@ -55,8 +60,10 @@ def _workflows_repo(
     _git(repo, "init", "-q", "-b", "main")
     _git(repo, "config", "user.email", "test@example.invalid")
     _git(repo, "config", "user.name", "test")
+    if seed_maint68:
+        _seed_maint68_workflows(repo)
     source = repo / source_path
-    source.parent.mkdir(parents=True)
+    source.parent.mkdir(parents=True, exist_ok=True)
     for message, text in zip(("v1", "v2"), versions, strict=True):
         source.write_text(text, encoding="utf-8")
         _git(repo, "add", source_path)
@@ -93,7 +100,9 @@ def _seed_maint68_workflows(repo: Path) -> None:
     _git(repo, "commit", "-q", "-m", "maint68 helpers")
 
 
-def _run_maint68_copy(tmp_path: Path, plan: dict, *, repo: str = "stranske/Example") -> Path:
+def _run_maint68_copy(
+    tmp_path: Path, plan: dict, *, repo: str = "stranske/Example", plan_scope: str = "full"
+) -> Path:
     root = Path(__file__).resolve().parents[2]
     (tmp_path / "manifest.json").write_text(json.dumps(plan), encoding="utf-8")
     tools_checkout = tmp_path / ".product-edit-tools"
@@ -110,7 +119,7 @@ def _run_maint68_copy(tmp_path: Path, plan: dict, *, repo: str = "stranske/Examp
             "GITHUB_REPOSITORY": "stranske/Workflows",
             "DRY_RUN": "false",
             "FORCE": "false",
-            "PLAN_SCOPE": "full",
+            "PLAN_SCOPE": plan_scope,
             "GITHUB_OUTPUT": str(output),
             "GITHUB_STEP_SUMMARY": str(tmp_path / "step_summary"),
         },
@@ -543,8 +552,7 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
     base = "def _infer_break_file():\n    return 'base'\n\ndef main():\n    return _infer_break_file()\n"
     product_text = base.replace("return 'base'", "return 'consumer'")
     workflows_text = (root / source).read_text(encoding="utf-8")
-    repo = _workflows_repo(tmp_path, source, versions=(base, workflows_text))
-    _seed_maint68_workflows(repo)
+    repo = _workflows_repo(tmp_path, source, versions=(base, workflows_text), seed_maint68=True)
     consumer_root = tmp_path / "consumer"
     target = consumer_root / source
     target.parent.mkdir(parents=True)
@@ -574,20 +582,19 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
     gh.chmod(0o755)
     monkeypatch.setenv("PATH", os.pathsep.join((str(tmp_path), os.environ["PATH"])))
 
-    current_manifest = yaml.safe_load(
-        (root / ".github/sync-manifest.yml").read_text(encoding="utf-8")
+    plan_scope = "source-delta"
+    scope_base, source_commit, changed_paths = changed_paths_for_range(repo, "HEAD^", "HEAD")
+    delivery_plan, scope = select_plan(
+        compile_manifest(root / ".github/sync-manifest.yml").to_plan(),
+        mode=plan_scope,
+        changed_paths=changed_paths,
+        base_sha=scope_base,
+        source_commit=source_commit,
     )
-    (entry,) = [entry for entry in current_manifest["scripts"] if entry["source"] == source]
-    manifest = repo / ".github/sync-manifest.yml"
-    manifest.parent.mkdir()
-    manifest.write_text(
-        yaml.safe_dump({"version": current_manifest["version"], "scripts": [entry]}),
-        encoding="utf-8",
-    )
-    delivery_plan = compile_manifest(manifest).to_plan()
+    assert scope["selected_targets"] == [source]
     record_file = tmp_path / "product_edits.json"
 
-    _run_maint68_copy(tmp_path, delivery_plan, repo=consumer)
+    _run_maint68_copy(tmp_path, delivery_plan, repo=consumer, plan_scope=plan_scope)
 
     held_record = json.loads(record_file.read_text(encoding="utf-8"))
     assert held_record["product_edit_checked"] == [source]
@@ -603,7 +610,7 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
 
     issue = {**proposed_issue, "number": 42, "labels": [{"name": "priority:normal"}]}
     issues_file.write_text(json.dumps([issue]), encoding="utf-8")
-    _run_maint68_copy(tmp_path, delivery_plan, repo=consumer)
+    _run_maint68_copy(tmp_path, delivery_plan, repo=consumer, plan_scope=plan_scope)
 
     record = json.loads(record_file.read_text(encoding="utf-8"))
     assert record["product_edit_checked"] == [source]
@@ -621,7 +628,6 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
     artifact_script.write_text(_maint68_step_script("Write sync result artifact"), encoding="utf-8")
     results_dir = tmp_path / "artifacts/consumer-sync-results"
     artifact_file = results_dir / "stranske-Portable-Alpha-Extension-Model.json"
-    source_commit = _git(repo, "rev-parse", "HEAD").strip()
 
     def write_result(*, create_pr_status: str = "") -> dict:
         output = (tmp_path / "github_output").read_text(encoding="utf-8")
@@ -632,6 +638,9 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
             env={
                 "PATH": os.environ["PATH"],
                 "REPO": consumer,
+                "PLAN_ID": delivery_plan["plan_id"],
+                "PLAN_SCOPE": plan_scope,
+                "SCOPE_BASE_SHA": scope_base,
                 "SOURCE_COMMIT": source_commit,
                 "CONSUMER_HEAD_SHA": _git(consumer_root, "rev-parse", "HEAD").strip(),
                 "SYNC_OUTCOME": "success",
@@ -647,6 +656,9 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
 
     sync_result = write_result(create_pr_status="created_pr")
     assert sync_result["repo"] == consumer
+    assert sync_result["plan_id"] == delivery_plan["plan_id"]
+    assert sync_result["plan_scope"] == plan_scope
+    assert sync_result["scope_base_sha"] == scope_base
     assert sync_result["source_commit"] == source_commit
     assert sync_result["consumer_head_sha"] == _git(consumer_root, "rev-parse", "HEAD").strip()
     assert sync_result["status"] == "created_pr"
@@ -711,7 +723,7 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
 
     # A prepared sync replacement leaves the published consumer file edited until delivery.
     old_blob = _git(consumer_root, "rev-parse", f"HEAD:{source}").strip()
-    _git(consumer_root, "add", "--", source, ".gitignore")
+    _git(consumer_root, "add", "--", source)
     assert detect_published_file()["status"] == dpe.EDITED
 
     _git(consumer_root, "commit", "-qm", "sync replacement")
@@ -726,7 +738,7 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
     issues_file.write_text(json.dumps([persisted_issue]), encoding="utf-8")
     edited_body.unlink()
 
-    _run_maint68_copy(tmp_path, delivery_plan, repo=consumer)
+    _run_maint68_copy(tmp_path, delivery_plan, repo=consumer, plan_scope=plan_scope)
 
     replay_result = write_result()
     assert replay_result["repo"] == consumer
