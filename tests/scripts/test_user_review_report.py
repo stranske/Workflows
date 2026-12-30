@@ -608,6 +608,16 @@ def test_first_forty_by_review_date() -> None:
             id="late-fix",
         ),
         pytest.param(
+            "Thanks for catching this regression. Fixed in abc123 to restore the intended behavior.",
+            (True, False, False, False),
+            id="late-fix-restores-intended-behavior",
+        ),
+        pytest.param(
+            "Thanks for catching this regression. Fixed in abc123 to restore the expected behavior.",
+            (True, False, False, False),
+            id="late-fix-restores-expected-behavior",
+        ),
+        pytest.param(
             "This is a false positive.",
             (False, True, False, False),
             id="wrong-only",
@@ -656,6 +666,8 @@ def test_fixed_reply_mentioning_invalid_is_a_code_change(
         "Not a bug; already handled by the guard.",
         "Won't fix - nothing updated.",
         "Disagree, no change needed; existing test already addressed this.",
+        "Not fixed because this is intended behavior.",
+        "The guard was updated last week. This is a false positive.",
     ],
 )
 def test_false_positive_with_fix_verb_is_wrong(reply: str) -> None:

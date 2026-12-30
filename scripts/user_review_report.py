@@ -49,8 +49,6 @@ _EXPLICIT_WRONG_REPLY_RE = re.compile(
     r"false positive|"
     r"not a (?:bug|fault|defect|problem|issue)|"
     r"by design|"
-    r"intended(?:\s+behaviou?r)?|"
-    r"expected\s+behaviou?r|"
     r"already tested|"
     r"won'?t fix|"
     r"wontfix|"
@@ -59,6 +57,8 @@ _EXPLICIT_WRONG_REPLY_RE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
+
+_BEHAVIOR_REPLY_RE = re.compile(r"\b(?:intended|expected\s+behaviou?r)\b", re.IGNORECASE)
 
 _WRONG_REPLY_RE = re.compile(r"\b(?:incorrect|wrong|invalid)\b", re.IGNORECASE)
 
@@ -78,7 +78,7 @@ _FIX_REPLY_RE = re.compile(
     re.IGNORECASE,
 )
 
-_WORD_RE = re.compile(r"\b\w[\w']*\b")
+_NEGATED_FIX_PREFIX_RE = re.compile(r"\b(?:not|never|nothing|no|won['’]?t)\b[^.!?;\n]*$", re.I)
 
 _MACHINE_MARKER_TOKEN_RE = re.compile(
     r"^[a-zA-Z0-9][a-zA-Z0-9.]*[-_:][a-zA-Z0-9._-]+(?::[a-zA-Z0-9._-]+)*(?:$|\s)"
@@ -436,18 +436,16 @@ def _is_machine_reply(body: str) -> bool:
 
 
 def _classify_reply(reply: str) -> str:
-    words = list(_WORD_RE.finditer(reply))
-    first_five_end = words[min(5, len(words)) - 1].end() if words else 0
-    fix = _FIX_REPLY_RE.search(reply)
-    rejection = _EXPLICIT_WRONG_REPLY_RE.search(reply)
-    if rejection is not None:
-        if fix is None or fix.start() >= rejection.start() or fix.end() > first_five_end:
-            return "wrong"
-        # A negated early fix is not an affirmative disposition.
-        if re.search(r"\b(?:not|never|nothing|no|won't|wont)\b", reply[: fix.start()], re.I):
-            return "wrong"
-        return "fix"
-    if fix is not None:
+    if _EXPLICIT_WRONG_REPLY_RE.search(reply):
+        return "wrong"
+    # Intended or expected behavior can describe what a preceding fix restores.
+    behavior = _BEHAVIOR_REPLY_RE.search(reply)
+    if behavior is not None:
+        for fix in _FIX_REPLY_RE.finditer(reply, 0, behavior.start()):
+            if not _NEGATED_FIX_PREFIX_RE.search(reply[: fix.start()]):
+                return "fix"
+        return "wrong"
+    if _FIX_REPLY_RE.search(reply):
         return "fix"
     if _WRONG_REPLY_RE.search(reply) is not None:
         return "wrong"
