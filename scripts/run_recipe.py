@@ -507,6 +507,9 @@ def _make_step_record(
     }
 
 
+_RUN_LOCK_NAME = ".recipe-run.lock"
+
+
 def _check_out_dir_empty(out_dir: Path) -> str | None:
     if out_dir.exists():
         if not out_dir.is_dir():
@@ -514,6 +517,55 @@ def _check_out_dir_empty(out_dir: Path) -> str | None:
         if any(out_dir.iterdir()):
             return f"--out directory must be absent or empty: {out_dir}"
     return None
+
+
+def _claim_out_dir(out_dir: Path) -> tuple[Path, Path]:
+    """Create (if needed) and exclusively claim an empty --out directory.
+
+    Returns (resolved_out_dir, lock_path). Raises ValueError if out_dir cannot
+    be created, is not a directory, is already claimed by another invocation,
+    or contains any pre-existing entries.
+    """
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        resolved_out = out_dir.resolve()
+    except OSError as exc:
+        raise ValueError(f"cannot create --out directory {out_dir}: {exc}") from exc
+
+    lock_path = resolved_out / _RUN_LOCK_NAME
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    try:
+        fd = os.open(lock_path, flags, 0o600)
+    except FileExistsError as exc:
+        raise ValueError(f"--out directory is already in use or non-empty: {resolved_out}") from exc
+    except OSError as exc:
+        raise ValueError(f"cannot claim --out directory {resolved_out}: {exc}") from exc
+
+    try:
+        lock_handle = os.fdopen(fd, "w", encoding="utf-8")
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        with contextlib.suppress(OSError):
+            lock_path.unlink()
+        raise
+
+    try:
+        with lock_handle:
+            lock_handle.write(f"pid={os.getpid()}\n")
+        for entry in resolved_out.iterdir():
+            if entry.name != _RUN_LOCK_NAME:
+                raise ValueError(f"--out directory must be absent or empty: {resolved_out}")
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            lock_path.unlink()
+        raise ValueError(f"cannot claim --out directory {resolved_out}: {exc}") from exc
+    except BaseException:
+        with contextlib.suppress(OSError):
+            lock_path.unlink()
+        raise
+
+    return resolved_out, lock_path
 
 
 def run_recipe(
@@ -560,31 +612,30 @@ def run_recipe(
     started_at = _utc_now_iso()
 
     try:
-        out_path.mkdir(parents=True, exist_ok=True)
-        out_path = out_path.resolve()
-    except OSError as exc:
+        out_path, lock_path = _claim_out_dir(out_path)
+    except BaseException:
         if temp_work is not None:
             temp_work.cleanup()
         else:
             with contextlib.suppress(OSError):
                 run_work_dir.rmdir()
-        raise ValueError(f"cannot create --out directory {out_path}: {exc}") from exc
-
-    checkout_overrides: dict[str, Path] = {
-        repo: Path(path).resolve() for repo, path in (checkouts or {}).items()
-    }
-    python_overrides: dict[str, str] = {
-        # Keep interpreter paths un-resolved so venv symlinks remain active.
-        repo: os.path.abspath(str(path))
-        for repo, path in (pythons or {}).items()
-    }
-
-    clones: dict[tuple[str, str], Path] = {}
-    step_out_dirs: dict[str, Path] = {}
-    step_records: list[dict[str, Any]] = []
-    first_failure: dict[str, str] | None = None
+        raise
 
     try:
+        checkout_overrides: dict[str, Path] = {
+            repo: Path(path).resolve() for repo, path in (checkouts or {}).items()
+        }
+        python_overrides: dict[str, str] = {
+            # Keep interpreter paths un-resolved so venv symlinks remain active.
+            repo: os.path.abspath(str(path))
+            for repo, path in (pythons or {}).items()
+        }
+
+        clones: dict[tuple[str, str], Path] = {}
+        step_out_dirs: dict[str, Path] = {}
+        step_records: list[dict[str, Any]] = []
+        first_failure: dict[str, str] | None = None
+
         for step in recipe["steps"]:
             if first_failure is not None:
                 step_records.append(_make_step_record(step, status="not_run"))
@@ -1035,6 +1086,8 @@ def run_recipe(
         record_path.write_text(json.dumps(run_record, indent=2) + "\n", encoding="utf-8")
         return (0 if status == "passed" else 1), run_record
     finally:
+        with contextlib.suppress(OSError):
+            lock_path.unlink()
         if temp_work is not None:
             temp_work.cleanup()
 
