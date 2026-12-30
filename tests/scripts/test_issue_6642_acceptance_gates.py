@@ -68,6 +68,21 @@ def test_issue_6642_legacy_acceptance_yields_no_deterministic_gates() -> None:
     assert extract_commands(ISSUE_6642_LEGACY_ACCEPTANCE_CRITERIA) == []
 
 
+def test_issue_6642_legacy_task_link_ac_maps_to_checkbox_gate() -> None:
+    """Legacy 'two separate PR checkboxes' AC resolves to TASK_CHECKBOX_LINK_GATE."""
+    resolved = resolve_acceptance_markdown(ISSUE_6642_LEGACY_ACCEPTANCE_CRITERIA, 6642)
+    commands = extract_commands(resolved)
+    assert commands[2].command == TASK_CHECKBOX_LINK_GATE
+    completed = subprocess.run(
+        TASK_CHECKBOX_LINK_GATE,
+        cwd=REPO_ROOT,
+        shell=True,
+        check=False,
+        env={**os.environ, "PYTEST_ADDOPTS": '-m "not slow"'},
+    )
+    assert completed.returncode == 0
+
+
 def test_issue_6642_legacy_acceptance_resolves_to_passing_regression_gates() -> None:
     """Legacy prose-only AC resolves to canonical gates; all documented commands pass."""
     resolved = resolve_acceptance_markdown(ISSUE_6642_LEGACY_ACCEPTANCE_CRITERIA, 6642)
@@ -126,8 +141,8 @@ def test_issue_6642_live_streak_observation_recorded() -> None:
     text = observation.read_text(encoding="utf-8")
     assert "Rounds without ticking a task:" in text
     assert "three gate waits after a task tick" in text
-    assert "keepalive iteration 7" in text
-    assert "Rounds without ticking a task: 13" in text
+    assert "keepalive iteration 8" in text
+    assert "Rounds without ticking a task: 15" in text
 
 
 def test_issue_6642_patch_issue_body_yields_gates() -> None:
