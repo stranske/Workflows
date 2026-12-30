@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import stat
 import subprocess
 import urllib.error
@@ -1498,27 +1499,33 @@ def test_muse_cli_honors_model_flag_and_ignores_malformed_event_lines(tmp_path, 
     monkeypatch.setenv("META_API_KEY", "fixture")
     out = tmp_path / "events.jsonl"
     out.write_text("{not valid json}\n" + _muse_events(text=json.dumps(VERDICT)))
-    model_dump = tmp_path / "model.txt"
+    argv_dump = tmp_path / "muse argv.txt"
     fake = _script(
         tmp_path / "muse",
-        f'echo "$@" > {model_dump}\ncat {out}\n',
+        f'printf "%s\\n" "$@" > {shlex.quote(str(argv_dump))}\ncat {shlex.quote(str(out))}\n',
     )
     outcome = screen.MuseCliJudge(muse=fake, model="muse-custom").invoke("PROMPT")
     assert outcome.payload["verdict"] == "PASS"
-    argv = model_dump.read_text().split()
-    assert "--model" in argv
-    assert argv[argv.index("--model") + 1] == "muse-custom"
+    argv = argv_dump.read_text().splitlines()
+    assert argv[0] == "exec"
+    assert argv.count("--model") == 1
+    model_index = argv.index("--model")
+    assert argv[model_index : model_index + 2] == ["--model", "muse-custom"]
 
 
 def test_cursor_cli_honors_model_flag_and_reports_non_json_stdout(tmp_path, monkeypatch):
     monkeypatch.setenv("CURSOR_API_KEY", "cur-test-key-not-real")
-    argv_dump = tmp_path / "argv.txt"
-    fake = _script(tmp_path / "cursor-agent", f'echo "$@" > {argv_dump}\necho not-json\n')
+    argv_dump = tmp_path / "cursor argv.txt"
+    fake = _script(
+        tmp_path / "cursor-agent",
+        f'printf "%s\\n" "$@" > {shlex.quote(str(argv_dump))}\necho not-json\n',
+    )
     outcome = screen.CursorCliJudge(cursor=fake, model="custom").invoke("PROMPT")
     assert outcome.payload is None and "not JSON" in (outcome.error or "")
-    argv = argv_dump.read_text().split()
-    assert "--model" in argv
-    assert argv[argv.index("--model") + 1] == "custom"
+    argv = argv_dump.read_text().splitlines()
+    assert argv.count("--model") == 1
+    model_index = argv.index("--model")
+    assert argv[model_index : model_index + 2] == ["--model", "custom"]
     assert "PROMPT" not in argv
 
 
