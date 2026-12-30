@@ -1333,7 +1333,7 @@ runtime_fetched:
 
 excluded:
   - path: .github/workflows
-    reason: "The peer override that laid two trial copies over this directory ended with #6559. Every workflow in it is still delivered by its own entry above, and the directory itself was never owned by the sync."
+    reason: "The peer override that laid two trial copies over this directory ended with resolved: #6559. Every workflow in it is still delivered by its own entry above, and the directory itself was never owned by the sync."
 
   - path: .github/copilot-skills/
     reason: "Existing numbered Markdown notes are receiver-owned. Managed Copilot instructions link the immutable Workflows archive."
