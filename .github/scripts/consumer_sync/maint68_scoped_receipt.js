@@ -63,6 +63,13 @@ const PREVIEW_WORKFLOWS = new Set([
   // Write sync result artifact records pre-sync failures as sync_failed, not no_changes (issue #6553).
   // Per-repo Sync result writer only; preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
   '330f0a24f584112fcf2391d7e7653c5cad17e4352ce167c106ec31c4538171c9',
+  // Product-edit reconciliation: replaced conflicts, co-kept require/import deps, upstream routing (#6453)
+  // merged with notify-failure diagnostics (#6515) and pre-sync sync_failed result writer (#6553).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  'e6908fbb0603933b252101fa444dc55b94af0ac74cc05d8fd66d8f9be1b4ee84',
+  // Product-edit reconciliation (#6453) on the merged Maint 68 workflow tree after syncing main (#6428).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '101dd2196be9d02a6d639af148a47cef0346bfbdaed407974292bcfc3a7b6cc3',
 ]);
 const PREPARE = 'Prepare sync from manifest';
 const UPLOAD = 'Upload plan and prospective-diff evidence';
@@ -264,6 +271,13 @@ const SOURCE_WORKFLOWS = new Set([
   // Write sync result artifact records pre-sync failures as sync_failed, not no_changes (issue #6553).
   // Per-repo Sync result writer only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
   '330f0a24f584112fcf2391d7e7653c5cad17e4352ce167c106ec31c4538171c9',
+  // Product-edit reconciliation: replaced conflicts, co-kept require/import deps, upstream routing (#6453)
+  // merged with notify-failure diagnostics (#6515) and pre-sync sync_failed result writer (#6553).
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  'e6908fbb0603933b252101fa444dc55b94af0ac74cc05d8fd66d8f9be1b4ee84',
+  // Product-edit reconciliation (#6453) on the merged Maint 68 workflow tree after syncing main (#6428).
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '101dd2196be9d02a6d639af148a47cef0346bfbdaed407974292bcfc3a7b6cc3',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates, noImpactPreview = false }) {
