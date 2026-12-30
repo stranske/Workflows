@@ -28,7 +28,34 @@ ISSUE_6301_TARGET_PATHS: tuple[str, ...] = (
 # First parent of squash merge 43a3db3 (#6327) on main — pre-PR baseline for coverage.
 MERGE_PARENT_6327 = "cb2fb37f8f903393372d8c0da979982a3d8e336f"
 PR_HEAD_6327 = "ea901f84074f7cdcd459baefea3e2cea662d3a0a"
+# ``origin/main`` revision when hosted-equivalent Gate inventories were recorded (issue #6719).
+ORIGIN_MAIN_6719_MEASURED = "edfac6e18b2e1803c39f598155f25598ffb6c6fb"
 ISSUE_6301_REQUIRED_REDUCTION = 93
+
+# Authoritative missing_lines / missing_branches per target from python3.14 Gate (python-ci) runs
+# on 2026-12-30 — merge parent cb2fb37f8, PR #6327 head ea901f84, and origin/main edfac6e18.
+RECORDED_MERGE_PARENT_6327_COUNTS: dict[str, tuple[int, int]] = {
+    "scripts/consumer_sync/check_consumer_sync_drift.py": (30, 9),
+    "tools/coverage_guard.py": (0, 0),
+    "tools/evaluate_model_benchmark.py": (0, 0),
+    "scripts/check_docs_drift.py": (1, 2),
+    "tools/langchain_client.py": (3, 2),
+    "tools/post_ci_summary.py": (1, 2),
+    "tools/check_model_registry_freshness.py": (1, 1),
+}
+RECORDED_ORIGIN_MAIN_COUNTS: dict[str, tuple[int, int]] = {
+    "scripts/consumer_sync/check_consumer_sync_drift.py": (143, 114),
+    "tools/coverage_guard.py": (0, 0),
+    "tools/evaluate_model_benchmark.py": (0, 0),
+    "scripts/check_docs_drift.py": (0, 0),
+    "tools/langchain_client.py": (0, 0),
+    "tools/post_ci_summary.py": (29, 19),
+    "tools/check_model_registry_freshness.py": (0, 0),
+}
+RECORDED_PR6327_HEAD_COUNTS: dict[str, tuple[int, int]] = dict.fromkeys(
+    ISSUE_6301_TARGET_PATHS, (0, 0)
+)
+RECORDED_PR6327_HEAD_COUNTS["tools/post_ci_summary.py"] = (1, 2)
 
 # Mirrors ``python-ci`` in ``.github/workflows/pr-00-gate.yml`` (coverage job only).
 GATE_PYTEST_MARKERS = "not quarantine and not slow and not requires_network"
@@ -61,6 +88,17 @@ class TargetSummary:
     @property
     def missing_units(self) -> int:
         return sum(row.missing_units for row in self.targets)
+
+
+def coverage_payload_from_recorded(counts: dict[str, tuple[int, int]]) -> dict:
+    """Build a minimal coverage.json-shaped payload from recorded per-target counts."""
+    files: dict[str, dict] = {}
+    for path in ISSUE_6301_TARGET_PATHS:
+        lines, branches = counts.get(path, (0, 0))
+        files[path] = {
+            "summary": {"missing_lines": lines, "missing_branches": branches},
+        }
+    return {"files": files}
 
 
 def summarize_coverage(data: dict) -> TargetSummary:

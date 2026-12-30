@@ -22,6 +22,8 @@ _GATE_SUBPROCESS_ENV_KEYS_TO_DROP = (
 
 RECORDED_COMPARISON_GATE = (
     "python -m pytest "
+    "tests/scripts/test_gate_coverage_target_summary.py::"
+    "test_authoritative_recorded_inventories_cover_seven_targets "
     "tests/scripts/test_gate_coverage_target_summary.py::test_recorded_python314_gate_parent_baseline_totals "
     "tests/scripts/test_gate_coverage_target_summary.py::test_recorded_origin_main_python314_gate_target_counts "
     "tests/scripts/test_gate_coverage_target_summary.py::"

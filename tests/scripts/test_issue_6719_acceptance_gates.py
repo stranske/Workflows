@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from scripts import gate_coverage_target_summary as gate_targets
 from scripts.gate_coverage_target_comparison_acceptance import (
     DELIBERATE_BREAK_GATE,
     ISSUE_6719_ACCEPTANCE_CRITERIA,
@@ -130,6 +131,19 @@ def test_issue_6719_documented_gate_commands_pass() -> None:
 
 def test_issue_6719_documented_gates_all_pass() -> None:
     assert all_documented_gates_pass()
+
+
+def test_issue_6719_shortfall_reproduces_issue_comment_criterion_not_applicable() -> None:
+    """When reduction stays below 93, the 'post issue comment' branch does not apply."""
+    parent = gate_targets.summarize_coverage(
+        gate_targets.coverage_payload_from_recorded(gate_targets.RECORDED_MERGE_PARENT_6327_COUNTS)
+    )
+    main_head = gate_targets.summarize_coverage(
+        gate_targets.coverage_payload_from_recorded(gate_targets.RECORDED_ORIGIN_MAIN_COUNTS)
+    )
+    report = gate_targets.compare_summaries(parent, main_head)
+    assert report["overturns_advisory_finding"] is False
+    assert report["reduction_units"] < gate_targets.ISSUE_6301_REQUIRED_REDUCTION
 
 
 def test_issue_6719_pr_body_reconciles_when_gates_pass() -> None:
