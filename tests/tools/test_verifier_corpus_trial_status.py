@@ -103,7 +103,7 @@ def test_evaluate_status_adjudication_pending_without_token(tmp_path: Path, monk
     monkeypatch.setattr(
         status,
         "report_candidate_status",
-        lambda **kwargs: (None, None),  # noqa: ARG005
+        lambda **kwargs: status.CandidateReportProbe(None, None, "missing_token"),  # noqa: ARG005
     )
     phase, details = status.evaluate_status(
         repo="stranske/Workflows",
@@ -118,6 +118,177 @@ def test_evaluate_status_adjudication_pending_without_token(tmp_path: Path, monk
     )
     assert phase == "adjudication_pending"
     assert details["run_id"] == "52540827258"
+    assert details["report_probe"] == "missing_token"
+
+
+def test_run_is_maint89_corpus_dispatch():
+    assert status.run_is_maint89_corpus_dispatch(
+        {"path": ".github/workflows/maint-89-verifier-shadow-report.yml"}
+    )
+    assert not status.run_is_maint89_corpus_dispatch({"path": ".github/workflows/ci.yml"})
+
+
+def test_validate_explicit_corpus_run_rejects_wrong_workflow(monkeypatch):
+    monkeypatch.setattr(
+        status,
+        "fetch_workflow_run",
+        lambda **kwargs: {"path": ".github/workflows/ci.yml"},  # noqa: ARG005
+    )
+    monkeypatch.setattr(
+        status, "run_has_corpus_report_artifact", lambda **kwargs: True
+    )  # noqa: ARG005
+    _run, err = status.validate_explicit_corpus_run(
+        repo="stranske/Workflows",
+        run_id="1",
+        token="tok",
+    )
+    assert _run is None
+    assert err == "wrong_workflow"
+
+
+def test_evaluate_status_invalid_run_on_explicit_id(tmp_path: Path, monkeypatch):
+    registry = tmp_path / "model_registry.json"
+    registry.write_text(
+        json.dumps(
+            {
+                "selections": [
+                    {
+                        "profile": "verifier-balanced",
+                        "provider": "anthropic",
+                        "model_id": "claude-sonnet-5-5",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        status,
+        "validate_explicit_corpus_run",
+        lambda **kwargs: (None, "wrong_workflow"),  # noqa: ARG005
+    )
+    phase, details = status.evaluate_status(
+        repo="stranske/Workflows",
+        branch="main",
+        candidate="anthropic:claude-sonnet-5-6",
+        model_id="claude-sonnet-5-6",
+        registry_path=registry,
+        profile="verifier-balanced",
+        provider="anthropic",
+        run_id="999",
+        token="tok",
+    )
+    assert phase == "invalid_run"
+    assert details["run_validation"] == "wrong_workflow"
+
+
+def test_evaluate_status_report_unavailable_on_download_error(tmp_path: Path, monkeypatch):
+    registry = tmp_path / "model_registry.json"
+    registry.write_text(
+        json.dumps(
+            {
+                "selections": [
+                    {
+                        "profile": "verifier-balanced",
+                        "provider": "anthropic",
+                        "model_id": "claude-sonnet-5-5",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        status,
+        "find_latest_corpus_dispatch_run",
+        lambda **kwargs: {"id": 5},  # noqa: ARG005
+    )
+    monkeypatch.setattr(
+        status,
+        "report_candidate_status",
+        lambda **kwargs: status.CandidateReportProbe(None, None, "download_error"),  # noqa: ARG005
+    )
+    phase, details = status.evaluate_status(
+        repo="stranske/Workflows",
+        branch="main",
+        candidate="anthropic:claude-sonnet-5-6",
+        model_id="claude-sonnet-5-6",
+        registry_path=registry,
+        profile="verifier-balanced",
+        provider="anthropic",
+        run_id=None,
+        token="tok",
+    )
+    assert phase == "report_unavailable"
+    assert details["report_probe"] == "download_error"
+
+
+def test_evaluate_status_pending_when_report_insufficient_zero_runs(tmp_path: Path, monkeypatch):
+    registry = tmp_path / "model_registry.json"
+    registry.write_text(
+        json.dumps(
+            {
+                "selections": [
+                    {
+                        "profile": "verifier-balanced",
+                        "provider": "anthropic",
+                        "model_id": "claude-sonnet-5-5",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        status,
+        "find_latest_corpus_dispatch_run",
+        lambda **kwargs: {"id": 5},  # noqa: ARG005
+    )
+    monkeypatch.setattr(
+        status,
+        "report_candidate_status",
+        lambda **kwargs: status.CandidateReportProbe("INSUFFICIENT", 0, "ok"),  # noqa: ARG005
+    )
+    phase, details = status.evaluate_status(
+        repo="stranske/Workflows",
+        branch="main",
+        candidate="anthropic:claude-sonnet-5-6",
+        model_id="claude-sonnet-5-6",
+        registry_path=registry,
+        profile="verifier-balanced",
+        provider="anthropic",
+        run_id=None,
+        token="tok",
+    )
+    assert phase == "adjudication_pending"
+    assert details["report_status"] == "INSUFFICIENT"
+    assert details["adjudicated_runs"] == 0
+
+
+def test_report_candidate_status_cleans_temp_dir(tmp_path: Path, monkeypatch):
+    created: list[Path] = []
+
+    def fake_mkdtemp(*, prefix: str):  # noqa: ARG001
+        path = tmp_path / f"dir-{len(created)}"
+        path.mkdir()
+        created.append(path)
+        return str(path)
+
+    monkeypatch.setattr(status.tempfile, "mkdtemp", fake_mkdtemp)
+    monkeypatch.setattr(
+        status.fetch,
+        "download_run_corpus_artifacts_via_api",
+        lambda **kwargs: 1,  # noqa: ARG005
+    )
+    probe = status.report_candidate_status(
+        repo="stranske/Workflows",
+        run_id="1",
+        candidate="anthropic:claude-sonnet-5-6",
+        token="tok",
+    )
+    assert probe.reason == "download_error"
+    assert len(created) == 1
+    assert not created[0].exists()
 
 
 def test_main_json_meets_ready(tmp_path: Path, monkeypatch, capsys):
