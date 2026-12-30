@@ -46,8 +46,6 @@ const ACCEPTANCE_GATE_SCRIPT = path.resolve(__dirname, '../../scripts/runner_lib
 async function resolveAcceptanceMarkdown(markdown, issueNumber) {
   if (!issueNumber) return markdown;
   const body = markdown || '';
-  const commands = await extractAcceptanceCommands(body);
-  if (commands.length > 0) return markdown;
   const stdout = await new Promise((resolve, reject) => {
     const child = execFile(process.env.PYTHON || 'python3', [
       ACCEPTANCE_GATE_SCRIPT, '--resolve-markdown', '--issue', String(issueNumber),

@@ -809,6 +809,29 @@ test('acceptanceGatePlan leaves prose-only criteria unchanged when no runnable g
   assert.equal(plan.markdown, issueBody);
 });
 
+test('acceptanceGatePlan upgrades legacy issue #6672 node-only gate to pytest deliberate-break', async () => {
+  const issueBody = `## Acceptance Criteria
+- [ ] Recorded transcript shows \`node --test --test-name-pattern="script text in a cancelled Gate log is not a rate limit" .github/scripts/__tests__/keepalive-loop.test.js\` passes on \`main\`, fails under the deliberate break, and passes after restore.
+`;
+  const pr = {
+    number: 6679,
+    head: { sha: 'gate-head' },
+    body: 'Closes #6672',
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6672);
+    return { data: { body: issueBody } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 1);
+  assert.match(
+    plan.commands[0].command,
+    /test_issue_6672_named_test_passes_after_restoring_line_level_scan/,
+  );
+  assert.doesNotMatch(plan.commands[0].command, /^node --test/);
+});
+
 test('acceptanceGatePlan loads pytest gates for legacy issue #6614 acceptance prose', async () => {
   const issueBody = `## Tasks
 - [x] Test workflowRefusalBlocksHead on main.
