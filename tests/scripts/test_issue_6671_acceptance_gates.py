@@ -49,6 +49,10 @@ _SYNC_LABEL_GUARD = (
     "python -m pytest tests/docs/test_operating_facts_match_code.py::"
     "test_missing_sync_delivery_label_is_reported[sync:delivery-staging]"
 )
+_ISSUE_OPERATOR_LINKS_GATE = "python -m pytest tests/docs/test_operator_doc_links.py"
+_RUNTIME_AC_OPERATOR_LINKS_GATE = (
+    "python3 -m pytest -p no:cov tests/docs/test_operator_doc_links.py"
+)
 _OPERATOR_LINKS_GATE = 'python -m pytest tests/docs/test_operator_doc_links.py -m "not slow"'
 
 _REGISTRATION_DELIBERATE_BREAK_MARKER = (
@@ -64,7 +68,8 @@ ISSUE_6671_ACCEPTANCE_CRITERIA = f"""
 
 - [ ] `{_REGISTRATION_GATE}` passes: the Maint 68 scoped receipt helper and unit test appear in the `Registration updates and checks` table. {_REGISTRATION_DELIBERATE_BREAK_MARKER}
 - [ ] `{_CORE_LABELS_GATE}` passes on `main`, and `{_SYNC_LABEL_GUARD}` proves a removed `sync:delivery-staging` row is reported (break-and-revert transcript in `agents/cursor-6671.md`).
-- [ ] `{_OPERATOR_LINKS_GATE}` passes after updating stale script references in the cited operator documents.
+- [ ] `{_ISSUE_OPERATOR_LINKS_GATE}` passes after updating stale script references in the cited operator documents.
+- [ ] `{_RUNTIME_AC_OPERATOR_LINKS_GATE}` passes (Orchestrator runtime acceptance command).
 """
 
 ISSUE_6671_PR_ACCEPTANCE_CRITERIA = f"""
@@ -73,7 +78,8 @@ The PR is complete when ALL of these are satisfied:
 
 - [ ] `{_REGISTRATION_GATE}` passes: the Maint 68 scoped receipt helper and unit test appear in the `Registration updates and checks` table. {_REGISTRATION_DELIBERATE_BREAK_MARKER}
 - [ ] `{_CORE_LABELS_GATE}` passes on `main`, and `{_SYNC_LABEL_GUARD}` proves a removed `sync:delivery-staging` row is reported (break-and-revert transcript in `agents/cursor-6671.md`).
-- [ ] `{_OPERATOR_LINKS_GATE}` passes after updating stale script references in the cited operator documents.
+- [ ] `{_ISSUE_OPERATOR_LINKS_GATE}` passes after updating stale script references in the cited operator documents.
+- [ ] `{_RUNTIME_AC_OPERATOR_LINKS_GATE}` passes (Orchestrator runtime acceptance command).
 """
 
 ISSUE_6671_LEGACY_ACCEPTANCE_CRITERIA = """
@@ -98,7 +104,8 @@ def test_issue_6671_acceptance_exposes_pytest_gates() -> None:
         Command(0, _REGISTRATION_GATE),
         Command(1, _CORE_LABELS_GATE),
         Command(1, _SYNC_LABEL_GUARD),
-        Command(2, _OPERATOR_LINKS_GATE),
+        Command(2, _ISSUE_OPERATOR_LINKS_GATE),
+        Command(3, _RUNTIME_AC_OPERATOR_LINKS_GATE),
     ]
 
 
@@ -107,14 +114,15 @@ def test_issue_6671_pr_acceptance_exposes_pytest_gates() -> None:
         Command(0, _REGISTRATION_GATE),
         Command(1, _CORE_LABELS_GATE),
         Command(1, _SYNC_LABEL_GUARD),
-        Command(2, _OPERATOR_LINKS_GATE),
+        Command(2, _ISSUE_OPERATOR_LINKS_GATE),
+        Command(3, _RUNTIME_AC_OPERATOR_LINKS_GATE),
     ]
 
 
 def test_issue_6671_legacy_acceptance_yields_partial_deterministic_gates() -> None:
     assert extract_commands(ISSUE_6671_LEGACY_ACCEPTANCE_CRITERIA) == [
         Command(1, _CORE_LABELS_GATE),
-        Command(2, "python -m pytest tests/docs/test_operator_doc_links.py"),
+        Command(2, _ISSUE_OPERATOR_LINKS_GATE),
     ]
 
 
@@ -129,7 +137,8 @@ def test_issue_6671_legacy_acceptance_no_gates_resolves_to_passing_gates() -> No
         _REGISTRATION_GATE,
         _CORE_LABELS_GATE,
         _SYNC_LABEL_GUARD,
-        _OPERATOR_LINKS_GATE,
+        _ISSUE_OPERATOR_LINKS_GATE,
+        _RUNTIME_AC_OPERATOR_LINKS_GATE,
     ]
     gate_env = {**os.environ, "PYTEST_ADDOPTS": ""}
     for command in commands:
@@ -151,7 +160,8 @@ def test_issue_6671_legacy_acceptance_resolves_to_passing_gates() -> None:
         _REGISTRATION_GATE,
         _CORE_LABELS_GATE,
         _SYNC_LABEL_GUARD,
-        _OPERATOR_LINKS_GATE,
+        _ISSUE_OPERATOR_LINKS_GATE,
+        _RUNTIME_AC_OPERATOR_LINKS_GATE,
     ]
     gate_env = {**os.environ, "PYTEST_ADDOPTS": ""}
     for command in commands:
@@ -165,12 +175,22 @@ def test_issue_6671_legacy_acceptance_resolves_to_passing_gates() -> None:
         assert completed.returncode == 0, command.command
 
 
+def test_issue_6671_runtime_ac_and_registration_gates_remain_extractable() -> None:
+    commands = extract_commands(ISSUE_6671_ACCEPTANCE_CRITERIA)
+    by_command = {command.command for command in commands}
+    assert _REGISTRATION_GATE in by_command
+    assert _RUNTIME_AC_OPERATOR_LINKS_GATE in by_command
+    assert _ISSUE_OPERATOR_LINKS_GATE in by_command
+
+
 def test_issue_6671_documented_gate_commands_pass() -> None:
     gate_env = {**os.environ, "PYTEST_ADDOPTS": ""}
     for gate in (
         _REGISTRATION_GATE,
         _CORE_LABELS_GATE,
         _SYNC_LABEL_GUARD,
+        _ISSUE_OPERATOR_LINKS_GATE,
+        _RUNTIME_AC_OPERATOR_LINKS_GATE,
         _OPERATOR_LINKS_GATE,
     ):
         completed = subprocess.run(

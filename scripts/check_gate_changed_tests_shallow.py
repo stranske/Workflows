@@ -18,6 +18,8 @@ except ModuleNotFoundError:
 
 DEFAULT_MARKERS = "not quarantine and not slow and not requires_network"
 _PY_TEST_FILE_RE = re.compile(r"(^|/)(test_[^/]+\.py|[^/]+_test\.py)$")
+_COLLECTED_RE = re.compile(r"(\d+)\s+tests?\s+collected")
+_NO_TESTS_COLLECTED = "no tests collected"
 
 
 def is_python_test_file(path: str) -> bool:
@@ -28,22 +30,34 @@ def _test_files(base: str, head: str) -> list[str]:
     return [path for path in _changed_files(base, head) if is_python_test_file(path)]
 
 
+def _resolve_head_commit(head: str) -> str:
+    ref = "HEAD^{commit}" if head in {"HEAD", "head"} else f"{head}^{{commit}}"
+    return subprocess.run(
+        ["git", "rev-parse", "--verify", ref],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
 def _shallow_checkout(head: str, destination: Path) -> None:
     git_dir = Path.cwd() / ".git"
     source = git_dir if git_dir.is_dir() else Path.cwd()
+    source_uri = f"file://{source.resolve()}"
+    resolved = _resolve_head_commit(head)
     subprocess.run(
-        ["git", "clone", "--depth", "1", f"file://{source.resolve()}", str(destination)],
+        ["git", "clone", "--depth", "1", source_uri, str(destination)],
         check=True,
         capture_output=True,
         text=True,
     )
-    if head not in {"HEAD", "head"}:
-        resolved = subprocess.run(
-            ["git", "rev-parse", "--verify", f"{head}^{{commit}}"],
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
+    tip = subprocess.run(
+        ["git", "-C", str(destination), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    if tip != resolved:
         subprocess.run(
             ["git", "-C", str(destination), "fetch", "--depth", "1", "origin", resolved],
             check=True,
@@ -56,6 +70,25 @@ def _shallow_checkout(head: str, destination: Path) -> None:
             capture_output=True,
             text=True,
         )
+
+
+def _collected_test_count(cwd: Path, tests: list[str]) -> int | None:
+    """Return items pytest would collect from ``tests`` (ignoring marker expressions)."""
+    completed = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", *tests],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+    )
+    combined = f"{completed.stdout}\n{completed.stderr}"
+    if _NO_TESTS_COLLECTED in combined:
+        return 0
+    match = _COLLECTED_RE.search(combined)
+    if match:
+        return int(match.group(1))
+    if completed.returncode != 0:
+        return None
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -77,6 +110,19 @@ def main(argv: list[str] | None = None) -> int:
     shallow_root = Path(tempfile.mkdtemp(prefix="gate-shallow-"))
     try:
         _shallow_checkout(args.head, shallow_root)
+        collected = _collected_test_count(shallow_root, tests)
+        if collected is None:
+            print(
+                "shallow gate: could not collect tests from added/changed test files",
+                file=sys.stderr,
+            )
+            return 1
+        if collected == 0:
+            print(
+                "shallow gate: changed test files collected zero tests",
+                file=sys.stderr,
+            )
+            return 1
         command = [
             sys.executable,
             "-m",
