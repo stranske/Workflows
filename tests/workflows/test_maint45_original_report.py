@@ -68,7 +68,7 @@ def test_original_junit_preserves_real_repository_cosmetic_marks(
 def test_runtime_markers_and_properties_override_cosmetic_decorators(tmp_path: Path) -> None:
     tests = tmp_path / "tests"
     tests.mkdir()
-    for name in ("__init__.py", "conftest.py", "_autofix_diag.py"):
+    for name in ("__init__.py", "conftest.py", "_autofix_diag.py", "network_guard.py"):
         shutil.copyfile(ROOT / "tests" / name, tests / name)
     (tmp_path / "pytest.ini").write_text(
         "[pytest]\naddopts = --strict-markers\nmarkers =\n    cosmetic\n    runtime\n",

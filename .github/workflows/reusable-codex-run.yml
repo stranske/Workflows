@@ -1087,6 +1087,7 @@ jobs:
       - name: Run Codex
         id: run_codex
         env:
+          WORKFLOWS_TOKEN: ''
           CODEX_HOME: ${{ runner.temp }}/.codex
           CODEX_MODEL_CANDIDATES: ${{ steps.codex_model.outputs.candidates }}
           CODEX_MODEL_SELECTION_REASON: ${{ steps.codex_model.outputs.selection_reason }}

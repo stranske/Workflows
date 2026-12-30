@@ -1,0 +1,400 @@
+#!/usr/bin/env python3
+"""Dispatch Maint 89's labelled verifier corpus trial (operator helper).
+
+Session adjudication still happens outside this command; see
+docs/ops/VERIFIER_SHADOW.md.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from scripts.api_client import post_github_api_no_content  # noqa: E402
+
+WORKFLOW_FILE = "maint-89-verifier-shadow-report.yml"
+WORKFLOW_TITLE = "Maint 89 Verifier Shadow Report"
+_CANDIDATE = re.compile(r"^[a-z0-9-]+:[a-z0-9][a-z0-9._-]*$")
+_REGISTRY_PATH = "config/model_registry.json"
+_DEFAULT_PROFILE = "verifier-balanced"
+
+
+def github_api_token() -> str:
+    """Token for workflow dispatch (GH_TOKEN or GITHUB_TOKEN)."""
+    for key in ("GH_TOKEN", "GITHUB_TOKEN"):
+        value = (os.environ.get(key) or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def default_github_repository() -> str:
+    return (os.environ.get("GITHUB_REPOSITORY") or "").strip()
+
+
+def workflow_dispatch_inputs(
+    *,
+    candidates: str,
+    corpus_fresh: bool,
+    adjudicator: str,
+) -> dict[str, str]:
+    return {
+        "corpus": "true",
+        "corpus_candidates": candidates.strip(),
+        "corpus_adjudicator": adjudicator,
+        "corpus_fresh": "true" if corpus_fresh else "false",
+    }
+
+
+def production_pair_keys(registry: dict) -> set[str]:
+    keys: set[str] = set()
+    for sel in registry.get("selections", []):
+        if str(sel.get("profile", "")).strip() != _DEFAULT_PROFILE:
+            continue
+        provider = str(sel.get("provider", "")).strip().lower()
+        if provider not in {"openai", "anthropic"}:
+            continue
+        model_id = str(sel.get("model_id", "")).strip()
+        if model_id:
+            keys.add(f"{provider}:{model_id}")
+    return keys
+
+
+def load_registry_at_ref(ref: str) -> dict:
+    ref = ref.strip()
+    if not ref:
+        raise ValueError("ref must be non-empty")
+    try:
+        proc = subprocess.run(
+            ["git", "show", f"{ref}:{_REGISTRY_PATH}"],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=_REPO_ROOT,
+        )
+    except OSError as exc:
+        raise ValueError(f"cannot read registry at ref {ref!r}: {exc}") from exc
+    if proc.returncode == 0 and (proc.stdout or "").strip():
+        return json.loads(proc.stdout)
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=_REPO_ROOT,
+    )
+    resolve_ref = subprocess.run(
+        ["git", "rev-parse", ref],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=_REPO_ROOT,
+    )
+    if (
+        proc.returncode != 0
+        and head.returncode == 0
+        and resolve_ref.returncode == 0
+        and head.stdout.strip() == resolve_ref.stdout.strip()
+    ):
+        local_path = _REPO_ROOT / _REGISTRY_PATH
+        return json.loads(local_path.read_text(encoding="utf-8"))
+    detail = (proc.stderr or proc.stdout or "git show failed").strip()[:300]
+    raise ValueError(f"cannot load {_REGISTRY_PATH} at ref {ref!r}: {detail}")
+
+
+def dispatch_via_github_api(
+    *,
+    repo: str,
+    ref: str,
+    inputs: dict[str, str],
+    token: str,
+    dry_run: bool,
+) -> int:
+    if not repo or "/" not in repo:
+        print("repo must be owner/name", file=sys.stderr)
+        return 2
+    if not ref.strip():
+        print("ref must be non-empty", file=sys.stderr)
+        return 2
+    if not token.strip():
+        print("token must be non-empty", file=sys.stderr)
+        return 2
+    path = f"/repos/{repo}/actions/workflows/{WORKFLOW_FILE}/dispatches"
+    body = {"ref": ref.strip(), "inputs": inputs}
+    if dry_run:
+        print(f"POST {path} ref={ref!r} inputs={inputs!r}")
+        return 0
+    try:
+        post_github_api_no_content(path, token.strip(), body)
+    except HTTPError as exc:
+        detail = (exc.read() or b"").decode("utf-8", errors="replace")[:500]
+        print(f"workflow dispatch failed: HTTP {exc.code} {detail}", file=sys.stderr)
+        return 1
+    except (URLError, ValueError, RuntimeError) as exc:
+        print(f"workflow dispatch failed: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def validate_corpus_dispatch(candidates: str, ref: str) -> None:
+    """Refuse a dispatch that would not grade the candidate against the
+    registry incumbent.
+
+    The corpus trial always runs the production pair from
+    ``config/model_registry.json`` ``selections`` at the dispatched ref.
+    If the Anthropic selection already names the candidate (as on
+    maint-89 run 52457431226), both production judges are the new models
+    and blind adjudication cannot compare the candidate to the
+    incumbent.
+    """
+    cand_parts = [p.strip() for p in candidates.split(",") if p.strip()]
+    if not cand_parts:
+        raise ValueError("candidates must be non-empty (provider:model or comma-separated list)")
+
+    registry = load_registry_at_ref(ref)
+    prod = production_pair_keys(registry)
+    if not prod:
+        raise ValueError("no openai/anthropic production judges resolved from the registry")
+
+    overlap = sorted(set(cand_parts) & prod)
+    if overlap:
+        joined = ", ".join(overlap)
+        raise ValueError(
+            f"candidate(s) {joined} already in the production pair at this ref ({sorted(prod)}); "
+            "restore the incumbent in config/model_registry.json selections before dispatching"
+        )
+
+
+def build_gh_argv(
+    *,
+    ref: str,
+    candidates: str,
+    corpus_fresh: bool,
+    adjudicator: str,
+) -> list[str]:
+    if not ref.strip():
+        raise ValueError("ref must be non-empty")
+    cand = candidates.strip()
+    if not cand:
+        raise ValueError("candidates must be non-empty (provider:model or comma-separated list)")
+    for part in cand.split(","):
+        token = part.strip()
+        if not token or not _CANDIDATE.match(token):
+            raise ValueError(f"invalid candidate {token!r}; expected provider:model")
+    if adjudicator not in {"session", "api"}:
+        raise ValueError("adjudicator must be session or api")
+    argv = [
+        "gh",
+        "workflow",
+        "run",
+        WORKFLOW_TITLE,
+        "--ref",
+        ref,
+        "-f",
+        "corpus=true",
+        "-f",
+        f"corpus_candidates={cand}",
+        "-f",
+        f"corpus_adjudicator={adjudicator}",
+        "-f",
+        f"corpus_fresh={'true' if corpus_fresh else 'false'}",
+    ]
+    return argv
+
+
+def _candidate_provider_model(candidates: str) -> tuple[str, str]:
+    first = candidates.split(",")[0].strip()
+    if ":" not in first:
+        raise ValueError(f"invalid candidate {first!r}; expected provider:model")
+    provider, model_id = first.split(":", 1)
+    return provider.strip(), model_id.strip()
+
+
+def operator_runbook_lines(
+    *,
+    ref: str,
+    candidates: str,
+    adjudicator: str,
+    corpus_fresh: bool,
+) -> list[str]:
+    """Operator steps after dispatch through registry promotion (session
+    adjudication path)."""
+    dispatch_cmd = subprocess.list2cmdline(
+        build_gh_argv(
+            ref=ref,
+            candidates=candidates,
+            corpus_fresh=corpus_fresh,
+            adjudicator=adjudicator,
+        )
+    )
+    helper = (
+        f"python3 tools/dispatch_verifier_corpus_trial.py --ref {ref} " f"--candidates {candidates}"
+    )
+    if adjudicator != "session":
+        helper += f" --adjudicator {adjudicator}"
+    if not corpus_fresh:
+        helper += " --no-fresh"
+    promo_provider, promo_model = _candidate_provider_model(candidates)
+    return [
+        "Verifier corpus trial operator runbook",
+        "",
+        "1. Dispatch Maint 89 on the PR branch (gh auth or GITHUB_TOKEN with --via-api):",
+        f"   {helper}",
+        f"   {helper} --via-api   # GitHub Actions / CI without gh login",
+        f"   (equivalent: {dispatch_cmd})",
+        "",
+        "2. Record the workflow run id:",
+        "   gh run list --workflow='Maint 89 Verifier Shadow Report' -L 3",
+        "",
+        "3. After the run finishes, download corpus shards and blind prompts:",
+        "   python3 tools/verifier_corpus_fetch_run.py --run-id <RUN_ID> "
+        "--prepare-prompts prompts/",
+        "   python3 tools/verifier_corpus_fetch_run.py --run-id <RUN_ID> --via-api "
+        f"--candidate {candidates.split(',')[0].strip()}   # Actions / CI without gh login",
+        "",
+        "4. Session adjudication (see docs/ops/VERIFIER_SHADOW.md): answer prompts, then:",
+        "   python -m tools.verifier_shadow_corpus apply <corpus-shard-json> ...",
+        "   python -m tools.verifier_shadow_corpus report <corpus-shard-json> ...",
+        "",
+        "5. When report JSON shows MEETS for the candidate, promote the registry:",
+        "   python3 tools/apply_verifier_corpus_registry_promotion.py \\",
+        "     --report-json maint-89-run-<RUN_ID>-report.json --run-id <RUN_ID> \\",
+        f"     --provider {promo_provider} --model-id {promo_model} --write",
+        "",
+        "6. Verify: python3 tools/check_model_pins.py prints `0 stale` for registry selections.",
+    ]
+
+
+def dispatch(
+    argv: Sequence[str],
+    *,
+    dry_run: bool,
+    gh_executable: str = "gh",
+) -> int:
+    cmd = list(argv)
+    cmd[0] = gh_executable
+    if dry_run:
+        print(subprocess.list2cmdline(cmd))
+        return 0
+    proc = subprocess.run(cmd, check=False)
+    return int(proc.returncode)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--ref",
+        required=True,
+        help="Git ref to run against (branch or tag; production pair comes from model_registry.json)",
+    )
+    parser.add_argument(
+        "--candidates",
+        required=True,
+        help="Comma-separated provider:model list (empty in workflow means every shadow candidate)",
+    )
+    parser.add_argument(
+        "--adjudicator",
+        choices=["session", "api"],
+        default="session",
+        help="session: blind Claude Code adjudication (default); api: paid API adjudicator",
+    )
+    parser.add_argument(
+        "--no-fresh",
+        action="store_true",
+        help="Resume shard checkpoints with unchanged candidates (omit after changing candidates)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the gh invocation and exit 0",
+    )
+    parser.add_argument(
+        "--skip-preflight",
+        action="store_true",
+        help="Skip registry incumbent checks (not for promotion trials)",
+    )
+    parser.add_argument(
+        "--print-runbook",
+        action="store_true",
+        help="Print dispatch through registry promotion steps and exit 0",
+    )
+    parser.add_argument(
+        "--via-api",
+        action="store_true",
+        help="POST workflow_dispatch via GitHub REST API (uses GH_TOKEN or GITHUB_TOKEN)",
+    )
+    parser.add_argument(
+        "--repo",
+        default="",
+        help="owner/repo for --via-api (default: GITHUB_REPOSITORY)",
+    )
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    corpus_fresh = not args.no_fresh
+    token = github_api_token()
+    use_api = args.via_api or (shutil.which("gh") is None and bool(token))
+    if not args.dry_run and not args.print_runbook and not use_api and shutil.which("gh") is None:
+        print(
+            "gh CLI not found on PATH; set GITHUB_TOKEN and pass --via-api",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        if not args.skip_preflight:
+            validate_corpus_dispatch(args.candidates, args.ref)
+        cmd = build_gh_argv(
+            ref=args.ref,
+            candidates=args.candidates,
+            corpus_fresh=corpus_fresh,
+            adjudicator=args.adjudicator,
+        )
+        api_inputs = workflow_dispatch_inputs(
+            candidates=args.candidates,
+            corpus_fresh=corpus_fresh,
+            adjudicator=args.adjudicator,
+        )
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    if args.print_runbook:
+        for line in operator_runbook_lines(
+            ref=args.ref,
+            candidates=args.candidates,
+            adjudicator=args.adjudicator,
+            corpus_fresh=corpus_fresh,
+        ):
+            print(line)
+        return 0
+
+    if use_api:
+        repo = (args.repo or default_github_repository()).strip()
+        if not token:
+            print("GH_TOKEN or GITHUB_TOKEN required for --via-api", file=sys.stderr)
+            return 2
+        return dispatch_via_github_api(
+            repo=repo,
+            ref=args.ref,
+            inputs=api_inputs,
+            token=token,
+            dry_run=args.dry_run,
+        )
+
+    return dispatch(cmd, dry_run=args.dry_run)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())
