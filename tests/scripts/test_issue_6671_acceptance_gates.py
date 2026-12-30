@@ -58,6 +58,16 @@ _REGISTRATION_DELIBERATE_BREAK_MARKER = (
     "test-file=tests/docs/test_labels_template_sync.py "
     "break-file=docs/ops/CONSUMER_REPO_MAINTENANCE.md -->"
 )
+# Parent of #6678 (`412ad472b`), which added the registration table row. Replaying the
+# marker against current origin/main is hollow once that row is on main.
+_REGISTRATION_DELIBERATE_BREAK_BASE = "412ad472b^"
+
+
+def _registration_deliberate_break_base() -> str | None:
+    for ref in (_REGISTRATION_DELIBERATE_BREAK_BASE, "faba53f8a7767f386ad442c2cf096c91bae084fd"):
+        if _git_ref_available(ref):
+            return ref
+    return None
 
 ISSUE_6671_ACCEPTANCE_CRITERIA = f"""
 ## Acceptance Criteria
@@ -184,10 +194,12 @@ def test_issue_6671_documented_gate_commands_pass() -> None:
 
 
 @pytest.mark.skipif(
-    not _git_ref_available("origin/main"),
-    reason="deliberate-break archive needs origin/main (unavailable in Gate shallow checkout)",
+    _registration_deliberate_break_base() is None,
+    reason="deliberate-break archive needs the pre-#6678 base ref (unavailable in shallow checkout)",
 )
 def test_issue_6671_registration_deliberate_break_marker_passes(tmp_path: Path) -> None:
+    deliberate_break_base = _registration_deliberate_break_base()
+    assert deliberate_break_base is not None
     pr_body = (
         "## Acceptance Criteria\n\n"
         f"- [ ] `{_REGISTRATION_GATE}` with table row present. {_REGISTRATION_DELIBERATE_BREAK_MARKER}\n"
@@ -199,6 +211,8 @@ def test_issue_6671_registration_deliberate_break_marker_passes(tmp_path: Path) 
         [
             sys.executable,
             str(REPO_ROOT / "scripts" / "check_deliberate_break.py"),
+            "--base",
+            deliberate_break_base,
             "--pr-body-file",
             str(body_file),
             # Tamper-check needs base..head history; Gate shallow checkout is depth-1.
