@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.70.2](https://github.com/stranske/Workflows/compare/v1.70.1...v1.70.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* **autofix:** require independent confirmation before editing from CI log excerpts ([#6711](https://github.com/stranske/Workflows/issues/6711)) ([8bdce2d](https://github.com/stranske/Workflows/commit/8bdce2d862fd2cc32e15b1c06932dd53c788d29a))
+* **health-85:** support &gt;1 MB reports, throttle checkpointing, and isolated replay test ([#6709](https://github.com/stranske/Workflows/issues/6709)) ([#6712](https://github.com/stranske/Workflows/issues/6712)) ([542ee0b](https://github.com/stranske/Workflows/commit/542ee0b7750f8f713f28ccfe576ddb0b79df4157))
+
 ## [1.70.1](https://github.com/stranske/Workflows/compare/v1.70.0...v1.70.1) (2026-12-30)
 
 
