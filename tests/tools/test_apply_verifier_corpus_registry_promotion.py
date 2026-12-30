@@ -110,6 +110,51 @@ def test_refuses_when_status_is_not_meets():
         )
 
 
+def test_refuses_when_report_labels_use_stale_openai_production_partner():
+    report = _meets_report()
+    report["labels"] = {
+        "production:openai:gpt-6.1-sol": {"usable": 1},
+        "production:anthropic:claude-sonnet-5-5": {"usable": 1},
+        "candidate:anthropic:claude-sonnet-5-6": {"usable": 1},
+    }
+    with pytest.raises(ValueError, match="production:openai:gpt-6.2-sol"):
+        promo.apply_corpus_promotion(
+            _registry(),
+            report,
+            profile="verifier-balanced",
+            provider="anthropic",
+            model_id="claude-sonnet-5-6",
+            run_id="52540827258",
+            today=date(2026, 12, 29),
+            corpus_candidates="anthropic:claude-sonnet-5-6",
+        )
+
+
+def test_incumbent_label_check_scoped_to_matching_profile():
+    registry = _registry()
+    registry["selections"].append(
+        {
+            "profile": "other-profile",
+            "provider": "openai",
+            "model_id": "gpt-other",
+            "evidence_ids": [],
+        }
+    )
+    out = promo.apply_corpus_promotion(
+        registry,
+        _meets_report(),
+        profile="verifier-balanced",
+        provider="anthropic",
+        model_id="claude-sonnet-5-6",
+        run_id="52540827258",
+        today=date(2026, 12, 29),
+        corpus_candidates="anthropic:claude-sonnet-5-6",
+    )
+    sel = promo._selection(out, profile="verifier-balanced", provider="anthropic")
+    assert sel is not None
+    assert sel["model_id"] == "claude-sonnet-5-6"
+
+
 def test_api_adjudicator_wording_in_evidence():
     report = _meets_report()
     out = promo.apply_corpus_promotion(
