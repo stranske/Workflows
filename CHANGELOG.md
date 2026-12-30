@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.70.7](https://github.com/stranske/Workflows/compare/v1.70.6...v1.70.7) (2026-12-30)
+
+
+### Bug Fixes
+
+* **deliberate-break:** prefer non-test implementation path in fallback inference ([#6676](https://github.com/stranske/Workflows/issues/6676)) ([de97e1c](https://github.com/stranske/Workflows/commit/de97e1c0816629229972315e4d4cf80aa373bd00))
+* **gate:** run unreadable-workflow check from default-branch scripts ([#6589](https://github.com/stranske/Workflows/issues/6589)) ([#6632](https://github.com/stranske/Workflows/issues/6632)) ([adf11ba](https://github.com/stranske/Workflows/commit/adf11bad48c0b7d6931402dc25af65aecea489c5))
+
 ## [1.70.6](https://github.com/stranske/Workflows/compare/v1.70.5...v1.70.6) (2026-12-30)
 
 
