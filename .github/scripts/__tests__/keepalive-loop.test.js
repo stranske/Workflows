@@ -10437,6 +10437,10 @@ for (const [formId, acceptance, peer, nested] of [
   ['colon_ac', 'Acceptance Criteria:', 'Tasks:', '#### Functional checks'],
   ['colon_acc', 'Acceptance:', 'Tasks:', '**Functional checks**'],
   ['colon_dod', 'Definition of Done:', 'Tasks:', '### Subchecks'],
+  ['bare_ac', 'Acceptance Criteria', 'Tasks', '#### Functional checks'],
+  ['bare_acc', 'Acceptance', 'Tasks', '**Functional checks**'],
+  ['bare_dod', 'Definition of Done', 'Tasks', '### Subchecks'],
+  ['bare_done', 'Done Criteria', 'Tasks', '#### Functional checks'],
 ]) {
   for (const [newlineId, newline] of [['lf', '\n'], ['crlf', '\r\n']]) {
     test(`autoReconcileTasks recognizes scope parser acceptance heading forms (${formId}, ${newlineId})`, async () => {
@@ -10458,6 +10462,24 @@ for (const [formId, acceptance, peer, nested] of [
       assert.equal(lines[6], `- [x] ${task}`, 'Tasks copy is checked');
     });
   }
+}
+
+for (const [newlineId, newline] of [['lf', '\n'], ['crlf', '\r\n']]) {
+  test(`autoReconcileTasks preserves bare Acceptance Criteria copy after bare Tasks (${newlineId})`, async () => {
+    const task = 'Add widget.js';
+    const body = [
+      'Tasks',
+      `- [ ] ${task}`,
+      '',
+      'Acceptance Criteria',
+      `- [ ] ${task}`,
+    ].join(newline);
+    const outcome = await runAutoReconcile(body, [task]);
+    const lines = outcome.body.split(newline);
+    assert.equal(outcome.result.updated, true);
+    assert.equal(lines[1], `- [x] ${task}`, 'bare Tasks copy is checked');
+    assert.equal(lines[4], `- [ ] ${task}`, 'bare Acceptance Criteria copy stays unchecked');
+  });
 }
 
 test('autoReconcileTasks treats Acceptance notes heading as non-acceptance', async () => {

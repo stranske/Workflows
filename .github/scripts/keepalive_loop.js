@@ -7371,14 +7371,14 @@ async function analyzeTaskCompletion({ github: rawGithub, context, prNumber, bas
  * @param {object} [params.core] - Optional core for logging
  * @returns {Promise<{updated: boolean, tasksChecked: number, details: string}>}
  */
-// Section labels issue_scope_parser.js accepts (its SECTION_DEFS aliases), as `Label:` or bold.
-const RECONCILE_COLON_HEADING_LABELS = new Set([
+// Section labels issue_scope_parser.js accepts (its SECTION_DEFS aliases), bare, as `Label:`, or bold.
+const RECONCILE_SECTION_HEADING_LABELS = new Set([
   'scope', 'issue scope', 'why', 'background', 'context', 'overview',
   'tasks', 'task', 'task list', 'implementation', 'implementation notes', 'to do', 'todo', 'to-do',
   'acceptance criteria', 'acceptance', 'definition of done', 'done criteria',
 ]);
 
-// ATX headings keep their level; bold/underline and `Label:` section headings count as level 2.
+// ATX headings keep their level; bold/underline, `Label:`, and bare section labels count as level 2.
 // Any other bold line is a subheading (level 7): it can never end an acceptance section.
 function parseReconcileHeading(line) {
   const atx = parseHeading(line);
@@ -7386,11 +7386,11 @@ function parseReconcileHeading(line) {
   const bold = line.match(/^\s*(?:\*\*|__)(.+?)(?:\*\*|__)\s*:?\s*$/);
   if (bold && bold[1].trim()) {
     const title = bold[1].trim().replace(/\s*:\s*$/, '');
-    return { level: RECONCILE_COLON_HEADING_LABELS.has(title.toLowerCase()) ? 2 : 7, title };
+    return { level: RECONCILE_SECTION_HEADING_LABELS.has(title.toLowerCase()) ? 2 : 7, title };
   }
-  const colon = line.match(/^\s*([A-Za-z][A-Za-z -]*?)\s*:\s*$/);
-  if (colon && RECONCILE_COLON_HEADING_LABELS.has(colon[1].toLowerCase())) {
-    return { level: 2, title: colon[1] };
+  const plain = String(line || '').trim().replace(/\s*:\s*$/, '').trim();
+  if (plain && RECONCILE_SECTION_HEADING_LABELS.has(plain.toLowerCase())) {
+    return { level: 2, title: plain };
   }
   return null;
 }
