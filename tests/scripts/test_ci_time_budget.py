@@ -587,7 +587,9 @@ def test_daily_runs_reload_native_sources_and_publish_before_recovery_closure(
             assert item["p50_minutes"] == (
                 None
                 if earlier == 3 and interruption == "unavailable"
-                else 11 if earlier == 0 or (earlier == 3 and interruption == "over_target") else 10
+                else 11
+                if earlier == 0 or (earlier == 3 and interruption == "over_target")
+                else 10
             )
             assert item["source_run_url"] == (
                 f"https://github.com/{budget.SOURCE_REPO}/actions/runs/{2000 + earlier}"
