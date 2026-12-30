@@ -84,6 +84,16 @@ def _json_result(verdict: str, **fields: object) -> dict[str, object]:
     return {"verdict": verdict, **fields}
 
 
+def _format_marker_hint(spec: DeliberateBreakSpec) -> str:
+    """Return a copy-paste explicit deliberate-break marker line for PR descriptions."""
+
+    marker = (
+        f"deliberate-break: test={shlex.quote(spec.test_id)} "
+        f"test-file={shlex.quote(spec.test_file)} break-file={shlex.quote(spec.break_file)}"
+    )
+    return marker if marker.isprintable() else MARKER_HINT_TEMPLATE
+
+
 def _subprocess_output_text(value: str | bytes | None) -> str | None:
     """Normalize captured subprocess output for JSON result payloads."""
     if isinstance(value, bytes):
@@ -1560,11 +1570,7 @@ def verify_spec(
         spec, base=base, head=head, cwd=cwd, enforce_tamper=enforce_tamper, pr_body=pr_body
     )
     if result["verdict"] != VERDICT_PASS:
-        marker = (
-            f"deliberate-break: test={shlex.quote(spec.test_id)} "
-            f"test-file={shlex.quote(spec.test_file)} break-file={shlex.quote(spec.break_file)}"
-        )
-        result["marker_hint"] = marker if marker.isprintable() else MARKER_HINT_TEMPLATE
+        result["marker_hint"] = _format_marker_hint(spec)
     return result
 
 

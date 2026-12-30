@@ -212,6 +212,14 @@ def test_skipped_on_this_runner(tmp_path, monkeypatch, capsys, skip_phase, quiet
         "app.py",
     )
 
+    direct = verify_spec(
+        parse_deliberate_break_spec(body),
+        base=base,
+        enforce_tamper=False,
+    )
+    assert direct["reason"] == "test-skipped-on-this-runner"
+    assert parse_deliberate_break_spec(direct["marker_hint"]) == marker_spec
+
 
 def test_new_test_file_absent_on_base_skips_base_archive_rerun(tmp_path, monkeypatch) -> None:
     """Regression: a newly added test file must not run the named node against base archive."""
