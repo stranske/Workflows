@@ -25,6 +25,9 @@ from scripts.runner_lib.acceptance_gate import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+# Parent of the commit that added the registration row; unlike origin/main,
+# this remains a known failing base after the documentation fix is merged.
+_REGISTRATION_BASE = "faba53f8a7767f386ad442c2cf096c91bae084fd"
 
 
 def _git_ref_available(ref: str) -> bool:
@@ -204,8 +207,8 @@ def test_issue_6671_documented_gate_commands_pass() -> None:
 
 
 @pytest.mark.skipif(
-    not _git_ref_available("origin/main"),
-    reason="deliberate-break archive needs origin/main (unavailable in Gate shallow checkout)",
+    not _git_ref_available(_REGISTRATION_BASE),
+    reason="historical deliberate-break base unavailable in shallow checkout",
 )
 def test_issue_6671_registration_deliberate_break_marker_passes(tmp_path: Path) -> None:
     pr_body = (
@@ -219,6 +222,8 @@ def test_issue_6671_registration_deliberate_break_marker_passes(tmp_path: Path) 
         [
             sys.executable,
             str(REPO_ROOT / "scripts" / "check_deliberate_break.py"),
+            "--base",
+            _REGISTRATION_BASE,
             "--pr-body-file",
             str(body_file),
             # Tamper-check needs base..head history; Gate shallow checkout is depth-1.
