@@ -2672,7 +2672,9 @@ def test_a_passing_verdict_exits_zero(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("PR_BODY", MARKER)
     _stub_verdict(monkeypatch, VERDICT_PASS)
     assert deliberate_break.main([]) == 0
-    capsys.readouterr()
+    captured = capsys.readouterr()
+    assert "marker_hint" not in json.loads(captured.out)
+    assert captured.err == ""
 
 
 @pytest.mark.parametrize("verdict", [VERDICT_BROKEN, VERDICT_HOLLOW, "ERROR"])
@@ -2683,11 +2685,47 @@ def test_any_non_passing_verdict_exits_non_zero(tmp_path, monkeypatch, capsys, v
     monkeypatch.setenv("PR_BODY", MARKER)
     _stub_verdict(monkeypatch, verdict)
     assert deliberate_break.main([]) == 1
-    result = json.loads(capsys.readouterr().out)
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
     assert result["marker_hint"] == (
         "deliberate-break: test=tests/test_app.py::test_value "
         "test-file=tests/test_app.py break-file=app.py"
     )
+    assert result["marker_hint"] in captured.err.splitlines()
+
+
+def test_inferred_break_failure_prints_a_parseable_explicit_marker(tmp_path, monkeypatch, capsys):
+    _capture_outputs(tmp_path, monkeypatch)
+    monkeypatch.setenv(
+        "PR_BODY",
+        "## Acceptance Criteria\n"
+        "- Named test: `tests/test_app.py::test_value[hello world]`\n"
+        "- Deliberate break: revert `src/app.py`.\n",
+    )
+    seen = _stub_verdict(monkeypatch, VERDICT_HOLLOW)
+
+    assert deliberate_break.main([]) == 1
+
+    captured = capsys.readouterr()
+    marker = json.loads(captured.out)["marker_hint"]
+    assert marker in captured.err.splitlines()
+    assert parse_deliberate_break_spec(marker) == seen["spec"]
+    assert seen["spec"].test_id == "tests/test_app.py::test_value[hello world]"
+
+
+def test_invalid_marker_failure_prints_the_required_fields(tmp_path, monkeypatch, capsys):
+    out = _capture_outputs(tmp_path, monkeypatch)
+    monkeypatch.setenv("PR_BODY", "deliberate-break: test=tests/test_app.py::test_value")
+
+    assert deliberate_break.main([]) == 1
+
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
+    assert result["verdict"] == VERDICT_BROKEN
+    assert result["reason"] == "invalid-marker"
+    assert result["marker_hint"] == "deliberate-break: test=... test-file=... break-file=..."
+    assert result["marker_hint"] in captured.err.splitlines()
+    assert out.read_text(encoding="utf-8") == f"verdict={VERDICT_BROKEN}\n"
 
 
 def test_the_verdict_reaches_the_workflow_output(tmp_path, monkeypatch, capsys):

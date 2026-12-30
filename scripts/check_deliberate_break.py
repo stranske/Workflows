@@ -1850,27 +1850,42 @@ def main(argv: list[str] | None = None) -> int:
     else:
         body = os.environ.get(args.pr_body_env, "")
 
-    spec = parse_deliberate_break_spec(body)
-    if spec is None:
-        _write_github_output(has_marker="false", verdict=VERDICT_SKIPPED)
-        print(json.dumps(_json_result(VERDICT_SKIPPED, reason="no deliberate-break marker")))
-        print("skipped: no deliberate-break marker")
-        return 0
+    spec = None
+    try:
+        spec = parse_deliberate_break_spec(body)
+    except ValueError:
+        result = _json_result(VERDICT_BROKEN, reason="invalid-marker")
+    else:
+        if spec is None:
+            _write_github_output(has_marker="false", verdict=VERDICT_SKIPPED)
+            print(json.dumps(_json_result(VERDICT_SKIPPED, reason="no deliberate-break marker")))
+            print("skipped: no deliberate-break marker")
+            return 0
 
-    _write_github_output(has_marker="true")
-    result = verify_spec(
-        spec,
-        base=args.base,
-        head=args.head,
-        enforce_tamper=not args.no_tamper_check,
-        pr_body=body,
-    )
+        _write_github_output(has_marker="true")
+        result = verify_spec(
+            spec,
+            base=args.base,
+            head=args.head,
+            enforce_tamper=not args.no_tamper_check,
+            pr_body=body,
+        )
     passed = result["verdict"] == VERDICT_PASS
     if not passed:
-        result["marker_hint"] = (
-            f"deliberate-break: test={shlex.quote(spec.test_id)} "
-            f"test-file={shlex.quote(spec.test_file)} break-file={shlex.quote(spec.break_file)}"
+        marker_hint = "deliberate-break: test=... test-file=... break-file=..."
+        if spec is not None:
+            marker = (
+                f"deliberate-break: test={shlex.quote(spec.test_id)} "
+                f"test-file={shlex.quote(spec.test_file)} break-file={shlex.quote(spec.break_file)}"
+            )
+            if marker.isprintable():
+                marker_hint = marker
+        result["marker_hint"] = marker_hint
+        print(
+            "Set the intended test and source file explicitly in the PR description.",
+            file=sys.stderr,
         )
+        print(marker_hint, file=sys.stderr)
     _write_github_output(verdict=str(result["verdict"]))
     print(json.dumps(result, sort_keys=True))
     return 0 if passed else 1
