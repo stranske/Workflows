@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from scripts import issue_6358_acceptance
+from scripts import issue_6358_acceptance, issue_6573_acceptance
 from scripts.runner_lib.acceptance_gate import extract_commands
 from scripts.runner_lib.keepalive_canonical_acceptance import (
     patch_issue_body_for_extractable_gates,
@@ -51,3 +51,15 @@ def test_patch_is_noop_when_gates_already_extractable() -> None:
 def test_patch_unknown_issue_number_is_noop() -> None:
     body = "## Acceptance Criteria\n- [ ] Named test only.\n"
     assert patch_issue_body_for_extractable_gates(999999, body) == body
+
+
+def test_patch_pr_6573_legacy_acceptance_yields_pytest_gates() -> None:
+    legacy = """### Acceptance Criteria
+The PR is complete when ALL of these are satisfied:
+
+- [ ] Named test: `test_a_head_without_a_gate_run_shows_a_pending_gate` in `tests/workflows/test_gate_pending_status.py`.
+"""
+    patched = patch_pr_body_for_extractable_gates(6573, legacy)
+    commands = extract_commands(patched)
+    assert len(commands) == 6
+    assert commands == extract_commands(issue_6573_acceptance.PR_ACCEPTANCE_CRITERIA_SECTION)
