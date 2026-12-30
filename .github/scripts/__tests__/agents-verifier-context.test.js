@@ -1682,6 +1682,245 @@ test('buildVerifierContext preserves exact-head artifacts when PR comment retrie
   removeVerifierDiffArtifacts(result);
 });
 
+const artifactOnlyAcceptancePrBody = [
+  '# Summary',
+  'Artifact-only acceptance classifier exercise.',
+  '',
+  '## Tasks',
+  '- [ ] Upload workflow artifact proof',
+  '',
+  '## Acceptance Criteria',
+  '- [ ] Evidence must be uploaded as a workflow artifact.',
+].join('\n');
+
+test('buildVerifierContext omits unavailable optional comment retrieval when only artifacts are required', async () => {
+  const headSha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const { core, result } = await buildEvidenceContext({
+    prBody: artifactOnlyAcceptancePrBody,
+    commentError: new Error('secondary rate limit'),
+    runsForRepo: { [headSha]: [{ id: 321, head_sha: headSha }] },
+    artifactsByRun: { 321: [{ id: 17, name: 'head-proof', size_in_bytes: 120, expired: false }] },
+    artifactDownloads: { 17: Buffer.from('zip bytes') },
+  }, {
+    extractArtifactText() {
+      return { text: 'artifact-only proof', entryCount: 1, truncated: false };
+    },
+  });
+  assert.equal(core.outputs.evidence_status, 'present');
+  assert.match(result.markdown, /PR comments: \*\*omitted\*\*/);
+  assert.match(result.markdown, /Referenced workflow artifacts: \*\*present\*\*/);
+  assert.equal(
+    result.sourceCoverage.acceptance_evidence_sources.find((source) => source.source === 'comments')?.status,
+    'omitted',
+  );
+  removeVerifierDiffArtifacts(result);
+});
+
+test('buildVerifierContext keeps selected comment retrieval unavailable when only artifacts are required', async () => {
+  const material = JSON.stringify([
+    { kind: 'comment', url: 'https://github.com/octo/workflows/pull/700#issuecomment-81' },
+  ]);
+  await withEnv('VERIFICATION_MATERIAL', material, async () => {
+    const evidence = await fetchVerifierEvidence({
+      github: buildGithubStub(), owner: 'octo', repo: 'workflows', pullNumber: 700,
+      pullRequestBody: artifactOnlyAcceptancePrBody, requiredEvidenceChannels: new Set(['artifacts']),
+    });
+    assert.equal(evidence.comments.status, 'unavailable');
+    assert.match(evidence.comments.reason, /Required comment unavailable/);
+    assert.equal(evidence.status, 'unavailable');
+    const comment = {
+      id: 81, html_url: 'https://github.com/octo/workflows/pull/700#issuecomment-81',
+      issue_url: 'https://api.github.com/repos/octo/workflows/issues/700',
+      user: { login: 'octo', id: 1 }, body: 'original selected proof',
+      created_at: '2026-10-02T00:00:00Z', updated_at: '2026-10-02T00:00:00Z',
+    };
+    const changed = await fetchVerifierEvidence({
+      github: buildGithubStub({
+        requiredCommentsById: { 81: comment },
+        comments: [{ ...comment, body: 'changed selected proof' }],
+      }),
+      owner: 'octo', repo: 'workflows', pullNumber: 700,
+      pullRequestBody: artifactOnlyAcceptancePrBody, requiredEvidenceChannels: new Set(['artifacts']),
+    });
+    assert.equal(changed.comments.status, 'unavailable');
+    assert.match(changed.comments.reason, /required comment changed during collection/);
+    assert.equal(changed.status, 'unavailable');
+    await assert.rejects(
+      buildEvidenceContext({ prBody: artifactOnlyAcceptancePrBody }, { mode: 'evaluate' }),
+      /Required verification comment is absent, ambiguous or incomplete/,
+    );
+  });
+});
+
+test('buildVerifierContext keeps comment retrieval unavailable when comments are required', async () => {
+  const headSha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const commentRequiredBody = [
+    '# Summary',
+    'Comment-required classifier exercise.',
+    '',
+    '## Tasks',
+    '- [ ] Post PR comment proof',
+    '',
+    '## Acceptance Criteria',
+    '- [ ] Evidence must be posted in a PR comment.',
+  ].join('\n');
+  const { core, result } = await buildEvidenceContext({
+    prBody: commentRequiredBody,
+    commentError: new Error('secondary rate limit'),
+    runsForRepo: { [headSha]: [{ id: 321, head_sha: headSha }] },
+    artifactsByRun: { 321: [{ id: 17, name: 'head-proof', size_in_bytes: 120, expired: false }] },
+    artifactDownloads: { 17: Buffer.from('zip bytes') },
+  }, {
+    extractArtifactText() {
+      return { text: 'ignored artifact body', entryCount: 1, truncated: false };
+    },
+  });
+  assert.equal(core.outputs.evidence_status, 'unavailable');
+  assert.match(result.markdown, /PR comments: \*\*unavailable\*\*/);
+  removeVerifierDiffArtifacts(result);
+});
+
+const commentOnlyAcceptancePrBody = [
+  '# Summary',
+  'Comment-required optional artifact handling exercise.',
+  '',
+  '## Tasks',
+  '- [ ] Post PR comment proof',
+  '',
+  '## Acceptance Criteria',
+  '- [ ] Evidence must be posted in a PR comment.',
+].join('\n');
+
+test('buildVerifierContext keeps cited artifact retrieval and archive failures unavailable when only comments are required', async () => {
+  for (const [artifactDownloads, failure] of [
+    [{}, /missing artifact download 17/],
+    [{ 17: Buffer.from('invalid ZIP') }, /artifact retrieval failed for run 321/],
+  ]) {
+    const { core, result } = await buildEvidenceContext({
+      prBody: commentOnlyAcceptancePrBody + '\n\nEvidence: https://github.com/octo/workflows/actions/runs/321',
+      artifactsByRun: { 321: [{ id: 17, name: 'cited-proof', size_in_bytes: 120, expired: false }] },
+      artifactDownloads,
+    });
+    try {
+      assert.match(result.markdown, /Referenced workflow artifacts: \*\*unavailable\*\*/);
+      assert.match(result.markdown, failure);
+      assert.equal(core.outputs.evidence_status, 'unavailable');
+    } finally {
+      removeVerifierDiffArtifacts(result);
+    }
+  }
+});
+
+test('buildVerifierContext generic evidence uses comment proof during uncited artifact outage', async () => {
+  const genericBody = [
+    '# Summary',
+    'Generic evidence exercise.',
+    '',
+    '## Tasks',
+    '- [ ] Provide generic evidence proof',
+    '',
+    '## Acceptance Criteria',
+    '- [ ] Provide evidence of the fix.',
+  ].join('\n');
+  const { core, result } = await buildEvidenceContext({
+    prBody: genericBody,
+    comments: [{ id: 1, body: 'Generic proof supplied in this comment.', user: { login: 'reviewer' }, html_url: 'https://github.com/o/r/pull/1#issuecomment-1' }],
+    listWorkflowRunsForRepoError: new Error('secondary rate limit'),
+  });
+  assert.equal(core.outputs.evidence_status, 'present');
+  assert.match(result.markdown, /Referenced workflow artifacts: \*\*omitted\*\*/);
+});
+
+test('buildVerifierContext artifact limit keeps artifact-only citation beyond record limit unavailable', async () => {
+  await withEnv('VERIFIER_EVIDENCE_ARTIFACT_LIMIT', '1', async () => {
+    const { core, result } = await buildEvidenceContext({
+      prBody: artifactOnlyAcceptancePrBody + '\n\nEvidence: https://github.com/octo/workflows/actions/runs/321/artifacts/999',
+      runsForRepo: { ['b'.repeat(40)]: [{ id: 321, head_sha: 'b'.repeat(40) }] },
+      artifactsByRun: { 321: [
+        { id: 17, name: 'first-proof', size_in_bytes: 120, expired: false },
+        { id: 999, name: 'cited-proof', size_in_bytes: 120, expired: false },
+      ] },
+      artifactDownloads: { 17: Buffer.from('zip bytes'), 999: Buffer.from('zip bytes') },
+    }, { extractArtifactText() { return { text: 'proof', entryCount: 1, truncated: false }; } });
+    try {
+      assert.equal(core.outputs.evidence_status, 'unavailable');
+      assert.match(result.markdown, /Referenced workflow artifacts: \*\*unavailable\*\*/);
+    } finally { removeVerifierDiffArtifacts(result); }
+  });
+});
+
+test('buildVerifierContext collector retains selected artifact retrieval and integrity failures when only comments are required', async () => {
+  const headSha = 'b'.repeat(40);
+  const artifact = { id: 17, name: 'selected-proof', size_in_bytes: 120, expired: false };
+  const material = JSON.stringify([{ kind: 'artifact_member', run_id: 321, artifact_id: 17, path: 'proof.txt' }]);
+  await withEnv('VERIFICATION_MATERIAL', material, async () => {
+    for (const [artifacts, artifactDownloads, failure] of [
+      [[], {}, 'artifact_transport'],
+      [[artifact], {}, 'retrieval'],
+      [[{ ...artifact, digest: `sha256:${'0'.repeat(64)}` }], { 17: Buffer.from('substituted bytes') }, 'archive_integrity'],
+    ]) {
+      const evidence = await fetchVerifierEvidence({
+        github: buildGithubStub({
+          workflowRunsById: { 321: { id: 321, head_sha: headSha } },
+          artifactsByRun: { 321: artifacts },
+          artifactDownloads,
+        }),
+        owner: 'octo', repo: 'workflows', pullNumber: 700,
+        pullRequestBody: commentOnlyAcceptancePrBody, associatedCommitShas: [headSha],
+        requiredEvidenceChannels: new Set(['comments']),
+      });
+      assert.equal(evidence.artifacts.status, 'unavailable');
+      assert.equal(evidence.status, 'unavailable');
+      assert.ok(evidence.diagnostics.failures.some(entry =>
+        entry.kind === failure && entry.run_id === 321 && entry.artifact_id === 17));
+    }
+  });
+});
+
+test('buildVerifierContext omits optional artifact availability failures while preserving blocking provenance and expired failures', async () => {
+  const headSha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const commentRequiredBody = commentOnlyAcceptancePrBody;
+
+  const availabilityOnly = await buildEvidenceContext({
+    prBody: commentRequiredBody,
+    comments: [{ id: 1, body: 'Verified output posted in PR comment.', user: { login: 'reviewer' }, html_url: 'https://github.com/o/r/pull/1#issuecomment-1' }],
+    listWorkflowRunsForRepoError: new Error('secondary rate limit'),
+  });
+  assert.equal(availabilityOnly.core.outputs.evidence_status, 'present');
+  assert.match(availabilityOnly.result.markdown, /Referenced workflow artifacts: \*\*omitted\*\*/);
+  removeVerifierDiffArtifacts(availabilityOnly.result);
+
+  const uncitedDownloadFailure = await buildEvidenceContext({
+    prBody: commentRequiredBody,
+    runsForRepo: { [headSha]: [{ id: 321, head_sha: headSha }] },
+    artifactsByRun: { 321: [{ id: 17, name: 'uncited-proof', size_in_bytes: 120, expired: false }] },
+  });
+  assert.equal(uncitedDownloadFailure.core.outputs.evidence_status, 'present');
+  assert.match(uncitedDownloadFailure.result.markdown, /Referenced workflow artifacts: \*\*omitted\*\*/);
+  assert.match(uncitedDownloadFailure.result.markdown, /missing artifact download 17/);
+  removeVerifierDiffArtifacts(uncitedDownloadFailure.result);
+
+  const provenanceFailure = await buildEvidenceContext({
+    prBody: commentRequiredBody,
+    comments: [{ id: 1, body: 'Verified output posted in PR comment.', user: { login: 'reviewer' }, html_url: 'https://github.com/o/r/pull/1#issuecomment-1' }],
+    runsForRepo: { [headSha]: [{ id: 654, head_sha: 'dddddddddddddddddddddddddddddddddddddddd' }] },
+    artifactsByRun: { 654: [{ id: 18, size_in_bytes: 20, expired: false }] },
+  });
+  assert.equal(provenanceFailure.core.outputs.evidence_status, 'unavailable');
+  assert.match(provenanceFailure.result.markdown, /Referenced workflow artifacts: \*\*unavailable\*\*/);
+  removeVerifierDiffArtifacts(provenanceFailure.result);
+
+  const expiredFailure = await buildEvidenceContext({
+    prBody: commentRequiredBody,
+    comments: [{ id: 1, body: 'Verified output posted in PR comment.', user: { login: 'reviewer' }, html_url: 'https://github.com/o/r/pull/1#issuecomment-1' }],
+    runsForRepo: { [headSha]: [{ id: 321, head_sha: headSha }] },
+    artifactsByRun: { 321: [{ id: 17, name: 'expired-proof', size_in_bytes: 120, expired: true }] },
+  });
+  assert.equal(expiredFailure.core.outputs.evidence_status, 'unavailable');
+  assert.match(expiredFailure.result.markdown, /Referenced workflow artifacts: \*\*unavailable\*\*/);
+  removeVerifierDiffArtifacts(expiredFailure.result);
+});
+
 test('buildVerifierContext fails closed when workflow discovery returns a different head SHA', async () => {
   const headSha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
   const { core, result } = await buildEvidenceContext({
@@ -3958,6 +4197,7 @@ test('artifact capture ledger binds authenticated run, archive and incomplete me
   const [expired, capture] = result.diagnostics.archive_inventory;
   assert.equal(expired.artifact_id, 1);
   assert.equal(expired.reason, 'expired');
+  assert.equal(expired.status, 'unavailable');
   assert.equal(expired.members, null);
   assert.equal(capture.repository, 'owner/repo');
   assert.equal(capture.run_id, 1);
@@ -4968,9 +5208,12 @@ test('negated historical diagnostics do not join a complete positive evidence un
       const evidence = await implementation({github, owner: 'octo', repo: 'workflows', pullNumber: 7,
         pullRequestBody: body, associatedCommitShas: [sha]});
       const selected = /124(?: and|,) \/actions\/runs\/999 are not/.test(diagnostic) ? [123] : diagnostic.includes('/125') ? [123, 124, 125] : diagnostic.includes('/124') ? [123, 124] : [123];
-      const expected = body ? selected : selected.filter(id => id !== 123);
+      const quoted = diagnostic.split('\n').some(line => line.startsWith('>'));
+      const explicitIds = (quoted ? [123] : selected).filter(id => body || id !== 123);
+      const expected = quoted && !body ? [124] : explicitIds;
+      assert.deepEqual(evidence.diagnostics.references.explicit_run_ids, explicitIds, diagnostic);
       assert.deepEqual(requested, expected, diagnostic);
-      assert.equal(associated, expected.length ? 0 : 1);
+      assert.equal(associated, explicitIds.length ? 0 : 1);
       assert.equal(evidence.artifacts.complete, true);
       assert.equal(evidence.artifacts.status, 'absent');
       assert.ok(evidence.comments.records.some(record => record.body === diagnostic));
@@ -6515,6 +6758,272 @@ test('explicit PR body run on a foreign head still fails provenance', async t =>
       assert.equal(evidence.artifacts.complete, false);
       assert.equal(evidence.diagnostics.counters.provenance_failures, 1);
       assert.deepEqual(evidence.diagnostics.references.explicit_run_ids, [runId]);
+    });
+  }
+});
+
+test('a cited failing run on an earlier commit does not withhold the verdict', async t => {
+  const implementations = [
+    fetchVerifierEvidence,
+    require('../../../templates/consumer-repo/.github/scripts/agents_verifier_context.js').fetchVerifierEvidence,
+  ];
+  const prHead = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const earlierHead = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const mergeSha = 'cccccccccccccccccccccccccccccccccccccccc';
+  const pullNumber = 700;
+  const failingRunId = 99140;
+  const passingRunId = 99141;
+  const failingUrl = `https://github.com/octo/workflows/actions/runs/${failingRunId}`;
+  const passingUrl = `https://github.com/octo/workflows/actions/runs/${passingRunId}`;
+  for (const fetchEvidence of implementations) {
+    const label = fetchEvidence.name || 'fetchVerifierEvidence';
+    await t.test(label, async () => {
+      const evidence = await fetchEvidence({
+        github: buildGithubStub({
+          prDetails: { head: { sha: prHead }, merge_commit_sha: mergeSha },
+          workflowRunsById: {
+            [failingRunId]: {
+              id: failingRunId,
+              head_sha: earlierHead,
+              status: 'completed',
+              conclusion: 'failure',
+              run_attempt: 1,
+              repository: { full_name: 'octo/workflows' },
+              pull_requests: [{ number: pullNumber }],
+            },
+            [passingRunId]: {
+              id: passingRunId,
+              head_sha: prHead,
+              status: 'completed',
+              conclusion: 'success',
+              run_attempt: 1,
+              repository: { full_name: 'octo/workflows' },
+            },
+          },
+          artifactsByRun: {
+            [passingRunId]: [{ id: 101, name: 'validation', size_in_bytes: 10, expired: false }],
+          },
+          artifactDownloads: { 101: Buffer.from('zip') },
+        }),
+        core: buildCore(),
+        owner: 'octo',
+        repo: 'workflows',
+        pullNumber,
+        pullRequestBody: [
+          '## Acceptance Criteria',
+          '- [ ] `node --test` passes',
+          '',
+          `Red then green: ${failingUrl}`,
+          `Evidence: ${passingUrl}`,
+        ].join('\n'),
+        associatedCommitShas: [prHead, mergeSha],
+        extractArtifactText: () => ({ text: 'GREEN', truncated: false }),
+      });
+      assert.equal(evidence.artifacts.complete, true);
+      assert.equal(evidence.diagnostics.counters.provenance_failures, 0);
+      assert.ok(evidence.diagnostics.references.explicit_run_ids.includes(failingRunId));
+      assert.ok(evidence.diagnostics.references.explicit_run_ids.includes(passingRunId));
+      assert.deepEqual(evidence.diagnostics.references.historical_pr_evidence, [{
+        schema: 'verifier-pr-historical-run/v1',
+        repository: 'octo/workflows',
+        pull_number: pullNumber,
+        run_id: failingRunId,
+        head_sha: earlierHead,
+        conclusion: 'failure',
+        run_attempt: 1,
+        ownership_basis: 'workflow-run-pr-binding',
+      }]);
+      const lookup = evidence.diagnostics.references.run_lookups.find(row => row.run_id === failingRunId);
+      assert.equal(lookup.evidence_role, 'historical-pr-evidence');
+      assert.ok(!evidence.artifacts.records.some(record => record.runId === failingRunId));
+    });
+    await t.test(`${label}: historical-only cite discovers current proof without withholding artifacts`, async () => {
+      const incidentalRunId = 99146;
+      const evidence = await fetchEvidence({
+        github: buildGithubStub({
+          prDetails: { head: { sha: prHead }, merge_commit_sha: mergeSha },
+          workflowRunsById: {
+            [failingRunId]: {
+              id: failingRunId,
+              head_sha: earlierHead,
+              status: 'completed',
+              conclusion: 'failure',
+              run_attempt: 1,
+              repository: { full_name: 'octo/workflows' },
+              pull_requests: [{ number: pullNumber }],
+            },
+            [passingRunId]: {
+              id: passingRunId,
+              head_sha: prHead,
+              status: 'completed',
+              conclusion: 'success',
+              run_attempt: 1,
+              repository: { full_name: 'octo/workflows' },
+            },
+          },
+          runsForRepo: { [prHead]: [
+            { id: passingRunId, head_sha: prHead },
+            { id: incidentalRunId, head_sha: prHead },
+          ] },
+          artifactsByRun: {
+            [passingRunId]: [{ id: 103, name: 'validation', size_in_bytes: 10, expired: false }],
+            [incidentalRunId]: [{ id: 105, name: 'old-output', size_in_bytes: 10, expired: true }],
+          },
+          artifactDownloads: { 103: Buffer.from('zip') },
+        }),
+        core: buildCore(),
+        owner: 'octo',
+        repo: 'workflows',
+        pullNumber,
+        pullRequestBody: `Red then green: ${failingUrl}`,
+        associatedCommitShas: [prHead, mergeSha],
+        extractArtifactText: () => ({ text: 'GREEN', truncated: false }),
+      });
+      assert.equal(evidence.artifacts.complete, true);
+      const expired = evidence.diagnostics.archive_inventory.find(record => record.artifact_id === 105);
+      assert.equal(expired.status, 'omitted');
+      assert.equal(expired.reason, 'expired');
+      assert.ok(evidence.artifacts.records.some(record => record.runId === passingRunId));
+      assert.ok(evidence.diagnostics.references.historical_pr_evidence.some(
+        row => row.run_id === failingRunId));
+      assert.ok(!evidence.artifacts.records.some(record => record.runId === failingRunId));
+      const failingLookup = evidence.diagnostics.references.run_lookups.find(row => row.run_id === failingRunId);
+      assert.equal(failingLookup.evidence_role, 'historical-pr-evidence');
+    });
+    await t.test(`${label}: a historical baseline does not suppress current proof discovery`, async () => {
+      const baselineRunId = 99145;
+      const baselinePullNumber = 699;
+      const baselineHead = 'd'.repeat(40);
+      const repository = { full_name: 'octo/workflows' };
+      const baselinePull = {
+        number: baselinePullNumber,
+        merged: true,
+        base: { repo: repository },
+        head: { sha: baselineHead },
+        merge_commit_sha: 'e'.repeat(40),
+      };
+      const github = buildGithubStub({
+        prDetails: { head: { sha: prHead }, merge_commit_sha: mergeSha },
+        prsForSha: [baselinePull],
+        workflowRunsById: {
+          [failingRunId]: {
+            id: failingRunId, head_sha: earlierHead, status: 'completed',
+            conclusion: 'failure', run_attempt: 1, repository,
+            pull_requests: [{ number: pullNumber }],
+          },
+          [baselineRunId]: {
+            id: baselineRunId, head_sha: baselineHead, status: 'completed',
+            event: 'pull_request', conclusion: 'success', run_attempt: 1, repository,
+          },
+        },
+        runsForRepo: { [prHead]: [{ id: passingRunId, head_sha: prHead }] },
+        artifactsByRun: {
+          [passingRunId]: [{ id: 104, name: 'validation', size_in_bytes: 10, expired: false }],
+        },
+        artifactDownloads: { 104: Buffer.from('zip') },
+      });
+      const getPull = github.rest.pulls.get;
+      github.rest.pulls.get = async params => params.pull_number === baselinePullNumber
+        ? { data: baselinePull }
+        : getPull(params);
+      const evidence = await fetchEvidence({
+        github, core: buildCore(), owner: 'octo', repo: 'workflows', pullNumber,
+        pullRequestBody: [
+          `Red then green: ${failingUrl}`,
+          `Evidence: https://github.com/octo/workflows/actions/runs/${baselineRunId} is a historical baseline.`,
+          `Merged PR: https://github.com/octo/workflows/pull/${baselinePullNumber}`,
+        ].join('\n'),
+        associatedCommitShas: [prHead, mergeSha],
+        extractArtifactText: () => ({ text: 'GREEN', truncated: false }),
+      });
+      const baseline = evidence.diagnostics.references.run_lookups.find(row => row.run_id === baselineRunId);
+      assert.equal(baseline.evidence_role, 'historical-baseline');
+      assert.equal(evidence.artifacts.complete, true);
+      assert.ok(evidence.artifacts.records.some(record => record.runId === passingRunId));
+    });
+    await t.test(`${label}: foreign head explicit proof still fails provenance`, async () => {
+      const foreignRunId = 99142;
+      const foreignHead = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+      const foreignUrl = `https://github.com/octo/workflows/actions/runs/${foreignRunId}`;
+      const evidence = await fetchEvidence({
+        github: buildGithubStub({
+          prDetails: { head: { sha: prHead } },
+          workflowRunsById: { [foreignRunId]: { id: foreignRunId, head_sha: foreignHead } },
+        }),
+        core: buildCore(),
+        owner: 'octo',
+        repo: 'workflows',
+        pullNumber,
+        pullRequestBody: `Evidence: ${foreignUrl}`,
+        associatedCommitShas: [prHead],
+      });
+      assert.equal(evidence.artifacts.complete, false);
+      assert.equal(evidence.diagnostics.counters.provenance_failures, 1);
+    });
+    await t.test(`${label}: another repository explicit proof still fails provenance`, async () => {
+      const foreignRunId = 99143;
+      const foreignUrl = `https://github.com/octo/other/actions/runs/${foreignRunId}`;
+      const evidence = await fetchEvidence({
+        github: buildGithubStub({
+          prDetails: { head: { sha: prHead } },
+          workflowRunsById: {
+            [foreignRunId]: {
+              id: foreignRunId,
+              head_sha: prHead,
+              status: 'completed',
+              conclusion: 'failure',
+              repository: { full_name: 'octo/other' },
+              head_repository: { full_name: 'octo/other', id: 99 },
+              run_attempt: 1,
+              pull_requests: [{ number: pullNumber }],
+            },
+          },
+        }),
+        core: buildCore(),
+        owner: 'octo',
+        repo: 'workflows',
+        pullNumber,
+        pullRequestBody: `Evidence: ${foreignUrl}`,
+        associatedCommitShas: [prHead],
+      });
+      assert.equal(evidence.artifacts.complete, false);
+      assert.ok(evidence.diagnostics.counters.provenance_failures > 0);
+    });
+    await t.test(`${label}: run links inside block quotes are not claimed proof`, async () => {
+      const quotedRunId = 99144;
+      const quotedUrl = `https://github.com/octo/workflows/actions/runs/${quotedRunId}`;
+      const evidence = await fetchEvidence({
+        github: buildGithubStub({
+          prDetails: { head: { sha: prHead }, merge_commit_sha: mergeSha },
+          workflowRunsById: {
+            [quotedRunId]: { id: quotedRunId, head_sha: earlierHead },
+            [passingRunId]: { id: passingRunId, head_sha: prHead },
+          },
+          artifactsByRun: {
+            [passingRunId]: [{ id: 102, name: 'validation', size_in_bytes: 10, expired: false }],
+          },
+          artifactDownloads: { 102: Buffer.from('zip') },
+        }),
+        core: buildCore(),
+        owner: 'octo',
+        repo: 'workflows',
+        pullNumber,
+        pullRequestBody: [
+          '> Evidence:',
+          `> ${quotedUrl}`,
+          '',
+          'Evidence:',
+          passingUrl,
+          '',
+          '~~~markdown',
+          `Evidence: ${quotedUrl}`,
+          '~~~',
+        ].join('\n'),
+        associatedCommitShas: [prHead, mergeSha],
+        extractArtifactText: () => ({ text: 'GREEN', truncated: false }),
+      });
+      assert.equal(evidence.artifacts.complete, true);
+      assert.deepEqual(evidence.diagnostics.references.explicit_run_ids, [passingRunId]);
     });
   }
 });

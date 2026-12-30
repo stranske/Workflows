@@ -123,6 +123,37 @@ def test_run_base_action_exists_and_parses() -> None:
     assert checkout_step["if"] == "inputs.target_checkout_ready != 'true'"
 
 
+def test_run_base_app_token_is_scoped_without_workflow_write() -> None:
+    """Issue #6667: runtime App token must not inherit blanket installation scopes."""
+    data = yaml.safe_load((ROOT / RUN_BASE_ACTION).read_text(encoding="utf-8"))
+    app_token_step = next(s for s in data["runs"]["steps"] if s.get("id") == "app_token")
+    assert _uses_base(app_token_step) == "actions/create-github-app-token"
+    with_inputs = app_token_step.get("with") or {}
+    assert with_inputs.get("owner") == "${{ github.repository_owner }}"
+    assert with_inputs.get("repositories") == "${{ github.event.repository.name }}"
+    assert with_inputs.get("permission-contents") == "write"
+    assert with_inputs.get("permission-pull-requests") == "read"
+    assert "permission-workflows" not in with_inputs
+    permissions = {
+        key: value for key, value in with_inputs.items() if key.startswith("permission-")
+    }
+    assert permissions == {
+        "permission-contents": "write",
+        "permission-pull-requests": "read",
+    }
+
+
+@pytest.mark.parametrize("workflow_rel", REUSABLE_RUN_WORKFLOWS)
+def test_every_runner_clears_workflows_token_in_agent_step(workflow_rel: str) -> None:
+    """Issue #6667: hosted agent steps must not inherit WORKFLOWS_TOKEN from GITHUB_ENV."""
+    agent = Path(workflow_rel).name.removeprefix("reusable-").removesuffix("-run.yml")
+    step_id = f"run_{agent}"
+    step = next(s for s in _workflow_steps(workflow_rel) if s.get("id") == step_id)
+    assert (
+        step.get("env", {}).get("WORKFLOWS_TOKEN") == ""
+    ), f"{workflow_rel} step {step_id} must explicitly clear WORKFLOWS_TOKEN"
+
+
 @pytest.mark.parametrize(
     ("mode_env_name", "pr_number_env_name", "expected_returncode", "expected_error"),
     [

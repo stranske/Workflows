@@ -191,7 +191,7 @@ test('runCadenceGuard prints urgent_reason in run summary and stops without it',
   assert.match(urgent.summaries[0], /Hotfix broken required check on consumer repos/);
 });
 
-test('evaluateCadenceGuard allows promote, preview, and open-campaign actions without reason', async () => {
+test('evaluateCadenceGuard allows promote, preview, and verified open-campaign actions without reason', async () => {
   const base = {
     eventName: 'workflow_dispatch',
     phase: 'canary',
@@ -199,9 +199,159 @@ test('evaluateCadenceGuard allows promote, preview, and open-campaign actions wi
     planId: `sha256:${'b'.repeat(64)}`,
     now: new Date('2026-12-23T16:52:00Z'),
   };
+  const openCampaign = async () => ({
+    open: true,
+    repository: 'stranske/trip-planner',
+    pr_number: 42,
+    plan_id: base.planId,
+    source_commit: base.sourceCommit,
+  });
   assert.equal((await evaluateCadenceGuard({ ...base, phase: 'promote' })).allowed, true);
   assert.equal((await evaluateCadenceGuard({ ...base, phase: 'preview' })).allowed, true);
   assert.equal((await evaluateCadenceGuard({ ...base, dryRun: true })).allowed, true);
-  assert.equal((await evaluateCadenceGuard({ ...base, expectedPlanId: base.planId })).allowed, true);
-  assert.equal((await evaluateCadenceGuard({ ...base, refreshKey: 'c'.repeat(64) })).allowed, true);
+
+  const expectedPlanAllowed = await evaluateCadenceGuard({
+    ...base,
+    expectedPlanId: base.planId,
+    hasOpenCampaign: openCampaign,
+  });
+  assert.equal(expectedPlanAllowed.allowed, true);
+  assert.equal(expectedPlanAllowed.reason, 'open-campaign-expected-plan');
+
+  const refreshKeyAllowed = await evaluateCadenceGuard({
+    ...base,
+    refreshKey: 'c'.repeat(64),
+    hasOpenCampaign: openCampaign,
+  });
+  assert.equal(refreshKeyAllowed.allowed, true);
+  assert.equal(refreshKeyAllowed.reason, 'open-campaign-refresh-key');
+});
+
+test('evaluateCadenceGuard blocks expectedPlanId and refreshKey without an open campaign PR or urgentReason', async () => {
+  const base = {
+    eventName: 'workflow_dispatch',
+    phase: 'canary',
+    sourceCommit: 'a'.repeat(40),
+    planId: `sha256:${'b'.repeat(64)}`,
+    now: new Date('2026-12-23T16:52:00Z'),
+  };
+
+  let checks = 0;
+  const noOpenCampaign = async () => {
+    checks += 1;
+    return { open: false };
+  };
+
+  const withExpectedPlan = await evaluateCadenceGuard({
+    ...base,
+    expectedPlanId: base.planId,
+    hasOpenCampaign: noOpenCampaign,
+  });
+  assert.equal(withExpectedPlan.allowed, false);
+  assert.equal(withExpectedPlan.reason, 'wait-for-schedule');
+  assert.equal(withExpectedPlan.next_scheduled_run, '2026-12-24T05:00:00Z');
+  assert.equal(checks, 1);
+
+  const withRefreshKey = await evaluateCadenceGuard({
+    ...base,
+    refreshKey: 'c'.repeat(64),
+    hasOpenCampaign: noOpenCampaign,
+  });
+  assert.equal(withRefreshKey.allowed, false);
+  assert.equal(withRefreshKey.reason, 'wait-for-schedule');
+  assert.equal(withRefreshKey.next_scheduled_run, '2026-12-24T05:00:00Z');
+  assert.equal(checks, 2);
+
+  const withBothEmpty = await evaluateCadenceGuard({
+    ...base,
+    expectedPlanId: base.planId,
+    refreshKey: 'c'.repeat(64),
+  });
+  assert.equal(withBothEmpty.allowed, false);
+  assert.equal(withBothEmpty.reason, 'wait-for-schedule');
+
+  const withUrgentReason = await evaluateCadenceGuard({
+    ...base,
+    expectedPlanId: base.planId,
+    refreshKey: 'c'.repeat(64),
+    urgentReason: 'Emergency hotfix for broken consumer check',
+    hasOpenCampaign: noOpenCampaign,
+  });
+  assert.equal(withUrgentReason.allowed, true);
+  assert.equal(withUrgentReason.reason, 'urgent-reason');
+  assert.equal(withUrgentReason.urgent_reason, 'Emergency hotfix for broken consumer check');
+  assert.equal(checks, 2);
+});
+
+test('runCadenceGuard requires a matching open trusted candidate PR for EXPECTED_PLAN_ID and REFRESH_KEY', async () => {
+  const sourceCommit = 'a'.repeat(40);
+  const planId = `sha256:${'b'.repeat(64)}`;
+  const makeCore = () => {
+    const outputs = {};
+    return {
+      outputs,
+      core: {
+        notice: () => {},
+        setOutput: (k, v) => { outputs[k] = String(v); },
+        summary: {
+          addRaw() { return this; },
+          async write() {},
+        },
+      },
+    };
+  };
+  const runWith = async (extraEnv, prsByRepo) => {
+    const { core, outputs } = makeCore();
+    const withRetry = async (op) => op({
+      rest: { pulls: { list: async (params) => params } },
+      paginate: async (_fn, params) => prsByRepo[`${params.owner}/${params.repo}`] || [],
+    });
+    const decision = await runCadenceGuard({
+      env: {
+        EVENT_NAME: 'workflow_dispatch',
+        REQUESTED_PHASE: 'canary',
+        DRY_RUN: 'false',
+        URGENT_REASON: '',
+        SOURCE_COMMIT: sourceCommit,
+        PLAN_ID: planId,
+        ...extraEnv,
+      },
+      core,
+      withRetry,
+      expectedCanaries: ['stranske/trip-planner'],
+      now: new Date('2026-12-23T16:52:00Z'),
+    });
+    return { decision, outputs };
+  };
+
+  for (const extraEnv of [
+    { EXPECTED_PLAN_ID: planId },
+    { REFRESH_KEY: 'c'.repeat(64) },
+  ]) {
+    const empty = await runWith(extraEnv, {});
+    assert.equal(empty.outputs.allowed, 'false');
+    assert.equal(empty.outputs.reason, 'wait-for-schedule');
+
+    const untrusted = await runWith(extraEnv, {
+      'stranske/trip-planner': [
+        makeCandidatePr('stranske/trip-planner', 41, {
+          sourceCommit,
+          planId,
+          draft: true,
+        }),
+      ],
+    });
+    assert.equal(untrusted.outputs.allowed, 'false');
+    assert.equal(untrusted.outputs.reason, 'wait-for-schedule');
+
+    const open = await runWith(extraEnv, {
+      'stranske/trip-planner': [
+        makeCandidatePr('stranske/trip-planner', 42, {
+          sourceCommit,
+          planId,
+        }),
+      ],
+    });
+    assert.equal(open.outputs.allowed, 'true');
+  }
 });

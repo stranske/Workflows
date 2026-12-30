@@ -1,5 +1,6 @@
 import importlib.util
 import os
+import subprocess
 import sys
 from types import ModuleType
 
@@ -10,7 +11,38 @@ if importlib.util.find_spec("requests") is None:
     requests_stub.post = None  # type: ignore[attr-defined]
     sys.modules["requests"] = requests_stub
 
+from tests import network_guard
 from tests._autofix_diag import DiagnosticsRecorder, autofix_recorder  # noqa: F401
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    network_guard.install()
+    network_guard.apply_to_env()
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    if item.get_closest_marker("requires_network"):
+        network_guard.uninstall()
+    else:
+        network_guard.install(active=True)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _guard_python_subprocesses() -> None:
+    original_popen = subprocess.Popen
+
+    class GuardedPopen(original_popen):
+        def __init__(self, *args, **kwargs):
+            has_original_cmd = bool(args) or "args" in kwargs
+            original_cmd = args[0] if args else kwargs.get("args")
+            new_args, new_kwargs = network_guard.prepare_guarded_subprocess_call(args, kwargs)
+            super().__init__(*new_args, **new_kwargs)
+            if has_original_cmd:
+                self.args = original_cmd
+
+    subprocess.Popen = GuardedPopen  # type: ignore[misc,assignment]
+    yield
+    subprocess.Popen = original_popen  # type: ignore[assignment]
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:

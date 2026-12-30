@@ -1,0 +1,4 @@
+2026-12-28T06:10:00.0000000Z ##[group]Run black --check .
+2026-12-28T06:10:00.1000000Z ##[36;1mblack --check .
+2026-12-28T06:10:02.2000000Z would reformat scripts/check_deliberate_break.py
+2026-12-28T06:10:02.3000000Z ##[error]Process completed with exit code 1.

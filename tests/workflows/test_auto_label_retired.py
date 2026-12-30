@@ -33,7 +33,6 @@ GUARD_REMOVAL_ALLOWLIST_PATHS = {
     ".github/workflows/agents-guard.yml",
     "templates/consumer-repo/.github/scripts/agents-guard.js",
     "templates/consumer-repo/.github/workflows/agents-guard.yml",
-    "templates/consumer-repo/overrides/pr46-legacy/agents-guard.yml",
 }
 
 

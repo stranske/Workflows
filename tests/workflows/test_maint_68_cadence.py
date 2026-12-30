@@ -507,34 +507,56 @@ def test_open_campaign_actions_do_not_need_a_reason() -> None:
     assert promote["outputs"]["reason"] == "promote"
     assert promote["listCalls"] == []
 
-    # 4. Exact-plan recovery / frozen-source replay (e.g. maint71 preserveFrozenCanaryRefresh
-    #    and dispatchCanaryRefresh) passes expected_plan_id and does not need urgent_reason.
-    recovery = _run_cadence_step(
-        env_overrides={**base_env, "EXPECTED_PLAN_ID": plan_id},
-        now_iso="2026-12-22T16:52:00Z",
-    )
-    assert recovery["outputs"]["allowed"] == "true"
-    assert recovery["outputs"]["reason"] == "open-campaign-expected-plan"
-    assert recovery["listCalls"] == []
-
-    # 5. Consumer base/head refresh (maint71 dispatchCanaryRefresh) passes refresh_key
-    #    and does not need urgent_reason.
-    refresh = _run_cadence_step(
-        env_overrides={**base_env, "REFRESH_KEY": "c" * 64},
-        now_iso="2026-12-22T16:52:00Z",
-    )
-    assert refresh["outputs"]["allowed"] == "true"
-    assert refresh["outputs"]["reason"] == "open-campaign-refresh-key"
-    assert refresh["listCalls"] == []
-
-    # 6. Repair/restage of a campaign whose source commit already has an open candidate PR
-    #    (e.g. requestForcedSealRestage without expected_plan_id/refresh_key) needs no reason.
     open_pr = _candidate_pr(
         "stranske/trip-planner",
         88,
         source_commit=source_sha,
         plan_id=plan_id,
     )
+
+    # 4. Exact-plan recovery / frozen-source replay (e.g. maint71 preserveFrozenCanaryRefresh
+    #    and dispatchCanaryRefresh) passes expected_plan_id: blocked without a matching open
+    #    trusted candidate PR, allowed once one exists.
+    recovery_empty = _run_cadence_step(
+        env_overrides={**base_env, "EXPECTED_PLAN_ID": plan_id},
+        now_iso="2026-12-22T16:52:00Z",
+    )
+    assert recovery_empty["outputs"]["allowed"] == "false"
+    assert recovery_empty["outputs"]["reason"] == "wait-for-schedule"
+    assert recovery_empty["outputs"]["next_scheduled_run"] == "2026-12-24T05:00:00Z"
+    assert len(recovery_empty["listCalls"]) > 0
+
+    recovery_open = _run_cadence_step(
+        env_overrides={**base_env, "EXPECTED_PLAN_ID": plan_id},
+        now_iso="2026-12-22T16:52:00Z",
+        open_prs_by_repo={"stranske/trip-planner": [open_pr]},
+    )
+    assert recovery_open["outputs"]["allowed"] == "true"
+    assert recovery_open["outputs"]["reason"] == "open-campaign-expected-plan"
+    assert any(call["repo"] == "stranske/trip-planner" for call in recovery_open["listCalls"])
+
+    # 5. Consumer base/head refresh (maint71 dispatchCanaryRefresh) passes refresh_key:
+    #    blocked without a matching open trusted candidate PR, allowed once one exists.
+    refresh_empty = _run_cadence_step(
+        env_overrides={**base_env, "REFRESH_KEY": "c" * 64},
+        now_iso="2026-12-22T16:52:00Z",
+    )
+    assert refresh_empty["outputs"]["allowed"] == "false"
+    assert refresh_empty["outputs"]["reason"] == "wait-for-schedule"
+    assert refresh_empty["outputs"]["next_scheduled_run"] == "2026-12-24T05:00:00Z"
+    assert len(refresh_empty["listCalls"]) > 0
+
+    refresh_open = _run_cadence_step(
+        env_overrides={**base_env, "REFRESH_KEY": "c" * 64},
+        now_iso="2026-12-22T16:52:00Z",
+        open_prs_by_repo={"stranske/trip-planner": [open_pr]},
+    )
+    assert refresh_open["outputs"]["allowed"] == "true"
+    assert refresh_open["outputs"]["reason"] == "open-campaign-refresh-key"
+    assert any(call["repo"] == "stranske/trip-planner" for call in refresh_open["listCalls"])
+
+    # 6. Repair/restage of a campaign whose source commit already has an open candidate PR
+    #    (e.g. requestForcedSealRestage without expected_plan_id/refresh_key) needs no reason.
     repair = _run_cadence_step(
         env_overrides=base_env,
         now_iso="2026-12-22T16:52:00Z",

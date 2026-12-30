@@ -106,6 +106,7 @@ jobs:
           sparse-checkout: |
             .github/agents/registry.yml
             .github/scripts/agent_registry.js
+            .github/scripts/failed_job_lines.js
             .github/scripts/prompt_injection_guard.js
             .github/actions/setup-api-client
             .github/scripts/error_classifier.js
@@ -625,45 +626,91 @@ jobs:
             outputs.attempts = String(attemptCount);
             outputs.max_attempts = String(maxAttempts);
 
+            const {
+              buildRepairAppendixLines,
+              decodeJobLogBuffer,
+              decorateFailingJobDetail,
+              isFailingJobStep,
+              isSummaryJobName,
+              sortFailedJobsForLogProcessing,
+              sortFailingJobDetailsForAppendix,
+              summarizeFailingJobDetailsForAppendix,
+            } = require('./.github/scripts/failed_job_lines.js');
+
             const failingJobs = [];
             let triggerJob = null;
             let triggerStep = null;
-            for (const job of jobs) {
-              const conclusion = (job.conclusion || job.status || '').toLowerCase();
-              if (!isFailure(conclusion)) {
-                continue;
-              }
+            let nonSummaryLogJobsFetched = 0;
+            const failedJobsForAppendix = sortFailedJobsForLogProcessing(
+              jobs.filter((job) =>
+                isFailure((job.conclusion || job.status || '').toLowerCase())
+              )
+            );
+            for (const job of failedJobsForAppendix) {
 
               const failingSteps =
                 Array.isArray(job.steps)
                   ? job.steps
-                      .filter((step) => {
-                        const stepConclusion = (step.conclusion || step.status || '').toLowerCase();
-                        return isFailure(stepConclusion);
-                      })
+                      .filter((step) => isFailingJobStep(step))
                       .map(
                         (step) =>
                           `${step.name} (${step.conclusion || step.status || 'unknown'})`
                       )
                   : [];
 
-              const detailLines = [`- ${job.name} (${job.conclusion || job.status || 'unknown'})`];
+              let detailLines = [`- ${job.name} (${job.conclusion || job.status || 'unknown'})`];
               if (failingSteps.length > 0) {
                 detailLines.push(`  - steps: ${failingSteps.join('; ')}`);
               }
+
+              if (!isSummaryJobName(job.name) && nonSummaryLogJobsFetched < 3) {
+                nonSummaryLogJobsFetched += 1;
+                if (!job.id) {
+                  detailLines = decorateFailingJobDetail(detailLines, {
+                    logError: 'log download unavailable',
+                  });
+                } else {
+                  // # best-effort: job log download only augments the repair appendix; autofix evaluation proceeds with job/step names.
+                  try {
+                    const { data } = await withRetry(() =>
+                      github.rest.actions.downloadJobLogsForWorkflowRun({
+                        owner,
+                        repo,
+                        job_id: job.id,
+                      })
+                    );
+                    detailLines = decorateFailingJobDetail(detailLines, {
+                      logText: decodeJobLogBuffer(data),
+                    });
+                  } catch (error) {
+                    detailLines = decorateFailingJobDetail(detailLines, {
+                      logError: error.message,
+                    });
+                  }
+                }
+              }
+
               failingJobs.push(detailLines.join('\n'));
 
-              if (!triggerJob) {
+              if (!triggerJob && !isSummaryJobName(job.name)) {
                 triggerJob = job;
                 const failingStep = Array.isArray(job.steps)
-                  ? job.steps.find((step) => {
-                      const stepConclusion = (step.conclusion || step.status || '').toLowerCase();
-                      return isFailure(stepConclusion);
-                    })
+                  ? job.steps.find((step) => isFailingJobStep(step))
                   : null;
                 triggerStep = failingStep || null;
               }
             }
+
+            if (!triggerJob && failedJobsForAppendix.length > 0) {
+              triggerJob = failedJobsForAppendix[0];
+              const failingStep = Array.isArray(triggerJob.steps)
+                ? triggerJob.steps.find((step) => isFailingJobStep(step))
+                : null;
+              triggerStep = failingStep || null;
+            }
+
+            const orderedFailingJobs = sortFailingJobDetailsForAppendix(failingJobs);
+            const failureSignals = summarizeFailingJobDetailsForAppendix(orderedFailingJobs);
 
             const inferTriggerReason = (job, step) => {
               const text = [job?.name, step?.name]
@@ -688,25 +735,21 @@ jobs:
             outputs.trigger_job = triggerJob?.name || triggerJob?.id || '';
             outputs.trigger_step = triggerStep?.name || '';
 
-            const appendixLines = [
-              `Gate run: ${run.html_url || run.id}`,
-              `Conclusion: ${run.conclusion || run.status || 'unknown'}`,
-              `PR: #${prNumber}`,
-              `Head SHA: ${headSha}`,
-              `Autofix attempts for this head: ${attemptCount} / ${maxAttempts}`,
-              `Gate runs examined: ${gateRunsById.size}; gate attempts examined: ${gateAttemptsExamined}; attempts with failing jobs: ${attemptsWithFailingJobs}`,
-              'Fix scope: src/, tests/, tools/, scripts/, agents/, templates/, .github/',
-            ];
+            outputs.appendix = buildRepairAppendixLines({
+              metadataLines: [
+                `Gate run: ${run.html_url || run.id}`,
+                `Conclusion: ${run.conclusion || run.status || 'unknown'}`,
+                `PR: #${prNumber}`,
+                `Head SHA: ${headSha}`,
+                `Autofix attempts for this head: ${attemptCount} / ${maxAttempts}`,
+                `Gate runs examined: ${gateRunsById.size}; gate attempts examined: ${gateAttemptsExamined}; attempts with failing jobs: ${attemptsWithFailingJobs}`,
+                'Fix scope: src/, tests/, tools/, scripts/, agents/, templates/, .github/',
+              ],
+              failureSignals,
+              failingJobDetails: orderedFailingJobs,
+            }).join('\n');
 
-            if (failingJobs.length > 0) {
-              appendixLines.push('Failing jobs:', ...failingJobs);
-            } else {
-              appendixLines.push('Failing jobs: none reported.');
-            }
-
-            outputs.appendix = appendixLines.join('\n');
-
-            if (failingJobs.length === 0) {
+            if (orderedFailingJobs.length === 0) {
               return stop('Gate has no failing jobs', 'no_failing_jobs');
             }
 
@@ -813,6 +856,7 @@ jobs:
       execution_profile: codex-routine
       codex_model: gpt-6.1-terra
       codex_reasoning_effort: medium
+      workflows_ref: ${{ github.sha }}
       pr_number: ${{ needs.prepare.outputs.pr_number }}
       pr_ref: ${{ needs.prepare.outputs.head_ref }}
       appendix: ${{ needs.prepare.outputs.appendix }}
@@ -941,54 +985,130 @@ jobs:
       - name: Checkout runner library
         uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |
+            .github/scripts/autofix_metrics.js
+            .github/scripts/error_classifier.js
+            .github/scripts/github-api-with-retry.js
+            .github/scripts/token_load_balancer.js
             scripts/runner_lib
             scripts/state_fingerprint.py
             scripts/reference_packs.py
           sparse-checkout-cone-mode: false
 
-      - name: Record completion
+      - name: Collect autofix head observation
+        id: collect
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ needs.prepare.outputs.pr_number || 0 }}
+          HEAD_SHA_BEFORE: ${{ needs.prepare.outputs.head_sha }}
+          GATE_CONCLUSION_BEFORE: ${{ needs.prepare.outputs.gate_conclusion }}
+          CODEX_AUTOFIX_RESULT: ${{ needs.autofix.result }}
+          CLAUDE_AUTOFIX_RESULT: ${{ needs.autofix-claude.result }}
+          CURSOR_AUTOFIX_RESULT: ${{ needs.autofix-cursor.result }}
+          MUSE_AUTOFIX_RESULT: ${{ needs.autofix-muse.result }}
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const fs = require('fs');
+            const retryPath = './.github/scripts/github-api-with-retry.js';
+            const { createTokenAwareRetry } = fs.existsSync(retryPath)
+                ? require(retryPath)
+                : { createTokenAwareRetry: async () => ({
+                  withRetry: (fn) => fn(github),
+                  paginateWithRetry: async (method, params) => {
+                    const perPage = params?.per_page || 100;
+                    const items = [];
+                    let page = params?.page || 1;
+                    while (true) {
+                      const response = await method({ ...params, per_page: perPage, page });
+                      const data = response?.data;
+                      const pageItems = Array.isArray(data)
+                        ? data
+                        : Object.values(data || {}).find((value) => Array.isArray(value)) || [];
+                      items.push(...pageItems);
+                      if (pageItems.length < perPage) break;
+                      page += 1;
+                    }
+                    return items;
+                  }
+                }) };
+            const { withRetry, paginateWithRetry } = await createTokenAwareRetry({ github, core });
+
+            const prNumber = Number(process.env.PR_NUMBER || 0) || 0;
+            const headShaBefore = process.env.HEAD_SHA_BEFORE || '';
+            const gateConclusionBefore =
+              process.env.GATE_CONCLUSION_BEFORE || 'unknown';
+            const codexAutofixResult = process.env.CODEX_AUTOFIX_RESULT || '';
+            const claudeAutofixResult = process.env.CLAUDE_AUTOFIX_RESULT || '';
+            const cursorAutofixResult = process.env.CURSOR_AUTOFIX_RESULT || '';
+            const museAutofixResult = process.env.MUSE_AUTOFIX_RESULT || '';
+            const autofixResult =
+              codexAutofixResult && codexAutofixResult !== 'skipped'
+                ? codexAutofixResult
+                : (claudeAutofixResult && claudeAutofixResult !== 'skipped'
+                    ? claudeAutofixResult
+                    : (cursorAutofixResult && cursorAutofixResult !== 'skipped'
+                        ? cursorAutofixResult
+                        : museAutofixResult));
+
+            const { observeAutofixHead } = require('./.github/scripts/autofix_metrics.js');
+            const observation = await observeAutofixHead({
+              github,
+              context,
+              core,
+              withRetry,
+              paginateWithRetry,
+              prNumber,
+              headShaBefore,
+              gateConclusionBefore,
+            });
+
+            const metrics = {
+              autofix_result: autofixResult || 'unknown',
+              head_sha_before: headShaBefore,
+              recorded_at: new Date().toISOString(),
+              ...observation,
+            };
+
+            core.setOutput('metrics_json', JSON.stringify(metrics));
+
+      - name: Record autofix completion
+        if: >-
+          always() &&
+          needs.prepare.outputs.dispatch_should_run == 'true' &&
+          steps.collect.outcome == 'success' &&
+          steps.collect.outputs.head_observed == 'true' &&
+          (needs.autofix.result != 'skipped' || needs.autofix-claude.result != 'skipped' ||
+           needs.autofix-cursor.result != 'skipped' ||
+           needs.autofix-muse.result != 'skipped')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PROVIDER: ${{ needs.prepare.outputs.agent_type || 'codex' }}
           PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
           HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
-          SUMMARY: >-
-            ${{ needs.autofix.outputs.final-message-summary ||
-                needs.autofix-claude.outputs.final-message-summary ||
-                needs.autofix-cursor.outputs.final-message-summary ||
-                needs.autofix-muse.outputs.final-message-summary || '' }}
-          EXIT_CODE: >-
-            ${{ needs.autofix.outputs.exit-code ||
-                needs.autofix-claude.outputs.exit-code ||
-                needs.autofix-cursor.outputs.exit-code ||
-                needs.autofix-muse.outputs.exit-code || '' }}
-          JOB_RESULT: >-
-            ${{ needs.autofix.result != 'skipped' &&
-                needs.autofix.result ||
-                (needs.autofix-claude.result != 'skipped' &&
-                 needs.autofix-claude.result ||
-                 (needs.autofix-cursor.result != 'skipped' &&
-                  needs.autofix-cursor.result || needs.autofix-muse.result)) }}
+          METRICS_JSON: ${{ steps.collect.outputs.metrics_json }}
         run: |
           set -euo pipefail
           if [ -z "${PR_NUMBER:-}" ] || [ -z "${HEAD_SHA:-}" ]; then
             echo "Runner completion state missing PR or SHA; skipping."
             exit 0
           fi
-          if [ -z "${EXIT_CODE:-}" ]; then
-            if [ "${JOB_RESULT:-}" = "success" ]; then
-              EXIT_CODE=0
-            else
-              EXIT_CODE=1
-            fi
+          read -r OBSERVED_HEAD PRODUCED_WORK EXIT_CODE < <(
+            node .github/scripts/autofix_metrics.js
+          )
+          set --
+          if [ "$OBSERVED_HEAD" != "$HEAD_SHA" ]; then
+            set -- --observed-head-sha "$OBSERVED_HEAD"
           fi
           python -m scripts.runner_lib record-completion \
             --provider "$PROVIDER" \
             --pr-number "$PR_NUMBER" \
             --head-sha "$HEAD_SHA" \
-            --summary "$SUMMARY" \
+            "$@" \
+            --produced-work "$PRODUCED_WORK" \
+            --summary "Native autofix completed; productivity measured by the metrics job." \
             --exit-code "$EXIT_CODE" \
             --storage auto
 
@@ -1141,6 +1261,7 @@ jobs:
           token: ${{ steps.app_token.outputs.token || github.token }}
           sparse-checkout: |
             .github/scripts/error_classifier.js
+            .github/scripts/failed_job_lines.js
             .github/scripts/github-api-with-retry.js
             .github/actions/setup-api-client
             .github/scripts/github-rate-limited-wrapper.js
@@ -1186,11 +1307,26 @@ jobs:
           CLAUDE_AUTOFIX_RESULT: ${{ needs.autofix-claude.result }}
           CURSOR_AUTOFIX_RESULT: ${{ needs.autofix-cursor.result }}
           MUSE_AUTOFIX_RESULT: ${{ needs.autofix-muse.result }}
+          REPAIR_APPENDIX: ${{ needs.prepare.outputs.appendix }}
+          CODEX_FINAL_MESSAGE_SUMMARY: ${{ needs.autofix.outputs.final-message-summary }}
+          CODEX_FINAL_MESSAGE_B64: ${{ needs.autofix.outputs.final-message }}
         with:
           github-token: ${{ env.WRITE_TOKEN }}
           script: |
             // # best-effort: this ancillary API failure is logged; reconciliation or the primary workflow result remains authoritative.
             const fs = require('fs');
+            const failedJobLinesPath = './.github/scripts/failed_job_lines.js';
+            const {
+              agentClaimedFailureUnidentified,
+              appendixHadLogExcerpts,
+              repairGiveUpContradictsExcerpts,
+            } = fs.existsSync(failedJobLinesPath)
+              ? require(failedJobLinesPath)
+              : {
+                  agentClaimedFailureUnidentified: () => false,
+                  appendixHadLogExcerpts: () => false,
+                  repairGiveUpContradictsExcerpts: () => false,
+                };
             const retryHelperPath = './.github/scripts/github-api-with-retry.js';
             const retryHelpers = fs.existsSync(retryHelperPath)
               ? require(retryHelperPath)
@@ -1292,6 +1428,39 @@ jobs:
               }
             }
 
+            const repairAppendix = process.env.REPAIR_APPENDIX || '';
+            let codexFinalText = process.env.CODEX_FINAL_MESSAGE_SUMMARY || '';
+            const codexFinalMessageB64 = process.env.CODEX_FINAL_MESSAGE_B64 || '';
+            if (
+              codexAutofixResult &&
+              codexAutofixResult !== 'skipped' &&
+              codexFinalMessageB64
+            ) {
+              try {
+                codexFinalText = Buffer.from(codexFinalMessageB64, 'base64').toString('utf8');
+              } catch (error) {
+                core.warning(
+                  `Failed to decode Codex final message for identification metrics: ${error.message}`,
+                );
+              }
+            }
+            const repairAppendixHadLogExcerpts = appendixHadLogExcerpts(repairAppendix);
+            const codexClaimedFailureUnidentified =
+              codexAutofixResult && codexAutofixResult !== 'skipped'
+                ? agentClaimedFailureUnidentified(codexFinalText)
+                : false;
+            const codexRepairGiveUpContradictsExcerpts =
+              codexAutofixResult && codexAutofixResult !== 'skipped'
+                ? repairGiveUpContradictsExcerpts(repairAppendix, codexFinalText)
+                : false;
+            if (codexRepairGiveUpContradictsExcerpts) {
+              core.warning(
+                'Codex ended claiming the failure could not be identified while the repair ' +
+                  'appendix included masked CI log excerpts; inspect codex_failure_could_not_be_identified ' +
+                  'metrics and the assembled prompt binding block.',
+              );
+            }
+
             const metrics = {
               workflow_run_id: gateRunId,
               pr_number: prNumber,
@@ -1308,6 +1477,9 @@ jobs:
               head_sha_before: headShaBefore,
               head_sha_after: headShaAfter,
               recorded_at: new Date().toISOString(),
+              repair_appendix_had_log_excerpts: repairAppendixHadLogExcerpts,
+              codex_failure_could_not_be_identified: codexClaimedFailureUnidentified,
+              codex_repair_give_up_contradicts_excerpts: codexRepairGiveUpContradictsExcerpts,
             };
 
             core.setOutput('metrics_json', JSON.stringify(metrics));

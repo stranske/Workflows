@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.workflow_startup_failure_diagnostic import _gh_api, _gh_api_list  # noqa: E402
+from scripts.workflow_startup_failure_diagnostic import _get_json, _gh_api  # noqa: E402
 
 
 def unreadable_markers(changed_files: list[str], runs: Any) -> list[dict[str, Any]]:
@@ -44,15 +44,15 @@ def check(
 ) -> tuple[int, list[str], list[str]]:
     """Return ``(exit_code, failure_lines, warning_lines)``."""
     fetch = get_json or _gh_api
-    fetch_list = get_json or _gh_api_list
+    fetch_list = get_json or _get_json
     try:
         files_payload = fetch_list(f"repos/{repo}/pulls/{pr_number}/files?per_page=100")
     except Exception as exc:  # noqa: BLE001 - unreadable answer warns only
         return 0, [], [f"warning: could not read PR files: {exc}"]
+    if not isinstance(files_payload, list):
+        return 0, [], [f"warning: unreadable PR files answer for PR #{pr_number}"]
     changed = [
-        str(f.get("filename"))
-        for f in (files_payload if isinstance(files_payload, list) else [])
-        if isinstance(f, dict) and f.get("filename")
+        str(f.get("filename")) for f in files_payload if isinstance(f, dict) and f.get("filename")
     ]
     if not any(f.startswith(".github/workflows/") for f in changed):
         return 0, [], []
@@ -63,13 +63,19 @@ def check(
     runs = runs_payload.get("workflow_runs") if isinstance(runs_payload, dict) else None
     if not isinstance(runs, list):
         return 0, [], [f"warning: unreadable runs answer for head {head_sha}"]
+    warnings: list[str] = []
+    total_count = runs_payload.get("total_count") if isinstance(runs_payload, dict) else None
+    if isinstance(total_count, int) and total_count > len(runs):
+        warnings.append(
+            f"warning: runs answer truncated ({len(runs)} of {total_count}) for head {head_sha}"
+        )
     failures = [
         f"{r.get('path')}: GitHub cannot read this workflow file "
         f"({r.get('html_url')}); repair the file, or merge main if main was "
         "repaired since"
         for r in unreadable_markers(changed, runs)
     ]
-    return (1 if failures else 0), failures, []
+    return (1 if failures else 0), failures, warnings
 
 
 def main(argv: list[str] | None = None) -> int:
