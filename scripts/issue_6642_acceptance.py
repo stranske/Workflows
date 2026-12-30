@@ -44,21 +44,21 @@ _STREAK_TEST_NODE = (
 _STREAK_DELIBERATE_BREAK = _deliberate_break_marker(
     test_node_id=_STREAK_TEST_NODE,
     node_command=(
-        f"node --test --test-name-pattern=three gate waits after a task tick "
+        'node --test --test-name-pattern="three gate waits after a task tick" '
         f"{_KEEPALIVE_LOOP_TEST}"
     ),
 )
 _SUMMARY_DELIBERATE_BREAK = _deliberate_break_marker(
     test_node_id=f"{_KEEPALIVE_LOOP_TEST}::issue 6642 summary preserves streak on gate-pending",
     node_command=(
-        "node --test --test-name-pattern=issue 6642 summary preserves streak on gate-pending "
+        'node --test --test-name-pattern="issue 6642 summary preserves streak on gate-pending" '
         f"{_KEEPALIVE_LOOP_TEST}"
     ),
 )
 _EVALUATE_DELIBERATE_BREAK = _deliberate_break_marker(
     test_node_id=f"{_KEEPALIVE_LOOP_TEST}::issue 6642 evaluate does not pre-increment streak",
     node_command=(
-        "node --test --test-name-pattern=issue 6642 evaluate does not pre-increment streak "
+        'node --test --test-name-pattern="issue 6642 evaluate does not pre-increment streak" '
         f"{_KEEPALIVE_LOOP_TEST}"
     ),
 )
