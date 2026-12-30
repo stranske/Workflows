@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import functools
 import ipaddress
 import os
 import re
 import socket
+import sys
 from collections.abc import Mapping, MutableMapping, Sequence
 from typing import Any
 
@@ -50,14 +52,18 @@ def _guard_enabled() -> bool:
     return os.environ.get(_GUARD_ENV, "1").strip().lower() not in {"0", "false", "no"}
 
 
+def _check_address(address: Any) -> None:
+    if _guard_enabled():
+        host = address[0] if isinstance(address, tuple) and address else address
+        if not _host_allowed(host):
+            raise OSError(
+                f"test network guard refused connection in {_test_label()}: host {host!r}"
+            )
+
+
 class _GuardedSocket(_ORIGINAL_SOCKET):
     def _check(self, address: Any) -> None:
-        if _guard_enabled():
-            host = address[0] if isinstance(address, tuple) and address else address
-            if not _host_allowed(host):
-                raise OSError(
-                    f"test network guard refused connection in {_test_label()}: host {host!r}"
-                )
+        _check_address(address)
 
     def connect(self, address: Any) -> None:
         self._check(address)
@@ -73,10 +79,36 @@ class _GuardedSocket(_ORIGINAL_SOCKET):
         return super().sendto(data, *args)
 
 
+def _guard_preimported_tls_socket() -> None:
+    """Guard ssl.SSLSocket when ssl was imported first, so it extends the original socket."""
+    tls_socket = getattr(sys.modules.get("ssl"), "SSLSocket", None)
+    if (
+        tls_socket is None
+        or issubclass(tls_socket, _GuardedSocket)
+        or "_network_guard_wrapped" in tls_socket.__dict__
+    ):
+        return
+
+    def wrap(original: Any) -> Any:
+        @functools.wraps(original)
+        def guarded(self: Any, *args: Any, **kwargs: Any) -> Any:
+            address = kwargs.get("addr", args[-1] if args else None)
+            _check_address(address)
+            return original(self, *args, **kwargs)
+
+        return guarded
+
+    for name in ("connect", "connect_ex", "sendto"):
+        setattr(tls_socket, name, wrap(getattr(tls_socket, name)))
+    tls_socket._network_guard_wrapped = True
+
+
 def install(*, active: bool = True) -> None:
     global _INSTALLED, _ACTIVE
     _ACTIVE = active
     os.environ[_GUARD_ENV] = "1" if active else "0"
+    # The wrappers stay in place after uninstall(); they do nothing while the guard is off.
+    _guard_preimported_tls_socket()
     if _INSTALLED:
         return
     socket.socket = _GuardedSocket  # type: ignore[misc,assignment]

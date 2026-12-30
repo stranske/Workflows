@@ -34,7 +34,8 @@ def _require_git_object(rev: str) -> None:
         capture_output=True,
         text=True,
     )
-    if probe.returncode == 1:
+    # Plain absence exits 1 silently; a failed lazy fetch also exits 1, but says why.
+    if probe.returncode == 1 and not probe.stderr.strip():
         pytest.skip(f"{rev} not available (shallow clone or missing ref)")
     if probe.returncode != 0:
         raise AssertionError(
@@ -739,6 +740,10 @@ def test_require_git_object_skips_missing_and_fails_on_git_error(
 
     monkeypatch.setattr(subprocess, "run", fake_run(1))
     with pytest.raises(pytest.skip.Exception, match=_PINNED_WORKFLOW_SHA):
+        _require_git_object(_PINNED_WORKFLOW_SHA)
+
+    monkeypatch.setattr(subprocess, "run", fake_run(1, "fatal: transport 'https' not allowed"))
+    with pytest.raises(AssertionError, match="exit code 1: fatal"):
         _require_git_object(_PINNED_WORKFLOW_SHA)
 
     monkeypatch.setattr(subprocess, "run", fake_run(128, "fatal: not a git repository"))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import socket
 import subprocess
 import sys
@@ -151,6 +152,47 @@ def test_guarded_socket_blocks_sendto_and_allows_local() -> None:
     finally:
         sender.close()
         receiver.close()
+
+
+@pytest.mark.parametrize("preimport", ["import ssl", ""], ids=["ssl-first", "guard-first"])
+@pytest.mark.parametrize(
+    "call",
+    [
+        f"tls.connect(({_OUTSIDE_HOST!r}, 443))",
+        f"tls.connect_ex(({_OUTSIDE_HOST!r}, 443))",
+        f"tls.sendto(b'ping', ({_OUTSIDE_HOST!r}, 443))",
+    ],
+    ids=["connect", "connect_ex", "sendto"],
+)
+def test_guard_covers_tls_sockets_in_either_import_order(preimport: str, call: str) -> None:
+    # A plain interpreter controls the import order; -c children get the guard prepended,
+    # so the guard is loaded here by path after the optional early ssl import.
+    child_code = "\n".join(
+        [
+            preimport,
+            "import importlib.util",
+            f"spec = importlib.util.spec_from_file_location('guard', {network_guard.__file__!r})",
+            "guard = importlib.util.module_from_spec(spec)",
+            "spec.loader.exec_module(guard)",
+            "guard.install()",
+            "import socket, ssl",
+            f"assert issubclass(ssl.SSLSocket, guard._GuardedSocket) is {not preimport}",
+            "context = ssl.create_default_context()",
+            "tls = context.wrap_socket(guard._ORIGINAL_SOCKET(), server_hostname='example.invalid')",
+            "tls.settimeout(1)",
+            call,
+        ]
+    )
+    child = [sys.executable, "-c", child_code]
+    env = {key: value for key, value in os.environ.items() if key != network_guard._GUARD_ENV}
+    # Popen is wrapped for the whole session; its base class is the unwrapped one.
+    original_popen = subprocess.Popen.__mro__[1]
+    with original_popen(
+        child, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+    ) as proc:
+        output, _ = proc.communicate(timeout=30)
+    assert proc.returncode != 0
+    assert "test network guard refused connection" in output, output
 
 
 def test_guarded_path_command_and_relative_cwd_script(tmp_path: Path) -> None:
