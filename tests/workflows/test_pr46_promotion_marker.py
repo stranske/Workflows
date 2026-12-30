@@ -89,7 +89,9 @@ console.log(JSON.stringify({
     "whitespace", [" ", "", "\t", "\n", "  "], ids=["space", "none", "tab", "newline", "spaces"]
 )
 @pytest.mark.parametrize(
-    "labels", [TRUST_LABELS, TRUST_LABELS[:1], []], ids=["trusted", "partial-labels", "no-labels"]
+    "labels",
+    [TRUST_LABELS, TRUST_LABELS[:1], TRUST_LABELS[1:], []],
+    ids=["trusted", "partial-labels", "source-only", "no-labels"],
 )
 def test_pr46_promotion_marker_routes_parser_accepted_whitespace(
     whitespace: str, labels: list[str]
