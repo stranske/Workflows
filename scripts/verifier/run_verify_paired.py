@@ -259,6 +259,26 @@ def load_packet() -> tuple[dict, dict]:
         }.items()
     ):
         raise ValueError("logical trial budget differs from reviewed finite limits")
+    # The 5-5 pair is a compatibility allowance for the reviewed
+    # historical-square packet only; active packets must use current models.
+    is_historical_packet = descriptor["policy_path"].parent.name == "historical-square"
+    accepted_model_pairs = [
+        [
+            {"provider": "openai", "model": "gpt-6.1-terra"},
+            {"provider": "anthropic", "model": "claude-sonnet-5-6"},
+        ],
+        [
+            {"provider": "openai", "model": "gpt-6.1-terra"},
+            {"provider": "anthropic", "model": "claude-opus-5-6"},
+        ],
+    ]
+    if is_historical_packet:
+        accepted_model_pairs.append(
+            [
+                {"provider": "openai", "model": "gpt-6.1-terra"},
+                {"provider": "anthropic", "model": "claude-sonnet-5-5"},  # model-pin: not-a-pin
+            ]
+        )
     if (
         policy["schema"] != "verify-paired-trial-policy/v1"
         or policy["max_generations"] != 4
@@ -271,21 +291,7 @@ def load_packet() -> tuple[dict, dict]:
         or policy["retries"] != 0
         or policy["fallback"] is not False
         or policy["repair_calls"] != 0
-        or policy["models"]
-        not in (
-            [
-                {"provider": "openai", "model": "gpt-6.1-terra"},
-                {"provider": "anthropic", "model": "claude-sonnet-5-5"},
-            ],
-            [
-                {"provider": "openai", "model": "gpt-6.1-terra"},
-                {"provider": "anthropic", "model": "claude-sonnet-5-6"},
-            ],
-            [
-                {"provider": "openai", "model": "gpt-6.1-terra"},
-                {"provider": "anthropic", "model": "claude-opus-5-6"},
-            ],
-        )
+        or policy["models"] not in accepted_model_pairs
     ):
         raise ValueError("unsupported paired trial policy")
     for field, ceiling in (

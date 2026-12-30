@@ -48,8 +48,29 @@ class _NoCrossHostAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
         return redirected
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Reject every redirect: a dispatch POST must never follow one with its token."""
+
+    def redirect_request(  # type: ignore[override]
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        raise urllib.error.HTTPError(
+            req.full_url, code, f"refusing redirect to {newurl!r}", headers, fp
+        )
+
+
 def _github_bytes_opener() -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(_NoCrossHostAuthRedirectHandler())
+
+
+def _no_redirect_opener() -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(_NoRedirectHandler())
 
 
 def fetch_github_api_bytes(
@@ -105,7 +126,7 @@ def post_github_api_no_content(
         method="POST",
         headers=headers,
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with _no_redirect_opener().open(request, timeout=timeout) as response:
         status = getattr(response, "status", 200)
         if status not in (200, 204):
             raise urllib.error.HTTPError(
