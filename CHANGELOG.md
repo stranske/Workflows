@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.70.8](https://github.com/stranske/Workflows/compare/v1.70.7...v1.70.8) (2026-12-30)
+
+
+### Bug Fixes
+
+* **health-85:** enforce wall-clock backfill budget and checkpoint run_summaries ([#6738](https://github.com/stranske/Workflows/issues/6738)) ([#6742](https://github.com/stranske/Workflows/issues/6742)) ([ef75d84](https://github.com/stranske/Workflows/commit/ef75d8485ba03d94072f59bfebffc6b3c16439a5))
+* **keepalive:** upstream autoReconcileTasks exact-match and acceptance guards ([#6740](https://github.com/stranske/Workflows/issues/6740)) ([4044ef8](https://github.com/stranske/Workflows/commit/4044ef86f2b9a3cf6558605fc4e831e76af87023))
+* **sync:** end program-file product-edit conflicts only after upstream carry ([#6453](https://github.com/stranske/Workflows/issues/6453)) ([#6581](https://github.com/stranske/Workflows/issues/6581)) ([6fb2998](https://github.com/stranske/Workflows/commit/6fb299828e8697e760c1393f3a7f8b0444e57311))
+
 ## [1.70.7](https://github.com/stranske/Workflows/compare/v1.70.6...v1.70.7) (2026-12-30)
 
 
