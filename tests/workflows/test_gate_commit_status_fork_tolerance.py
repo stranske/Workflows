@@ -865,7 +865,10 @@ process.stdout.write(JSON.stringify(Boolean(Function('github', 'return (' + jsEx
 
 
 def _publish_deferred_own_branch_scenario(
-    *, replay: bool = False, status_read_drift: str | None = None
+    *,
+    replay: bool = False,
+    bound_state: str | None = None,
+    status_read_drift: str | None = None,
 ):
     scenario = {
         "finalRun": {
@@ -894,11 +897,11 @@ def _publish_deferred_own_branch_scenario(
             [
                 {
                     "context": "Gate / gate",
-                    "state": "success",
+                    "state": bound_state if bound_state is not None else "success",
                     "target_url": "https://example.test/runs/9",
                 }
             ]
-            if replay
+            if replay or bound_state is not None
             else []
         ),
         "statusReadDrift": status_read_drift,
@@ -995,6 +998,11 @@ def test_own_branch_leaves_bound_status_and_rejects_stale_head() -> None:
     bound = _publish_deferred_own_branch_scenario(replay=True)
     assert bound["result"]["state"] == "success", bound
     assert bound["writes"] == [], bound
+
+    for differing_state in ("failure", "error", "pending"):
+        left_alone = _publish_deferred_own_branch_scenario(bound_state=differing_state)
+        assert left_alone["result"]["state"] == "success", left_alone
+        assert left_alone["writes"] == [], left_alone
 
     stale = _publish_deferred_own_branch_scenario(status_read_drift="pr-head")
     assert stale["error"] == "PR head no longer matches Gate head"
