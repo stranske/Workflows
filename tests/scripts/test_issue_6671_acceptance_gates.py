@@ -194,6 +194,7 @@ def test_issue_6671_registration_deliberate_break_marker_passes(tmp_path: Path) 
     )
     body_file = tmp_path / "pr-body.md"
     body_file.write_text(pr_body, encoding="utf-8")
+    github_output = tmp_path / "github-output"
     completed = subprocess.run(
         [
             sys.executable,
@@ -204,9 +205,15 @@ def test_issue_6671_registration_deliberate_break_marker_passes(tmp_path: Path) 
             "--no-tamper-check",
         ],
         cwd=REPO_ROOT,
+        env={**os.environ, "GITHUB_OUTPUT": str(github_output)},
         check=False,
         capture_output=True,
         text=True,
     )
+    assert completed.returncode == 0, completed.stderr or completed.stdout
     payload = json.loads(completed.stdout)
     assert payload["verdict"] == "PASS", payload
+    assert github_output.read_text(encoding="utf-8").splitlines() == [
+        "has_marker=true",
+        "verdict=PASS",
+    ]
