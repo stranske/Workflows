@@ -40,13 +40,18 @@ def _normalize_provider(provider: str) -> str:
     return normalized
 
 
+def _profile_selections(registry: dict[str, Any], *, profile: str) -> list[dict[str, Any]]:
+    return [
+        sel
+        for sel in registry.get("selections", [])
+        if str(sel.get("profile", "")).strip() == profile
+    ]
+
+
 def _selection(registry: dict[str, Any], *, profile: str, provider: str) -> dict[str, Any] | None:
     provider = _normalize_provider(provider)
-    for sel in registry.get("selections", []):
-        if (
-            str(sel.get("profile", "")).strip() == profile
-            and _normalize_provider(str(sel.get("provider", ""))) == provider
-        ):
+    for sel in _profile_selections(registry, profile=profile):
+        if _normalize_provider(str(sel.get("provider", ""))) == provider:
             return sel
     return None
 
@@ -120,9 +125,12 @@ def apply_corpus_promotion(
     labels = report.get("labels")
     if not isinstance(labels, dict):
         raise ValueError("report is missing labels for incumbent verification")
-    incumbent_label = f"production:{provider_norm}:{from_id}"
-    if incumbent_label not in labels:
-        raise ValueError(f"report labels must include incumbent key {incumbent_label!r}")
+    for sel in _profile_selections(registry, profile=profile):
+        sel_provider = _normalize_provider(str(sel.get("provider", "")))
+        sel_model_id = str(sel.get("model_id", "")).strip()
+        incumbent_label = f"production:{sel_provider}:{sel_model_id}"
+        if incumbent_label not in labels:
+            raise ValueError(f"report labels must include incumbent key {incumbent_label!r}")
 
     if from_id == to_id:
         return copy.deepcopy(registry)
