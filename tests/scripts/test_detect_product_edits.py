@@ -485,7 +485,7 @@ def test_maint_68_summary_job_wires_upstream_issues() -> None:
     )
     sync_job = workflow["jobs"]["sync"]
     assert sync_job["permissions"]["contents"] == "read"
-    assert sync_job["permissions"]["issues"] == "read"
+    assert sync_job["permissions"]["issues"] == "write"
     summary = workflow["jobs"]["summary"]
     assert summary["permissions"]["issues"] == "write"
     checkout = next(step for step in summary["steps"] if step.get("name") == "Checkout")
@@ -501,6 +501,7 @@ def test_maint_68_summary_job_wires_upstream_issues() -> None:
     assert step["env"]["DRY_RUN"] == "${{ inputs.dry_run || 'false' }}"
     assert 'exit "$exit_code"' in step["run"]
     assert "Upstream issue reconciliation failed" in step["run"]
+    assert "API call refused" not in step["run"]
 
 
 def _issue_for_conflict(source: str, consumer: str, diff: str, *, number: int = 42) -> dict:
@@ -1303,3 +1304,527 @@ def test_refused_issue_upsert_after_replaced_prevents_close_on_next_sync(
     assert dpe.run_upstream_issues(results_dir, "stranske/Workflows", False, "") == 0
     assert not any(call[:2] == ("issue", "close") for call in calls)
     assert pending_path.is_file() is False
+
+
+def test_matching_issue_read_with_refused_write_keeps_product_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = ".github/scripts/x.js"
+    repo, product_text, _workflows_text = _program_conflict_repo(tmp_path, source)
+    target = tmp_path / "consumer" / source
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(product_text, encoding="utf-8")
+
+    detection = dpe.detect(repo, source, target)
+    diff = dpe.upstream_diff(detection.base_text or "", product_text, source)
+    issue = _issue_for_conflict(source, "stranske/Example", diff, number=42)
+    calls: list[tuple[str, ...]] = []
+
+    def fake_gh(*args: str, input_text: str | None = None) -> str:
+        calls.append(args)
+        if args[:2] == ("issue", "list"):
+            return json.dumps([issue])
+        if args[:3] == ("issue", "view", "42"):
+            return json.dumps({"comments": []})
+        if args[:3] == ("issue", "comment", "42"):
+            raise subprocess.CalledProcessError(1, "gh", stderr="403 resource not accessible")
+        return ""
+
+    monkeypatch.setattr(dpe, "_gh", fake_gh)
+    lookup = dpe.UpstreamIssueLookup(repo="stranske/Workflows")
+    outcome = dpe.reconcile(
+        repo,
+        source,
+        repo / source,
+        target,
+        consumer_repo="stranske/Example",
+        upstream_issue_lookup=lookup,
+    )
+    assert outcome.action == dpe.ACTION_KEPT
+    assert target.read_text(encoding="utf-8") == product_text
+    assert "refused" in outcome.reason
+    assert "403 resource not accessible" in outcome.reason
+    assert ("issue", "comment") in [call[:2] for call in calls]
+
+
+def test_maint_68_refused_issue_write_keeps_conflict_and_delivers_unrelated(
+    tmp_path: Path,
+) -> None:
+    source = ".github/scripts/x.js"
+    unrelated = "scripts/pef/unrelated.md"
+    repo, product_text, _workflows_text = _program_conflict_repo(tmp_path, source)
+    (repo / unrelated).parent.mkdir(parents=True, exist_ok=True)
+    (repo / unrelated).write_text("v1\n", encoding="utf-8")
+    _git(repo, "add", unrelated)
+    _git(repo, "commit", "-q", "-m", "unrelated v1")
+    (repo / unrelated).write_text("v2\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "unrelated v2")
+    _seed_maint68_workflows(repo)
+
+    consumer = tmp_path / "consumer"
+    consumer.mkdir()
+    _git(consumer, "init", "-q", "-b", "main")
+    _git(consumer, "config", "user.email", "test@example.invalid")
+    _git(consumer, "config", "user.name", "test")
+    (consumer / source).parent.mkdir(parents=True, exist_ok=True)
+    (consumer / source).write_text(product_text, encoding="utf-8")
+    (consumer / unrelated).parent.mkdir(parents=True, exist_ok=True)
+    (consumer / unrelated).write_text("v1\n", encoding="utf-8")
+    _git(consumer, "add", source, unrelated)
+    _git(consumer, "commit", "-q", "-m", "consumer")
+
+    detection = dpe.detect(repo, source, consumer / source)
+    diff = dpe.upstream_diff(detection.base_text or "", product_text, source)
+    issue = _issue_for_conflict(source, "stranske/Example", diff, number=42)
+
+    manifest = {
+        "version": 1,
+        "scripts": [
+            {"source": source, "description": "conflicting script"},
+            {"source": unrelated, "description": "unrelated file"},
+        ],
+    }
+    manifest_path = repo / ".github/sync-manifest.yml"
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    _git(repo, "add", ".github/sync-manifest.yml")
+    _git(repo, "commit", "-q", "-m", "manifest")
+    plan = compile_manifest(manifest_path).to_plan()
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    issues_file = tmp_path / "issues.json"
+    issues_file.write_text(json.dumps([issue]), encoding="utf-8")
+    fake_gh = fake_bin / "gh"
+    fake_gh.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "args = sys.argv[1:]\n"
+        "if args[:2] == ['issue', 'list']:\n"
+        f"    sys.stdout.write(open({json.dumps(str(issues_file))}, encoding='utf-8').read())\n"
+        "    sys.exit(0)\n"
+        "if args[:2] == ['issue', 'view']:\n"
+        "    sys.stdout.write(json.dumps({'comments': []}))\n"
+        "    sys.exit(0)\n"
+        "if args[:2] == ['issue', 'comment']:\n"
+        "    sys.stderr.write('403 write refused\\n')\n"
+        "    sys.exit(1)\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    fake_gh.chmod(0o755)
+
+    root = Path(__file__).resolve().parents[2]
+    (tmp_path / "manifest.json").write_text(json.dumps(plan), encoding="utf-8")
+    (tmp_path / ".product-edit-tools").symlink_to(root, target_is_directory=True)
+    output = tmp_path / "github_output"
+    completed = subprocess.run(
+        [sys.executable, "-B", "-c", _maint68_sync_script()],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+            "CURRENT_REPO": "stranske/Example",
+            "GITHUB_REPOSITORY": "stranske/Workflows",
+            "DRY_RUN": "false",
+            "FORCE": "false",
+            "PLAN_SCOPE": "full",
+            "GITHUB_OUTPUT": str(output),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr + completed.stdout
+    assert (consumer / source).read_text(encoding="utf-8") == product_text
+    assert (consumer / unrelated).read_text(encoding="utf-8") == "v2\n"
+    assert "has_changes=true" in output.read_text(encoding="utf-8")
+    record = json.loads((tmp_path / "product_edits.json").read_text(encoding="utf-8"))
+    kept = [entry for entry in record["product_edits"] if entry["target"] == source]
+    assert len(kept) == 1
+    assert kept[0]["action"] == dpe.ACTION_KEPT
+    assert "403 write refused" in kept[0]["reason"]
+
+
+def test_replacement_acknowledgement_persists_across_fresh_results_dir_and_consumers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = ".github/scripts/x.js"
+    repo, product_text_a, workflows_text = _program_conflict_repo(tmp_path, source)
+    product_text_b = product_text_a.replace("value = 'product'", "value = 'product-b'")
+
+    target_a = tmp_path / "consumer-a" / source
+    target_a.parent.mkdir(parents=True, exist_ok=True)
+    target_a.write_text(product_text_a, encoding="utf-8")
+    target_b = tmp_path / "consumer-b" / source
+    target_b.parent.mkdir(parents=True, exist_ok=True)
+    target_b.write_text(product_text_b, encoding="utf-8")
+
+    det_a = dpe.detect(repo, source, target_a)
+    det_b = dpe.detect(repo, source, target_b)
+    diff_a = dpe.upstream_diff(det_a.base_text or "", product_text_a, source)
+    diff_b = dpe.upstream_diff(det_b.base_text or "", product_text_b, source)
+
+    issue_body = dpe.render_issue_body(
+        source,
+        [
+            {
+                "repo": "stranske/A",
+                "target": source,
+                "action": dpe.ACTION_KEPT,
+                "last_product_commit": "aaa",
+                "upstream_diff": diff_a,
+            },
+            {
+                "repo": "stranske/B",
+                "target": source,
+                "action": dpe.ACTION_KEPT,
+                "last_product_commit": "bbb",
+                "upstream_diff": diff_b,
+            },
+        ],
+    )
+    stored_issue = {
+        "number": 55,
+        "title": dpe.ISSUE_TITLE_PREFIX + source,
+        "body": issue_body,
+        "labels": [{"name": "priority:normal"}],
+    }
+    stored_comments: list[dict[str, str]] = []
+    calls: list[tuple[str, ...]] = []
+
+    def fake_gh(*args: str, input_text: str | None = None) -> str:
+        calls.append(args)
+        if args[:2] == ("issue", "list"):
+            return json.dumps([dict(stored_issue)])
+        if args[:3] == ("issue", "view", "55"):
+            return json.dumps({"comments": list(stored_comments)})
+        if args[:3] == ("issue", "comment", "55"):
+            assert input_text is not None
+            stored_comments.append({"body": input_text})
+            return ""
+        if args[:3] == ("issue", "edit", "55") and "--body-file" in args:
+            assert input_text is not None
+            stored_issue["body"] = input_text
+            return ""
+        return ""
+
+    monkeypatch.setattr(dpe, "_gh", fake_gh)
+
+    # Dry run must not mutate the issue or destination.
+    dry_outcome = dpe.reconcile(
+        repo,
+        source,
+        repo / source,
+        target_a,
+        dry_run=True,
+        consumer_repo="stranske/A",
+        upstream_issue_lookup=dpe.UpstreamIssueLookup(repo="stranske/Workflows"),
+    )
+    assert dry_outcome.action == dpe.ACTION_REPLACED
+    assert target_a.read_text(encoding="utf-8") == product_text_a
+    assert stored_comments == []
+
+    # Live replacement for A writes its ack comment before replacing A's file.
+    outcome_a = dpe.reconcile(
+        repo,
+        source,
+        repo / source,
+        target_a,
+        consumer_repo="stranske/A",
+        upstream_issue_lookup=dpe.UpstreamIssueLookup(repo="stranske/Workflows"),
+    )
+    assert outcome_a.action == dpe.ACTION_REPLACED
+    assert target_a.read_text(encoding="utf-8") == workflows_text
+    assert len(stored_comments) == 1
+
+    # Re-running replacement for A with the same diff is idempotent (no duplicate comment).
+    target_a.write_text(product_text_a, encoding="utf-8")
+    repeat_a = dpe.reconcile(
+        repo,
+        source,
+        repo / source,
+        target_a,
+        consumer_repo="stranske/A",
+        upstream_issue_lookup=dpe.UpstreamIssueLookup(repo="stranske/Workflows"),
+    )
+    assert repeat_a.action == dpe.ACTION_REPLACED
+    assert len(stored_comments) == 1
+
+    # A second consumer sharing the same source appends its own ack without clobbering A.
+    outcome_b = dpe.reconcile(
+        repo,
+        source,
+        repo / source,
+        target_b,
+        consumer_repo="stranske/B",
+        upstream_issue_lookup=dpe.UpstreamIssueLookup(repo="stranske/Workflows"),
+    )
+    assert outcome_b.action == dpe.ACTION_REPLACED
+    assert target_b.read_text(encoding="utf-8") == workflows_text
+    assert len(stored_comments) == 2
+
+    # Fresh workflow run with a brand-new results directory (no pending upserts file,
+    # issue body still lists action="kept"): neither A nor B triggers automatic closure.
+    fresh_results = tmp_path / "fresh-results"
+    fresh_results.mkdir()
+    for consumer_name in ("stranske/A", "stranske/B"):
+        safe = consumer_name.replace("/", "-")
+        (fresh_results / f"{safe}.json").write_text(
+            json.dumps(
+                {
+                    "repo": consumer_name,
+                    "product_edits": [],
+                    "product_edit_checked": [source],
+                }
+            ),
+            encoding="utf-8",
+        )
+    calls.clear()
+    assert dpe.run_upstream_issues(fresh_results, "stranske/Workflows", False, "") == 0
+    assert not any(call[:2] == ("issue", "close") for call in calls)
+
+
+@pytest.mark.parametrize(
+    "import_stmt",
+    ["import parser\n", "from parser import parse\n"],
+    ids=["import_parser", "from_parser_import_parse"],
+)
+def test_kept_python_script_protects_local_module_for_both_absolute_import_forms(
+    tmp_path: Path, import_stmt: str
+) -> None:
+    runner_src = "scripts/pkg/run.py"
+    parser_src = "scripts/pkg/parser.py"
+    repo = tmp_path / "workflows"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.invalid")
+    _git(repo, "config", "user.name", "test")
+
+    base_runner = "import json\n" f"{import_stmt}" "def run():\n" "    return 'base'\n"
+    base_parser = "def parse(text):\n    return text\n\nVERSION = 1\n"
+    (repo / runner_src).parent.mkdir(parents=True, exist_ok=True)
+    (repo / runner_src).write_text(base_runner, encoding="utf-8")
+    (repo / parser_src).write_text(base_parser, encoding="utf-8")
+    _git(repo, "add", runner_src, parser_src)
+    _git(repo, "commit", "-q", "-m", "base")
+
+    (repo / runner_src).write_text(
+        base_runner.replace("return 'base'", "return 'workflows'") + "# " + ("wf-" * 100) + "\n",
+        encoding="utf-8",
+    )
+    (repo / parser_src).write_text(
+        base_parser.replace("VERSION = 1", "VERSION = 2"), encoding="utf-8"
+    )
+    _git(repo, "commit", "-q", "-am", "upstream")
+    _seed_maint68_workflows(repo)
+
+    consumer = tmp_path / "consumer"
+    consumer.mkdir()
+    _git(consumer, "init", "-q", "-b", "main")
+    _git(consumer, "config", "user.email", "test@example.invalid")
+    _git(consumer, "config", "user.name", "test")
+    product_runner = base_runner.replace("return 'base'", "return 'product'")
+    product_parser = base_parser.replace("return text", "return text.strip()")
+    (consumer / runner_src).parent.mkdir(parents=True, exist_ok=True)
+    (consumer / runner_src).write_text(product_runner, encoding="utf-8")
+    (consumer / parser_src).write_text(product_parser, encoding="utf-8")
+    _git(consumer, "add", runner_src, parser_src)
+    _git(consumer, "commit", "-q", "-m", "consumer")
+
+    deps = dpe.program_local_dependencies(runner_src, product_runner, consumer)
+    assert deps == [parser_src]
+
+    manifest = {
+        "version": 1,
+        "scripts": [
+            {"source": parser_src, "description": "local parser"},
+            {"source": runner_src, "description": "runner"},
+        ],
+    }
+    manifest_path = repo / ".github/sync-manifest.yml"
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    _git(repo, "add", ".github/sync-manifest.yml")
+    _git(repo, "commit", "-q", "-m", "manifest")
+    plan = compile_manifest(manifest_path).to_plan()
+
+    _run_maint68_copy(tmp_path, plan)
+    assert (consumer / parser_src).read_text(encoding="utf-8") == product_parser
+    record = json.loads((tmp_path / "product_edits.json").read_text(encoding="utf-8"))
+    kept = [entry for entry in record["product_edits"] if entry["target"] == parser_src]
+    assert kept and kept[0]["action"] == dpe.ACTION_KEPT
+
+
+def test_maint_68_reports_co_kept_non_eligible_suffix_and_unedited_dependency(
+    tmp_path: Path,
+) -> None:
+    loop_src = ".github/scripts/keepalive_loop.js"
+    adapter_src = ".github/scripts/adapter.mjs"
+    helper_src = ".github/scripts/helper.js"
+    repo = tmp_path / "workflows"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.invalid")
+    _git(repo, "config", "user.name", "test")
+
+    base_loop = (
+        "import './adapter.mjs';\n"
+        "const helper = require('./helper');\n"
+        "export const mode = 'base';\n"
+    )
+    base_adapter = "export const version = 1;\n"
+    base_helper = "exports.version = 1;\n"
+    (repo / loop_src).parent.mkdir(parents=True, exist_ok=True)
+    (repo / loop_src).write_text(base_loop, encoding="utf-8")
+    (repo / adapter_src).write_text(base_adapter, encoding="utf-8")
+    (repo / helper_src).write_text(base_helper, encoding="utf-8")
+    _git(repo, "add", loop_src, adapter_src, helper_src)
+    _git(repo, "commit", "-q", "-m", "base")
+
+    (repo / loop_src).write_text(
+        base_loop.replace("mode = 'base'", "mode = 'workflows'") + "// " + ("wf-" * 100) + "\n",
+        encoding="utf-8",
+    )
+    (repo / adapter_src).write_text("export const version = 2;\n", encoding="utf-8")
+    (repo / helper_src).write_text("exports.version = 2;\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "upstream")
+    _seed_maint68_workflows(repo)
+
+    consumer = tmp_path / "consumer"
+    consumer.mkdir()
+    _git(consumer, "init", "-q", "-b", "main")
+    _git(consumer, "config", "user.email", "test@example.invalid")
+    _git(consumer, "config", "user.name", "test")
+    (consumer / loop_src).parent.mkdir(parents=True, exist_ok=True)
+    (consumer / loop_src).write_text(
+        base_loop.replace("mode = 'base'", "mode = 'product'"), encoding="utf-8"
+    )
+    # adapter.mjs (.mjs is outside replacement eligibility) has a product edit;
+    # helper.js is an unedited older Workflows version whose bytes differ from v2.
+    product_adapter = "export const version = 'product';\n"
+    (consumer / adapter_src).write_text(product_adapter, encoding="utf-8")
+    (consumer / helper_src).write_text(base_helper, encoding="utf-8")
+    _git(consumer, "add", loop_src, adapter_src, helper_src)
+    _git(consumer, "commit", "-q", "-m", "consumer")
+
+    manifest = {
+        "version": 1,
+        "scripts": [
+            {"source": adapter_src, "description": "mjs adapter"},
+            {"source": helper_src, "description": "unedited helper"},
+            {"source": loop_src, "description": "loop"},
+        ],
+    }
+    manifest_path = repo / ".github/sync-manifest.yml"
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    _git(repo, "add", ".github/sync-manifest.yml")
+    _git(repo, "commit", "-q", "-m", "manifest")
+    plan = compile_manifest(manifest_path).to_plan()
+
+    assert not dpe.is_program_sync_path(adapter_src)
+    _run_maint68_copy(tmp_path, plan)
+    assert (consumer / adapter_src).read_text(encoding="utf-8") == product_adapter
+    assert (consumer / helper_src).read_text(encoding="utf-8") == base_helper
+
+    record = json.loads((tmp_path / "product_edits.json").read_text(encoding="utf-8"))
+    by_target = {entry["target"]: entry for entry in record["product_edits"]}
+    assert by_target[adapter_src]["action"] == dpe.ACTION_KEPT
+    assert by_target[adapter_src]["detection"] == dpe.EDITED
+    assert by_target[helper_src]["action"] == dpe.ACTION_KEPT
+    assert by_target[helper_src]["detection"] == dpe.NOT_EDITED
+
+    sync_summary = (tmp_path / "sync_summary.md").read_text(encoding="utf-8")
+    assert adapter_src in sync_summary
+    assert helper_src in sync_summary
+
+    # Unedited co-kept helper must not open a bogus upstream issue; edited .mjs must.
+    issue_plan = dpe.plan_upstream_issues([{"repo": "stranske/Example", **record}], [])
+    upsert_sources = {item["source"] for item in issue_plan["upsert"]}
+    assert adapter_src in upsert_sources
+    assert helper_src not in upsert_sources
+
+
+def test_run_upstream_issues_attempts_priority_label_once_and_reports_actual_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    edit = {
+        "source": SOURCE,
+        "target": SOURCE,
+        "action": dpe.ACTION_KEPT,
+        "upstream_diff": "+ edit\n",
+    }
+    (results_dir / "a.json").write_text(
+        json.dumps(
+            {"repo": "stranske/A", "product_edits": [edit], "product_edit_checked": [SOURCE]}
+        ),
+        encoding="utf-8",
+    )
+    existing_body = dpe.render_issue_body(
+        SOURCE, [{"repo": "stranske/A", "target": SOURCE, "action": dpe.ACTION_KEPT}]
+    )
+    listed = [
+        {
+            "number": 12,
+            "title": dpe.ISSUE_TITLE_PREFIX + SOURCE,
+            "body": existing_body,
+            "labels": [],
+        }
+    ]
+    calls: list[tuple[str, ...]] = []
+
+    def fake_gh(*args: str, input_text: str | None = None) -> str:
+        calls.append(args)
+        if args[:2] == ("issue", "list"):
+            return json.dumps(listed)
+        if "--add-label" in args:
+            raise subprocess.CalledProcessError(1, "gh", stderr="label priority:normal not found")
+        return ""
+
+    monkeypatch.setattr(dpe, "_gh", fake_gh)
+    summary = tmp_path / "summary.md"
+    assert dpe.run_upstream_issues(results_dir, "stranske/Workflows", False, str(summary)) == 1
+    label_calls = [call for call in calls if "--add-label" in call]
+    assert len(label_calls) == 1
+    summary_text = summary.read_text(encoding="utf-8")
+    assert "label priority:normal not found" in summary_text
+    assert "failures: 1" in summary_text
+
+
+def test_maint_68_upstream_issue_step_surfaces_actual_failure_and_nonzero_exit(
+    tmp_path: Path,
+) -> None:
+    root = Path(__file__).resolve().parents[2]
+    workflow = yaml.safe_load(
+        (root / ".github/workflows/maint-68-sync-consumer-repos.yml").read_text(encoding="utf-8")
+    )
+    step = next(
+        step
+        for step in workflow["jobs"]["summary"]["steps"]
+        if step.get("name") == "Reconcile product-edit upstream issues"
+    )
+    results_dir = tmp_path / "artifacts/consumer-sync-results"
+    results_dir.mkdir(parents=True)
+    (results_dir / dpe._PENDING_UPSTREAM_UPSERTS).write_text("{", encoding="utf-8")
+    (tmp_path / "scripts").symlink_to(root / "scripts", target_is_directory=True)
+    summary_file = tmp_path / "step_summary.md"
+    summary_file.write_text("", encoding="utf-8")
+
+    completed = subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "DRY_RUN": "false",
+            "GITHUB_REPOSITORY": "stranske/Workflows",
+            "GITHUB_STEP_SUMMARY": str(summary_file),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode != 0
+    summary_text = summary_file.read_text(encoding="utf-8")
+    assert "Could not load pending_upstream_issue_upserts.json" in summary_text
+    assert "API call refused" not in summary_text

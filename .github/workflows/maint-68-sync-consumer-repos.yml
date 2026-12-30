@@ -900,7 +900,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      issues: read
+      issues: write
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.prepare.outputs.repos) }}
@@ -1238,7 +1238,12 @@ jobs:
                           f"a product edit ({held.reason}); kept"
                       )
                       product_edit_unknown.append(
-                          {'source': source_rel, 'target': target_rel, 'reason': held.reason}
+                          {
+                              'source': source_rel,
+                              'target': target_rel,
+                              'reason': held.reason,
+                              'action': held.action,
+                          }
                       )
                       return False
                   record_product_edit_checked(src)
@@ -1246,19 +1251,24 @@ jobs:
                       print(
                           f"  ! product edit in {target_rel}: {held.action} ({held.reason})"
                       )
-                      product_edits.append(
-                          {
-                              'source': source_rel,
-                              'target': target_rel,
-                              'action': held.action,
-                              'reason': held.reason,
-                              'base_blob': held.base_blob,
-                              'last_product_commit': product_edit_tool.last_commit(
-                                  Path('consumer'), target_rel
-                              ),
-                              'upstream_diff': held.upstream_diff,
-                          }
+                  else:
+                      print(
+                          f"  ! co-kept dependency {target_rel}: {held.action} ({held.reason})"
                       )
+                  product_edits.append(
+                      {
+                          'source': source_rel,
+                          'target': target_rel,
+                          'action': held.action,
+                          'detection': held.detection,
+                          'reason': held.reason,
+                          'base_blob': held.base_blob,
+                          'last_product_commit': product_edit_tool.last_commit(
+                              Path('consumer'), target_rel
+                          ),
+                          'upstream_diff': held.upstream_diff,
+                      }
+                  )
                   return False
               outcome = product_edit_tool.reconcile(
                   Path('workflows'),
@@ -1297,14 +1307,9 @@ jobs:
                           outcome.action == product_edit_tool.ACTION_KEPT
                           and product_edit_tool.is_program_sync_path(source_rel)
                       ):
-                          try:
-                              kept_text = dst.read_text(encoding='utf-8')
-                          except OSError:
-                              kept_text = ''
-                          for dep in product_edit_tool.program_local_dependencies(
-                              target_rel, kept_text, Path('consumer')
-                          ):
-                              co_keep_deps.add(dep)
+                          co_keep_deps |= product_edit_tool.collect_local_dependencies(
+                              Path('consumer'), target_rel
+                          )
               return outcome.action in (
                   product_edit_tool.ACTION_COPIED,
                   product_edit_tool.ACTION_MERGED,
@@ -1705,9 +1710,21 @@ jobs:
                       commit = edit['last_product_commit'] or 'unknown'
                       f.write(f"| {current_repo} | `{edit['target']}` | {edit['action']} "
                               f"| `{commit}` |\n")
-              if product_edit_unknown:
+              kept_unknown = [
+                  item for item in product_edit_unknown
+                  if item.get('action') == product_edit_tool.ACTION_KEPT
+              ]
+              copied_unknown = [
+                  item for item in product_edit_unknown
+                  if item.get('action') != product_edit_tool.ACTION_KEPT
+              ]
+              if kept_unknown:
+                  f.write("\n### Kept without a product-edit verdict (cannot tell)\n")
+                  for item in kept_unknown:
+                      f.write(f"- `{item['target']}`: {item['reason']}\n")
+              if copied_unknown:
                   f.write("\n### Copied without a product-edit verdict (cannot tell)\n")
-                  for item in product_edit_unknown:
+                  for item in copied_unknown:
                       f.write(f"- `{item['target']}`: {item['reason']}\n")
 
           Path('product_edits.json').write_text(
@@ -2744,16 +2761,26 @@ jobs:
           if [ "$DRY_RUN" = "true" ]; then
             args+=(--dry-run)
           fi
+          upstream_log="$(mktemp)"
+          trap 'rm -f "$upstream_log"' EXIT
           set +e
-          python3 "${args[@]}"
-          exit_code=$?
+          python3 "${args[@]}" 2>&1 | tee "$upstream_log"
+          exit_code=${PIPESTATUS[0]}
           set -e
           if [ "$exit_code" -ne 0 ]; then
+            failure_detail="$(grep -E '^::(error|warning)::' "$upstream_log" | sed -E 's/^::(error|warning):://' | head -n 10 || true)"
+            if [ -z "$failure_detail" ]; then
+              failure_detail="$(tail -n 10 "$upstream_log" || true)"
+            fi
             {
               echo ""
               echo "### Product-edit upstream issues"
               echo ""
-              echo "Upstream issue reconciliation failed (exit code: $exit_code; API call refused)."
+              echo "Upstream issue reconciliation failed (exit code: $exit_code)."
+              if [ -n "$failure_detail" ]; then
+                echo ""
+                printf '%s\n' "$failure_detail" | sed 's/^/- /'
+              fi
             } >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$exit_code"

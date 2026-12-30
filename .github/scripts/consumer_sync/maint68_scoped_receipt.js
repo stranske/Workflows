@@ -70,6 +70,9 @@ const PREVIEW_WORKFLOWS = new Set([
   // Product-edit reconciliation (#6453) on the merged Maint 68 workflow tree after syncing main (#6428).
   // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
   '101dd2196be9d02a6d639af148a47cef0346bfbdaed407974292bcfc3a7b6cc3',
+  // Pre-replacement upstream acknowledgement write, co-kept dependency reporting, and actual upstream failure details (#6453 closer repair).
+  // Sync/summary jobs only; preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  'e4a82c30c2433e76a98d56d19fa77327d29bfe79b3e9697667b7e0a334d6cdad',
 ]);
 const PREPARE = 'Prepare sync from manifest';
 const UPLOAD = 'Upload plan and prospective-diff evidence';
@@ -278,6 +281,9 @@ const SOURCE_WORKFLOWS = new Set([
   // Product-edit reconciliation (#6453) on the merged Maint 68 workflow tree after syncing main (#6428).
   // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
   '101dd2196be9d02a6d639af148a47cef0346bfbdaed407974292bcfc3a7b6cc3',
+  // Pre-replacement upstream acknowledgement write, co-kept dependency reporting, and actual upstream failure details (#6453 closer repair).
+  // Sync/summary jobs only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  'e4a82c30c2433e76a98d56d19fa77327d29bfe79b3e9697667b7e0a334d6cdad',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates, noImpactPreview = false }) {
