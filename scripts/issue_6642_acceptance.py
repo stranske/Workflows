@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -200,15 +201,19 @@ def _gate_command(gate: str) -> str:
     return gate
 
 
+def _gate_argv(gate: str) -> list[str]:
+    return shlex.split(_gate_command(gate))
+
+
 def all_documented_gates_pass(env: dict[str, str] | None = None) -> bool:
     """Return True when every canonical #6642 acceptance gate command exits 0."""
     gate_env = {**os.environ, **(env or {})}
     gate_env.pop("PYTEST_ADDOPTS", None)
     for gate in _DOCUMENTED_GATES:
         completed = subprocess.run(
-            _gate_command(gate),
+            _gate_argv(gate),
             cwd=_REPO_ROOT,
-            shell=True,
+            shell=False,
             check=False,
             env=gate_env,
         )

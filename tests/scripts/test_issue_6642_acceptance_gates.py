@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -77,9 +78,9 @@ def test_issue_6642_legacy_task_link_ac_maps_to_checkbox_gate() -> None:
     gate_env = {**os.environ}
     gate_env.pop("PYTEST_ADDOPTS", None)
     completed = subprocess.run(
-        _gate_command(TASK_CHECKBOX_LINK_GATE),
+        shlex.split(_gate_command(TASK_CHECKBOX_LINK_GATE)),
         cwd=REPO_ROOT,
-        shell=True,
+        shell=False,
         check=False,
         env=gate_env,
     )
@@ -96,9 +97,9 @@ def test_issue_6642_legacy_acceptance_resolves_to_passing_regression_gates() -> 
     gate_env.pop("PYTEST_ADDOPTS", None)
     for command in commands:
         completed = subprocess.run(
-            _gate_command(command.command),
+            shlex.split(_gate_command(command.command)),
             cwd=REPO_ROOT,
-            shell=True,
+            shell=False,
             check=False,
             env=gate_env,
         )
@@ -116,9 +117,9 @@ def test_issue_6642_documented_gate_commands_pass() -> None:
         gate_env = {**os.environ}
         gate_env.pop("PYTEST_ADDOPTS", None)
         completed = subprocess.run(
-            _gate_command(gate),
+            shlex.split(_gate_command(gate)),
             cwd=REPO_ROOT,
-            shell=True,
+            shell=False,
             check=False,
             env=gate_env,
         )
