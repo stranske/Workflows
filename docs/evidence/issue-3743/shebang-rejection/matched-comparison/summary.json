@@ -1,27 +1,27 @@
 {
   "role": "Current matched comparison for the input bytes in input-bindings.json. summary.json, proof.tar.gz, path-lookup/, and replay-validation/ are historical receipts for earlier bytes. They are not this comparison.",
   "check_date": "2026-12-30",
-  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6676__closer",
+  "cwd": "/home/runner/work/Workflows/Workflows",
   "interpreter": {
-    "path": "/opt/anaconda3/bin/python",
-    "version": "3.12.2 | packaged by conda-forge | (main, Feb 16 2024, 20:54:21) [Clang 16.0.6 ]",
-    "literal_anaconda_available": true
+    "path": "/opt/hostedtoolcache/Python/3.14.11/x64/bin/python",
+    "version": "3.14.11 (main, Dec  9 2026, 00:29:10) [GCC 15.2.0]",
+    "literal_anaconda_available": false
   },
   "commands": {
     "baseline": {
       "exit": 0,
-      "duration_seconds": 158.055
+      "duration_seconds": 146.814
     },
     "candidate": {
       "exit": 0,
-      "duration_seconds": 155.759
+      "duration_seconds": 151.314
     }
   },
   "comparison": {
-    "baseline_nodes": 385,
-    "candidate_nodes": 393,
-    "baseline_pass": 385,
-    "candidate_pass": 393,
+    "baseline_nodes": 401,
+    "candidate_nodes": 409,
+    "baseline_pass": 401,
+    "candidate_pass": 409,
     "added_nodes": [
       [
         "tests.scripts.test_check_deliberate_break_shebang_rejection",
@@ -71,26 +71,26 @@
     "universes_identical": true,
     "universes": {
       "scripts/check_deliberate_break.py": {
-        "baseline_statements": 962,
-        "candidate_statements": 962,
-        "baseline_branches": 474,
-        "candidate_branches": 474,
-        "statement_universe": 962,
-        "candidate_statement_universe": 962,
-        "branch_universe": 474,
-        "candidate_branch_universe": 474,
+        "baseline_statements": 1009,
+        "candidate_statements": 1009,
+        "baseline_branches": 492,
+        "candidate_branches": 492,
+        "statement_universe": 1009,
+        "candidate_statement_universe": 1009,
+        "branch_universe": 492,
+        "candidate_branch_universe": 492,
         "statements_identical": true,
         "branches_identical": true
       },
       "templates/consumer-repo/scripts/check_deliberate_break.py": {
-        "baseline_statements": 962,
-        "candidate_statements": 962,
-        "baseline_branches": 474,
-        "candidate_branches": 474,
-        "statement_universe": 962,
-        "candidate_statement_universe": 962,
-        "branch_universe": 474,
-        "candidate_branch_universe": 474,
+        "baseline_statements": 1009,
+        "candidate_statements": 1009,
+        "baseline_branches": 492,
+        "candidate_branches": 492,
+        "statement_universe": 1009,
+        "candidate_statement_universe": 1009,
+        "branch_universe": 492,
+        "candidate_branch_universe": 492,
         "statements_identical": true,
         "branches_identical": true
       }
@@ -104,76 +104,76 @@
         "removed_lines": [],
         "added_branches": [
           [
-            946,
-            953
+            985,
+            992
           ]
         ],
         "removed_branches": []
       },
       "templates/consumer-repo/scripts/check_deliberate_break.py": {
         "added_lines": [
-          886,
-          887,
-          889,
-          892,
-          893,
-          899,
-          945,
-          946
+          925,
+          926,
+          928,
+          931,
+          932,
+          938,
+          984,
+          985
         ],
         "removed_lines": [],
         "added_branches": [
           [
-            888,
-            889
+            927,
+            928
           ],
           [
-            898,
-            899
+            937,
+            938
           ],
           [
-            944,
-            945
+            983,
+            984
           ],
           [
-            946,
-            953
+            985,
+            992
           ]
         ],
         "removed_branches": []
       }
     },
     "baseline_totals": {
-      "covered_lines": 1502,
-      "num_statements": 1924,
-      "percent_covered": 74.86072423398329,
-      "percent_covered_display": "75",
-      "missing_lines": 422,
+      "covered_lines": 1597,
+      "num_statements": 2018,
+      "percent_covered": 76.08261159227182,
+      "percent_covered_display": "76",
+      "missing_lines": 421,
       "excluded_lines": 0,
-      "percent_statements_covered": 78.06652806652806,
-      "percent_statements_covered_display": "78",
-      "num_branches": 948,
-      "num_partial_branches": 110,
-      "covered_branches": 648,
-      "missing_branches": 300,
-      "percent_branches_covered": 68.35443037974683,
-      "percent_branches_covered_display": "68"
+      "percent_statements_covered": 79.13776015857285,
+      "percent_statements_covered_display": "79",
+      "num_branches": 984,
+      "num_partial_branches": 113,
+      "covered_branches": 687,
+      "missing_branches": 297,
+      "percent_branches_covered": 69.8170731707317,
+      "percent_branches_covered_display": "70"
     },
     "candidate_totals": {
-      "covered_lines": 1510,
-      "num_statements": 1924,
-      "percent_covered": 75.3133704735376,
-      "percent_covered_display": "75",
-      "missing_lines": 414,
+      "covered_lines": 1605,
+      "num_statements": 2018,
+      "percent_covered": 76.51565622918055,
+      "percent_covered_display": "77",
+      "missing_lines": 413,
       "excluded_lines": 0,
-      "percent_statements_covered": 78.48232848232848,
-      "percent_statements_covered_display": "78",
-      "num_branches": 948,
-      "num_partial_branches": 107,
-      "covered_branches": 653,
-      "missing_branches": 295,
-      "percent_branches_covered": 68.88185654008439,
-      "percent_branches_covered_display": "69"
+      "percent_statements_covered": 79.53419226957384,
+      "percent_statements_covered_display": "80",
+      "num_branches": 984,
+      "num_partial_branches": 110,
+      "covered_branches": 692,
+      "missing_branches": 292,
+      "percent_branches_covered": 70.32520325203252,
+      "percent_branches_covered_display": "70"
     },
     "expected_added_nodes": [
       [
@@ -578,6 +578,21 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break",
+          "test_break_file_outside_the_repository[revert `../other.py`, then revert `src/example.py`]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_break_file_outside_the_repository[revert `src/../../other.py`, then revert `src/example.py`]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_break_file_outside_the_repository[take the exception for `/dev/null` out of `src/example.py`]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
           "test_break_line_prefers_the_path_named_after_reverting",
           "passed"
         ],
@@ -718,6 +733,11 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break",
+          "test_documentation_marker_template_in_task_prose_is_ignored",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
           "test_empty_command_is_not_managed_pytest_runtime",
           "passed"
         ],
@@ -843,6 +863,11 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break",
+          "test_inferred_break_failure_prints_a_parseable_explicit_marker",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
           "test_interactive_probe_traceback_is_dependency_failure_despite_zero_exit",
           "passed"
         ],
@@ -854,6 +879,11 @@
         [
           "tests.scripts.test_check_deliberate_break",
           "test_invalid_hash_policy_is_not_managed_pytest_runtime",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_invalid_marker_failure_prints_the_required_fields",
           "passed"
         ],
         [
@@ -909,6 +939,16 @@
         [
           "tests.scripts.test_check_deliberate_break",
           "test_missing_module_is_reported_as_an_environment_defect",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_missing_test_file_verdict_includes_manual_marker[]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_missing_test_file_verdict_includes_manual_marker[templates/consumer-repo/]",
           "passed"
         ],
         [
@@ -1353,6 +1393,36 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break",
+          "test_skipped_on_this_runner[default-base]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_skipped_on_this_runner[default-head]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_skipped_on_this_runner[quiet-base]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_skipped_on_this_runner[quiet-head]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_skipped_on_this_runner[very-quiet-base]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_skipped_on_this_runner[very-quiet-head]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
           "test_sound_passes",
           "passed"
         ],
@@ -1469,6 +1539,16 @@
         [
           "tests.scripts.test_check_deliberate_break",
           "test_unquoted_fallback_test_name_treats_hyphen_as_boundary",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_unreadable_pr_body_failure_prints_the_required_fields[invalid-utf8]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_unreadable_pr_body_failure_prints_the_required_fields[missing]",
           "passed"
         ],
         [
@@ -2505,6 +2585,21 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break",
+          "test_break_file_outside_the_repository[revert `../other.py`, then revert `src/example.py`]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_break_file_outside_the_repository[revert `src/../../other.py`, then revert `src/example.py`]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_break_file_outside_the_repository[take the exception for `/dev/null` out of `src/example.py`]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
           "test_break_line_prefers_the_path_named_after_reverting",
           "passed"
         ],
@@ -2645,6 +2740,11 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break",
+          "test_documentation_marker_template_in_task_prose_is_ignored",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
           "test_empty_command_is_not_managed_pytest_runtime",
           "passed"
         ],
@@ -2770,6 +2870,11 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break",
+          "test_inferred_break_failure_prints_a_parseable_explicit_marker",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
           "test_interactive_probe_traceback_is_dependency_failure_despite_zero_exit",
           "passed"
         ],
@@ -2781,6 +2886,11 @@
         [
           "tests.scripts.test_check_deliberate_break",
           "test_invalid_hash_policy_is_not_managed_pytest_runtime",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_invalid_marker_failure_prints_the_required_fields",
           "passed"
         ],
         [
@@ -2836,6 +2946,16 @@
         [
           "tests.scripts.test_check_deliberate_break",
           "test_missing_module_is_reported_as_an_environment_defect",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_missing_test_file_verdict_includes_manual_marker[]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_missing_test_file_verdict_includes_manual_marker[templates/consumer-repo/]",
           "passed"
         ],
         [
@@ -3280,6 +3400,36 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break",
+          "test_skipped_on_this_runner[default-base]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_skipped_on_this_runner[default-head]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_skipped_on_this_runner[quiet-base]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_skipped_on_this_runner[quiet-head]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_skipped_on_this_runner[very-quiet-base]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_skipped_on_this_runner[very-quiet-head]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
           "test_sound_passes",
           "passed"
         ],
@@ -3396,6 +3546,16 @@
         [
           "tests.scripts.test_check_deliberate_break",
           "test_unquoted_fallback_test_name_treats_hyphen_as_boundary",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_unreadable_pr_body_failure_prints_the_required_fields[invalid-utf8]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_unreadable_pr_body_failure_prints_the_required_fields[missing]",
           "passed"
         ],
         [
@@ -4108,12 +4268,12 @@
   },
   "input_sha256": {
     "scripts/check_deliberate_break.py": {
-      "sha256": "76c9ece90660580f1c3545c6ba287ab39ca32b4d95ac68dcabdf5e07997f4537",
-      "bytes": 71796
+      "sha256": "d684c939b7c8edf3db1258943ec7c04d5a2c102fd4de31bc8c7c40b71d2e1e30",
+      "bytes": 71790
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "76c9ece90660580f1c3545c6ba287ab39ca32b4d95ac68dcabdf5e07997f4537",
-      "bytes": 71796
+      "sha256": "d684c939b7c8edf3db1258943ec7c04d5a2c102fd4de31bc8c7c40b71d2e1e30",
+      "bytes": 71790
     },
     "tests/scripts/test_check_deliberate_break.py": {
       "sha256": "e5da81098d699a5799784ef6e26b15a25db1f0f209b4030ffe0ccc97e79bb3ef",
@@ -4219,12 +4379,12 @@
       "bytes": 2652
     },
     "scripts/check_deliberate_break.py": {
-      "sha256": "76c9ece90660580f1c3545c6ba287ab39ca32b4d95ac68dcabdf5e07997f4537",
-      "bytes": 71796
+      "sha256": "d684c939b7c8edf3db1258943ec7c04d5a2c102fd4de31bc8c7c40b71d2e1e30",
+      "bytes": 71790
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "76c9ece90660580f1c3545c6ba287ab39ca32b4d95ac68dcabdf5e07997f4537",
-      "bytes": 71796
+      "sha256": "d684c939b7c8edf3db1258943ec7c04d5a2c102fd4de31bc8c7c40b71d2e1e30",
+      "bytes": 71790
     },
     "tests/scripts/test_check_deliberate_break_shebang_rejection.py": {
       "sha256": "e1a4ad6a51b8a29075e63a1ba67c3a294cd438a07abf27595d26d7f40e1ab89a",
@@ -4237,9 +4397,9 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "bcbca20b419bb5fd39e5dbc04121d64a6e321783040090a8f622cfda3d580cdd",
-    "bytes": 69984,
+    "sha256": "23600c6d56e35f320b1798448bd8e86f51b8e64144385278e86f6982d662b5fa",
+    "bytes": 74335,
     "verified_manifest_members": 19,
-    "manifest_sha256": "cb4f560e3e7bfe3255614145ec3a91811ba532a99e96f86b1038b2381b56ad18"
+    "manifest_sha256": "a0dee92c357064f38c9598b21d2807b218af04d7852d610524ab5fdeb98fa39d"
   }
 }
