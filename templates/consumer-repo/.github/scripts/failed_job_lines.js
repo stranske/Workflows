@@ -128,7 +128,7 @@ function isAssertionLine(line) {
   const trimmed = lineTrimmed(line);
   return (
     stripped.startsWith('>') ||
-    trimmed.startsWith('Error:') ||
+    /^(?:[A-Z][A-Za-z0-9]*)?Error:/.test(trimmed) ||
     stripped.includes('AssertionError') ||
     stripped.startsWith('assert ') ||
     /^E\s+/.test(stripped) ||

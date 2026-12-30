@@ -709,13 +709,16 @@ def _binding_codex_autofix_diagnostics_block(appendix: str) -> str:
         _BINDING_EXCERPT_MAX_CHARS,
     )
     block_lines: list[str] = []
-    if _IDENTIFIED_FAILURE_SIGNALS_PREFIX in text:
-        lines = text.splitlines()
-        start = next(
+    lines = text.splitlines()
+    start = next(
+        (
             index
             for index, line in enumerate(lines)
             if line.startswith(_IDENTIFIED_FAILURE_SIGNALS_PREFIX)
-        )
+        ),
+        None,
+    )
+    if start is not None:
         for line in lines[start:]:
             if line.startswith(_IDENTIFIED_FAILURE_SIGNALS_PREFIX) or line.startswith("- "):
                 block_lines.append(line)

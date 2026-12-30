@@ -226,3 +226,21 @@ test('runner ANSI script echo lines are excluded even when they contain error to
   const excerpt = extractFailedJobLines(log);
   assert.equal(excerpt, 'Error: real failure message');
 });
+
+test('Node error-class messages are retained while echoed lines stay excluded', () => {
+  const log = [
+    '2026-12-28T05:02:01.0000000Z \x1b[36;1mTypeError: echoed shell command\x1b[0m',
+    '2026-12-28T05:02:02.0000000Z   ✖ handles null payload (1.2ms)',
+    '2026-12-28T05:02:02.1000000Z     TypeError: Cannot read properties of undefined',
+    '2026-12-28T05:02:02.2000000Z     ReferenceError: missingHelper is not defined',
+    '2026-12-28T05:02:02.3000000Z     SyntaxError: Unexpected token }',
+    '2026-12-28T05:02:02.4000000Z     Error: plain control message',
+  ].join('\n');
+  const excerpt = extractFailedJobLines(log);
+  assert.doesNotMatch(excerpt, /echoed shell command/);
+  assert.match(excerpt, /handles null payload/);
+  assert.match(excerpt, /TypeError: Cannot read properties of undefined/);
+  assert.match(excerpt, /ReferenceError: missingHelper is not defined/);
+  assert.match(excerpt, /SyntaxError: Unexpected token \}/);
+  assert.match(excerpt, /Error: plain control message/);
+});

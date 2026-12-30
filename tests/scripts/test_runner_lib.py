@@ -1186,10 +1186,37 @@ def test_assemble_prompt_codex_autofix_repeats_binding_ci_diagnostics(tmp_path: 
     task_prompt_index = prompt.text.index("## Task Prompt")
     run_context_index = prompt.text.index("## Run context")
     assert binding_index < task_prompt_index < run_context_index
-    assert "would reformat scripts/foo.py" in prompt.text
-    assert "would reformat scripts/bar.py" in prompt.text
-    assert "Masked log excerpts (repeat for emphasis" in prompt.text
-    assert "failure could not be identified" in prompt.text
+    binding_section = prompt.text[binding_index:task_prompt_index]
+    assert "would reformat scripts/foo.py" in binding_section
+    assert "would reformat scripts/bar.py" in binding_section
+    assert "Masked log excerpts (repeat for emphasis" in binding_section
+    assert "failure could not be identified" in binding_section
+
+
+def test_assemble_prompt_codex_autofix_ignores_inline_signals_phrase_without_header(
+    tmp_path: Path,
+) -> None:
+    _write_prompt_fixture(tmp_path)
+    appendix = (
+        "Gate run: https://example.test/runs/1\n"
+        "Failing jobs:\n"
+        "- job mentioning Identified failure signals (from masked log excerpts) (failure)\n"
+        "  - steps: check (failure)"
+    )
+
+    prompt = assemble_prompt(
+        None,
+        {
+            "workspace": tmp_path,
+            "base_prompt_file": ".github/codex/prompts/task.md",
+            "appendix": appendix,
+            "mode": "autofix",
+            "pr_number": "456",
+        },
+        "codex",
+    )
+
+    assert "## Binding CI diagnostics" not in prompt.text
 
 
 def test_assemble_prompt_skips_stale_orchestrator_skill_section_when_summary_exists(
