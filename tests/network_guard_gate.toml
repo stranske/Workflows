@@ -1,0 +1,6 @@
+[tool.pytest.ini_options]
+addopts = []
+
+[tool.coverage.run]
+source = ["tests.network_guard"]
+omit = []

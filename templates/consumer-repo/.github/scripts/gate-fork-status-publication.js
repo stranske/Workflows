@@ -315,7 +315,12 @@ async function publishGateForkStatus({ github, context, core }) {
 
       const current = statuses.find(status => status.context === GATE_CONTEXT);
       return {
-        skip: Boolean(statusBoundToRun(current, run) && current.state === result.state),
+        skip: Boolean(
+          statusBoundToRun(current, run) &&
+            (sameRepository ||
+              current.state === result.state ||
+              (current.state !== 'pending' && result.state === 'pending')),
+        ),
       };
     }
 

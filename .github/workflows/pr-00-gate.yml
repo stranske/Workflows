@@ -117,7 +117,7 @@ jobs:
       coverage: ${{ steps.python_ci_toggles.outputs.coverage || 'true' }}
       cache: ${{ steps.python_ci_toggles.outputs.cache || 'true' }}
       pytest_markers: >-
-        ${{ steps.python_ci_toggles.outputs.pytest_markers || 'not quarantine and not slow' }}
+        ${{ steps.python_ci_toggles.outputs.pytest_markers || 'not quarantine and not slow and not requires_network' }}
       workflow_changed: >-
         ${{ steps.classify.outputs.is-workflow-change
         || steps.diff.outputs.workflow_changed
@@ -192,10 +192,10 @@ jobs:
 
           if RUN_CORE:
               lint = format_check = typecheck = coverage = cache = True
-              pytest_markers = 'not quarantine and not slow'
+              pytest_markers = 'not quarantine and not slow and not requires_network'
           else:
               lint = format_check = typecheck = coverage = cache = False
-              pytest_markers = 'not quarantine and not slow'
+              pytest_markers = 'not quarantine and not slow and not requires_network'
 
           def to_str(flag: bool) -> str:
               return 'true' if flag else 'false'
@@ -302,7 +302,7 @@ jobs:
       coverage-python-version: '3.14'
       python-versions: '["3.13", "3.14", "3.15"]'
       pytest-workers: '4'
-      marker: "not quarantine and not slow"
+      marker: "not quarantine and not slow and not requires_network"
       pytest_markers: ${{ needs.detect.outputs.pytest_markers }}
       lint: ${{ needs.detect.outputs.lint == 'true' }}
       format_check: ${{ needs.detect.outputs.format_check == 'true' }}
@@ -351,7 +351,7 @@ jobs:
       primary-python-version: '3.14'
       python-versions: '["3.13", "3.14", "3.15"]'
       pytest-workers: '4'
-      marker: "not quarantine and not slow"
+      marker: "not quarantine and not slow and not requires_network"
       pytest_markers: ${{ needs.detect.outputs.pytest_markers }}
       lint: false
       format_check: false
@@ -756,6 +756,14 @@ jobs:
           python scripts/check_gate_diff_quality.py
           --base "refs/remotes/upstream/${GATE_BASE_REF}"
           --head HEAD
+      - name: Run changed tests in a depth-1 checkout
+        env:
+          GATE_BASE_REF: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).base.ref }}
+        run: >-
+          python scripts/check_gate_changed_tests_shallow.py
+          --base "refs/remotes/upstream/${GATE_BASE_REF}"
+          --head HEAD
+          --pytest-markers "not quarantine and not slow and not requires_network"
       - name: Check Gate detect-job output baseline
         run: >-
           python scripts/gate_detect_output_diff.py
@@ -1004,30 +1012,50 @@ jobs:
         id: needs_verdict
         if: ${{ always() && needs.resolve-pr.result == 'success' }}
         env:
-          NEEDS_JSON: ${{ toJSON(needs) }}
+          NEEDS_RESULTS: |
+            resolve-pr=${{ needs.resolve-pr.result }}
+            detect=${{ needs.detect.result }}
+            environment-gate=${{ needs.environment-gate.result }}
+            python-ci=${{ needs.python-ci.result }}
+            python-ci-grammar=${{ needs.python-ci-grammar.result }}
+            docs-guard=${{ needs.docs-guard.result }}
+            docker-smoke=${{ needs.docker-smoke.result }}
+            github-scripts-tests=${{ needs.github-scripts-tests.result }}
+            packages-pdf-extract=${{ needs.packages-pdf-extract.result }}
+            packages-app-baseline-kit=${{ needs.packages-app-baseline-kit.result }}
+            issue-consistency=${{ needs.issue-consistency.result }}
+            test-quality=${{ needs.test-quality.result }}
+            acceptance-criteria-label=${{ needs.acceptance-criteria-label.result }}
+            ledger-validation=${{ needs.ledger-validation.result }}
+            generated-delivery-seal=${{ needs.generated-delivery-seal.result }}
         run: |
           python3 - <<'PY'
-          import json
           import os
           from pathlib import Path
 
-          raw = os.environ.get("NEEDS_JSON") or "{}"
-          needs = json.loads(raw)
-          if not isinstance(needs, dict):
-              raise SystemExit("NEEDS_JSON must decode to a JSON object")
-
+          raw = os.environ.get("NEEDS_RESULTS") or ""
           failed_jobs: list[str] = []
           cancelled_jobs: list[str] = []
-          for job_name, payload in needs.items():
-              result = ""
-              if isinstance(payload, dict):
-                  result = str(payload.get("result") or "").strip().lower()
-              if result in ("success", "skipped"):
+          seen_jobs = 0
+          for line in raw.splitlines():
+              stripped = line.strip()
+              if not stripped:
                   continue
-              if result == "cancelled":
-                  cancelled_jobs.append(str(job_name))
+              job_name, sep, result = stripped.partition("=")
+              job_name = job_name.strip()
+              if not sep or not job_name:
+                  raise SystemExit(f"Invalid NEEDS_RESULTS entry: {line!r}")
+              seen_jobs += 1
+              normalized = result.strip().lower()
+              if normalized in ("success", "skipped"):
+                  continue
+              if normalized == "cancelled":
+                  cancelled_jobs.append(job_name)
               else:
-                  failed_jobs.append(str(job_name))
+                  failed_jobs.append(job_name)
+
+          if seen_jobs == 0:
+              raise SystemExit("NEEDS_RESULTS must contain at least one job result")
 
           if failed_jobs:
               state = "failure"
@@ -1179,10 +1207,6 @@ jobs:
         id: gather
         uses: actions/github-script@v9
         env:
-          # Feed the "Why this pull request is not merged" section: failed-job
-          # logs, commit statuses, other check runs and the mergeable state.
-          GATE_BLOCKER_DATA: 'true'
-          GATE_JOB_LOGS_DIR: ${{ runner.temp }}/gate_job_logs
           # This job is still running while it renders; do not report it.
           GATE_SELF_JOB_NAME: summary
         with:

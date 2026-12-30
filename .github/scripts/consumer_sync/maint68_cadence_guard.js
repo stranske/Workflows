@@ -236,20 +236,6 @@ async function evaluateCadenceGuard({
   if (normalizedPhase === 'promote') {
     return { allowed: true, reason: 'promote', urgent_reason: trimmedUrgentReason };
   }
-  if (trimmedExpectedPlanId) {
-    return {
-      allowed: true,
-      reason: 'open-campaign-expected-plan',
-      urgent_reason: trimmedUrgentReason,
-    };
-  }
-  if (trimmedRefreshKey) {
-    return {
-      allowed: true,
-      reason: 'open-campaign-refresh-key',
-      urgent_reason: trimmedUrgentReason,
-    };
-  }
   if (trimmedUrgentReason) {
     return {
       allowed: true,
@@ -262,9 +248,14 @@ async function evaluateCadenceGuard({
     ? await hasOpenCampaign()
     : { open: false };
   if (campaign && campaign.open) {
+    const reason = trimmedExpectedPlanId
+      ? 'open-campaign-expected-plan'
+      : trimmedRefreshKey
+        ? 'open-campaign-refresh-key'
+        : 'open-campaign-pr';
     return {
       allowed: true,
-      reason: 'open-campaign-pr',
+      reason,
       urgent_reason: '',
       campaign,
     };

@@ -594,8 +594,54 @@ def test_first_forty_by_review_date() -> None:
     assert stats.answered_as_wrong == 0
 
 
-def test_fixed_reply_mentioning_invalid_is_a_code_change() -> None:
-    """A reply with a fix word among its first five words is a fix even if it mentions 'invalid'."""
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        pytest.param(
+            "Thanks, fixed in abc1234: invalid dates are rejected",
+            (True, False, False, False),
+            id="early-fix",
+        ),
+        pytest.param(
+            "Thanks for reporting this edge case. Fixed: invalid dates are now rejected.",
+            (True, False, False, False),
+            id="late-fix",
+        ),
+        pytest.param(
+            "Thanks for catching this regression. Fixed in abc123 to restore the intended behavior.",
+            (True, False, False, False),
+            id="late-fix-restores-intended-behavior",
+        ),
+        pytest.param(
+            "Thanks for catching this regression. Fixed in abc123 to restore the expected behavior.",
+            (True, False, False, False),
+            id="late-fix-restores-expected-behavior",
+        ),
+        pytest.param(
+            "No worries, fixed in abc123 to restore the intended behavior.",
+            (True, False, False, False),
+            id="affirmative-fix-after-reassurance",
+        ),
+        pytest.param(
+            "Restored intended behavior; fixed in abc123.",
+            (True, False, False, False),
+            id="affirmative-fix-after-behavior",
+        ),
+        pytest.param(
+            "This is a false positive.",
+            (False, True, False, False),
+            id="wrong-only",
+        ),
+        pytest.param(
+            "We should discuss this in a follow-up.",
+            (False, False, False, True),
+            id="unclear",
+        ),
+    ],
+)
+def test_fixed_reply_mentioning_invalid_is_a_code_change(
+    reply: str, expected: tuple[bool, bool, bool, bool]
+) -> None:
     marker = user_review_report.USER_REVIEW_MARKER
     merged_at = user_review_report._parse_iso("2026-12-27T12:00:00Z")
     commit_times = [dt for dt in [user_review_report._parse_iso("2026-12-27T10:30:00Z")] if dt]
@@ -608,7 +654,7 @@ def test_fixed_reply_mentioning_invalid_is_a_code_change() -> None:
             "nodes": [
                 {"body": f"{marker}\nPoint 1", "createdAt": "2026-12-27T10:00:00Z"},
                 {
-                    "body": "Thanks, fixed in abc1234: invalid dates are rejected",
+                    "body": reply,
                     "createdAt": "2026-12-27T10:35:00Z",
                 },
             ]
@@ -620,32 +666,44 @@ def test_fixed_reply_mentioning_invalid_is_a_code_change() -> None:
         merged_at=merged_at,
         commit_times=commit_times,
     )
-    assert result.answered_with_code_change is True
-    assert result.answered_as_wrong is False
-    assert result.unclear is False
+    assert result == expected
 
-    # A reply with no fix word and no wrong phrase is counted as unclear.
-    unclear_thread = {
-        "id": "t-unclear",
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "False positive: intended behavior, nothing needs to be changed.",
+        "Not a bug; already handled by the guard.",
+        "Won't fix - nothing updated.",
+        "Disagree, no change needed; existing test already addressed this.",
+        "Not fixed because this is intended behavior.",
+        "This is intended behavior; nothing needs to be changed.",
+        "This is expected behavior; it wasn't updated.",
+        "The guard was updated last week. This is a false positive.",
+    ],
+)
+def test_false_positive_with_fix_verb_is_wrong(reply: str) -> None:
+    thread = {
         "isResolved": True,
         "isOutdated": False,
         "comments": {
             "nodes": [
-                {"body": f"{marker}\nPoint 2", "createdAt": "2026-12-27T10:00:00Z"},
                 {
-                    "body": "We should discuss this in a follow-up.",
-                    "createdAt": "2026-12-27T10:35:00Z",
+                    "body": f"{user_review_report.USER_REVIEW_MARKER}\nPoint 1",
+                    "createdAt": "2026-12-27T10:00:00Z",
                 },
+                {"body": reply, "createdAt": "2026-12-27T10:35:00Z"},
             ]
         },
     }
-    unclear_result = user_review_report.classify_thread(
-        unclear_thread,
+    result = user_review_report.classify_thread(
+        thread,
         pr_state="MERGED",
-        merged_at=merged_at,
-        commit_times=commit_times,
+        merged_at=user_review_report._parse_iso("2026-12-27T12:00:00Z"),
+        commit_times=[datetime(2026, 12, 27, 10, 30, tzinfo=UTC)],
     )
-    assert unclear_result == (False, False, False, True)
+    assert result.answered_as_wrong is True
+    assert result.answered_with_code_change is False
 
 
 def test_machine_notice_is_no_answer() -> None:

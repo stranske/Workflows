@@ -673,8 +673,8 @@ when the Orchestrator router starts the work on the owner's machine (`router.cho
 **Effect:**
 1. The Orchestrator's local keepalive loop (`src/local_loop.py` in stranske/Orchestrator, run on every
    controller pass) owns the PR. It re-runs the agent on CI results with the failing lines, gives it the source
-   issue's tasks, runs the issue's acceptance commands on a green head, and rotates agents after two
-   unproductive rounds.
+   issue's tasks, runs the issue's acceptance commands on a green head, and rotates agents after one
+   unproductive round (each agent may stall twice before hand-off).
 2. One owner per PR: a PR with this label never carries `agents:keepalive`, and the local label sweep does not
    add hosted labels. The hosted side also enforces the label itself: hosted keepalive (`keepalive_loop.js`)
    ends with `skip`/`local-loop` before any label write, runner reservation or comment, and hosted autofix

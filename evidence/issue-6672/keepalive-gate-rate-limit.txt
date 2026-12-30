@@ -1,0 +1,64 @@
+Workflows #6672 / #6432 acceptance criterion 2
+main (local origin/main): eebea5e2668ab6699b99f0c3d5e5c0e8740a8a63
+Node.js: v24.24.0
+NODE_OPTIONS=--test-isolation=none
+Temporary checkout path replaced with a relative path in the stack trace.
+
+Baseline on main
+$ node --test --test-name-pattern="script text in a cancelled Gate log is not a rate limit" .github/scripts/__tests__/keepalive-loop.test.js
+✔ script text in a cancelled Gate log is not a rate limit (4.009556ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 69.73117
+Exit status: 0
+
+Deliberate break (return hasRateLimitSignal(sample);)
+$ node --test --test-name-pattern="script text in a cancelled Gate log is not a rate limit" .github/scripts/__tests__/keepalive-loop.test.js
+✖ script text in a cancelled Gate log is not a rate limit (4.755922ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 71.274391
+
+✖ failing tests:
+
+test at .github/scripts/__tests__/keepalive-loop.test.js:12069:1
+✖ script text in a cancelled Gate log is not a rate limit (4.755922ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+  true !== false
+
+      at TestContext.<anonymous> (.github/scripts/__tests__/keepalive-loop.test.js:12080:10)
+      at Test.runInAsyncScope (node:internal/test_runner/test:882:14)
+      at Test.run (node:internal/test_runner/test:1432:25)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:358:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: false,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+Exit status: 1
+
+Restored main source (byte-for-byte)
+$ node --test --test-name-pattern="script text in a cancelled Gate log is not a rate limit" .github/scripts/__tests__/keepalive-loop.test.js
+✔ script text in a cancelled Gate log is not a rate limit (5.080429ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 73.76968
+Exit status: 0
