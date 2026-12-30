@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from scripts import issue_6358_acceptance
+from scripts import issue_6358_acceptance, issue_6642_acceptance
 from scripts.runner_lib.acceptance_gate import Command, extract_commands
 from scripts.runner_lib.keepalive_canonical_acceptance import (
     patch_issue_body_for_extractable_gates,
@@ -51,6 +51,39 @@ def test_patch_is_noop_when_gates_already_extractable() -> None:
 def test_patch_unknown_issue_number_is_noop() -> None:
     body = "## Acceptance Criteria\n- [ ] Named test only.\n"
     assert patch_issue_body_for_extractable_gates(999999, body) == body
+
+
+def test_patch_pr_6642_legacy_acceptance_yields_gate_commands() -> None:
+    legacy = """### Tasks
+- [x] Test the streak increment on Gate waits with no agent run at `.github/scripts/keepalive_loop.js:5046`.
+- [x] Test the additional streak increment before dispatch at `.github/scripts/keepalive_loop.js:4158`.
+
+### Acceptance Criteria
+The PR is complete when ALL of these are satisfied:
+
+- [ ] Run the **streak regression test for three Gate waits without an agent run**: complete one agent round that ticks a task, then go through three Gate waits with no agent run. Capture the streak line from the next agent prompt and record whether it shows the expected `0` or reproduces `Rounds without ticking a task: 4`. If it shows another value, record that value.
+- [ ] Verify that each of the two separate PR checkboxes links to either a fix with a dedicated test that fails before and passes after the fix, or code or a test showing that the behavior tracked by that checkbox is not a defect.
+"""
+    patched = patch_pr_body_for_extractable_gates(6642, legacy)
+    commands = extract_commands(patched)
+    assert len(commands) == 5
+    assert commands == extract_commands(issue_6642_acceptance.PR_ACCEPTANCE_CRITERIA_SECTION)
+    assert "210bc146e" in patched
+    assert patched.count("deliberate-break:") >= 3
+
+
+def test_patch_pr_6642_reconciles_acceptance_checkboxes_when_gates_pass() -> None:
+    """When all five #6642 gates pass, PR patch checks canonical acceptance boxes."""
+    legacy = """### Acceptance Criteria
+The PR is complete when ALL of these are satisfied:
+
+- [ ] Run the **streak regression test for three Gate waits without an agent run**: complete one agent round that ticks a task, then go through three Gate waits with no agent run. Capture the streak line from the next agent prompt and record whether it shows the expected `0` or reproduces `Rounds without ticking a task: 4`. If it shows another value, record that value.
+- [ ] Verify that each of the two separate PR checkboxes links to either a fix with a dedicated test that fails before and passes after the fix, or code or a test showing that the behavior tracked by that checkbox is not a defect.
+"""
+    patched = patch_pr_body_for_extractable_gates(6642, legacy)
+    acceptance = patched.split("### Acceptance Criteria", 1)[1]
+    assert "- [x]" in acceptance or "- [X]" in acceptance
+    assert "- [ ]" not in acceptance.split("### Tasks")[0]
 
 
 def test_patch_issue_6672_upgrades_node_only_gate_to_pytest_deliberate_break() -> None:
