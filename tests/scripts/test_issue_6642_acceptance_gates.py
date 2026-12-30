@@ -149,7 +149,9 @@ def test_issue_6642_live_streak_observation_recorded() -> None:
     assert "Rounds without ticking a task:" in text
     assert "three gate waits after a task tick" in text
     assert "keepalive iteration 12" in text
+    assert "keepalive iteration 13" in text
     assert "Rounds without ticking a task: 0" in text
+    assert "| 13 | **Rounds without ticking a task: 0** |" in text
 
 
 def test_issue_6642_patch_issue_body_yields_gates() -> None:
