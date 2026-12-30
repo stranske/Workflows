@@ -977,6 +977,11 @@ jobs:
           operation=${5:-push}
           if [ "$mode" != keepalive ] || [ -z "$pr_number" ]; then
             if [ "$operation" = verify ]; then exit 0; fi
+            if [[ "$pr_number" =~ ^[1-9][0-9]*$ ]]; then
+              python3 .workflows-lib/scripts/push_agent_changes.py assert-open-target-pr \
+                --repo "$GITHUB_REPOSITORY" \
+                --pr-number "$pr_number" || exit $?
+            fi
             git push "$remote_url" "HEAD:$branch" >&2 || exit $?
             git rev-parse HEAD
             exit $?
@@ -1059,6 +1064,11 @@ jobs:
           printf '%s\n' "$commit"
           CODEX_PUBLISHER
           OUT
+
+      - name: Record Codex starting commit
+        id: codex_base
+        if: always()
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Summarize setup failure
         id: setup_failure
@@ -1977,9 +1987,51 @@ jobs:
           PY
           fi
 
+      - name: Check target PR before pushing
+        id: target_pr
+        if: always()
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          START_SHA: ${{ steps.codex_base.outputs.sha }}
+          PUSH_TOKEN: ${{ steps.run_base.outputs.push_token || '' }}
+          RECOVERY_ARTIFACT: codex-blocked-delivery-${{ github.run_id }}-${{ github.run_attempt }}
+          LOOKUP_ATTEMPTS: '3'
+          LOOKUP_DELAY_MS: '2000'
+        run: |
+          set -euo pipefail
+          python3 .workflows-lib/scripts/push_agent_changes.py check-target-pr \
+            --repo "$GITHUB_REPOSITORY" \
+            --pr-number "$PR_NUMBER" \
+            --start-sha "$START_SHA" \
+            --recovery-artifact "$RECOVERY_ARTIFACT" \
+            --marker-prefix codex-target-closed \
+            --attempts "$LOOKUP_ATTEMPTS" \
+            --delay-ms "$LOOKUP_DELAY_MS"
+
+      - name: Preserve blocked delivery
+        id: preserve_blocked
+        if: >-
+          always() &&
+          steps.codex_base.outputs.sha != '' &&
+          steps.target_pr.outputs.push-allowed != 'true'
+        env:
+          START_SHA: ${{ steps.codex_base.outputs.sha }}
+          RECOVERY_ARTIFACT: codex-blocked-delivery-${{ github.run_id }}-${{ github.run_attempt }}
+          BLOCKED_DELIVERY_DIR: codex-blocked-delivery
+        run: bash .workflows-lib/scripts/runner_lib/preserve_blocked_delivery.sh
+
+      - name: Upload blocked delivery
+        if: always() && steps.preserve_blocked.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ steps.preserve_blocked.outputs.artifact }}
+          path: ${{ runner.temp }}/codex-blocked-delivery/
+          retention-days: 14
+          if-no-files-found: error
+
       - name: Commit and push changes
         id: commit
-        if: always()
+        if: always() && steps.target_pr.outputs.push-allowed == 'true'
         env:
           REFUSED_PATCH: ${{ runner.temp }}/refused-workflow-files.patch
           UNPUSHED_ARTIFACT_DIR: ${{ runner.temp }}/unpushed-commits
