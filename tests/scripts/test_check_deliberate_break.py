@@ -620,6 +620,17 @@ def test_incomplete_key_value_marker_still_raises() -> None:
         parse_deliberate_break_spec("<!-- deliberate-break: test=tests/test_app.py::test_value -->")
 
 
+def test_documentation_marker_template_in_task_prose_is_ignored() -> None:
+    body = (
+        "#### Tasks\n"
+        "- [ ] Print in every failing result the marker line that names a test and a "
+        "file by hand: `deliberate-break: test=... test-file=... break-file=...`.\n"
+        "## Acceptance Criteria\n"
+        "- [ ] `pytest tests/scripts/test_check_deliberate_break.py -k skipped_on_this_runner` passes.\n"
+    )
+    assert parse_deliberate_break_spec(body) is None
+
+
 def test_key_value_marker_with_unbalanced_quote_raises_named_error() -> None:
     with pytest.raises(ValueError, match="unbalanced"):
         parse_deliberate_break_spec(

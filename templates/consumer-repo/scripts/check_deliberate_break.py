@@ -128,6 +128,26 @@ def _acceptance_criteria(markdown: str) -> str:
     return markdown
 
 
+def _is_placeholder_marker_field(value: str) -> bool:
+    """Return whether a marker field is the documentation ellipsis, not a real path."""
+
+    text = value.strip()
+    if not text.startswith("..."):
+        return False
+    suffix = text[3:].strip("`'\"").strip()
+    return suffix in {"", ".", "`.", "`."}
+
+
+def _is_documentation_marker_template(
+    test_id: str | None, test_file: str | None, break_file: str | None
+) -> bool:
+    """Ignore copy-paste placeholder lines like deliberate-break: test=... test-file=...."""
+
+    if not test_id or not test_file or not break_file:
+        return False
+    return all(_is_placeholder_marker_field(field) for field in (test_id, test_file, break_file))
+
+
 def _parse_key_values(text: str) -> dict[str, str]:
     values: dict[str, str] = {}
     try:
@@ -156,6 +176,8 @@ def _explicit_marker(section: str) -> DeliberateBreakSpec | None:
         test_file = values.get("test-file") or values.get("file")
         break_file = values.get("break-file") or values.get("revert-file")
         command_text = values.get("command")
+        if _is_documentation_marker_template(test_id, test_file, break_file):
+            continue
         if not test_id or not test_file or not break_file:
             # Checklist prose like "Deliberate-break: revert the X branch" matches
             # MARKER_RE but is not a key=value marker; skip and keep searching.
