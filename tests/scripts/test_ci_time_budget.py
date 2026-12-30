@@ -1318,3 +1318,80 @@ def test_prior_run_summaries_skip_jobs_fetch_when_disk_cache_empty(tmp_path, mon
     remeasured.pop("_run_summaries", None)
     assert remeasured == baseline
     assert API.job_reads == 0
+
+
+def test_load_report_reads_report_via_raw_when_contents_missing_inline():
+    class MetaAPI(budget.GitHub):
+        def __init__(self):
+            super().__init__("tok")
+            self.raw_calls = 0
+
+        def optional(self, path):
+            return {"ref": "refs/heads/ci-time-budget"}
+
+        def request(self, method, path, payload=None):
+            assert method == "GET" and "ci-budget.json" in path
+            return {"sha": "filesha", "size": 2_000_000}
+
+        def request_text(self, method, path, **kwargs):
+            self.raw_calls += 1
+            return '{"stranske/Workflows": {"p50": 9}}'
+
+    api = MetaAPI()
+    assert budget.load_report(api) == ({"stranske/Workflows": {"p50": 9}}, "filesha")
+    assert api.raw_calls == 1
+
+
+def test_run_reuses_prior_run_summaries_without_jobs_fetch(tmp_path, monkeypatch):
+    """run() must match measure() metrics without /jobs when durable summaries exist."""
+    run = {
+        "id": 123,
+        "status": "completed",
+        "conclusion": "success",
+        "run_attempt": 1,
+        "head_sha": "a" * 40,
+        "updated_at": NOW.isoformat(),
+        "created_at": (NOW - timedelta(seconds=733 + 60)).isoformat(),
+    }
+    gate_jobs = [
+        job("python ci / python 3.14", 533 / 60, run_id=123, status="completed"),
+        job("summary", 28 / 60, run_id=123, status="completed"),
+    ]
+    monkeypatch.setattr(budget, "gate_runs", lambda *_: [run])
+
+    class API(budget.GitHub):
+        job_reads = 0
+
+        def pages(self, path, key=None, **params):
+            if key == "jobs":
+                type(self).job_reads += 1
+                return gate_jobs
+            return super().pages(path, key, **params)
+
+    api = API("tok")
+    api.cache_dir = tmp_path
+    baseline = budget.measure(budget.SOURCE_REPO, api=api, now=NOW)
+    assert API.job_reads == 1
+    summaries = baseline.pop("_run_summaries")
+    timing = baseline.pop("gate_wall_clock")
+    prior_row = budget.observation({}, baseline, NOW, repo=budget.SOURCE_REPO)
+    prior_row["run_summaries"] = summaries
+    published: list[dict] = []
+    monkeypatch.setattr(
+        budget, "load_report", lambda _api: ({budget.SOURCE_REPO: prior_row}, "sha")
+    )
+    monkeypatch.setattr(
+        budget,
+        "publish",
+        lambda report, *, api, sha: published.append(dict(report)) or "sha2",
+    )
+    monkeypatch.setattr(budget, "reconcile", lambda *_a, **_kw: None)
+
+    API.job_reads = 0
+    assert budget.run(api, [budget.SOURCE_REPO], NOW) == 0
+    assert API.job_reads == 0
+    row = published[0][budget.SOURCE_REPO]
+    assert row["p50"] == baseline["p50"]
+    assert row["p90"] == baseline["p90"]
+    assert row["longest_job"] == baseline["longest_job"]
+    assert row["gate_wall_clock"] == timing

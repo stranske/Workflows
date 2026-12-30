@@ -213,6 +213,69 @@ class GitHub:
             return response.json()
         raise RuntimeError("GitHub API request failed after retries.")
 
+    def request_text(
+        self, method: str, path: str, *, accept: str = "application/vnd.github.raw"
+    ) -> str:
+        if self.rate_limited:
+            raise RuntimeError("GitHub API rate limit exhausted")
+        max_attempts = 3 if method == "GET" else 1
+        url = f"{api_client.GITHUB_API}{path}"
+        if self._session is None:
+            try:
+                response = api_client._request_response(
+                    method,
+                    url,
+                    self.token,
+                    None,
+                    accept=accept,
+                    max_attempts=max_attempts,
+                )
+            except RuntimeError as exc:
+                if self._is_rate_limit_error(exc):
+                    self.rate_limited = True
+                raise
+            if response.status_code >= 400:
+                raise RuntimeError(f"GitHub API error {response.status_code}: {response.text}")
+            return response.text
+        attempts = max(1, max_attempts)
+        headers = {
+            "Accept": accept,
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        transport = self._session
+        request_error = api_client.requests.RequestException if api_client.requests else Exception
+        for attempt in range(1, attempts + 1):
+            try:
+                response = transport.request(
+                    method, url, headers=headers, timeout=api_client.DEFAULT_TIMEOUT
+                )
+            except request_error as exc:
+                if attempt >= attempts:
+                    raise RuntimeError("GitHub API request failed.") from exc
+                api_client._sleep_with_backoff(api_client.DEFAULT_RETRY_BACKOFF, attempt)
+                continue
+            if response.status_code >= 400:
+                try:
+                    detail = response.json()
+                except ValueError:
+                    detail = response.text
+                if api_client._should_retry(response.status_code, detail) and attempt < attempts:
+                    api_client._sleep_with_backoff(api_client.DEFAULT_RETRY_BACKOFF, attempt)
+                    continue
+                if response.status_code == 403:
+                    message = (
+                        str(detail.get("message") or "")
+                        if isinstance(detail, dict)
+                        else str(detail or "")
+                    )
+                    if "rate limit" in message.lower():
+                        self.rate_limited = True
+                raise RuntimeError(f"GitHub API error {response.status_code}: {detail}")
+            return response.text
+        raise RuntimeError("GitHub API request failed after retries.")
+
     @staticmethod
     def _is_rate_limit_error(exc: RuntimeError) -> bool:
         message = str(exc)
@@ -765,8 +828,15 @@ def load_report(api: GitHub) -> tuple[dict, str | None]:
     ref = api.optional(f"/repos/{SOURCE_REPO}/git/ref/heads/{REPORT_BRANCH}")
     if ref is None:
         return {}, None
-    data = api.request("GET", f"/repos/{SOURCE_REPO}/contents/{REPORT_PATH}?ref={REPORT_BRANCH}")
-    return json.loads(base64.b64decode(data["content"])), data["sha"]
+    meta_path = f"/repos/{SOURCE_REPO}/contents/{REPORT_PATH}?ref={REPORT_BRANCH}"
+    data = api.request("GET", meta_path)
+    sha = data["sha"]
+    encoded = data.get("content")
+    if isinstance(encoded, str) and encoded:
+        text = base64.b64decode(encoded).decode()
+    else:
+        text = api.request_text("GET", meta_path)
+    return json.loads(text), sha
 
 
 def publish(report: dict, *, api: GitHub, sha: str | None) -> str:
