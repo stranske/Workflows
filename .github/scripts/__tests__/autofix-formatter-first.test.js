@@ -61,6 +61,9 @@ async function runLane(lane, scenario) {
     if (id.endsWith('formatter_first_gate_wait.js')) {
       return require(path.join(ROOT, '.github/scripts/formatter_first_gate_wait.js'));
     }
+    if (id.includes('failed_job_lines.js')) {
+      return require(path.join(ROOT, '.github/scripts/failed_job_lines.js'));
+    }
     return require(id);
   };
   const outputs = {};
