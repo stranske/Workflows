@@ -92,7 +92,9 @@ def _seed_maint68_workflows(repo: Path) -> None:
 def _run_maint68_copy(tmp_path: Path, plan: dict, *, repo: str = "stranske/Example") -> Path:
     root = Path(__file__).resolve().parents[2]
     (tmp_path / "manifest.json").write_text(json.dumps(plan), encoding="utf-8")
-    (tmp_path / ".product-edit-tools").symlink_to(root, target_is_directory=True)
+    tools_checkout = tmp_path / ".product-edit-tools"
+    if not tools_checkout.is_symlink():
+        tools_checkout.symlink_to(root, target_is_directory=True)
     output = tmp_path / "github_output"
     completed = subprocess.run(
         [sys.executable, "-B", "-c", _maint68_sync_script()],
@@ -539,22 +541,16 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
     target.parent.mkdir(parents=True)
     target.write_text(product_text, encoding="utf-8")
     _git(consumer_root, "init", "-q")
+    _git(consumer_root, "config", "user.name", "test")
+    _git(consumer_root, "config", "user.email", "test@example.invalid")
     _git(consumer_root, "add", source)
-    _git(
-        consumer_root,
-        "-c",
-        "user.name=test",
-        "-c",
-        "user.email=test@example.invalid",
-        "commit",
-        "-qm",
-        "consumer edit",
-    )
+    _git(consumer_root, "commit", "-qm", "consumer edit")
     assert dpe.detect(repo, source, target).status == dpe.EDITED
 
     diff = dpe.upstream_diff(base, product_text, source)
     issue = _issue_for_conflict(source, consumer, diff)
-    (tmp_path / "upstream-issues.json").write_text(json.dumps([issue]), encoding="utf-8")
+    issues_file = tmp_path / "upstream-issues.json"
+    issues_file.write_text(json.dumps([issue]), encoding="utf-8")
     gh = tmp_path / "gh"
     gh.write_text(
         '#!/bin/sh\n[ "$1 $2" = "issue list" ] || exit 1\ncat upstream-issues.json\n',
@@ -573,9 +569,11 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
         yaml.safe_dump({"version": current_manifest["version"], "scripts": [entry]}),
         encoding="utf-8",
     )
-    _run_maint68_copy(tmp_path, compile_manifest(manifest).to_plan(), repo=consumer)
+    delivery_plan = compile_manifest(manifest).to_plan()
+    _run_maint68_copy(tmp_path, delivery_plan, repo=consumer)
 
-    record = json.loads((tmp_path / "product_edits.json").read_text(encoding="utf-8"))
+    record_file = tmp_path / "product_edits.json"
+    record = json.loads(record_file.read_text(encoding="utf-8"))
     assert record["product_edit_checked"] == [source]
     (edit,) = record["product_edits"]
     assert edit["target"] == source
@@ -593,6 +591,25 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
     template_match = dpe.detect(repo, source, template)
     assert result["status"] == template_match.status == dpe.NOT_EDITED
     assert result["base_blob"] == template_match.base_blob
+
+    # Replay against the published consumer file and the persisted upstream issue.
+    old_blob = _git(consumer_root, "rev-parse", f"HEAD:{source}").strip()
+    _git(consumer_root, "add", source)
+    _git(consumer_root, "commit", "-qm", "sync replacement")
+    delivered_blob = _git(consumer_root, "rev-parse", f"HEAD:{source}").strip()
+    assert delivered_blob != old_blob
+    assert delivered_blob == _git(repo, "hash-object", str(template)).strip()
+    persisted_issue = {**issue, "body": updated_issue["body"]}
+    issues_file.write_text(json.dumps([persisted_issue]), encoding="utf-8")
+
+    _run_maint68_copy(tmp_path, delivery_plan, repo=consumer)
+
+    replay_record = json.loads(record_file.read_text(encoding="utf-8"))
+    assert replay_record["product_edit_checked"] == [source]
+    assert replay_record["product_edits"] == []
+    assert _git(consumer_root, "diff", "HEAD", "--", source) == ""
+    replay_plan = dpe.plan_upstream_issues([{"repo": consumer, **replay_record}], [persisted_issue])
+    assert replay_plan == {"upsert": [], "close": []}
 
 
 def test_python_except_bracket_style_difference_is_copied(tmp_path: Path) -> None:
