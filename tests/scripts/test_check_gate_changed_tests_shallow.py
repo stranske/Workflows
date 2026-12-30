@@ -250,13 +250,17 @@ def test_collected_count_ignores_stacked_quiet_flags(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    (tmp_path / "test_ok.py").write_text("def test_ok() -> None:\n    assert True\n", encoding="utf-8")
+    (tmp_path / "test_ok.py").write_text(
+        "def test_ok() -> None:\n    assert True\n", encoding="utf-8"
+    )
     monkeypatch.setenv("PYTEST_ADDOPTS", "-q")
     assert shallow._collected_test_count(tmp_path, ["test_ok.py"]) == 1
 
 
 def test_collected_count_ignores_config_quiet_addopts(tmp_path: Path) -> None:
-    (tmp_path / "test_ok.py").write_text("def test_ok() -> None:\n    assert True\n", encoding="utf-8")
+    (tmp_path / "test_ok.py").write_text(
+        "def test_ok() -> None:\n    assert True\n", encoding="utf-8"
+    )
     (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = -q\n", encoding="utf-8")
     assert shallow._collected_test_count(tmp_path, ["test_ok.py"]) == 1
 
