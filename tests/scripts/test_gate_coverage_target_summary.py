@@ -1,4 +1,4 @@
-"""Regression tests for issue #6719 Gate target comparison helpers."""
+"""Regression tests for Gate coverage target summary helpers."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
-from scripts import issue_6719_gate_targets as gate_targets
+from scripts import gate_coverage_target_summary as gate_targets
 
 
 def _file_record(missing_lines: int, missing_branches: int) -> dict:

@@ -198,7 +198,7 @@ def measure_at_revision(
 ) -> TargetSummary:
     """Check out ``revision`` in a temporary worktree, run Gate coverage, return target counts."""
     interpreter = python or sys.executable
-    with tempfile.TemporaryDirectory(prefix="issue-6719-gate-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="gate-coverage-target-") as tmp:
         worktree = Path(tmp) / "tree"
         subprocess.run(
             ["git", "-C", str(repository), "worktree", "add", "--detach", str(worktree), revision],
