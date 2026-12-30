@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-import os
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 
+import pytest
+from scripts import issue_6642_acceptance
 from scripts.issue_6642_acceptance import (
+    _DOCUMENTED_GATES,
     EVALUATE_DISPATCH_GATE,
     ISSUE_6642_ACCEPTANCE_CRITERIA,
     ISSUE_6642_PR_ACCEPTANCE_CRITERIA,
@@ -16,7 +19,6 @@ from scripts.issue_6642_acceptance import (
     STREAK_REGRESSION_GATE,
     SUMMARY_GATE_WAIT_GATE,
     TASK_CHECKBOX_LINK_GATE,
-    _gate_command,
     all_documented_gates_pass,
     issue_body_with_keepalive_gates,
     pr_body_with_keepalive_gates,
@@ -29,6 +31,7 @@ from scripts.runner_lib.acceptance_gate import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+_SELF_PYTEST_GATE_PREFIX = "pytest tests/scripts/test_issue_6642_acceptance_gates.py::"
 
 ISSUE_6642_LEGACY_ACCEPTANCE_CRITERIA = """
 ### Acceptance Criteria
@@ -75,55 +78,17 @@ def test_issue_6642_legacy_task_link_ac_maps_to_checkbox_gate() -> None:
     resolved = resolve_acceptance_markdown(ISSUE_6642_LEGACY_ACCEPTANCE_CRITERIA, 6642)
     commands = extract_commands(resolved)
     assert commands[2].command == TASK_CHECKBOX_LINK_GATE
-    gate_env = {**os.environ}
-    gate_env.pop("PYTEST_ADDOPTS", None)
-    completed = subprocess.run(
-        shlex.split(_gate_command(TASK_CHECKBOX_LINK_GATE)),
-        cwd=REPO_ROOT,
-        shell=False,
-        check=False,
-        env=gate_env,
-    )
-    assert completed.returncode == 0
+    assert TASK_CHECKBOX_LINK_GATE in _DOCUMENTED_GATES
+    assert callable(globals().get(TASK_CHECKBOX_LINK_GATE.removeprefix(_SELF_PYTEST_GATE_PREFIX)))
 
 
 def test_issue_6642_legacy_acceptance_resolves_to_passing_regression_gates() -> None:
-    """Legacy prose-only AC resolves to canonical gates; all documented commands pass."""
+    """Legacy prose-only AC resolves to canonical gates matching _DOCUMENTED_GATES."""
     resolved = resolve_acceptance_markdown(ISSUE_6642_LEGACY_ACCEPTANCE_CRITERIA, 6642)
     commands = extract_commands(resolved)
     assert len(commands) == 5
     assert commands == extract_commands(ISSUE_6642_PR_ACCEPTANCE_CRITERIA)
-    gate_env = {**os.environ}
-    gate_env.pop("PYTEST_ADDOPTS", None)
-    for command in commands:
-        completed = subprocess.run(
-            shlex.split(_gate_command(command.command)),
-            cwd=REPO_ROOT,
-            shell=False,
-            check=False,
-            env=gate_env,
-        )
-        assert completed.returncode == 0, command.command
-
-
-def test_issue_6642_documented_gate_commands_pass() -> None:
-    for gate in (
-        STREAK_REGRESSION_GATE,
-        LIVE_STREAK_OBSERVATION_GATE,
-        TASK_CHECKBOX_LINK_GATE,
-        SUMMARY_GATE_WAIT_GATE,
-        EVALUATE_DISPATCH_GATE,
-    ):
-        gate_env = {**os.environ}
-        gate_env.pop("PYTEST_ADDOPTS", None)
-        completed = subprocess.run(
-            shlex.split(_gate_command(gate)),
-            cwd=REPO_ROOT,
-            shell=False,
-            check=False,
-            env=gate_env,
-        )
-        assert completed.returncode == 0, gate
+    assert [command.command for command in commands] == list(_DOCUMENTED_GATES)
 
 
 def test_issue_6642_codex_task_checkboxes_link_to_fix_and_test() -> None:
@@ -159,8 +124,87 @@ def test_issue_6642_patch_issue_body_yields_gates() -> None:
     assert extract_commands(patched) == extract_commands(ISSUE_6642_ACCEPTANCE_CRITERIA)
 
 
-def test_issue_6642_documented_gates_all_pass() -> None:
-    assert all_documented_gates_pass()
+def _assert_documented_gates_pass(collected_test_names: set[str] | None = None) -> None:
+    """Run external documented gates once without spawning pytest for same-file tests."""
+    collected = collected_test_names or set()
+    external_gates: list[str] = []
+    for gate in issue_6642_acceptance._DOCUMENTED_GATES:
+        if gate.startswith(_SELF_PYTEST_GATE_PREFIX):
+            test_name = gate.removeprefix(_SELF_PYTEST_GATE_PREFIX)
+            test_fn = globals().get(test_name)
+            assert callable(
+                test_fn
+            ), f"Expected same-file pytest gate {test_name!r} to exist in {__name__}"
+            if test_name not in collected:
+                test_fn()
+            continue
+        external_gates.append(gate)
+    result = all_documented_gates_pass(gates=tuple(external_gates))
+    assert result, result.message
+
+
+def test_issue_6642_documented_gates_all_pass(request: pytest.FixtureRequest) -> None:
+    collected_names = {item.name for item in request.session.items}
+    _assert_documented_gates_pass(collected_names)
+
+
+def test_issue_6642_documented_gates_reports_false_command_and_exit_code(
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    replaced = ("false", *issue_6642_acceptance._DOCUMENTED_GATES[1:])
+    monkeypatch.setattr(issue_6642_acceptance, "_DOCUMENTED_GATES", replaced)
+    with pytest.raises(AssertionError) as exc_info:
+        test_issue_6642_documented_gates_all_pass(request)
+    message = str(exc_info.value)
+    assert "false" in message
+    assert "exit 1" in message
+
+
+def test_issue_6642_all_documented_gates_pass_reports_output_tail() -> None:
+    failing_command = (
+        f"{shlex.quote(sys.executable)} -c "
+        '"import sys; '
+        "[print(f'line-{i}') for i in range(60)]; "
+        "sys.stdout.flush(); "
+        "print('final stderr marker', file=sys.stderr); "
+        'sys.exit(7)"'
+    )
+    result = all_documented_gates_pass(gates=(failing_command,))
+    assert not result
+    assert result.passed is False
+    assert len(result.failures) == 1
+    failure = result.failures[0]
+    assert failure.command == failing_command
+    assert failure.exit_code == 7
+    assert "final stderr marker" in failure.output_tail
+    assert "line-59" in failure.output_tail
+    assert "line-0" not in failure.output_tail
+    assert failing_command in result.message
+    assert "exit 7" in result.message
+    assert "final stderr marker" in result.message
+
+
+def test_issue_6642_documented_gates_runs_each_external_gate_once_without_nested_pytest(
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    recorded_argvs: list[list[str]] = []
+
+    def fake_run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        recorded_argvs.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout="")
+
+    monkeypatch.setattr(issue_6642_acceptance.subprocess, "run", fake_run)
+    test_issue_6642_documented_gates_all_pass(request)
+    expected_external = [
+        gate
+        for gate in issue_6642_acceptance._DOCUMENTED_GATES
+        if not gate.startswith(_SELF_PYTEST_GATE_PREFIX)
+    ]
+    assert len(recorded_argvs) == len(expected_external) == 3
+    assert all("pytest" not in argv for argv in recorded_argvs)
+    assert recorded_argvs == [issue_6642_acceptance._gate_argv(gate) for gate in expected_external]
 
 
 def test_issue_6642_pr_body_reconciles_when_gates_pass() -> None:
