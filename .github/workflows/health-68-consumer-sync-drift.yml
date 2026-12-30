@@ -75,7 +75,22 @@ jobs:
       - name: Setup API client
         uses: ./.github/actions/setup-api-client
         with:
+          # Named inputs only (see #3185). Cross-repo reads need exported PAT/app tokens.
           github_token: ${{ github.token }}
+          service_bot_pat: ${{ secrets.SERVICE_BOT_PAT }}
+          actions_bot_pat: ${{ secrets.ACTIONS_BOT_PAT }}
+          owner_pr_pat: ${{ secrets.OWNER_PR_PAT }}
+          agents_automation_pat: ${{ secrets.AGENTS_AUTOMATION_PAT }}
+          workflows_app_id: ${{ secrets.WORKFLOWS_APP_ID }}
+          workflows_app_private_key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+          keepalive_app_id: ${{ secrets.KEEPALIVE_APP_ID }}
+          keepalive_app_private_key: ${{ secrets.KEEPALIVE_APP_PRIVATE_KEY }}
+          gh_app_id: ${{ secrets.GH_APP_ID }}
+          gh_app_private_key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          app_1_id: ${{ secrets.APP_1_ID }}
+          app_1_private_key: ${{ secrets.APP_1_PRIVATE_KEY }}
+          app_2_id: ${{ secrets.APP_2_ID }}
+          app_2_private_key: ${{ secrets.APP_2_PRIVATE_KEY }}
 
       - name: Setup Python
         uses: actions/setup-python@v7
@@ -366,9 +381,13 @@ jobs:
               : { withRetry: (fn) => fn(github) };
             const { withRetry } = retryHelpers;
             const reportPath = 'artifacts/consumer-sync-drift-report.json';
-            const report = fs.existsSync(reportPath)
-              ? JSON.parse(fs.readFileSync(reportPath, 'utf8'))
-              : {};
+            if (!fs.existsSync(reportPath)) {
+              core.warning(
+                'consumer-sync-drift-report.json missing; skipping canary stuck-delivery reconciliation.',
+              );
+              return;
+            }
+            const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
             const runUrl = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}` +
               `/actions/runs/${process.env.GITHUB_RUN_ID}`;
             await reconcileCanaryStuckIssue({

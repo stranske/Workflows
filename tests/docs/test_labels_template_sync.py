@@ -173,3 +173,37 @@ def test_consumer_maintenance_doc_names_maint68_scoped_receipt() -> None:
     doc = Path("docs/ops/CONSUMER_REPO_MAINTENANCE.md").read_text(encoding="utf-8")
     assert "maint68_scoped_receipt.js" in doc
     assert Path(".github/scripts/consumer_sync/maint68_scoped_receipt.js").exists()
+
+
+_MAINT68_SCOPED_RECEIPT_HELPER = ".github/scripts/consumer_sync/maint68_scoped_receipt.js"
+_MAINT68_SCOPED_RECEIPT_TEST = ".github/scripts/__tests__/maint68-scoped-receipt.test.js"
+
+
+def _registration_table_lists_maint68_scoped_receipt(doc: str) -> bool:
+    _, _, registration = doc.partition("\n#### Registration updates and checks\n")
+    section = re.split(r"^#{1,4} ", registration, maxsplit=1, flags=re.MULTILINE)[0]
+    path_cells = re.findall(r"^\|[^|\n]+\|([^|\n]+)\|", section, re.MULTILINE)
+    return any(
+        f"`{_MAINT68_SCOPED_RECEIPT_HELPER}`" in cell
+        and f"`{_MAINT68_SCOPED_RECEIPT_TEST}`" in cell
+        for cell in path_cells
+    )
+
+
+def test_registration_table_lists_maint68_scoped_receipt() -> None:
+    doc = Path("docs/ops/CONSUMER_REPO_MAINTENANCE.md").read_text(encoding="utf-8")
+    assert _registration_table_lists_maint68_scoped_receipt(doc)
+    assert Path(_MAINT68_SCOPED_RECEIPT_HELPER).is_file()
+    assert Path(_MAINT68_SCOPED_RECEIPT_TEST).is_file()
+
+
+def test_registration_table_missing_maint68_row_is_reported() -> None:
+    doc = Path("docs/ops/CONSUMER_REPO_MAINTENANCE.md").read_text(encoding="utf-8")
+    broken, removed = re.subn(
+        r"^\| Maint 68 scoped receipt \|[^\n]*\n",
+        "",
+        doc,
+        flags=re.M,
+    )
+    assert removed == 1
+    assert not _registration_table_lists_maint68_scoped_receipt(broken)

@@ -25,6 +25,9 @@ _ALLOWED_LEGACY_ISSUE_NAMED_SCRIPTS: dict[str, str] = {
     "scripts/issue_6358_acceptance.py": (
         "Canonical keepalive acceptance for open #6358 until monthly extend --extend-pick gates ship."
     ),
+    "scripts/issue_6642_acceptance.py": (
+        "Canonical keepalive acceptance for open #6642 until streak regression gates ship."
+    ),
 }
 
 
@@ -175,3 +178,22 @@ def test_sync_pr_named_gate_is_allowed(tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.setattr("tests.scripts.test_no_single_issue_gate_scripts.SCRIPTS_ROOT", scripts)
     monkeypatch.setattr("tests.scripts.test_no_single_issue_gate_scripts.REPO_ROOT", tmp_path)
     assert _violations() == []
+
+
+def test_deliberate_break_restore_issue_6672_acceptance_is_forbidden(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deliberate-break guard: scripts/issue_6672_acceptance.py must stay migrated (#6698)."""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "issue_6672_acceptance.py").write_text("# stub\n", encoding="utf-8")
+    monkeypatch.setattr("tests.scripts.test_no_single_issue_gate_scripts.SCRIPTS_ROOT", scripts)
+    monkeypatch.setattr("tests.scripts.test_no_single_issue_gate_scripts.REPO_ROOT", tmp_path)
+    assert _violations() == ["scripts/issue_6672_acceptance.py"]
+
+
+def test_canonical_6672_acceptance_module_is_not_under_scripts_issue_basename() -> None:
+    forbidden_path = SCRIPTS_ROOT / "issue_6672_acceptance.py"
+    canonical_path = SCRIPTS_ROOT / "keepalive_cancelled_gate_rate_limit_acceptance.py"
+    assert not forbidden_path.is_file()
+    assert canonical_path.is_file()

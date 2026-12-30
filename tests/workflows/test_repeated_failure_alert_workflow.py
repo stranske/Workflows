@@ -36,7 +36,7 @@ def test_workflow_uses_only_github_token() -> None:
     token_refs = {ref.strip() for ref in re.findall(r"\$\{\{\s*([^}]+)\}\}", text)}
     assert token_refs == {
         "github.token",
-        "github.event.workflow_run.name",
+        "github.event.workflow_run.path",
         "github.workspace",
     }
     for forbidden in (
@@ -54,5 +54,5 @@ def test_concurrency_groups_are_per_watched_workflow_and_never_cancel_in_progres
     concurrency = doc["concurrency"]
     assert concurrency["cancel-in-progress"] is False
     assert (
-        concurrency["group"] == "health-86-repeated-failure-${{ github.event.workflow_run.name }}"
+        concurrency["group"] == "health-86-repeated-failure-${{ github.event.workflow_run.path }}"
     )

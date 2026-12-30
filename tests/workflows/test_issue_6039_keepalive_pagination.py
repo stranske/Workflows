@@ -60,6 +60,7 @@ def _run_named_test(test_file: Path, test_name: str) -> None:
     command = [
         "node",
         "--test",
+        "--test-isolation=none",
         "--test-reporter=tap",
         f"--test-name-pattern=^{re.escape(test_name)}$",
         str(test_file),
@@ -108,6 +109,7 @@ def _run_first_page_scan_break(scratch_root: Path) -> subprocess.CompletedProces
     command = [
         "node",
         "--test",
+        "--test-isolation=none",
         "--test-reporter=tap",
         f"--test-name-pattern=^{re.escape(_RATE_LIMIT_NOTICE_TEST)}$",
         str(scratch_root / ".github/scripts/__tests__/keepalive-loop.test.js"),

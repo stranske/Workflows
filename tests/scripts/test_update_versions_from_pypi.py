@@ -35,6 +35,8 @@ from scripts.update_versions_from_pypi import (
     update_env_file,
 )
 
+from tests import network_guard
+
 
 @lru_cache(maxsize=1)
 def _pypi_reachable() -> bool:
@@ -48,7 +50,16 @@ def _pypi_reachable() -> bool:
         return False
 
 
+def _fail_if_network_guard_active() -> None:
+    """The guard makes PyPI look unreachable, which would turn these checks into silent skips."""
+    if network_guard._guard_enabled():
+        pytest.fail(
+            "this test queries PyPI: mark it requires_network, or the network guard hides it"
+        )
+
+
 def _skip_if_pypi_unreachable() -> None:
+    _fail_if_network_guard_active()
     if not _pypi_reachable():
         pytest.skip("PyPI not reachable in this test environment")
 
@@ -170,6 +181,15 @@ def _get_pypi_version_or_skip(package_name: str) -> str:
     if not version:
         pytest.skip(f"PyPI JSON API not reachable for {package_name}")
     return version
+
+
+def test_pypi_checks_refuse_to_run_behind_the_network_guard() -> None:
+    """Workflows#6454: behind the guard these checks skipped and the job stayed green."""
+    network_guard.install(active=True)
+    with pytest.raises(pytest.fail.Exception, match="requires_network"):
+        _skip_if_pypi_unreachable()
+    for suite in (TestPyPIIntegration, TestConsumerRepoSampling):
+        assert "requires_network" in {mark.name for mark in suite.pytestmark}
 
 
 class TestVersionTuple:
@@ -444,6 +464,7 @@ class TestMain:
 
 @pytest.mark.integration
 @pytest.mark.slow
+@pytest.mark.requires_network
 class TestPyPIIntegration:
     """Integration tests that actually query PyPI.
 
@@ -479,6 +500,7 @@ class TestPyPIIntegration:
 
 @pytest.mark.integration
 @pytest.mark.slow
+@pytest.mark.requires_network
 class TestConsumerRepoSampling:
     """Tests that sample consumer repo dependencies to ensure we're shipping current versions.
 
@@ -583,6 +605,7 @@ class TestConsumerRepoSampling:
         2. Runs the sync process with current autofix-versions.env
         3. Verifies the resulting versions are what PyPI has
         """
+        _skip_if_pypi_unreachable()
         # Read actual autofix-versions.env
         pin_file = Path(".github/workflows/autofix-versions.env")
         if not pin_file.exists():
