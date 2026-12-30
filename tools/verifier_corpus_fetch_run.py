@@ -20,15 +20,15 @@ import zipfile
 from collections.abc import Sequence
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from scripts.api_client import fetch_github_api_bytes, request_json_once  # noqa: E402
+
 SHARD_ARTIFACT_PREFIX = "verifier-shadow-corpus-"
 REPORT_ARTIFACT_NAME = "verifier-shadow-corpus-report"
-_GITHUB_API = "https://api.github.com"
 
 
 def github_api_token() -> str:
@@ -43,23 +43,6 @@ def default_github_repository() -> str:
     return (os.environ.get("GITHUB_REPOSITORY") or "").strip()
 
 
-def _api_request(
-    *,
-    url: str,
-    token: str,
-    method: str = "GET",
-    data: bytes | None = None,
-) -> bytes:
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "Authorization": f"Bearer {token.strip()}",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    request = Request(url, data=data, method=method, headers=headers)
-    with urlopen(request, timeout=120) as response:  # noqa: S310
-        return response.read()
-
-
 def list_workflow_run_artifacts(*, repo: str, run_id: str, token: str) -> list[dict]:
     if not repo or "/" not in repo:
         raise ValueError("repo must be owner/name")
@@ -67,8 +50,8 @@ def list_workflow_run_artifacts(*, repo: str, run_id: str, token: str) -> list[d
         raise ValueError("run_id must be a numeric Actions run id")
     if not token.strip():
         raise ValueError("token must be non-empty")
-    url = f"{_GITHUB_API}/repos/{repo}/actions/runs/{run_id.strip()}/artifacts?per_page=100"
-    payload = json.loads(_api_request(url=url, token=token).decode("utf-8"))
+    path = f"/repos/{repo}/actions/runs/{run_id.strip()}/artifacts?per_page=100"
+    payload = request_json_once("GET", path, token.strip())
     artifacts = payload.get("artifacts")
     if not isinstance(artifacts, list):
         raise ValueError("unexpected artifacts list in API response")
@@ -93,8 +76,8 @@ def download_artifact_zip(
     token: str,
     dest_dir: Path,
 ) -> None:
-    url = f"{_GITHUB_API}/repos/{repo}/actions/artifacts/{artifact_id}/zip"
-    raw = _api_request(url=url, token=token)
+    path = f"/repos/{repo}/actions/artifacts/{artifact_id}/zip"
+    raw = fetch_github_api_bytes("GET", path, token.strip(), timeout=120)
     dest_dir.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         archive.extractall(dest_dir)
@@ -128,7 +111,7 @@ def download_run_corpus_artifacts_via_api(
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    except (HTTPError, URLError) as exc:
+    except (HTTPError, URLError, RuntimeError) as exc:
         print(f"artifact list failed: {exc}", file=sys.stderr)
         return 1
     selected = [
@@ -149,7 +132,15 @@ def download_run_corpus_artifacts_via_api(
         target = dest / name
         try:
             download_artifact_zip(repo=repo, artifact_id=artifact_id, token=token, dest_dir=target)
-        except (HTTPError, URLError, OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
+        except (
+            HTTPError,
+            URLError,
+            OSError,
+            ValueError,
+            RuntimeError,
+            KeyError,
+            zipfile.BadZipFile,
+        ) as exc:
             print(f"failed to download artifact {name} ({artifact_id}): {exc}", file=sys.stderr)
             return 1
     return 0
@@ -209,19 +200,27 @@ def build_download_argv(*, run_id: str, dest: Path) -> list[str]:
     return ["gh", "run", "download", str(run_id).strip(), "-D", str(dest)]
 
 
-def discover_record_paths(dest: Path) -> list[Path]:
-    """Return corpus shard record files under ``dest`` (artifact layout may
-    nest)."""
-    paths = sorted(dest.glob("**/corpus-*.json"))
+def discover_record_paths(dest: Path) -> tuple[list[Path], list[str]]:
+    """Return corpus shard record files under ``dest`` and read/parse error lines."""
+    paths = sorted(
+        path for path in dest.glob("**/corpus-*.json") if path.name != "corpus-report.json"
+    )
     usable: list[Path] = []
+    errors: list[str] = []
     for path in paths:
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except OSError as exc:
+            errors.append(f"{path}: read error: {exc}")
+            continue
+        except json.JSONDecodeError as exc:
+            errors.append(f"{path}: JSON error: {exc}")
             continue
         if isinstance(payload, list):
             usable.append(path)
-    return usable
+        else:
+            errors.append(f"{path}: expected JSON array of records")
+    return usable, errors
 
 
 def run_download(
@@ -353,7 +352,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if rc != 0 or args.dry_run:
             return rc
 
-    record_paths = discover_record_paths(dest)
+    record_paths, shard_errors = discover_record_paths(dest)
+    for line in shard_errors:
+        print(line, file=sys.stderr)
     if not record_paths:
         names = sorted(p.name for p in dest.glob("**/*") if p.is_file())
         print(

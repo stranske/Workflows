@@ -3,16 +3,118 @@ from __future__ import annotations
 import importlib
 import json
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping
 from typing import Any, Protocol, cast
 from urllib.parse import urlencode
 
 GITHUB_API = "https://api.github.com"
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 DEFAULT_TIMEOUT = 30
 DEFAULT_RETRY_ATTEMPTS = 3
 DEFAULT_RETRY_BACKOFF = 1.0
 RETRY_STATUS_CODES = {429, 500, 502, 503, 504}
+
+
+class _NoCrossHostAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Strip Authorization when GitHub redirects artifact downloads to object storage."""
+
+    def redirect_request(  # type: ignore[override]
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        parsed_new = urllib.parse.urlsplit(newurl)
+        new_scheme = parsed_new.scheme.lower()
+        new_hostname = (parsed_new.hostname or "").lower()
+        if new_scheme != "https" and not (new_scheme == "http" and new_hostname in _LOOPBACK_HOSTS):
+            raise urllib.error.URLError(f"Refusing redirect to disallowed scheme: {new_scheme!r}")
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is None:
+            return None
+        old_host = urllib.parse.urlsplit(req.full_url).netloc.lower()
+        new_host = parsed_new.netloc.lower()
+        if old_host != new_host:
+            for hdr_map in (redirected.headers, redirected.unredirected_hdrs):
+                for key in list(hdr_map.keys()):
+                    if key.lower() == "authorization":
+                        del hdr_map[key]
+        return redirected
+
+
+def _github_bytes_opener() -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(_NoCrossHostAuthRedirectHandler())
+
+
+def fetch_github_api_bytes(
+    method: str,
+    path: str,
+    token: str | None = None,
+    payload: Mapping[str, Any] | None = None,
+    *,
+    timeout: int = DEFAULT_TIMEOUT,
+) -> bytes:
+    """Fetch raw bytes from a relative GitHub API path (redirect-safe for artifact zips)."""
+    if not path.startswith("/") or path.startswith("//") or "://" in path:
+        raise ValueError("GitHub request requires a relative API path")
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(
+        GITHUB_API + path,
+        data=json.dumps(payload).encode() if payload is not None else None,
+        method=method,
+        headers=headers,
+    )
+    with _github_bytes_opener().open(request, timeout=timeout) as response:
+        return response.read()
+
+
+def post_github_api_no_content(
+    path: str,
+    token: str,
+    payload: Mapping[str, Any],
+    *,
+    timeout: int = DEFAULT_TIMEOUT,
+) -> None:
+    """POST to GitHub REST API; succeed on HTTP 200 or 204 with an empty body."""
+    if not path.startswith("/") or path.startswith("//") or "://" in path:
+        raise ValueError("GitHub request requires a relative API path")
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    if not token.strip():
+        raise ValueError("token must be non-empty")
+    headers["Authorization"] = f"Bearer {token.strip()}"
+    request = urllib.request.Request(
+        GITHUB_API + path,
+        data=json.dumps(payload).encode(),
+        method="POST",
+        headers=headers,
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        status = getattr(response, "status", 200)
+        if status not in (200, 204):
+            raise urllib.error.HTTPError(
+                request.full_url,
+                status,
+                "unexpected workflow dispatch status",
+                response.headers,
+                None,
+            )
 
 
 def request_json_once(

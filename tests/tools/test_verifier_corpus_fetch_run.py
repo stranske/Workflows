@@ -26,7 +26,9 @@ def test_discover_record_paths_filters_valid_shards(tmp_path: Path):
     good.write_text(json.dumps([{"corpus": {"case_id": "c1"}}]), encoding="utf-8")
     (tmp_path / "verifier-shadow-corpus-0" / "readme.txt").write_text("x", encoding="utf-8")
     (tmp_path / "corpus-report.json").write_text("{}", encoding="utf-8")
-    assert fetch.discover_record_paths(tmp_path) == [good]
+    paths, errors = fetch.discover_record_paths(tmp_path)
+    assert paths == [good]
+    assert errors == []
 
 
 def test_run_download_dry_run(capsys):
@@ -174,6 +176,33 @@ def test_main_via_api_download(tmp_path: Path, monkeypatch):
         ]
     )
     assert rc == 1
+
+
+def test_discover_record_paths_reports_corrupt_shard(tmp_path: Path):
+    bad = tmp_path / "corpus-bad.json"
+    bad.write_text("{not-json", encoding="utf-8")
+    paths, errors = fetch.discover_record_paths(tmp_path)
+    assert paths == []
+    assert len(errors) == 1
+    assert "JSON error" in errors[0]
+
+
+def test_prepare_prompts_writes_blind_files(tmp_path: Path, monkeypatch):
+    import tools.verifier_shadow_corpus as corpus
+
+    shard = tmp_path / "corpus-0.json"
+    shard.write_text(
+        json.dumps([{"corpus": {"case_id": "case-a"}, "candidates": []}]),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        corpus,
+        "corpus_cases",
+        lambda: [{"case_id": "case-a", "evaluable": True, "production_snapshot": {}}],
+    )
+    monkeypatch.setattr(corpus, "write_prompts", lambda records, cases, out: len(records))
+    out_dir = tmp_path / "prompts"
+    assert fetch.prepare_prompts([shard], out_dir) == 0
 
 
 def test_main_invokes_gh(monkeypatch, tmp_path: Path):

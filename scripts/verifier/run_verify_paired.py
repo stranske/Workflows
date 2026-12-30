@@ -275,6 +275,10 @@ def load_packet() -> tuple[dict, dict]:
         not in (
             [
                 {"provider": "openai", "model": "gpt-6.1-terra"},
+                {"provider": "anthropic", "model": "claude-sonnet-5-5"},
+            ],
+            [
+                {"provider": "openai", "model": "gpt-6.1-terra"},
                 {"provider": "anthropic", "model": "claude-sonnet-5-6"},
             ],
             [

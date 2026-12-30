@@ -59,6 +59,13 @@ def candidate_row(report: dict[str, Any], *, provider: str, model_id: str) -> di
     raise ValueError(f"report has no candidate row for {key}")
 
 
+def _adjudication_phrase(corpus_adjudicator: str) -> str:
+    mode = (corpus_adjudicator or "session").strip().lower()
+    if mode == "api":
+        return "rated by blind API adjudication"
+    return "rated by blind session adjudication"
+
+
 def _evidence_notes(
     row: dict[str, Any],
     *,
@@ -71,7 +78,7 @@ def _evidence_notes(
     return (
         f"maint-89 corpus run {run_id} (corpus_candidates {corpus_candidates}, "
         f"corpus_adjudicator {corpus_adjudicator}): production pair and trialled candidate on the "
-        f"same judgeable recorded production inputs, rated by blind session adjudication "
+        f"same judgeable recorded production inputs, {_adjudication_phrase(corpus_adjudicator)} "
         f"({applied} adjudicated). Report status MEETS: inaccurate {row.get('inaccurate_share')} "
         f"(production pair {row.get('incumbent_inaccurate_share')}), coverage "
         f"{row.get('criteria_coverage')} ({row.get('incumbent_criteria_coverage')}), usefulness "
@@ -103,15 +110,24 @@ def apply_corpus_promotion(
             "refusing registry promotion"
         )
 
+    provider_norm = _normalize_provider(provider)
     selection = _selection(registry, profile=profile, provider=provider)
     if selection is None:
         raise ValueError(f"no {profile} selection for provider {provider}")
     from_id = str(selection.get("model_id", "")).strip()
     to_id = model_id.strip()
-    if from_id == to_id:
-        raise ValueError(f"selection already names {to_id}")
 
-    evidence_id = f"verifier-corpus-trial-{today.isoformat()}"
+    labels = report.get("labels")
+    if not isinstance(labels, dict):
+        raise ValueError("report is missing labels for incumbent verification")
+    incumbent_label = f"production:{provider_norm}:{from_id}"
+    if incumbent_label not in labels:
+        raise ValueError(f"report labels must include incumbent key {incumbent_label!r}")
+
+    if from_id == to_id:
+        return copy.deepcopy(registry)
+
+    evidence_id = f"verifier-corpus-trial-{today.isoformat()}-{provider_norm}-{to_id}-run-{run_id}"
     new_registry = copy.deepcopy(registry)
     new_selection = _selection(new_registry, profile=profile, provider=provider)
     assert new_selection is not None

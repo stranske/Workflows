@@ -19,29 +19,20 @@ from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from scripts.api_client import request_json_once  # noqa: E402
 from tools import verifier_corpus_fetch_run as fetch  # noqa: E402
 from tools.dispatch_verifier_corpus_trial import WORKFLOW_FILE  # noqa: E402
 
-_GITHUB_API = "https://api.github.com"
 REPORT_ARTIFACT = fetch.REPORT_ARTIFACT_NAME
 
 
-def _api_get_json(url: str, *, token: str = "") -> Any:
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    if token.strip():
-        headers["Authorization"] = f"Bearer {token.strip()}"
-    request = Request(url, headers=headers)
-    with urlopen(request, timeout=60) as response:  # noqa: S310
-        return json.loads(response.read().decode("utf-8"))
+def _api_get_json(path: str, *, token: str = "") -> Any:
+    return request_json_once("GET", path, token.strip() or None)
 
 
 def list_workflow_dispatches(
@@ -63,8 +54,8 @@ def list_workflow_dispatches(
             "per_page": str(min(max(limit, 1), 100)),
         }
     )
-    url = f"{_GITHUB_API}/repos/{repo}/actions/workflows/{WORKFLOW_FILE}/runs?{query}"
-    payload = _api_get_json(url, token=token)
+    path = f"/repos/{repo}/actions/workflows/{WORKFLOW_FILE}/runs?{query}"
+    payload = _api_get_json(path, token=token)
     runs = payload.get("workflow_runs")
     if not isinstance(runs, list):
         raise ValueError("unexpected workflow_runs in API response")
@@ -72,8 +63,8 @@ def list_workflow_dispatches(
 
 
 def run_has_corpus_report_artifact(*, repo: str, run_id: str, token: str = "") -> bool:
-    url = f"{_GITHUB_API}/repos/{repo}/actions/runs/{run_id.strip()}/artifacts?per_page=100"
-    payload = _api_get_json(url, token=token)
+    path = f"/repos/{repo}/actions/runs/{run_id.strip()}/artifacts?per_page=100"
+    payload = _api_get_json(path, token=token)
     artifacts = payload.get("artifacts")
     if not isinstance(artifacts, list):
         return False
@@ -269,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
             run_id=args.run_id.strip() or None,
             token=token,
         )
-    except (HTTPError, URLError, ValueError) as exc:
+    except (HTTPError, URLError, ValueError, RuntimeError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
 

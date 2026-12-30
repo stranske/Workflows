@@ -1343,30 +1343,39 @@ def render_fleet_issue_body(repo: str, report: dict[str, Any], entry: dict[str, 
 
 
 def _corpus_trial_ref() -> str:
-    """Best-effort ref for Maint 89 corpus dispatch hints (PR branch or current HEAD)."""
+    """Best-effort ref for Maint 89 corpus dispatch hints (PR branch or current branch)."""
     head = (os.environ.get("GITHUB_HEAD_REF") or "").strip()
     if head:
         return head
-    proc = subprocess.run(
-        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    ref_name = (os.environ.get("GITHUB_REF_NAME") or "").strip()
+    if ref_name:
+        return ref_name
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return "<branch-or-tag>"
     ref = (proc.stdout or "").strip()
-    return ref or "<branch-or-sha>"
+    if not ref or ref == "HEAD":
+        return ref_name or "<branch-or-tag>"
+    return ref
 
 
 def selection_corpus_operator_hints(stale_items: list[dict[str, Any]]) -> list[str]:
     """Lines for stdout when a registry selection pin needs a verifier corpus trial first."""
+    selection_items = [
+        item for item in stale_items if item.get("kind") == "selection" and item.get("successor")
+    ]
+    if not selection_items:
+        return []
     ref = _corpus_trial_ref()
     lines: list[str] = []
-    for item in stale_items:
-        if item.get("kind") != "selection":
-            continue
+    for item in selection_items:
         successor = item.get("successor")
-        if not successor:
-            continue
         provider = str(item.get("provider") or "").strip().lower() or "anthropic"
         candidates = f"{provider}:{successor}"
         location = item.get("location", "selection")

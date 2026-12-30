@@ -31,10 +31,6 @@ SKIP_FILES = {
     ROOT / "docs" / "evidence" / "issue-4623" / "verify-observation.js",
     ROOT / "tools" / "verifier_proof_resource_plan.py",
     ROOT / "tools" / "enforce_gate_branch_protection.py",
-    # Maintainer 89 operator CLIs: stdlib urllib against api.github.com (no Actions rate-limit wrapper).
-    ROOT / "tools" / "dispatch_verifier_corpus_trial.py",
-    ROOT / "tools" / "verifier_corpus_fetch_run.py",
-    ROOT / "tools" / "verifier_corpus_trial_status.py",
     ROOT / ".github" / "workflows" / "maint-80-langsmith-metrics-dashboard.yml",
     # Health/diagnostic workflows that intentionally test raw API auth
     ROOT / ".github" / "workflows" / "health-keepalive-auth-diagnostic.yml",

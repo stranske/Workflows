@@ -553,11 +553,17 @@ def test_clone_fleet_repositories_authenticates_private_repos_via_credential_hel
         encoding="utf-8",
     )
     git.chmod(0o755)
+    isolated_home = tmp_path / "home"
+    isolated_home.mkdir()
+    empty_gitconfig = tmp_path / "empty-gitconfig"
+    empty_gitconfig.write_text("", encoding="utf-8")
     result = subprocess.run(
         ["bash", "-e", "-c", script],
         cwd=tmp_path,
         env={
             **os.environ,
+            "HOME": str(isolated_home),
+            "GIT_CONFIG_GLOBAL": str(empty_gitconfig),
             "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
             "GH_TOKEN": "test-secret-token",
             "GIT_TERMINAL_PROMPT": "0",

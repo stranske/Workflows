@@ -17,16 +17,18 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from scripts.api_client import post_github_api_no_content  # noqa: E402
+
 WORKFLOW_FILE = "maint-89-verifier-shadow-report.yml"
 WORKFLOW_TITLE = "Maint 89 Verifier Shadow Report"
-_GITHUB_API = "https://api.github.com"
 _CANDIDATE = re.compile(r"^[a-z0-9-]+:[a-z0-9][a-z0-9._-]*$")
+_REGISTRY_PATH = "config/model_registry.json"
+_DEFAULT_PROFILE = "verifier-balanced"
 
 
 def github_api_token() -> str:
@@ -56,32 +58,60 @@ def workflow_dispatch_inputs(
     }
 
 
-def build_api_dispatch_request(
-    *,
-    repo: str,
-    ref: str,
-    inputs: dict[str, str],
-    token: str,
-) -> Request:
-    if not repo or "/" not in repo:
-        raise ValueError("repo must be owner/name")
-    if not ref.strip():
+def production_pair_keys(registry: dict) -> set[str]:
+    keys: set[str] = set()
+    for sel in registry.get("selections", []):
+        if str(sel.get("profile", "")).strip() != _DEFAULT_PROFILE:
+            continue
+        provider = str(sel.get("provider", "")).strip().lower()
+        if provider not in {"openai", "anthropic"}:
+            continue
+        model_id = str(sel.get("model_id", "")).strip()
+        if model_id:
+            keys.add(f"{provider}:{model_id}")
+    return keys
+
+
+def load_registry_at_ref(ref: str) -> dict:
+    ref = ref.strip()
+    if not ref:
         raise ValueError("ref must be non-empty")
-    if not token.strip():
-        raise ValueError("token must be non-empty")
-    url = f"{_GITHUB_API}/repos/{repo}/actions/workflows/{WORKFLOW_FILE}/dispatches"
-    body = json.dumps({"ref": ref.strip(), "inputs": inputs}).encode("utf-8")
-    return Request(
-        url,
-        data=body,
-        method="POST",
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token.strip()}",
-            "Content-Type": "application/json",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
+    try:
+        proc = subprocess.run(
+            ["git", "show", f"{ref}:{_REGISTRY_PATH}"],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=_REPO_ROOT,
+        )
+    except OSError as exc:
+        raise ValueError(f"cannot read registry at ref {ref!r}: {exc}") from exc
+    if proc.returncode == 0 and (proc.stdout or "").strip():
+        return json.loads(proc.stdout)
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=_REPO_ROOT,
     )
+    resolve_ref = subprocess.run(
+        ["git", "rev-parse", ref],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=_REPO_ROOT,
+    )
+    if (
+        proc.returncode != 0
+        and head.returncode == 0
+        and resolve_ref.returncode == 0
+        and head.stdout.strip() == resolve_ref.stdout.strip()
+    ):
+        local_path = _REPO_ROOT / _REGISTRY_PATH
+        return json.loads(local_path.read_text(encoding="utf-8"))
+    detail = (proc.stderr or proc.stdout or "git show failed").strip()[:300]
+    raise ValueError(f"cannot load {_REGISTRY_PATH} at ref {ref!r}: {detail}")
 
 
 def dispatch_via_github_api(
@@ -92,30 +122,33 @@ def dispatch_via_github_api(
     token: str,
     dry_run: bool,
 ) -> int:
-    try:
-        request = build_api_dispatch_request(repo=repo, ref=ref, inputs=inputs, token=token)
-    except ValueError as exc:
-        print(str(exc), file=sys.stderr)
+    if not repo or "/" not in repo:
+        print("repo must be owner/name", file=sys.stderr)
         return 2
+    if not ref.strip():
+        print("ref must be non-empty", file=sys.stderr)
+        return 2
+    if not token.strip():
+        print("token must be non-empty", file=sys.stderr)
+        return 2
+    path = f"/repos/{repo}/actions/workflows/{WORKFLOW_FILE}/dispatches"
+    body = {"ref": ref.strip(), "inputs": inputs}
     if dry_run:
-        print(f"POST {request.full_url} ref={ref!r} inputs={inputs!r}")
+        print(f"POST {path} ref={ref!r} inputs={inputs!r}")
         return 0
     try:
-        with urlopen(request, timeout=60) as response:  # noqa: S310
-            if response.status not in (200, 204):
-                print(f"unexpected HTTP {response.status}", file=sys.stderr)
-                return 1
+        post_github_api_no_content(path, token.strip(), body)
     except HTTPError as exc:
         detail = (exc.read() or b"").decode("utf-8", errors="replace")[:500]
         print(f"workflow dispatch failed: HTTP {exc.code} {detail}", file=sys.stderr)
         return 1
-    except URLError as exc:
-        print(f"workflow dispatch failed: {exc.reason}", file=sys.stderr)
+    except (URLError, ValueError, RuntimeError) as exc:
+        print(f"workflow dispatch failed: {exc}", file=sys.stderr)
         return 1
     return 0
 
 
-def validate_corpus_dispatch(candidates: str) -> None:
+def validate_corpus_dispatch(candidates: str, ref: str) -> None:
     """Refuse a dispatch that would not grade the candidate against the
     registry incumbent.
 
@@ -126,13 +159,12 @@ def validate_corpus_dispatch(candidates: str) -> None:
     and blind adjudication cannot compare the candidate to the
     incumbent.
     """
-    from tools.verifier_shadow_corpus import production_judges
-
     cand_parts = [p.strip() for p in candidates.split(",") if p.strip()]
     if not cand_parts:
         raise ValueError("candidates must be non-empty (provider:model or comma-separated list)")
 
-    prod = {f"{j['provider']}:{j['model']}" for j in production_judges()}
+    registry = load_registry_at_ref(ref)
+    prod = production_pair_keys(registry)
     if not prod:
         raise ValueError("no openai/anthropic production judges resolved from the registry")
 
@@ -182,6 +214,14 @@ def build_gh_argv(
     return argv
 
 
+def _candidate_provider_model(candidates: str) -> tuple[str, str]:
+    first = candidates.split(",")[0].strip()
+    if ":" not in first:
+        raise ValueError(f"invalid candidate {first!r}; expected provider:model")
+    provider, model_id = first.split(":", 1)
+    return provider.strip(), model_id.strip()
+
+
 def operator_runbook_lines(
     *,
     ref: str,
@@ -206,6 +246,7 @@ def operator_runbook_lines(
         helper += f" --adjudicator {adjudicator}"
     if not corpus_fresh:
         helper += " --no-fresh"
+    promo_provider, promo_model = _candidate_provider_model(candidates)
     return [
         "Verifier corpus trial operator runbook",
         "",
@@ -230,7 +271,7 @@ def operator_runbook_lines(
         "5. When report JSON shows MEETS for the candidate, promote the registry:",
         "   python3 tools/apply_verifier_corpus_registry_promotion.py \\",
         "     --report-json maint-89-run-<RUN_ID>-report.json --run-id <RUN_ID> \\",
-        f"     --provider anthropic --model-id {candidates.split(':', 1)[-1].split(',')[0]} --write",
+        f"     --provider {promo_provider} --model-id {promo_model} --write",
         "",
         "6. Verify: python3 tools/check_model_pins.py prints `0 stale` for registry selections.",
     ]
@@ -256,7 +297,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--ref",
         required=True,
-        help="Git ref to run against (branch or SHA; production pair comes from model_registry.json)",
+        help="Git ref to run against (branch or tag; production pair comes from model_registry.json)",
     )
     parser.add_argument(
         "--candidates",
@@ -272,7 +313,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--no-fresh",
         action="store_true",
-        help="Resume shard checkpoints instead of corpus_fresh (use after changing candidates only)",
+        help="Resume shard checkpoints with unchanged candidates (omit after changing candidates)",
     )
     parser.add_argument(
         "--dry-run",
@@ -313,7 +354,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         if not args.skip_preflight:
-            validate_corpus_dispatch(args.candidates)
+            validate_corpus_dispatch(args.candidates, args.ref)
         cmd = build_gh_argv(
             ref=args.ref,
             candidates=args.candidates,

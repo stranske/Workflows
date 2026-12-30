@@ -602,6 +602,7 @@ def test_real_sdk_http_transport_bounded_and_no_redirect_fallback(
             "/v1/responses",
             "/v1/messages/count_tokens",
             "/v1/messages",
+            "/v1/models/claude-sonnet-5-5",
             "/v1/models/claude-sonnet-5-6",
         }
         metadata = request.method == "GET"

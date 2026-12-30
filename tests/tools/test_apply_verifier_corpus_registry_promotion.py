@@ -10,6 +10,18 @@ import pytest
 from tools import apply_verifier_corpus_registry_promotion as promo
 
 
+def _meets_report(**row_overrides):
+    row = _meets_row(**row_overrides)
+    return {
+        "candidates": [row],
+        "labels": {
+            "production:openai:gpt-6.2-sol": {"usable": 1},
+            "production:anthropic:claude-sonnet-5-5": {"usable": 1},
+            "candidate:anthropic:claude-sonnet-5-6": {"usable": 1},
+        },
+    }
+
+
 def _meets_row(**overrides):
     base = {
         "candidate": "anthropic:claude-sonnet-5-6",
@@ -55,7 +67,7 @@ def _registry() -> dict:
 
 
 def test_apply_advances_anthropic_selection_on_meets():
-    report = {"candidates": [_meets_row()]}
+    report = _meets_report()
     out = promo.apply_corpus_promotion(
         _registry(),
         report,
@@ -71,19 +83,20 @@ def test_apply_advances_anthropic_selection_on_meets():
     assert sel["model_id"] == "claude-sonnet-5-6"
     assert sel["decided_at"] == "2026-12-29"
     assert sel["review_by"] == "2027-01-28"
-    assert "verifier-corpus-trial-2026-12-29" in sel["evidence_ids"]
+    assert any(
+        e.startswith("verifier-corpus-trial-2026-12-29-anthropic-") for e in sel["evidence_ids"]
+    )
     assert out["selection_history"][0]["model_id"] == "claude-sonnet-5-5"
     assert out["selection_history"][0]["superseded_by"] == "claude-sonnet-5-6"
-    evidence = [
-        e for e in out["evidence"] if e["evidence_id"] == "verifier-corpus-trial-2026-12-29"
-    ]
+    evidence = [e for e in out["evidence"] if e["evidence_id"].startswith("verifier-corpus-trial-")]
     assert len(evidence) == 1
     assert "52540827258" in evidence[0]["notes"]
+    assert "blind session adjudication" in evidence[0]["notes"]
     assert evidence[0]["kind"] == "verifier-corpus-trial"
 
 
 def test_refuses_when_status_is_not_meets():
-    report = {"candidates": [_meets_row(status="DOES NOT MEET", failed_criteria=["inaccuracy"])]}
+    report = _meets_report(status="DOES NOT MEET", failed_criteria=["inaccuracy"])
     with pytest.raises(ValueError, match="not MEETS"):
         promo.apply_corpus_promotion(
             _registry(),
@@ -97,13 +110,69 @@ def test_refuses_when_status_is_not_meets():
         )
 
 
+def test_api_adjudicator_wording_in_evidence():
+    report = _meets_report()
+    out = promo.apply_corpus_promotion(
+        _registry(),
+        report,
+        profile="verifier-balanced",
+        provider="anthropic",
+        model_id="claude-sonnet-5-6",
+        run_id="99",
+        today=date(2026, 12, 29),
+        corpus_candidates="anthropic:claude-sonnet-5-6",
+        corpus_adjudicator="api",
+    )
+    notes = out["evidence"][-1]["notes"]
+    assert "blind API adjudication" in notes
+
+
+def test_write_retry_when_registry_already_promoted_repairs_template(tmp_path: Path):
+    reg = tmp_path / "model_registry.json"
+    tpl = tmp_path / "template_registry.json"
+    report_path = tmp_path / "report.json"
+    promoted = _registry()
+    promoted["selections"][1]["model_id"] = "claude-sonnet-5-6"
+    reg.write_text(json.dumps(promoted), encoding="utf-8")
+    tpl.write_text(json.dumps(_registry()), encoding="utf-8")
+    promoted_report = _meets_report()
+    promoted_report["labels"]["production:anthropic:claude-sonnet-5-6"] = {"usable": 1}
+    report_path.write_text(json.dumps(promoted_report), encoding="utf-8")
+    rc = promo.main(
+        [
+            "--report-json",
+            str(report_path),
+            "--run-id",
+            "99",
+            "--provider",
+            "anthropic",
+            "--model-id",
+            "claude-sonnet-5-6",
+            "--registry",
+            str(reg),
+            "--template-registry",
+            str(tpl),
+            "--write",
+        ]
+    )
+    assert rc == 0
+    assert (
+        json.loads(reg.read_text(encoding="utf-8"))["selections"][1]["model_id"]
+        == "claude-sonnet-5-6"
+    )
+    assert (
+        json.loads(tpl.read_text(encoding="utf-8"))["selections"][1]["model_id"]
+        == "claude-sonnet-5-6"
+    )
+
+
 def test_main_write_updates_registry_paths(tmp_path: Path):
     reg = tmp_path / "model_registry.json"
     tpl = tmp_path / "template_registry.json"
     report_path = tmp_path / "report.json"
     reg.write_text(json.dumps(_registry()), encoding="utf-8")
     tpl.write_text(json.dumps(_registry()), encoding="utf-8")
-    report_path.write_text(json.dumps({"candidates": [_meets_row()]}), encoding="utf-8")
+    report_path.write_text(json.dumps(_meets_report()), encoding="utf-8")
 
     rc = promo.main(
         [
