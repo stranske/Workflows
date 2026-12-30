@@ -1155,6 +1155,76 @@ ${legacyLine}`,
   assert.match(appendix, /test_monthly_extend_deliberate_break_without_merge_strip_fails/);
 });
 
+test('acceptanceGatePlan upgrades legacy issue #6719 Python 3.14 Gate prose to pytest gates', async () => {
+  const issueBody = `## Acceptance Criteria
+- [ ] Run the \`Python 3.14 Gate\` test suite on current \`main\` and on the actual merge parent. Record the uncovered statement count and uncovered branch count across the seven targets for each run, and report the reduction against the merge-parent baseline. A reduction of at least 93 uncovered units overturns the finding; a reduction below 93 reproduces the shortfall.
+- [ ] If the shortfall reproduces, run the added regression test before and after the fix and verify that it fails before the fix and passes afterward.
+- [ ] If the shortfall does not reproduce, post an issue comment citing code or a test showing that the finding does not reproduce or that the behavior is intended.
+`;
+  const pr = {
+    number: 6720,
+    head: { sha: 'gate-head' },
+    body: 'Closes #6719',
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6719);
+    return { data: { body: issueBody } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 2);
+  assert.match(plan.commands[0].command, /test_recorded_main_vs_merge_parent_reduction_reproduces_shortfall/);
+  assert.match(
+    plan.commands[1].command,
+    /test_issue_6719_reduction_regression_passes_after_restoring_branch_units/,
+  );
+});
+
+test('task appendix resolves #6719 legacy acceptance when gate markdown is non-runnable', async () => {
+  const legacyLine =
+    '- [ ] Run the `Python 3.14 Gate` test suite on current `main` and on the actual merge parent. '
+    + 'Record the uncovered statement count and uncovered branch count across the seven targets for each run, '
+    + 'and report the reduction against the merge-parent baseline. A reduction of at least 93 uncovered units '
+    + 'overturns the finding; a reduction below 93 reproduces the shortfall.';
+  const pr = {
+    number: 6720,
+    head: { sha: 'gate-head' },
+    body: `Closes #6719
+### Tasks
+- [x] Compare Gate coverage on main and merge parent.
+- [x] Add regression test or document non-reproduction.
+### Acceptance Criteria
+${legacyLine}`,
+  };
+  const legacySections = {
+    tasks: '- [x] Compare Gate coverage on main and merge parent.\n- [x] Add regression test or document non-reproduction.',
+    acceptance: legacyLine,
+  };
+  const deterministicGates = {
+    markdown: `## Acceptance Criteria\n${legacyLine}`,
+    commands: [],
+    total: 0,
+    passed: 0,
+    results: [],
+    head_sha: pr.head.sha,
+    source_hash: 'legacy-6719',
+    complete: false,
+  };
+  const appendixSections = await resolveAppendixAcceptanceSections(
+    legacySections,
+    deterministicGates,
+    pr,
+  );
+  const appendix = buildTaskAppendix(
+    appendixSections,
+    { total: 2, checked: 2, unchecked: 0 },
+    {},
+  );
+  assert.match(appendix, /test_recorded_pr6327_head_matches_advisory_panel_reduction/);
+  assert.match(appendix, /test_issue_6719_reduction_regression_passes_after_restoring_branch_units/);
+  assert.doesNotMatch(appendix, /A reduction of at least 93 uncovered units overturns/);
+});
+
 test('deterministic verification refuses completion when the linked issue cannot be fetched', async () => {
   const pr = {
     number: 3979,
