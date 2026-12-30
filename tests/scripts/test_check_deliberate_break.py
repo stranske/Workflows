@@ -317,6 +317,7 @@ def test_cli_pr_6224_new_test_and_break_absent_on_base_exits_zero(
         "break-file=scripts/check_test_reversal.py -->",
         encoding="utf-8",
     )
+    _capture_outputs(tmp_path, monkeypatch)
 
     exit_code = deliberate_break.main(
         [
