@@ -550,7 +550,7 @@ def test_daily_runs_reload_native_sources_and_publish_before_recovery_closure(
         }
     )
 
-    def measure(repo, *, api, now):
+    def measure(repo, *, api, now, prior_run_summaries=None):
         assert repo == budget.SOURCE_REPO
         if now == NOW + timedelta(days=3) and interruption == "unavailable":
             raise RuntimeError("Actions unavailable")
@@ -714,8 +714,9 @@ def test_github_client_and_pagination_edge_cases(tmp_path, monkeypatch):
 
     assert len(fetches) == 2
 
-    # request delegates to api_client._request_json
+    # request delegates to api_client._request_json when no Session is available
     called = []
+    api._session = None
     monkeypatch.setattr(
         budget.api_client,
         "_request_json",
@@ -1129,7 +1130,9 @@ def test_recovery_close_is_still_recognised_after_the_final_publish_fails(monkey
 
     monkeypatch.setattr(budget, "publish", publish)
     p50 = {}
-    monkeypatch.setattr(budget, "measure", lambda repo, *, api, now: metrics(p50[now]))
+    monkeypatch.setattr(
+        budget, "measure", lambda repo, *, api, now, prior_run_summaries=None: metrics(p50[now])
+    )
     window = budget.SERIES_WINDOW_DAYS
     for day in range(window + 2):
         now = NOW + timedelta(days=day)
@@ -1238,7 +1241,9 @@ def test_recovery_close_is_still_recognised_when_the_marker_comment_fails(monkey
 
     monkeypatch.setattr(budget, "publish", publish)
     p50 = {}
-    monkeypatch.setattr(budget, "measure", lambda repo, *, api, now: metrics(p50[now]))
+    monkeypatch.setattr(
+        budget, "measure", lambda repo, *, api, now, prior_run_summaries=None: metrics(p50[now])
+    )
     original = api.request
 
     def marker_fails(method, path, payload=None):
@@ -1264,3 +1269,52 @@ def test_recovery_close_is_still_recognised_when_the_marker_comment_fails(monkey
     assert row["recovery_closes"] == {str(issue["number"]): issue["closed_at"]}
     assert "refile_hold" not in row
     assert [i.get("state", "open") for i in api.issues] == ["closed", "open"]
+
+
+def test_prior_run_summaries_skip_jobs_fetch_when_disk_cache_empty(tmp_path, monkeypatch):
+    """Durable ci-time-budget run_summaries must satisfy Gate metrics without /jobs calls."""
+    runs = [
+        {
+            "id": run_id,
+            "status": "completed",
+            "conclusion": "success",
+            "run_attempt": 1,
+            "head_sha": "c" * 40,
+            "updated_at": (NOW - timedelta(hours=run_id)).isoformat(),
+        }
+        for run_id in (1, 2, 3)
+    ]
+    jobs_by_id = {
+        1: [job("setup", 1), job("test (3.13)", 10)],
+        2: [job("setup", 1), job("test (3.14)", 20)],
+        3: [job("setup", 1), job("test (3.13)", 30)],
+    }
+    monkeypatch.setattr(budget, "gate_runs", lambda *_args, **_kwargs: runs)
+
+    class API(budget.GitHub):
+        job_reads = 0
+
+        def pages(self, path, key=None, **params):
+            if key == "jobs":
+                type(self).job_reads += 1
+                run_id = int(path.split("/runs/")[1].split("/")[0])
+                return jobs_by_id[run_id]
+            return super().pages(path, key, **params)
+
+    api = API("tok")
+    api.cache_dir = tmp_path
+    baseline = budget.measure(REPO, api=api, now=NOW)
+    summaries = baseline.pop("_run_summaries")
+    assert baseline == {
+        "p50": 20,
+        "p90": 28,
+        "longest_job": {"name": "test (3.13)", "minutes": 30, "url": "https://example.org/job"},
+        "sample_count": 3,
+    }
+    assert API.job_reads == 3
+
+    API.job_reads = 0
+    remeasured = budget.measure(REPO, api=api, now=NOW, prior_run_summaries=summaries)
+    remeasured.pop("_run_summaries", None)
+    assert remeasured == baseline
+    assert API.job_reads == 0
