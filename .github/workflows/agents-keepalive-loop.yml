@@ -1913,7 +1913,9 @@ jobs:
             ${{ needs.run-codex.outputs.reported-model ||
                 needs.run-claude.outputs.reported-model || '' }}
           # push_agent_changes.py: workflow_file_refused when GitHub refused a .github/workflows/
-          # file from the App and only the other changes were pushed (#6138).
+          # file from the App and only the other changes were pushed (#6138);
+          # workflow_merge_push_refused when the push carried an unpushed merge that must not be
+          # flattened (#6414).
           PUSH_OUTCOME: >-
             ${{ needs.run-codex.outputs.push-outcome ||
                 needs.run-claude.outputs.push-outcome ||
