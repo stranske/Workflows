@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
 import subprocess
@@ -73,22 +74,27 @@ def _shallow_checkout(head: str, destination: Path) -> None:
 
 
 def _collected_test_count(cwd: Path, tests: list[str]) -> int | None:
-    """Return items pytest would collect from ``tests`` (ignoring marker expressions)."""
+    """Return items pytest would collect from ``tests`` (ignoring marker expressions).
+
+    Collection verbosity is normalized (ambient ``PYTEST_ADDOPTS`` cleared and
+    ini ``addopts`` overridden) so the ``N tests collected`` summary is always
+    emitted; stacked ``-q`` flags would otherwise drop it and read as zero.
+    """
+    env = {**os.environ, "PYTEST_ADDOPTS": ""}
     completed = subprocess.run(
-        [sys.executable, "-m", "pytest", "--collect-only", "-q", *tests],
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-o", "addopts=", *tests],
         cwd=cwd,
         capture_output=True,
         text=True,
+        env=env,
     )
     combined = f"{completed.stdout}\n{completed.stderr}"
-    if _NO_TESTS_COLLECTED in combined:
+    if completed.returncode == 5 or _NO_TESTS_COLLECTED in combined:
         return 0
     match = _COLLECTED_RE.search(combined)
     if match:
         return int(match.group(1))
-    if completed.returncode != 0:
-        return None
-    return 0
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:

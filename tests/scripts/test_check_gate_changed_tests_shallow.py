@@ -246,6 +246,26 @@ def test_main_fails_when_changed_test_files_collect_zero_tests(
     assert "collected zero tests" in capsys.readouterr().err
 
 
+def test_collected_count_ignores_stacked_quiet_flags(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "test_ok.py").write_text("def test_ok() -> None:\n    assert True\n", encoding="utf-8")
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-q")
+    assert shallow._collected_test_count(tmp_path, ["test_ok.py"]) == 1
+
+
+def test_collected_count_ignores_config_quiet_addopts(tmp_path: Path) -> None:
+    (tmp_path / "test_ok.py").write_text("def test_ok() -> None:\n    assert True\n", encoding="utf-8")
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = -q\n", encoding="utf-8")
+    assert shallow._collected_test_count(tmp_path, ["test_ok.py"]) == 1
+
+
+def test_collected_count_zero_for_empty_module(tmp_path: Path) -> None:
+    (tmp_path / "test_empty.py").write_text("# no tests\n", encoding="utf-8")
+    assert shallow._collected_test_count(tmp_path, ["test_empty.py"]) == 0
+
+
 def test_main_noops_when_collected_tests_all_deselected_by_markers(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
