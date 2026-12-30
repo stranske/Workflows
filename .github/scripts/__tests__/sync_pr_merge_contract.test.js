@@ -531,6 +531,58 @@ test('one unfinished delivery does not hold the canaries', () => {
   assert.match(summary, /stranske\/Unfinished: checks_failed/);
 });
 
+test('config canaries ready authorizes while an unfinished non-canary delivery is not ready', () => {
+  const canaryConfig = JSON.parse(
+    fs.readFileSync(path.join(__dirname, '../../../config/consumer_sync_canaries.json'), 'utf8'),
+  );
+  const expectedCanaries = (canaryConfig.canaries || []).map((entry) => entry.repo);
+  assert.equal(expectedCanaries.length, 3);
+  const expectedRepositories = [...expectedCanaries, 'stranske/Unfinished'];
+  const planId = 'plan-abc';
+  const sourceCommit = 'source-abc';
+  const canaries = new Set(expectedCanaries);
+  const report = {
+    inputs: { sync_hash: 'campaign', registered_repos: expectedRepositories },
+    results: expectedRepositories.map((repository, index) => {
+      const [owner, repo] = repository.split('/');
+      const canary = canaries.has(repository);
+      return {
+        owner, repo, pr: index + 1,
+        branch: canary ? 'sync/workflows-candidate' : 'sync/workflows-delivery',
+        head_sha: `head-${index + 1}`, delivery_generation: `generation-${index + 1}`,
+        plan_id: planId, source_commit: sourceCommit,
+        status: canary ? 'campaign_prepared' : 'checks_failed',
+      };
+    }),
+  };
+  const authorization = buildCampaignCommitAuthorization({
+    report, expectedRepositories, expectedCanaries, planId, sourceCommit,
+  });
+  // This is the condition under which maint-71 logs
+  // `Authorized exact-head fleet commit` for the campaign.
+  assert.equal(authorization.authorized, true, authorization.errors.join(', '));
+  assert.deepEqual(authorization.not_ready, [
+    { repository: 'stranske/Unfinished', status: 'checks_failed' },
+  ]);
+  assert.deepEqual(authorization.not_delivered, []);
+  for (const result of report.results.slice(0, expectedCanaries.length)) {
+    assert.equal(campaignAuthorizationAllowsMerge({ authorization, result }), true, result.repo);
+  }
+  assert.equal(
+    campaignAuthorizationAllowsMerge({ authorization, result: report.results.at(-1) }),
+    false,
+  );
+  const summary = formatCampaignCommitSummary({ report, authorization, expectedRepositories });
+  assert.match(summary, /drainable now 3\/4/);
+  assert.match(summary, /not ready 1/);
+  assert.match(summary, /stranske\/Unfinished: checks_failed/);
+  // Deliberate break: an unfinished canary must hold the fleet commit.
+  report.results[0].status = 'checks_failed';
+  assert.equal(buildCampaignCommitAuthorization({
+    report, expectedRepositories, expectedCanaries, planId, sourceCommit,
+  }).authorized, false);
+});
+
 test('a red or unsealed canary holds all canaries', () => {
   const inputs = campaignWithOneUnfinishedDelivery();
   const canaries = inputs.report.results.slice(0, 3);
