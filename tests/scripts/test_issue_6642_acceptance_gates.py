@@ -147,8 +147,8 @@ def test_issue_6642_live_streak_observation_recorded() -> None:
     text = observation.read_text(encoding="utf-8")
     assert "Rounds without ticking a task:" in text
     assert "three gate waits after a task tick" in text
-    assert "keepalive iteration 9" in text
-    assert "Rounds without ticking a task: 16" in text
+    assert "keepalive iteration 10" in text
+    assert "Rounds without ticking a task: 18" in text
 
 
 def test_issue_6642_patch_issue_body_yields_gates() -> None:
