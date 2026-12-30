@@ -58,11 +58,13 @@ _REGISTRATION_DELIBERATE_BREAK_MARKER = (
     "test-file=tests/docs/test_labels_template_sync.py "
     "break-file=docs/ops/CONSUMER_REPO_MAINTENANCE.md -->"
 )
+# Base ref before #6678 added the Maint 68 scoped receipt registration row (merged on main).
+_REGISTRATION_DELIBERATE_BREAK_BASE = "412ad472b^"
 
 ISSUE_6671_ACCEPTANCE_CRITERIA = f"""
 ## Acceptance Criteria
 
-- [ ] `{_REGISTRATION_GATE}` passes: the Maint 68 scoped receipt helper and unit test appear in the `Registration updates and checks` table. {_REGISTRATION_DELIBERATE_BREAK_MARKER}
+- [ ] `{_REGISTRATION_GATE}` passes: the Maint 68 scoped receipt helper and unit test appear in the `Registration updates and checks` table (break-and-revert transcript in `agents/cursor-6671.md`).
 - [ ] `{_CORE_LABELS_GATE}` passes on `main`, and `{_SYNC_LABEL_GUARD}` proves a removed `sync:delivery-staging` row is reported (break-and-revert transcript in `agents/cursor-6671.md`).
 - [ ] `{_OPERATOR_LINKS_GATE}` passes after updating stale script references in the cited operator documents.
 """
@@ -71,7 +73,7 @@ ISSUE_6671_PR_ACCEPTANCE_CRITERIA = f"""
 ### Acceptance Criteria
 The PR is complete when ALL of these are satisfied:
 
-- [ ] `{_REGISTRATION_GATE}` passes: the Maint 68 scoped receipt helper and unit test appear in the `Registration updates and checks` table. {_REGISTRATION_DELIBERATE_BREAK_MARKER}
+- [ ] `{_REGISTRATION_GATE}` passes: the Maint 68 scoped receipt helper and unit test appear in the `Registration updates and checks` table (break-and-revert transcript in `agents/cursor-6671.md`).
 - [ ] `{_CORE_LABELS_GATE}` passes on `main`, and `{_SYNC_LABEL_GUARD}` proves a removed `sync:delivery-staging` row is reported (break-and-revert transcript in `agents/cursor-6671.md`).
 - [ ] `{_OPERATOR_LINKS_GATE}` passes after updating stale script references in the cited operator documents.
 """
@@ -201,6 +203,8 @@ def test_issue_6671_registration_deliberate_break_marker_passes(tmp_path: Path) 
             str(REPO_ROOT / "scripts" / "check_deliberate_break.py"),
             "--pr-body-file",
             str(body_file),
+            "--base",
+            _REGISTRATION_DELIBERATE_BREAK_BASE,
             # Tamper-check needs base..head history; Gate shallow checkout is depth-1.
             "--no-tamper-check",
         ],
