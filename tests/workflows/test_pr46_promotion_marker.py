@@ -10,6 +10,11 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 CONSUMER = ROOT / "templates/consumer-repo/.github/workflows/pr-46-dependency-repair-contract.yml"
 TRUST_LABELS = ["dependency:repair-promotion", "workflow:source-dependabot"]
+# Issue #6687 reproduction anchor on main before this PR merges.
+_MAIN_PRE_FIX_SHA = "97dfb3e85d660d55aba0ed4a1b66b7ab07eb5354"
+_MAIN_PRE_FIX_WORKFLOW = (
+    "templates/consumer-repo/.github/workflows/pr-46-dependency-repair-contract.yml"
+)
 
 # Replay the JS-compatible subset of Actions expressions against a PR event.
 # Read the conditions, dependencies, step scripts and output mappings from YAML.
@@ -123,6 +128,23 @@ def test_pr46_promotion_marker_control(
     result = _replay(whitespace, TRUST_LABELS, head_repo, head_ref)
     assert result["contract"] == contract
     assert not result["report"]
+
+
+def test_pr46_promotion_marker_main_pre_fix_exact_space_job_gates() -> None:
+    """Anchor #6687: pre-fix main gated on one exact space, not parser whitespace."""
+    proc = subprocess.run(
+        ["git", "show", f"{_MAIN_PRE_FIX_SHA}:{_MAIN_PRE_FIX_WORKFLOW}"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    workflow = proc.stdout
+    assert (
+        "contains(github.event.pull_request.body || '', '<!-- dependency-repair-promotion:v1')"
+        in workflow
+    )
+    assert "/<!--\\s*dependency-repair-promotion:v1/i" not in workflow
 
 
 def _replay(
