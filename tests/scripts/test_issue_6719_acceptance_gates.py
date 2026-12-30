@@ -19,13 +19,13 @@ from scripts.gate_coverage_target_comparison_acceptance import (
     pr_body_with_keepalive_gates,
     pr_body_with_reconciled_passing_gates,
 )
-from scripts.runner_lib.keepalive_canonical_acceptance import patch_pr_body_for_extractable_gates
 from scripts.runner_lib.acceptance_gate import (
     Command,
     extract_commands,
     resolve_acceptance_markdown,
     run,
 )
+from scripts.runner_lib.keepalive_canonical_acceptance import patch_pr_body_for_extractable_gates
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
