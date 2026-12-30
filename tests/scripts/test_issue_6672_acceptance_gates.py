@@ -11,7 +11,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from scripts.issue_6672_acceptance import (
+from scripts.keepalive_cancelled_gate_rate_limit_acceptance import (
     DELIBERATE_BREAK_GATE,
     ISSUE_6672_PR_ACCEPTANCE_CRITERIA,
     issue_body_with_keepalive_gates,

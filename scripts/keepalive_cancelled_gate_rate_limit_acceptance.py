@@ -1,4 +1,4 @@
-"""Canonical keepalive acceptance criteria for Workflows #6672 / #6432."""
+"""Canonical keepalive acceptance for cancelled-Gate line-level rate-limit scanning (#6672 / #6432)."""
 
 from __future__ import annotations
 

@@ -54,7 +54,7 @@ def test_patch_unknown_issue_number_is_noop() -> None:
 
 
 def test_patch_issue_6672_upgrades_node_only_gate_to_pytest_deliberate_break() -> None:
-    from scripts.issue_6672_acceptance import DELIBERATE_BREAK_GATE
+    from scripts.keepalive_cancelled_gate_rate_limit_acceptance import DELIBERATE_BREAK_GATE
 
     legacy = """## Acceptance Criteria
 - [ ] Recorded transcript shows `node --test --test-name-pattern="script text in a cancelled Gate log is not a rate limit" .github/scripts/__tests__/keepalive-loop.test.js` passes on `main`, fails under the deliberate break, and passes after restore.
