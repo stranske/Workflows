@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -90,7 +91,7 @@ def _validate_issue_format(body: str, tmp_path: Path) -> None:
     body_path = tmp_path / ".tmp-issue-body.md"
     body_path.write_text(body, encoding="utf-8")
     subprocess.run(
-        ["python3", str(ISSUE_FORMAT), str(body_path)],
+        [sys.executable, str(ISSUE_FORMAT), str(body_path)],
         cwd=REPO,
         check=True,
     )

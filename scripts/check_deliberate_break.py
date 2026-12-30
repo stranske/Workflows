@@ -348,9 +348,38 @@ def _fallback_marker(section: str, markdown: str = "") -> DeliberateBreakSpec | 
 def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | None:
     """Pick a revert target from acceptance wording, skipping label-like backticks."""
 
-    if re.search(r"ignore\s+extras", break_line, re.IGNORECASE):
-        for match in re.finditer(r"`(pa_core/config\.py)(?::\d+)?`", markdown, re.IGNORECASE):
-            return match.group(1)
+    test_dir_names = frozenset({"test", "tests", "__tests__"})
+    test_file_suffixes = (
+        "_test.py",
+        "_test.js",
+        "_test.ts",
+        "_test.tsx",
+        ".test.js",
+        ".test.ts",
+        ".test.tsx",
+        ".spec.js",
+        ".spec.ts",
+        ".spec.tsx",
+    )
+    implementation_suffixes = (".py", ".js", ".ts", ".tsx", ".mjs", ".cjs", ".sh")
+
+    def _is_test_path(path: str) -> bool:
+        parts = [part.lower() for part in path.strip("/").split("/") if part and part != "."]
+        if not parts:
+            return False
+        if any(part in test_dir_names for part in parts[:-1]):
+            return True
+        name = parts[-1]
+        if name in test_dir_names or name == "conftest.py":
+            return True
+        return name.startswith("test_") or name.endswith(test_file_suffixes)
+
+    def _has_file_extension(path: str) -> bool:
+        if path.endswith("/"):
+            return False
+        name = path.rsplit("/", 1)[-1]
+        stem, sep, ext = name.rpartition(".")
+        return bool(sep and stem and ext)
 
     def _candidate_paths(text: str) -> list[str]:
         paths: list[str] = []
@@ -423,6 +452,22 @@ def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | 
     yaml_paths = [path for path in ordered_paths if path.endswith((".yml", ".yaml"))]
     if yaml_paths:
         return yaml_paths[0]
+
+    implementation_paths = [
+        path
+        for path in ordered_paths
+        if not path.endswith("/")
+        and not _is_test_path(path)
+        and path.lower().endswith(implementation_suffixes)
+    ]
+    if implementation_paths:
+        return implementation_paths[0]
+
+    non_test_file_paths = [
+        path for path in ordered_paths if not _is_test_path(path) and _has_file_extension(path)
+    ]
+    if non_test_file_paths:
+        return non_test_file_paths[0]
 
     return ordered_paths[0] if ordered_paths else None
 

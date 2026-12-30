@@ -6,6 +6,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.70.10](https://github.com/stranske/Workflows/compare/v1.70.9...v1.70.10) (2026-12-30)
+
+
+### Bug Fixes
+
+* finish stranske/Workflows[#6453](https://github.com/stranske/Workflows/issues/6453) (closer repair) ([#6748](https://github.com/stranske/Workflows/issues/6748)) ([ed733ab](https://github.com/stranske/Workflows/commit/ed733ab6a789482c8435d29e464f48ff48202dff))
+
+## [1.70.9](https://github.com/stranske/Workflows/compare/v1.70.8...v1.70.9) (2026-12-30)
+
+
+### Bug Fixes
+
+* **codex-run:** preserve merge commits and merge-only edits during pre-push sync ([#6737](https://github.com/stranske/Workflows/issues/6737)) ([2d1f238](https://github.com/stranske/Workflows/commit/2d1f238d390a914aa49cd04e284e9bb796a6fa1d))
+
+## [1.70.8](https://github.com/stranske/Workflows/compare/v1.70.7...v1.70.8) (2026-12-30)
+
+
+### Bug Fixes
+
+* **health-85:** enforce wall-clock backfill budget and checkpoint run_summaries ([#6738](https://github.com/stranske/Workflows/issues/6738)) ([#6742](https://github.com/stranske/Workflows/issues/6742)) ([ef75d84](https://github.com/stranske/Workflows/commit/ef75d8485ba03d94072f59bfebffc6b3c16439a5))
+* **keepalive:** upstream autoReconcileTasks exact-match and acceptance guards ([#6740](https://github.com/stranske/Workflows/issues/6740)) ([4044ef8](https://github.com/stranske/Workflows/commit/4044ef86f2b9a3cf6558605fc4e831e76af87023))
+* **sync:** end program-file product-edit conflicts only after upstream carry ([#6453](https://github.com/stranske/Workflows/issues/6453)) ([#6581](https://github.com/stranske/Workflows/issues/6581)) ([6fb2998](https://github.com/stranske/Workflows/commit/6fb299828e8697e760c1393f3a7f8b0444e57311))
+
+## [1.70.7](https://github.com/stranske/Workflows/compare/v1.70.6...v1.70.7) (2026-12-30)
+
+
+### Bug Fixes
+
+* **deliberate-break:** prefer non-test implementation path in fallback inference ([#6676](https://github.com/stranske/Workflows/issues/6676)) ([de97e1c](https://github.com/stranske/Workflows/commit/de97e1c0816629229972315e4d4cf80aa373bd00))
+* **gate:** run unreadable-workflow check from default-branch scripts ([#6589](https://github.com/stranske/Workflows/issues/6589)) ([#6632](https://github.com/stranske/Workflows/issues/6632)) ([adf11ba](https://github.com/stranske/Workflows/commit/adf11bad48c0b7d6931402dc25af65aecea489c5))
+
 ## [1.70.6](https://github.com/stranske/Workflows/compare/v1.70.5...v1.70.6) (2026-12-30)
 
 

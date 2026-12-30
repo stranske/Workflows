@@ -223,6 +223,34 @@ def test_dictionary_simulated_value_terms() -> None:
         assert data["terms"][term_key] == expected_entry
 
 
+def test_dictionary_snapshot_value_terms() -> None:
+    dictionary_path = SCHEMA_DIR.parent / "dictionary" / "terms.json"
+    data = json.loads(dictionary_path.read_text())
+    assert data["version"] == "1"
+
+    for term_key in (
+        "alloc.equity_weight",
+        "alloc.fixed_income_weight",
+        "alloc.real_estate_weight",
+        "alloc.alternatives_weight",
+        "alloc.cash_weight",
+    ):
+        term = data["terms"][term_key]
+        assert term["value_type"] == "number", term_key
+        assert term["canonical_unit"] == "ratio", term_key
+        assert term["sign"] == "non_negative", term_key
+        assert term["entity_types"] == ["pension"], term_key
+        assert term["kind"] == "snapshot_value", term_key
+        assert term["stepped"] is False, term_key
+        assert "frequencies" not in term, term_key
+        assert term["aliases"] == {
+            "Pension-Data": "pension_data.sources.ppd.variables.ALLOCATION_CLASS_SLUGS"
+        }, term_key
+        assert term["added_for_join"] == (
+            "Pension-Data to Deliverable-Render (peer context path)"
+        ), term_key
+
+
 def test_dictionary_return_terms_admit_annual_frequency() -> None:
     dictionary_path = SCHEMA_DIR.parent / "dictionary" / "terms.json"
     data = json.loads(dictionary_path.read_text())

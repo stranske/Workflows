@@ -1600,3 +1600,204 @@ def test_throttled_publication_waits_and_still_publishes(tmp_path, monkeypatch):
         with pytest.raises(RuntimeError, match="GitHub API error 403"):
             budget.publish({}, api=api, sha="old")
     assert slept == [7.0]
+
+
+def test_wall_clock_budget_halts_backfill_publishes_summaries_and_resumes(tmp_path, monkeypatch):
+    """Hitting the wall-clock budget halts job reads, publishes checkpoints, and resumes warm."""
+    assert 0 < budget.BACKFILL_WALL_CLOCK_BUDGET_SECONDS < 60 * 60
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(budget, "is_owner_excluded", lambda repo: repo == budget.SOURCE_REPO)
+    monkeypatch.setattr(budget, "reconcile", lambda *_args, **_kwargs: None)
+
+    repo_a = "stranske/Alpha"
+    repo_b = "stranske/Beta"
+    repo_c = "stranske/Gamma"
+    runs_by_repo = {
+        repo_a: [
+            {
+                "id": run_id,
+                "status": "completed",
+                "conclusion": "success",
+                "run_attempt": 1,
+                "head_sha": "a" * 40,
+                "updated_at": (NOW - timedelta(hours=run_id)).isoformat(),
+            }
+            for run_id in (1, 2)
+        ],
+        repo_b: [
+            {
+                "id": run_id,
+                "status": "completed",
+                "conclusion": "success",
+                "run_attempt": 1,
+                "head_sha": "b" * 40,
+                "updated_at": (NOW - timedelta(hours=run_id)).isoformat(),
+            }
+            for run_id in (10, 11, 12)
+        ],
+        repo_c: [
+            {
+                "id": 20,
+                "status": "completed",
+                "conclusion": "success",
+                "run_attempt": 1,
+                "head_sha": "c" * 40,
+                "updated_at": (NOW - timedelta(hours=1)).isoformat(),
+            }
+        ],
+    }
+    minutes_by_id = {1: 6, 2: 8, 10: 10, 11: 20, 12: 30, 20: 9}
+
+    clock = [1000.0]
+    monkeypatch.setattr(budget.time, "monotonic", lambda: clock[0])
+
+    state: dict = {
+        "report": {
+            repo_c: {
+                "p50_series": {(NOW - timedelta(days=1)).date().isoformat(): 9.0},
+                "status": "measured",
+            }
+        },
+        "published": [],
+        "run_reads": [],
+        "job_reads": [],
+        "advance_clock": True,
+    }
+
+    def transport(method, url, **kwargs):
+        path = urlsplit(url).path
+        if method == "PUT":
+            payload = json.loads(base64.b64decode(kwargs["json"]["content"]))
+            state["report"] = payload
+            state["published"].append(json.loads(json.dumps(payload)))
+            return FakeResponse(200, {"content": {"sha": f"sha-{len(state['published'])}"}})
+        if "/git/ref/" in path:
+            return FakeResponse(200, {"ref": "refs/heads/ci-time-budget"})
+        if "/contents/" in path:
+            content = base64.b64encode(json.dumps(state["report"]).encode()).decode()
+            return FakeResponse(200, {"sha": "blob", "content": content})
+        parts = path.split("/")
+        repo = f"{parts[2]}/{parts[3]}"
+        if path.endswith("/pr-00-gate.yml/runs"):
+            state["run_reads"].append(repo)
+            runs = runs_by_repo[repo]
+            return FakeResponse(200, {"total_count": len(runs), "workflow_runs": runs})
+        run_id = int(path.split("/runs/")[1].split("/")[0])
+        state["job_reads"].append((repo, run_id))
+        if state["advance_clock"]:
+            if (repo, run_id) == (repo_a, 2):
+                clock[0] = 1000.0 + budget.CHECKPOINT_INTERVAL_SECONDS + 1.0
+            elif (repo, run_id) == (repo_b, 11):
+                clock[0] = 1000.0 + budget.BACKFILL_WALL_CLOCK_BUDGET_SECONDS
+        jobs = [job("test", minutes_by_id[run_id], run_id=run_id, status="completed")]
+        return FakeResponse(
+            200, {"total_count": 1, "jobs": jobs}, {"X-RateLimit-Remaining": "4500"}
+        )
+
+    def invoke(name: str) -> int:
+        api = budget.GitHub("tok")
+        api.cache_dir = tmp_path / name
+        api._session.request = transport
+        state["run_reads"] = []
+        state["job_reads"] = []
+        return budget.run(api, [repo_a, repo_b, repo_c], NOW)
+
+    assert invoke("cold-halted") == 1
+    assert state["job_reads"] == [(repo_a, 1), (repo_a, 2), (repo_b, 10), (repo_b, 11)]
+    assert state["run_reads"] == [repo_a, repo_a, repo_b, repo_b]
+    # Incremental per-repo checkpoint published repo_a while preserving repo_c's prior row.
+    assert len(state["published"]) >= 3
+    first_checkpoint = state["published"][0]
+    assert {r["identity"]["id"] for r in first_checkpoint[repo_a]["run_summaries"].values()} == {
+        1,
+        2,
+    }
+    assert first_checkpoint[repo_c]["p50_series"] == {
+        (NOW - timedelta(days=1)).date().isoformat(): 9.0
+    }
+    # Final persisted report retains repo_a complete and repo_b partial summaries.
+    assert state["report"][repo_a]["status"] == "measured"
+    assert state["report"][repo_a]["p50"] == 7
+    assert state["report"][repo_b]["status"] == "unknown"
+    assert state["report"][repo_b]["p50"] is None
+    assert budget.BACKFILL_WALL_CLOCK_ERROR in state["report"][repo_b]["error"]
+    assert {r["identity"]["id"] for r in state["report"][repo_b]["run_summaries"].values()} == {
+        10,
+        11,
+    }
+    assert state["report"][repo_c]["status"] == "unknown"
+    assert budget.BACKFILL_WALL_CLOCK_ERROR in state["report"][repo_c]["error"]
+
+    # Subsequent invocation with an empty disk cache resumes from durable run_summaries.
+    clock[0] = 10_000.0
+    state["advance_clock"] = False
+    assert invoke("warm-resume") == 0
+    assert state["job_reads"] == [(repo_b, 12), (repo_c, 20)]
+    assert state["report"][repo_a]["status"] == "measured"
+    assert state["report"][repo_a]["p50"] == 7
+    assert state["report"][repo_b]["status"] == "measured"
+    assert state["report"][repo_b]["p50"] == 20
+    assert state["report"][repo_c]["status"] == "measured"
+    assert state["report"][repo_c]["p50"] == 9
+
+
+def test_measure_wall_clock_deadline_halts_before_remaining_job_reads(monkeypatch):
+    runs = [
+        {
+            "id": run_id,
+            "status": "completed",
+            "conclusion": "success",
+            "run_attempt": 1,
+            "head_sha": "d" * 40,
+            "updated_at": (NOW - timedelta(hours=run_id)).isoformat(),
+        }
+        for run_id in (1, 2, 3)
+    ]
+    monkeypatch.setattr(budget, "gate_runs", lambda *_args, **_kwargs: runs)
+    clock = [500.0]
+    monkeypatch.setattr(budget.time, "monotonic", lambda: clock[0])
+    reads: list[int] = []
+
+    class StubAPI:
+        def run_jobs(self, repo, run):
+            reads.append(run["id"])
+            clock[0] = 600.0
+            return [job("test", 12, run_id=run["id"], status="completed")]
+
+    with pytest.raises(budget.MeasurementStopped, match=budget.BACKFILL_WALL_CLOCK_ERROR) as exc:
+        budget.measure(REPO, api=StubAPI(), now=NOW, deadline=550.0)
+    assert reads == [1]
+    assert {row["identity"]["id"] for row in exc.value.run_summaries.values()} == {1}
+
+
+def test_throttle_wait_respects_remaining_wall_clock_budget(monkeypatch):
+    clock = [2000.0]
+    slept: list[float] = []
+    monkeypatch.setattr(budget.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(budget.time, "sleep", slept.append)
+
+    api = budget.GitHub("tok")
+    api.backfill_deadline = 2015.0
+    api._session.request = lambda *_args, **_kwargs: FakeResponse(
+        429, {"message": "You have exceeded a secondary rate limit"}, {"Retry-After": "30"}
+    )
+    with pytest.raises(RuntimeError, match="GitHub API error 429"):
+        api.request("GET", f"/repos/{REPO}/actions/runs/1/jobs")
+    assert slept == []
+    assert api.backfill_halted is True
+
+
+def test_configure_line_buffered_output_reconfigures_streams(monkeypatch):
+    calls: list[tuple[str, bool]] = []
+
+    class FakeStream:
+        def __init__(self, name: str):
+            self.name = name
+
+        def reconfigure(self, *, line_buffering: bool = False):
+            calls.append((self.name, line_buffering))
+
+    monkeypatch.setattr(budget.sys, "stdout", FakeStream("stdout"))
+    monkeypatch.setattr(budget.sys, "stderr", FakeStream("stderr"))
+    budget._configure_line_buffered_output()
+    assert calls == [("stdout", True), ("stderr", True)]

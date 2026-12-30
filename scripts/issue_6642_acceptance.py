@@ -6,6 +6,9 @@ import os
 import re
 import shlex
 import subprocess
+import sys
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 ISSUE_NUMBER = 6642
@@ -237,6 +240,58 @@ _DOCUMENTED_GATES = (
 )
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
+_OUTPUT_TAIL_LINES = 40
+_OUTPUT_TAIL_CHARS = 2000
+
+
+@dataclass(frozen=True)
+class GateFailure:
+    """Details captured when a canonical #6642 acceptance gate command fails."""
+
+    command: str
+    exit_code: int
+    output_tail: str
+
+    def format(self) -> str:
+        return (
+            f"Documented gate failed (exit {self.exit_code}): {self.command}\n"
+            f"{self.output_tail}"
+        )
+
+
+@dataclass(frozen=True)
+class GateCheckResult:
+    """Boolean-compatible result of running canonical #6642 acceptance gates."""
+
+    passed: bool
+    failures: tuple[GateFailure, ...] = ()
+
+    def __bool__(self) -> bool:
+        return self.passed
+
+    @property
+    def message(self) -> str:
+        if self.passed:
+            return ""
+        return "\n\n".join(failure.format() for failure in self.failures)
+
+    def __str__(self) -> str:
+        return self.message
+
+
+def _tail_output(
+    output: str,
+    *,
+    max_lines: int = _OUTPUT_TAIL_LINES,
+    max_chars: int = _OUTPUT_TAIL_CHARS,
+) -> str:
+    stripped = output.strip()
+    if not stripped:
+        return "<no output>"
+    tail = "\n".join(stripped.splitlines()[-max_lines:])
+    if len(tail) > max_chars:
+        tail = tail[-max_chars:]
+    return tail
 
 
 def _set_checkbox(line: str, checked: bool) -> str:
@@ -255,33 +310,64 @@ def _gate_command(gate: str) -> str:
 
 
 def _gate_argv(gate: str) -> list[str]:
-    return shlex.split(_gate_command(gate))
+    argv = shlex.split(_gate_command(gate))
+    if argv and argv[0] == "pytest":
+        return [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *argv[1:]]
+    return argv
 
 
-def all_documented_gates_pass(env: dict[str, str] | None = None) -> bool:
-    """Return True when every canonical #6642 acceptance gate command exits 0."""
+def all_documented_gates_pass(
+    env: dict[str, str] | None = None,
+    *,
+    gates: Sequence[str] | None = None,
+) -> GateCheckResult:
+    """Run canonical #6642 acceptance gate commands and report any failure details."""
     gate_env = {**os.environ, **(env or {})}
     gate_env.pop("PYTEST_ADDOPTS", None)
-    for gate in _DOCUMENTED_GATES:
-        completed = subprocess.run(
-            _gate_argv(gate),
-            cwd=_REPO_ROOT,
-            shell=False,
-            check=False,
-            env=gate_env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+    selected_gates = _DOCUMENTED_GATES if gates is None else gates
+    for gate in selected_gates:
+        try:
+            completed = subprocess.run(
+                _gate_argv(gate),
+                cwd=_REPO_ROOT,
+                shell=False,
+                check=False,
+                env=gate_env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+            )
+        except OSError as exc:
+            return GateCheckResult(
+                passed=False,
+                failures=(
+                    GateFailure(
+                        command=gate,
+                        exit_code=127,
+                        output_tail=_tail_output(str(exc)),
+                    ),
+                ),
+            )
         if completed.returncode != 0:
-            return False
-    return True
+            return GateCheckResult(
+                passed=False,
+                failures=(
+                    GateFailure(
+                        command=gate,
+                        exit_code=completed.returncode,
+                        output_tail=_tail_output(completed.stdout or ""),
+                    ),
+                ),
+            )
+    return GateCheckResult(passed=True)
 
 
 def pr_body_with_reconciled_passing_gates(body: str, *, gates_pass: bool | None = None) -> str:
     """Patch PR prose to canonical gates and check acceptance when all gates pass."""
     patched = pr_body_with_keepalive_gates(body)
     if gates_pass is None:
-        gates_pass = all_documented_gates_pass()
+        gates_pass = bool(all_documented_gates_pass())
     if not gates_pass:
         return patched
     updated: list[str] = []
