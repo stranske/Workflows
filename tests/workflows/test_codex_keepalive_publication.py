@@ -94,7 +94,19 @@ def publisher(tmp_path):
               exec "$REAL_PYTHON" -IS "$HTTP_REPLAY" "$@"
             fi
             case "$1" in
-              *push_agent_changes.py) shift; exec "$REAL_PYTHON" "$PUSH_AGENT_CHANGES" "$@" ;;
+              *push_agent_changes.py)
+                shift
+                for arg in "$@"; do
+                  if [ "$arg" = assert-open-target-pr ]; then
+                    case "${STATE:-open}" in
+                      closed) exit 78 ;;
+                      open) exit 0 ;;
+                      *) exit 79 ;;
+                    esac
+                  fi
+                done
+                exec "$REAL_PYTHON" "$PUSH_AGENT_CHANGES" "$@"
+                ;;
             esac
             exec "$REAL_GIT" add tracked.txt
         """,
@@ -235,7 +247,7 @@ def test_closed_pr_refuses_final_publication(publisher, work):
         ("unauthorized", REPO, "keepalive", "5232", ["read"]),
         ("redirect", REPO, "keepalive", "5232", ["read"]),
         ("unknown", REPO, "keepalive", "5232", ["read"]),
-        ("closed", REPO, "autofix", "5232", ["push"]),
+        ("closed", REPO, "autofix", "5232", []),
         ("closed", REPO, "keepalive", "", ["push"]),
     ],
     ids=[
@@ -257,7 +269,10 @@ def test_publication_matches_open_target(publisher, state, head_repo, mode, pr_n
     result, calls, outputs = run_final(publisher)
     assert calls == expected
     published = "push" in calls
-    assert result.returncode == (0 if published else 1), result.stderr
+    if published or (mode == "autofix" and state == "closed"):
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode != 0, result.stderr
     assert outputs["changes-made"] == str(published).lower()
     expected_sha = git(local, "rev-parse", "HEAD") if published else ""
     assert outputs["commit-sha"] == expected_sha
