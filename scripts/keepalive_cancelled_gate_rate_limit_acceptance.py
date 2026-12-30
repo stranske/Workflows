@@ -1,4 +1,4 @@
-"""Canonical keepalive acceptance for cancelled-Gate line-level rate-limit scanning (#6672 / #6432)."""
+"""Canonical keepalive acceptance for cancelled-Gate line-level rate-limit scanning."""
 
 from __future__ import annotations
 
@@ -14,18 +14,28 @@ DELIBERATE_BREAK_GATE = (
     f"test_issue_6672_named_test_passes_after_restoring_line_level_scan {_ISSUE_6672_GATE_ADDOPTS}"
 )
 
-ISSUE_6672_ACCEPTANCE_CRITERIA = f"""
-## Acceptance Criteria
+_DELIBERATE_BREAK_HTML = (
+    "<!-- deliberate-break: "
+    "test=tests/workflows/test_issue_6672_keepalive_cancelled_gate_rate_limit_filter.py::"
+    "test_issue_6672_named_gate_log_rate_limit_regression_passes_on_head "
+    "test-file=tests/workflows/test_issue_6672_keepalive_cancelled_gate_rate_limit_filter.py "
+    "break-file=.github/scripts/keepalive_loop.js -->"
+)
+_GATE_ACCEPTANCE_PROSE = (
+    "recorded transcript shows the named keepalive-loop test "
+    "(script text in a cancelled Gate log is not a rate limit) passing at baseline, "
+    "failing after reverting logContainsRateLimit to a whole-log scan (exit 1, true !== false), "
+    "and passing after restore. "
+)
+_ACCEPTANCE_CHECKLIST_ITEM = (
+    f"- [ ] `{DELIBERATE_BREAK_GATE}` passes: {_GATE_ACCEPTANCE_PROSE}{_DELIBERATE_BREAK_HTML}"
+)
 
-- [ ] `{DELIBERATE_BREAK_GATE}` passes: recorded transcript shows the named keepalive-loop test (script text in a cancelled Gate log is not a rate limit) passing at baseline, failing after reverting logContainsRateLimit to a whole-log scan (exit 1, true !== false), and passing after restore. <!-- deliberate-break: test=tests/workflows/test_issue_6672_keepalive_cancelled_gate_rate_limit_filter.py::test_issue_6672_named_gate_log_rate_limit_regression_passes_on_head test-file=tests/workflows/test_issue_6672_keepalive_cancelled_gate_rate_limit_filter.py break-file=.github/scripts/keepalive_loop.js -->
-"""
-
-ISSUE_6672_PR_ACCEPTANCE_CRITERIA = f"""
-### Acceptance Criteria
-The PR is complete when ALL of these are satisfied:
-
-- [ ] `{DELIBERATE_BREAK_GATE}` passes: recorded transcript shows the named keepalive-loop test (script text in a cancelled Gate log is not a rate limit) passing at baseline, failing after reverting logContainsRateLimit to a whole-log scan (exit 1, true !== false), and passing after restore. <!-- deliberate-break: test=tests/workflows/test_issue_6672_keepalive_cancelled_gate_rate_limit_filter.py::test_issue_6672_named_gate_log_rate_limit_regression_passes_on_head test-file=tests/workflows/test_issue_6672_keepalive_cancelled_gate_rate_limit_filter.py break-file=.github/scripts/keepalive_loop.js -->
-"""
+ISSUE_6672_ACCEPTANCE_CRITERIA = "## Acceptance Criteria\n\n" + _ACCEPTANCE_CHECKLIST_ITEM
+ISSUE_6672_PR_ACCEPTANCE_CRITERIA = (
+    "### Acceptance Criteria\n"
+    "The PR is complete when ALL of these are satisfied:\n\n" + _ACCEPTANCE_CHECKLIST_ITEM
+)
 
 ACCEPTANCE_CRITERIA_SECTION = ISSUE_6672_ACCEPTANCE_CRITERIA.strip()
 PR_ACCEPTANCE_CRITERIA_SECTION = ISSUE_6672_PR_ACCEPTANCE_CRITERIA.strip()
@@ -35,7 +45,7 @@ _LEGACY_NAMED_TEST_MARKER = "cancelled Gate log is not a rate limit"
 
 
 def should_patch_body(body: str) -> bool:
-    """Legacy #6672 prose extracted only the node gate, not the deliberate-break proof."""
+    """Legacy keepalive prose extracted only the node gate, not the deliberate-break proof."""
     return _LEGACY_RECORDED_TRANSCRIPT_MARKER in body and _LEGACY_NAMED_TEST_MARKER in body
 
 
