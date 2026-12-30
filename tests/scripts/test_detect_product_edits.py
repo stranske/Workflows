@@ -393,7 +393,7 @@ def test_upstream_issue_summary_counts_only_issues_this_run_touched(
     assert "Upstream issues opened or updated: 1; closed: 0; failures: 0" in text
 
 
-def _maint68_step_script(step_name: str, marker: str) -> str:
+def _maint68_step_script(step_name: str, marker: str | None = None) -> str:
     root = Path(__file__).resolve().parents[2]
     workflow = yaml.safe_load(
         (root / ".github/workflows/maint-68-sync-consumer-repos.yml").read_text(encoding="utf-8")
@@ -404,6 +404,8 @@ def _maint68_step_script(step_name: str, marker: str) -> str:
         for step in job.get("steps", [])
         if step.get("name") == step_name
     )
+    if marker is None:
+        return code
     return code.split(f"<< '{marker}'\n", 1)[1].split(f"\n{marker}", 1)[0]
 
 
@@ -609,26 +611,44 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
     assert updated_issue["number"] == issue["number"]
     assert diff.rstrip() in updated_issue["body"]
 
-    results_dir = tmp_path / "consumer-sync-results"
-    results_dir.mkdir()
-    (results_dir / "paem.json").write_text(
-        json.dumps({"repo": consumer, **record}), encoding="utf-8"
+    artifact_script = tmp_path / "write-sync-result.sh"
+    artifact_script.write_text(_maint68_step_script("Write sync result artifact"), encoding="utf-8")
+    artifact = subprocess.run(
+        ["bash", "-e", str(artifact_script)],
+        cwd=tmp_path,
+        env={
+            "PATH": os.environ["PATH"],
+            "REPO": consumer,
+            "SYNC_OUTCOME": "success",
+            "HAS_CHANGES": "true",
+            "CREATE_PR_STATUS": "created_pr",
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert artifact.returncode == 0, artifact.stdout + artifact.stderr
+    results_dir = tmp_path / "artifacts/consumer-sync-results"
+    artifact_file = results_dir / "stranske-Portable-Alpha-Extension-Model.json"
+    sync_result = json.loads(artifact_file.read_text(encoding="utf-8"))
+    assert sync_result["repo"] == consumer
+    assert sync_result["product_edit_checked"] == [source]
+    assert sync_result["product_edits"] == [edit]
+
+    (tmp_path / "scripts").symlink_to(root / "scripts", target_is_directory=True)
+    summary_script = tmp_path / "reconcile-upstream-issues.sh"
+    summary_script.write_text(
+        _maint68_step_script("Reconcile product-edit upstream issues"), encoding="utf-8"
     )
     summary_file = tmp_path / "upstream-summary.md"
     summary = subprocess.run(
-        [
-            sys.executable,
-            str(detector),
-            "upstream-issues",
-            "--results-dir",
-            str(results_dir),
-            "--repo",
-            "stranske/Workflows",
-            "--summary",
-            str(summary_file),
-            "--dry-run",
-        ],
+        ["bash", "-e", str(summary_script)],
         cwd=tmp_path,
+        env={
+            "PATH": os.environ["PATH"],
+            "DRY_RUN": "true",
+            "GITHUB_REPOSITORY": "stranske/Workflows",
+            "GITHUB_STEP_SUMMARY": str(summary_file),
+        },
         capture_output=True,
         text=True,
     )
