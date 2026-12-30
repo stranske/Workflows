@@ -173,7 +173,7 @@ on:
         description: 'Number of files changed by Gemini'
         value: ${{ jobs.gemini.outputs.files-changed }}
       push-outcome:
-        description: 'pushed, or workflow_file_refused when GitHub refused a .github/workflows/ file (push_agent_changes.py)'
+        description: 'pushed, workflow_file_refused, or workflow_merge_push_refused (push_agent_changes.py)'
         value: ${{ jobs.gemini.outputs.push-outcome }}
       refused-files:
         description: 'Comma-separated workflow files GitHub refused to accept from the App'
@@ -885,6 +885,11 @@ jobs:
             echo "::warning::Shared model table unavailable at this workflows_ref; agy runs its default model, unpinned."
           fi
 
+      - name: Record Gemini starting commit
+        id: gemini_base
+        if: always() && steps.capability_evidence.outcome != 'failure'
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Summarize setup failure
         id: setup_failure
         # Runs only when a step before the agent run failed. Its summary reaches the keepalive
@@ -1081,11 +1086,57 @@ jobs:
         if: always()
         run: rm -f "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
 
-      - name: Commit and push changes
-        id: commit
+      - name: Check target PR before pushing
+        id: target_pr
         if: always() && steps.capability_evidence.outcome != 'failure'
         env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          START_SHA: ${{ steps.gemini_base.outputs.sha }}
+          PUSH_TOKEN: ${{ steps.run_base.outputs.push_token || '' }}
+          RECOVERY_ARTIFACT: gemini-blocked-delivery-${{ github.run_id }}-${{ github.run_attempt }}
+          LOOKUP_ATTEMPTS: '3'
+          LOOKUP_DELAY_MS: '2000'
+        run: |
+          set -euo pipefail
+          python3 .workflows-lib/scripts/push_agent_changes.py check-target-pr \
+            --repo "$GITHUB_REPOSITORY" \
+            --pr-number "$PR_NUMBER" \
+            --start-sha "$START_SHA" \
+            --recovery-artifact "$RECOVERY_ARTIFACT" \
+            --marker-prefix gemini-target-closed \
+            --attempts "$LOOKUP_ATTEMPTS" \
+            --delay-ms "$LOOKUP_DELAY_MS"
+
+      - name: Preserve blocked delivery
+        id: preserve_blocked
+        if: >-
+          always() && steps.capability_evidence.outcome != 'failure' &&
+          steps.gemini_base.outputs.sha != '' &&
+          steps.target_pr.outputs.push-allowed != 'true'
+        env:
+          START_SHA: ${{ steps.gemini_base.outputs.sha }}
+          RECOVERY_ARTIFACT: gemini-blocked-delivery-${{ github.run_id }}-${{ github.run_attempt }}
+          BLOCKED_DELIVERY_DIR: gemini-blocked-delivery
+        run: bash .workflows-lib/scripts/runner_lib/preserve_blocked_delivery.sh
+
+      - name: Upload blocked delivery
+        if: always() && steps.preserve_blocked.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ steps.preserve_blocked.outputs.artifact }}
+          path: ${{ runner.temp }}/gemini-blocked-delivery/
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Commit and push changes
+        id: commit
+        if: >-
+          always() && steps.capability_evidence.outcome != 'failure' &&
+          steps.target_pr.outputs.push-allowed == 'true'
+        env:
           REFUSED_PATCH: ${{ runner.temp }}/refused-workflow-files.patch
+          START_SHA: ${{ steps.gemini_base.outputs.sha }}
+          UNPUSHED_ARTIFACT_DIR: ${{ runner.temp }}/unpushed-commits
           PUSH_TOKEN: ${{ steps.run_base.outputs.push_token || '' }}
           PUSH_ALLOWED: ${{ steps.run_base.outputs.push_allowed }}
           PR_REF: ${{ inputs.pr_ref }}
@@ -1098,6 +1149,57 @@ jobs:
           target_branch="${PR_REF:-$(git rev-parse --abbrev-ref HEAD)}"
           target_branch="${target_branch#refs/heads/}"
 
+          count_unpushed() {
+            python3 .workflows-lib/scripts/push_agent_changes.py count-unpushed \
+              --remote "$REMOTE_URL" --branch "$target_branch" \
+              --artifact-dir "${UNPUSHED_ARTIFACT_DIR:-${RUNNER_TEMP:-/tmp}/unpushed-commits}"
+          }
+
+          push_unpushed_commits() {
+            local sha agent_files
+            sha=$(git rev-parse HEAD)
+            echo "commit-sha=${sha}" >> "$GITHUB_OUTPUT"
+            echo "changes-made=true" >> "$GITHUB_OUTPUT"
+            # Count files changed across unpushed commits so keepalive
+            # does not treat this as a zero-activity round.
+            if git rev-parse "FETCH_HEAD" >/dev/null 2>&1; then
+              agent_files=$(git diff --name-only FETCH_HEAD..HEAD | wc -l | tr -d ' ')
+            elif [ -n "${START_SHA:-}" ]; then
+              agent_files=$(git diff --name-only "${START_SHA}..HEAD" | wc -l | tr -d ' ')
+            else
+              agent_files=$(
+                git diff-tree --no-commit-id --name-only -r --root HEAD | wc -l | tr -d ' '
+              )
+            fi
+            echo "files-changed=${agent_files:-1}" >> "$GITHUB_OUTPUT"
+            if [ "$PUSH_ALLOWED" != "true" ] || [ -z "$PUSH_TOKEN" ]; then
+              echo "::error::GitHub App token missing; refusing to push without app identity."
+              exit 1
+            fi
+            if git rev-parse "FETCH_HEAD" >/dev/null 2>&1; then
+              echo "Rebasing unpushed commits onto ${target_branch} before push."
+              if ! git rebase FETCH_HEAD; then
+                echo "::warning::Rebase failed; attempting merge strategy before push."
+                git rebase --abort 2>/dev/null || true
+                if ! git pull --no-rebase "$REMOTE_URL" "$target_branch" \
+                  --allow-unrelated-histories; then
+                  echo "::error::Merge fallback failed; refusing to push an inconsistent state."
+                  exit 1
+                fi
+              fi
+              sha=$(git rev-parse HEAD)
+              echo "commit-sha=${sha}" >> "$GITHUB_OUTPUT"
+            fi
+            # Use plain push (not --force-with-lease) because git fetch <URL>
+            # updates FETCH_HEAD but not the local tracking ref, causing
+            # --force-with-lease to reject with "stale info".
+            # One push; a workflow-permission refusal is not retried. The refused files go to
+            # $REFUSED_PATCH and the remaining changes are pushed (#6138).
+            python3 .workflows-lib/scripts/push_agent_changes.py push \
+              --remote "$REMOTE_URL" --branch "$target_branch" \
+              --patch-file "$REFUSED_PATCH" || exit 1
+          }
+
           # Count uncommitted changes
           CHANGED_FILES=$(git status --porcelain | wc -l | tr -d ' ')
           echo "files-changed=${CHANGED_FILES}" >> "$GITHUB_OUTPUT"
@@ -1108,60 +1210,11 @@ jobs:
             # Gemini in headless mode (--force) can
             # create its own git commits via the Bash tool.  Check for unpushed
             # commits that need pushing — mirrors the Codex runner pattern.
-            git fetch "$REMOTE_URL" "$target_branch" 2>/dev/null || true
-
-            UNPUSHED_COMMITS=0
-            if git rev-parse "FETCH_HEAD" >/dev/null 2>&1; then
-              UNPUSHED_COMMITS=$(git rev-list FETCH_HEAD..HEAD --count 2>/dev/null || echo "0")
-            else
-              # Remote branch doesn't exist yet — all local commits are unpushed
-              UNPUSHED_COMMITS=$(git rev-list HEAD --count 2>/dev/null || echo "0")
-            fi
+            UNPUSHED_COMMITS=$(count_unpushed)
 
             if [ "$UNPUSHED_COMMITS" -gt 0 ]; then
               echo "Found ${UNPUSHED_COMMITS} unpushed commit(s) from Gemini — pushing them."
-              COMMIT_SHA=$(git rev-parse HEAD)
-              echo "commit-sha=${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
-              echo "changes-made=true" >> "$GITHUB_OUTPUT"
-              # Count files changed across unpushed commits so keepalive
-              # does not treat this as a zero-activity round.
-              if git rev-parse "FETCH_HEAD" >/dev/null 2>&1; then
-                AGENT_FILES=$(git diff --name-only FETCH_HEAD..HEAD | wc -l | tr -d ' ')
-              else
-                AGENT_FILES=$(
-                  git diff --name-only HEAD~"${UNPUSHED_COMMITS}"..HEAD 2>/dev/null |
-                    wc -l |
-                    tr -d ' ' ||
-                    echo "1"
-                )
-              fi
-              echo "files-changed=${AGENT_FILES:-1}" >> "$GITHUB_OUTPUT"
-              if [ "$PUSH_ALLOWED" != "true" ] || [ -z "$PUSH_TOKEN" ]; then
-                echo "::error::GitHub App token missing; refusing to push without app identity."
-                exit 1
-              fi
-              if git rev-parse "FETCH_HEAD" >/dev/null 2>&1; then
-                echo "Rebasing unpushed commits onto ${target_branch} before push."
-                if ! git rebase FETCH_HEAD; then
-                  echo "::warning::Rebase failed; attempting merge strategy before push."
-                  git rebase --abort 2>/dev/null || true
-                  if ! git pull --no-rebase "$REMOTE_URL" "$target_branch" \
-                    --allow-unrelated-histories; then
-                    echo "::error::Merge fallback failed; refusing to push an inconsistent state."
-                    exit 1
-                  fi
-                fi
-                COMMIT_SHA=$(git rev-parse HEAD)
-                echo "commit-sha=${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
-              fi
-              # Use plain push (not --force-with-lease) because git fetch <URL>
-              # updates FETCH_HEAD but not the local tracking ref, causing
-              # --force-with-lease to reject with "stale info".
-              # One push; a workflow-permission refusal is not retried. The refused files go to
-              # $REFUSED_PATCH and the remaining changes are pushed (#6138).
-              python3 .workflows-lib/scripts/push_agent_changes.py push \
-                --remote "$REMOTE_URL" --branch "$target_branch" \
-                --patch-file "$REFUSED_PATCH" || exit 1
+              push_unpushed_commits
               exit 0
             fi
 
@@ -1185,15 +1238,24 @@ jobs:
           # Check if only agents/*.md bootstrap files changed — skip commit
           # to reduce noise. Mirrors reusable-codex-run.yml pattern.
           STATUS_ONLY_CHANGES=$(
-            git status --porcelain |
-              grep -cvE '^\S+\s+agents/.*\.md$' || echo "0"
+            git status --porcelain -uall |
+              grep -cvE '^.. agents/.*\.md$' || true
           )
+          STATUS_ONLY_CHANGES=${STATUS_ONLY_CHANGES:-0}
           if [ "$STATUS_ONLY_CHANGES" -eq 0 ] && [ "$CHANGED_FILES" -gt 0 ] &&
             ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+            git reset -q -- agents/ 2>/dev/null || true
+            git checkout -- agents/ 2>/dev/null || true
+            UNPUSHED=$(count_unpushed)
+            if [ "$UNPUSHED" -gt 0 ]; then
+              echo "::notice::Found ${UNPUSHED} unpushed commit(s) from Gemini — pushing them."
+              push_unpushed_commits
+              exit 0
+            fi
             echo "Only agent bootstrap files changed - skipping commit to reduce noise."
             echo "changes-made=false" >> "$GITHUB_OUTPUT"
             echo "commit-sha=" >> "$GITHUB_OUTPUT"
-            git checkout -- agents/ 2>/dev/null || true
+            echo "files-changed=0" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -1206,39 +1268,10 @@ jobs:
             ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
             echo "::notice::No non-artifact changes to commit after filtering."
             # Fetch remote so FETCH_HEAD is current (mirrors Codex runner pattern).
-            git fetch "$REMOTE_URL" "$target_branch" 2>/dev/null || true
-            UNPUSHED=$(git rev-list FETCH_HEAD..HEAD --count 2>/dev/null || echo "0")
+            UNPUSHED=$(count_unpushed)
             if [ "$UNPUSHED" -gt 0 ]; then
               echo "::notice::Found ${UNPUSHED} unpushed commit(s) from Gemini — pushing them."
-              sha=$(git rev-parse HEAD)
-              echo "commit-sha=$sha" >> "$GITHUB_OUTPUT"
-              echo "changes-made=true" >> "$GITHUB_OUTPUT"
-              AGENT_FILES=$(git diff --name-only FETCH_HEAD..HEAD | wc -l | tr -d ' ')
-              echo "files-changed=${AGENT_FILES:-1}" >> "$GITHUB_OUTPUT"
-              # Rebase onto the remote tip so the push is a fast-forward.
-              # Without this, Gemini's commit sits on the stale checkout base
-              # and the push is non-fast-forward when the branch has advanced.
-              if git rev-parse "FETCH_HEAD" >/dev/null 2>&1; then
-                echo "Rebasing unpushed commits onto ${target_branch} before push."
-                if ! git rebase FETCH_HEAD; then
-                  echo "::warning::Rebase failed; attempting merge strategy before push."
-                  git rebase --abort 2>/dev/null || true
-                  if ! git pull --no-rebase "$REMOTE_URL" "$target_branch" \
-                    --allow-unrelated-histories; then
-                    echo "::error::Merge fallback failed; refusing to push an inconsistent state."
-                    exit 1
-                  fi
-                fi
-                sha="$(git rev-parse HEAD)"
-                echo "commit-sha=${sha}" >> "$GITHUB_OUTPUT"
-              fi
-              # Plain push with retry (not --force-with-lease, which fails
-              # after bare fetch due to stale local tracking ref).
-              # One push; a workflow-permission refusal is not retried. The refused files go to
-              # $REFUSED_PATCH and the remaining changes are pushed (#6138).
-              python3 .workflows-lib/scripts/push_agent_changes.py push \
-                --remote "$REMOTE_URL" --branch "$target_branch" \
-                --patch-file "$REFUSED_PATCH" || exit 1
+              push_unpushed_commits
               exit 0
             fi
             echo "changes-made=false" >> "$GITHUB_OUTPUT"
@@ -1289,18 +1322,32 @@ jobs:
             --patch-file "$REFUSED_PATCH" || exit 1
           exit 0
 
+      - name: Upload unpushed commits
+        if: always() && steps.commit.outputs.unpushed-commits-artifact != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          retention-days: 30
+          name: unpushed-commits-${{ inputs.pr_number || github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/unpushed-commits
+          if-no-files-found: ignore
+
       - name: Upload refused workflow files
-        if: always() && steps.commit.outputs.push-outcome == 'workflow_file_refused'
+        if: >-
+          always() && (steps.commit.outputs.push-outcome == 'workflow_file_refused' ||
+          steps.commit.outputs.push-outcome == 'workflow_merge_push_refused')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           retention-days: 30
           name: refused-workflow-files-${{ inputs.pr_number || github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/refused-workflow-files.patch
+          path: |
+            ${{ runner.temp }}/refused-workflow-files.patch
+            ${{ runner.temp }}/refused-unpushed-commits.bundle
           if-no-files-found: ignore
 
       - name: Report refused workflow files on the PR
         if: >-
-          always() && steps.commit.outputs.push-outcome == 'workflow_file_refused' &&
+          always() && (steps.commit.outputs.push-outcome == 'workflow_file_refused' ||
+          steps.commit.outputs.push-outcome == 'workflow_merge_push_refused') &&
           inputs.pr_number != ''
         continue-on-error: true
         env:
@@ -1310,12 +1357,13 @@ jobs:
           HEAD_SHA: ${{ steps.commit.outputs.refusal-head-sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           ARTIFACT: refused-workflow-files-${{ inputs.pr_number || github.run_id }}-${{ github.run_attempt }}
+          PUSH_OUTCOME: ${{ steps.commit.outputs.push-outcome }}
         run: |
           python3 .workflows-lib/scripts/push_agent_changes.py comment \
             --repo "$GITHUB_REPOSITORY" --pr-number "$PR_NUMBER" \
             --patch-file "${{ runner.temp }}/refused-workflow-files.patch" \
             --files "$REFUSED_FILES" --head-sha "$HEAD_SHA" \
-            --run-url "$RUN_URL" --artifact "$ARTIFACT"
+            --run-url "$RUN_URL" --artifact "$ARTIFACT" --outcome "$PUSH_OUTCOME"
 
       - name: Upload Gemini output
         if: always()

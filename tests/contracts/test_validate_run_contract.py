@@ -11,17 +11,23 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
+import re
 import subprocess
 import sys
+from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError
+from jsonschema.exceptions import SchemaError, ValidationError
+from referencing.jsonschema import DRAFT202012
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 SCHEMA_DIR = ROOT / "docs" / "contracts" / "schemas"
 FIXTURES = ROOT / "tests" / "fixtures" / "backplane"
+INTEROP_FIXTURES = FIXTURES.parent / "interop_self_check"
 REGISTRY = ROOT / "config" / "backplane_participants.json"
 VALIDATOR = ROOT / "scripts" / "validate_run_contract.py"
 
@@ -64,6 +70,34 @@ def test_valid_run_with_manifest_conforms() -> None:
     assert report.conformant, [v.message for v in report.violations]
     assert not report.skipped
     assert report.role == "producer"
+
+
+@pytest.mark.parametrize("record,field", [("envelope", "recorded_at"), ("manifest", "created_at")])
+@pytest.mark.parametrize(
+    "zone", ["", "Z", "-04:00", "+05:30"], ids=["missing", "utc", "negative", "positive"]
+)
+def test_run_with_manifest_requires_timestamp_zone(record: str, field: str, zone: str) -> None:
+    mod = _import_validator()
+    records = {
+        "envelope": json.loads((FIXTURES / "valid_run.json").read_text()),
+        "manifest": json.loads((FIXTURES / "valid_manifest.json").read_text()),
+    }
+    records[record][field] = f"2026-05-29T18:00:00{zone}"
+
+    report = mod.validate_envelope(
+        envelope=records["envelope"],
+        manifest=records["manifest"],
+        schema_dir=SCHEMA_DIR,
+        registry=_registry(),
+        repo=PRODUCER_REPO,
+    )
+
+    assert not report.skipped
+    if zone:
+        assert report.conformant, report.violations
+    else:
+        assert not report.conformant
+        assert any(v.path == field and "date-time" in v.message for v in report.violations)
 
 
 def test_cli_enforces_opt_in_manifest_evidence_closure(tmp_path: Path, capsys) -> None:
@@ -1681,11 +1715,332 @@ def test_self_smoke_and_tracked_variables_are_mutually_exclusive(capsys) -> None
     assert "mutually exclusive" in capsys.readouterr().err
 
 
+def test_every_schema_format_is_enforced() -> None:
+    mod = _import_validator()
+    checked = 0
+    for path in sorted(SCHEMA_DIR.glob("*.schema.json")):
+        validator = mod._validator_for_schema(SCHEMA_DIR, path.name)
+        pending = [json.loads(path.read_text())]
+        while pending:
+            subschema = pending.pop()
+            pending.extend(DRAFT202012.subresources_of(subschema))
+            if not isinstance(subschema, dict) or "format" not in subschema:
+                continue
+            # Validate the field itself so other required fields and branches cannot
+            # mask a missing format check.
+            errors = validator.evolve(schema=subschema).iter_errors("next tuesday")
+            assert any(
+                error.validator == "format" for error in errors
+            ), f"{path.name} did not enforce {subschema['format']!r}"
+            checked += 1
+    assert checked > 0
+
+    envelope = json.loads((FIXTURES / "valid_run.json").read_text(encoding="utf-8"))
+    envelope["recorded_at"] = "next tuesday"
+    report = mod.validate_envelope(
+        envelope=envelope,
+        manifest=json.loads((FIXTURES / "valid_manifest.json").read_text(encoding="utf-8")),
+        schema_dir=SCHEMA_DIR,
+        registry=_registry(),
+        repo=PRODUCER_REPO,
+    )
+    assert not report.conformant
+    assert any(v.path == "recorded_at" and "date-time" in v.message for v in report.violations)
+
+
+@pytest.mark.parametrize(
+    "path",
+    sorted(
+        {
+            *FIXTURES.glob("valid_*.json"),
+            FIXTURES.parent / "closer-operation" / "v1" / "minimal-operation.json",
+            FIXTURES.parent / "langsmith_fleet" / "valid.ndjson",
+            *(
+                path
+                for pattern in ("run.json", "manifest.json", "facts*.json")
+                for path in INTEROP_FIXTURES.rglob(pattern)
+            ),
+        }
+        - {
+            FIXTURES / "valid_render_store_document_paths.json",  # Companion path map.
+            INTEROP_FIXTURES / "level0" / "run.json",  # Deliberately omits manifest_ref.
+        }
+    ),
+    ids=lambda path: path.relative_to(FIXTURES.parent).as_posix(),
+)
+def test_contract_examples_pass_format_aware_validation(path: Path) -> None:
+    mod = _import_validator()
+    contents = path.read_text(encoding="utf-8")
+    records = contents.splitlines() if path.suffix == ".ndjson" else [contents]
+    for serialized in records:
+        record = json.loads(serialized)
+        version = record["schema_version"] if "schema_version" in record else record["contract"]
+        schema_name = f"{version.replace('/', '-')}.schema.json"
+        mod._validator_for_schema(SCHEMA_DIR, schema_name).validate(record)
+
+
+def _contract_records(
+    value: object, discriminators: set[tuple[str, str]]
+) -> Iterator[tuple[str, dict]]:
+    if isinstance(value, dict):
+        for key in ("schema_version", "contract", "schema"):
+            version = value.get(key)
+            if isinstance(version, str) and (key, version) in discriminators:
+                yield version, value
+                break
+        for child in value.values():
+            yield from _contract_records(child, discriminators)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _contract_records(child, discriminators)
+
+
+def test_record_scan_includes_nested_contracts() -> None:
+    manifest = {"schema_version": "artifact-manifest/v1"}
+    envelope = {
+        "schema_version": "run-contract/v1",
+        "outputs": {"summary": {"records": [manifest]}},
+    }
+    discriminators = {
+        ("schema_version", "run-contract/v1"),
+        ("schema_version", "artifact-manifest/v1"),
+    }
+
+    assert list(_contract_records(envelope, discriminators)) == [
+        ("run-contract/v1", envelope),
+        ("artifact-manifest/v1", manifest),
+    ]
+
+
+def _format_error_paths(errors: Iterator[ValidationError]) -> Iterator[str]:
+    for error in errors:
+        if error.validator == "format":
+            yield error.json_path
+        yield from _format_error_paths(iter(error.context))
+
+
+_FORMAT_AUDIT_CORPORA = [
+    pytest.param(ROOT / "tests/fixtures", None, id="fixtures"),
+    pytest.param(ROOT / "docs/contracts", None, id="contract-docs"),
+]
+# Supply artifacts from recent workflow runs and inventory the types from the
+# producer outputs before sampling so an omitted type still has a required count.
+if workflow_records := os.environ.get("BACKPLANE_WORKFLOW_RECORDS"):
+    _FORMAT_AUDIT_CORPORA.append(pytest.param(Path(workflow_records), 20, id="workflow-artifacts"))
+
+
+def _assert_workflow_record_counts(
+    checked: Counter[str], emitted_types: set[str], known_types: set[str], minimum: int
+) -> None:
+    assert emitted_types, "Set BACKPLANE_WORKFLOW_RECORD_TYPES to the space-separated emitted types"
+    unknown_types = emitted_types - known_types
+    assert not unknown_types, f"Unknown workflow record types: {sorted(unknown_types)}"
+
+    # The reference-run artifact always includes an envelope and a manifest.
+    required_types = emitted_types | {"run-contract/v1", "artifact-manifest/v1"} | set(checked)
+    undersampled = {
+        version: checked[version]
+        for version in sorted(required_types)
+        if checked[version] < minimum
+    }
+    assert not undersampled, f"Fewer than {minimum} records: {undersampled}"
+
+
+@pytest.mark.parametrize("sample_size", [0, 19, 20])
+def test_workflow_record_audit_requires_each_emitted_type(sample_size: int) -> None:
+    counts = Counter({"run-contract/v1": 20, "artifact-manifest/v1": 20})
+    emitted_types = set(counts) | {"identity-map/v1"}
+    if sample_size:
+        counts["identity-map/v1"] = sample_size
+
+    if sample_size < 20:
+        with pytest.raises(AssertionError, match=rf"'identity-map/v1': {sample_size}\b"):
+            _assert_workflow_record_counts(counts, emitted_types, emitted_types, 20)
+    else:
+        _assert_workflow_record_counts(counts, emitted_types, emitted_types, 20)
+
+
+def _check_contract_record_corpus(
+    directory: Path,
+    *,
+    minimum_per_type: int | None,
+    emitted_types: set[str],
+) -> None:
+    mod = _import_validator()
+    discriminators = set()
+    validators = {}
+    for path in SCHEMA_DIR.glob("*.schema.json"):
+        validator = mod._validator_for_schema(SCHEMA_DIR, path.name)
+        for key in ("schema_version", "contract", "schema"):
+            version = validator.schema.get("properties", {}).get(key, {}).get("const")
+            if isinstance(version, str):
+                discriminators.add((key, version))
+                validators[version] = validator
+
+    expected_failures = {}
+    if minimum_per_type is None and directory == ROOT / "tests/fixtures":
+        expected_failures["backplane/invalid_document_mirror_bad_urls.json", 1] = {
+            "$.created_at",
+            "$.blobs[0].source_refs[0].url",
+            "$.blobs[1].source_refs[0].web_url",
+        }
+    failures = {}
+    workflow_schema_failures: dict[tuple[str, int], set[tuple[str, str]]] = {}
+    checked: Counter[str] = Counter()
+    rejected: Counter[str] = Counter()
+    seen_workflow_records: set[str] = set()
+    for path in sorted(directory.rglob("*")):
+        if (
+            not path.is_file()
+            or path.suffix not in {".json", ".jsonl", ".ndjson", ".md"}
+            or path.is_relative_to(SCHEMA_DIR)
+            # Deliberately malformed input for the review-result parser.
+            or path == FIXTURES.parent / "review_result" / "review-invalid.json"
+        ):
+            continue
+        # Match discriminators after JSON decoding so escaped versions are included.
+        contents = path.read_text(encoding="utf-8")
+        if path.suffix == ".md":
+            documents = re.findall(r"^```json[ \t]*\n(.*?)^```[ \t]*$", contents, re.M | re.S)
+        elif path.suffix in {".jsonl", ".ndjson"}:
+            documents = [line for line in contents.splitlines() if line.strip()]
+        else:
+            documents = [contents]
+        records = (
+            record
+            for document in documents
+            for record in _contract_records(json.loads(document), discriminators)
+        )
+        for index, (version, record) in enumerate(records, start=1):
+            if minimum_per_type is not None:
+                # The same record can appear in several artifact bundles or in
+                # both a standalone file and an embedded record.
+                serialized = json.dumps(record, sort_keys=True)
+                if serialized in seen_workflow_records:
+                    continue
+                seen_workflow_records.add(serialized)
+            checked[version] += 1
+            location = (path.relative_to(directory).as_posix(), index)
+            errors = list(validators[version].iter_errors(record))
+            paths = set(_format_error_paths(iter(errors)))
+            if paths:
+                rejected[version] += 1
+                failures[location] = paths
+            # Examples may be partial. Workflow records must conform to the full
+            # schema so a missing or mis-typed field cannot bypass its format check.
+            if minimum_per_type is not None and errors:
+                workflow_schema_failures[location] = {
+                    (error.json_path, error.validator) for error in errors
+                }
+
+    for version in sorted(validators):
+        print(
+            f"{directory} {version}: {checked[version]} checked, {rejected[version]} rejected by format"
+        )
+
+    assert checked, f"No contract records found in {directory}"
+    assert failures == expected_failures
+    if minimum_per_type is not None:
+        assert not workflow_schema_failures, f"Invalid workflow records: {workflow_schema_failures}"
+        _assert_workflow_record_counts(checked, emitted_types, set(validators), minimum_per_type)
+
+
+@pytest.mark.parametrize(("directory", "minimum_per_type"), _FORMAT_AUDIT_CORPORA)
+def test_contract_record_corpora_for_format_regressions(
+    directory: Path, minimum_per_type: int | None
+) -> None:
+    _check_contract_record_corpus(
+        directory,
+        minimum_per_type=minimum_per_type,
+        emitted_types=set(os.environ.get("BACKPLANE_WORKFLOW_RECORD_TYPES", "").split()),
+    )
+
+
+def test_workflow_record_audit_counts_distinct_payloads(tmp_path: Path) -> None:
+    filenames = ("valid_run.json", "valid_manifest.json")
+    records = [json.loads((FIXTURES / name).read_text(encoding="utf-8")) for name in filenames]
+    emitted_types = {record["schema_version"] for record in records}
+    duplicate_bundle = tmp_path / "bundle.json"
+    for name, record in zip(filenames, records, strict=True):
+        (tmp_path / name).write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+    duplicate_bundle.write_text(json.dumps(records, indent=2), encoding="utf-8")
+
+    with pytest.raises(AssertionError, match=r"Fewer than 2 records: .*'run-contract/v1': 1"):
+        _check_contract_record_corpus(tmp_path, minimum_per_type=2, emitted_types=emitted_types)
+
+    for record in records:
+        record["run_id"] += "-second-run"
+    duplicate_bundle.write_text(json.dumps(records, indent=2), encoding="utf-8")
+    _check_contract_record_corpus(tmp_path, minimum_per_type=2, emitted_types=emitted_types)
+
+
+def test_workflow_record_audit_rejects_records_with_non_string_timestamps(tmp_path: Path) -> None:
+    envelope = json.loads((FIXTURES / "valid_run.json").read_text(encoding="utf-8"))
+    envelope["recorded_at"] = 123
+    (tmp_path / "run.json").write_text(json.dumps(envelope), encoding="utf-8")
+    manifest = (FIXTURES / "valid_manifest.json").read_text(encoding="utf-8")
+    (tmp_path / "manifest.json").write_text(manifest, encoding="utf-8")
+
+    with pytest.raises(AssertionError, match=r"run\.json.*\$\.recorded_at.*type"):
+        _check_contract_record_corpus(
+            tmp_path,
+            minimum_per_type=1,
+            emitted_types={"run-contract/v1", "artifact-manifest/v1"},
+        )
+
+
+def test_workflow_record_audit_checks_escaped_contract_versions(tmp_path: Path) -> None:
+    for name in ("valid_run.json", "valid_manifest.json"):
+        (tmp_path / name).write_bytes((FIXTURES / name).read_bytes())
+
+    envelope = json.loads((FIXTURES / "valid_run.json").read_text(encoding="utf-8"))
+    envelope["recorded_at"] = "2026-05-29T18:00:00"
+    escaped_record = json.dumps(envelope).replace("run-contract/v1", r"run-contract\/v1")
+    (tmp_path / "escaped.json").write_text(escaped_record, encoding="utf-8")
+
+    with pytest.raises(AssertionError, match=r"escaped\.json.*\$\.recorded_at"):
+        _check_contract_record_corpus(
+            tmp_path,
+            minimum_per_type=1,
+            emitted_types={"run-contract/v1", "artifact-manifest/v1"},
+        )
+
+
+def test_validator_discovers_nested_format_in_new_schema(tmp_path: Path) -> None:
+    schema = {
+        "type": "object",
+        "properties": {"hosts": {"type": "array", "items": {"type": "string", "format": "ipv4"}}},
+    }
+    name = "hosts-v1.schema.json"
+    (tmp_path / name).write_text(json.dumps(schema), encoding="utf-8")
+
+    validator = _import_validator()._validator_for_schema(tmp_path, name)
+
+    assert validator.is_valid({"hosts": ["192.0.2.1"]})
+    assert [
+        (error.validator, list(error.path))
+        for error in validator.iter_errors({"hosts": ["next tuesday"]})
+    ] == [("format", ["hosts", 0])]
+
+
+def test_fact_set_enforces_format_in_referenced_schema() -> None:
+    mod = _import_validator()
+    path = INTEROP_FIXTURES / "level1" / "facts.json"
+    fact_set = json.loads(path.read_text())
+    fact_set["facts"][0]["extracted_at"] = "next tuesday"
+
+    validator = mod._validator_for_schema(SCHEMA_DIR, "fact-set-v1.schema.json")
+    assert [(error.validator, list(error.path)) for error in validator.iter_errors(fact_set)] == [
+        ("format", ["facts", 0, "extracted_at"])
+    ]
+
+
 @pytest.mark.parametrize(
     ("schema_name", "missing_format"),
     [
         ("mosaic-core-v1.schema.json", "date-time"),
         ("document-mirror-v1.schema.json", "uri"),
+        ("run-contract-v1.schema.json", "date-time"),
     ],
 )
 def test_required_format_checker_fails_closed_when_provider_is_unavailable(

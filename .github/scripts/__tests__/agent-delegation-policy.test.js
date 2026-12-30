@@ -1220,12 +1220,12 @@ for (const policyPath of [
 
   test(`a pace forecast does not make an agent unavailable (${policyPath})`, () => {
     for (const candidate of ['codex', 'claude']) {
-      for (const state of ['warn', 'shed']) {
+      for (const state of ['ok', 'warn']) {
         const routeWeights = {
           schema: 'orchestrator.route-weights/v1',
           generated_at: forecastNow,
           capacity: {
-            [candidate]: { state },
+            [candidate]: { state, pacing: { state: 'shed' } },
             cursor: { state: 'ok' },
             gemini: { state: 'ok' },
           },
@@ -1442,9 +1442,9 @@ for (const policyPath of [
     assert.equal(staticFailover.agent, 'cursor');
   });
 
-  test(`used up, rate limited, or missing credentials agents are still skipped (${policyPath})`, () => {
+  test(`agents with unavailable pool states are skipped (${policyPath})`, () => {
     for (const candidate of ['codex', 'claude']) {
-      for (const state of ['exhausted', 'rate_limited', 'missing_credentials']) {
+      for (const state of ['shed', 'exhausted', 'rate_limited', 'missing_credentials']) {
         const routeWeights = {
           schema: 'orchestrator.route-weights/v1',
           generated_at: forecastNow,
@@ -1504,7 +1504,7 @@ for (const policyPath of [
         );
       }
 
-      // A live rate-limit receipt skips the agent even when the published snapshot says warn or shed.
+      // A live rate-limit receipt skips the agent even when the published snapshot says warn.
       const liveReceipt = {
         provider: candidate,
         completed_at: new Date().toISOString(),

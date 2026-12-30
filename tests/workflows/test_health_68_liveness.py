@@ -367,6 +367,14 @@ def test_health_68_issue_publish_job_is_split() -> None:
     ).read_text(encoding="utf-8")
 
 
+def test_health_68_canary_stuck_delivery_skips_reconcile_without_drift_report() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    canary_section = text.split("canary-stuck-delivery:", 1)[1].split("resolve-drift:", 1)[0]
+    assert "consumer-sync-drift-report.json" in canary_section
+    assert "fs.existsSync(reportPath)" in canary_section
+    assert "skipping canary stuck-delivery reconciliation" in canary_section
+
+
 def test_health_68_closes_only_after_an_executed_clean_comparison() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "drift_clean: ${{ steps.compare.outcome == 'success' }}" in text

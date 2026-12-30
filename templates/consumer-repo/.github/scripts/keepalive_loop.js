@@ -44,8 +44,9 @@ async function persistCanonicalAcceptanceBodiesIfNeeded({ pr }) {
 const ACCEPTANCE_GATE_SCRIPT = path.resolve(__dirname, '../../scripts/runner_lib/acceptance_gate.py');
 
 async function resolveAcceptanceMarkdown(markdown, issueNumber) {
-  if (!issueNumber || !markdown) return markdown;
-  const commands = await extractAcceptanceCommands(markdown);
+  if (!issueNumber) return markdown;
+  const body = markdown || '';
+  const commands = await extractAcceptanceCommands(body);
   if (commands.length > 0) return markdown;
   const stdout = await new Promise((resolve, reject) => {
     const child = execFile(process.env.PYTHON || 'python3', [
@@ -60,9 +61,9 @@ async function resolveAcceptanceMarkdown(markdown, issueNumber) {
     child.stdin.on('error', (error) => {
       reject(new Error(`Acceptance markdown resolution failed: ${error.message}`));
     });
-    child.stdin.end(markdown);
+    child.stdin.end(body);
   });
-  if (!stdout || stdout.trimEnd() === markdown.trimEnd()) {
+  if (!stdout || stdout.trimEnd() === body.trimEnd()) {
     return markdown;
   }
   return stdout.trimEnd();
@@ -280,7 +281,9 @@ function normalizePersistedKeepaliveState(state) {
 function classifyCompletion(output, exitCode, producedWork = false, pushOutcome = '') {
   // GitHub refused a .github/workflows/ file from the App (push_agent_changes.py). Record that
   // instead of no_progress/progressed even when the other changes were pushed (#6138).
-  if (String(pushOutcome || '').trim() === 'workflow_file_refused') return 'workflow_file_refused';
+  const outcome = String(pushOutcome || '').trim();
+  if (outcome === 'workflow_merge_push_refused') return 'workflow_merge_push_refused';
+  if (outcome === 'workflow_file_refused') return 'workflow_file_refused';
   if (producedWork === true) return 'progressed';
   const text = String(output || '');
   // Retry timing alone also occurs on connection and service failures; require
@@ -288,7 +291,7 @@ function classifyCompletion(output, exitCode, producedWork = false, pushOutcome 
   // Muse words it "API error 429 ...: Subscription quota exhausted ... (rate_limit_error)"; until
   // 2026-12-10 none of these matched it, so a spent weekly window read as "failed" and was retried.
   if (Number(exitCode) === 429 ||
-      /\b(?:HTTP(?:\/\d(?:\.\d)?)?\s*[:=]?\s*429|API\s+error\s+429|you['’]ve\s+hit\s+your\s+usage\s+limits?|rate[ -]?limit(?:s|ed)?\s+exceeded|usage\s+limits?\s+exceeded|quota\s+(?:exceeded|exhausted)|insufficient_quota|rate_limit_error)\b/i.test(text)) {
+      /\b(?:HTTP(?:\/\d(?:\.\d)?)?\s*[:=]?\s*429|API\s+error\s+429|you['’]ve\s+hit\s+your\s+(?:usage\s+limits?|(?:session|weekly)\s+limit)|individual\s+quota\s+reached|rate[ -]?limit(?:s|ed)?\s+exceeded|usage\s+limits?\s+exceeded|quota\s+(?:exceeded|exhausted)|insufficient_quota|rate_limit_error)\b/i.test(text)) {
     return 'rate_limited';
   }
   if (exitCode !== undefined && exitCode !== null && exitCode !== '' && Number(exitCode) !== 0) {
@@ -417,6 +420,56 @@ function workflowRefusalBlocksHead(completion, headSha, tasksText) {
     }
   }
   return open.length > 0 && open.every(task => taskNeedsOnlyRefusedFiles(task, refused));
+}
+
+/**
+ * True when the latest completion refused to flatten an unpushed merge and is bound to this head.
+ * Another hosted conflict round would repeat the same doomed push (#6414).
+ */
+function mergePushRefusedBlocksHead(completion, headSha) {
+  if (completion?.completion?.reason !== 'workflow_merge_push_refused') return false;
+  const head = String(headSha || '').trim();
+  const bound = String(completion.completion.refused_head_sha || completion.head_sha || '').trim();
+  return Boolean(head && bound && head === bound);
+}
+
+const WORKFLOW_CONFLICT_PREFIX = '.github/workflows/';
+
+/** True when `main` changed a workflow file since the PR merge base. */
+async function mainChangedWorkflowFilesSinceMergeBase(github, context, pr) {
+  if (!github?.rest?.repos?.compareCommits || !pr?.head?.sha) return false;
+  let defaultBranch = pr.base?.repo?.default_branch || context.payload?.repository?.default_branch;
+  if (!defaultBranch) {
+    try {
+      const { data: repo } = await github.rest.repos.get({
+        owner: context.repo.owner,
+        repo: context.repo.repo,
+      });
+      defaultBranch = repo.default_branch;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    const { data: span } = await github.rest.repos.compareCommits({
+      owner: context.repo.owner,
+      repo: context.repo.repo,
+      base: pr.head.sha,
+      head: defaultBranch,
+    });
+    const mergeBase = span.merge_base_commit?.sha;
+    if (!mergeBase) return false;
+    const { data: onMain } = await github.rest.repos.compareCommits({
+      owner: context.repo.owner,
+      repo: context.repo.repo,
+      base: mergeBase,
+      head: defaultBranch,
+    });
+    return (onMain.files || []).some((file) => String(file.filename || '')
+      .startsWith(WORKFLOW_CONFLICT_PREFIX));
+  } catch {
+    return false;
+  }
 }
 
 /** Read the latest terminal record bound to its authoritative runner reservation. */
@@ -4263,8 +4316,19 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       reason = 'run-cap-zero';
     // Conflict resolution takes highest priority ONLY for definitive conflicts
     } else if (hasDefinitiveConflict && hasAgentLabel && keepaliveEnabled) {
-      action = 'conflict';
-      reason = `merge-conflict-${conflictResult.primarySource || 'detected'}`;
+      if (mergePushRefusedBlocksHead(completion, pr.head.sha)) {
+        action = 'skip';
+        reason = 'workflow-merge-push-refused';
+      } else if (await mainChangedWorkflowFilesSinceMergeBase(github, context, pr)) {
+        core?.info?.(
+          'Main changed workflow files since the merge base; handing conflict resolution to a local agent.',
+        );
+        action = 'skip';
+        reason = 'main-workflow-conflict-handoff';
+      } else {
+        action = 'conflict';
+        reason = `merge-conflict-${conflictResult.primarySource || 'detected'}`;
+      }
     } else if (['rate-limited-no-alternatives', 'rate-limited-delegation-failed',
       'install-failed-no-alternatives', 'install-failed-delegation-failed'].includes(delegationReason)) {
       action = 'wait';
@@ -4428,7 +4492,7 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       ['run', 'fix'].includes(action) &&
       !forceRetry &&
       tasksRemaining &&
-      workflowRefusalBlocksHead(completion, pr.head.sha, combinedChecklist)
+      workflowRefusalBlocksHead(completion, pr.head.sha, normalisedSections?.tasks)
     ) {
       core?.info?.(
         `Head ${pr.head.sha} already had its workflow-file changes refused and every open ` +
@@ -7168,10 +7232,18 @@ async function analyzeTaskCompletion({ github: rawGithub, context, prNumber, bas
 
     // Check for explicit file creation (high confidence if exact file was created)
     const exactFileMatch = cleanFileRefs.some(ref => {
-      const refBase = ref.split('/').pop(); // Get just filename
+      // Normalize relative path references (e.g., ./src/config.md -> src/config.md)
+      const normalizedRef = ref.replace(/^\.\//, '');
+      const refBase = normalizedRef.split('/').pop(); // Get just filename
+      const hasFolder = normalizedRef.includes('/');
       return filesChanged.some(f => {
         const fBase = f.split('/').pop().toLowerCase();
-        return fBase === refBase || f.toLowerCase().endsWith(ref);
+        // When task names a path with folder, require changed file ends with that path.
+        // Compare the bare name only when the task names no folder.
+        if (hasFolder) {
+          return f.toLowerCase().endsWith(normalizedRef);
+        }
+        return fBase === refBase || f.toLowerCase().endsWith(normalizedRef);
       });
     });
 
@@ -7599,6 +7671,8 @@ module.exports = {
   heldAgentsFromRouteWeights,
   classifyCompletion,
   workflowRefusalBlocksHead,
+  mergePushRefusedBlocksHead,
+  mainChangedWorkflowFilesSinceMergeBase,
   completionProducedWork,
   loadLatestCompletion,
   acceptanceGatePlan,
