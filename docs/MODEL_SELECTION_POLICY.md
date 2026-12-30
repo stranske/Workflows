@@ -366,6 +366,9 @@ each repository named in `config/fleet_model_pins.json` and reads the pin
 sources declared there (all `api`: the apps call provider APIs). Stale pins in a
 repository go on a "Move pinned models to current catalog versions" issue in
 that repository, opened, rewritten or closed each week with `OWNER_PR_PAT`.
+In a declared JSON file every model id is read, with or without a `provider`
+beside it, except text under a prose key (`JSON_PROSE_KEYS`, such as `why`) or
+a string marked `model-pin: not-a-pin`.
 Files Workflows overwrites on every sync are checked here at their source;
 `create_only` files such as `config/llm_slots.json` belong to the consumer
 after the first sync and are declared per repository. A fleet file that names a
