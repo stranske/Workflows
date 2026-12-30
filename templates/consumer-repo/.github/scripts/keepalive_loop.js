@@ -2424,8 +2424,6 @@ async function resolveAppendixAcceptanceSections(normalisedSections, determinist
   const issueNumber = extractIssueNumberFromPull(pr);
   if (!issueNumber || !merged?.acceptance) return merged;
   if (!fs.existsSync(ACCEPTANCE_GATE_SCRIPT)) return merged;
-  const acceptanceCommands = await extractAcceptanceCommands(merged.acceptance);
-  if (acceptanceCommands.length > 0) return merged;
   const resolved = await resolveAcceptanceMarkdown(
     `### Acceptance Criteria\n${merged.acceptance}`,
     issueNumber,

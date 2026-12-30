@@ -809,6 +809,50 @@ test('acceptanceGatePlan leaves prose-only criteria unchanged when no runnable g
   assert.equal(plan.markdown, issueBody);
 });
 
+test('task appendix resolves #6672 legacy node-only acceptance to pytest deliberate-break', async () => {
+  const legacyLine =
+    '- [ ] Recorded transcript shows `node --test --test-name-pattern="script text in a cancelled Gate log is not a rate limit" .github/scripts/__tests__/keepalive-loop.test.js` passes on `main`, fails under the deliberate break, and passes after restore.';
+  const pr = {
+    number: 6679,
+    head: { sha: 'gate-head' },
+    body: `Closes #6672
+### Acceptance Criteria
+${legacyLine}`,
+  };
+  const legacySections = {
+    tasks: '- [x] Baseline node test.\n- [x] Deliberate break and restore.',
+    acceptance: legacyLine,
+  };
+  const deterministicGates = {
+    markdown: `## Acceptance Criteria\n${legacyLine}`,
+    commands: [
+      {
+        index: 0,
+        command:
+          'node --test --test-name-pattern="script text in a cancelled Gate log is not a rate limit" .github/scripts/__tests__/keepalive-loop.test.js',
+      },
+    ],
+    total: 1,
+    passed: 0,
+    results: [],
+    head_sha: pr.head.sha,
+    source_hash: 'legacy-node',
+    complete: false,
+  };
+  const appendixSections = await resolveAppendixAcceptanceSections(
+    legacySections,
+    deterministicGates,
+    pr,
+  );
+  const appendix = buildTaskAppendix(
+    appendixSections,
+    { total: 2, checked: 2, unchecked: 0 },
+    {},
+  );
+  assert.match(appendix, /test_issue_6672_named_test_passes_after_restoring_line_level_scan/);
+  assert.doesNotMatch(appendix, /passes on `main`, fails under the deliberate break/);
+});
+
 test('acceptanceGatePlan upgrades legacy issue #6672 node-only gate to pytest deliberate-break', async () => {
   const issueBody = `## Acceptance Criteria
 - [ ] Recorded transcript shows \`node --test --test-name-pattern="script text in a cancelled Gate log is not a rate limit" .github/scripts/__tests__/keepalive-loop.test.js\` passes on \`main\`, fails under the deliberate break, and passes after restore.
