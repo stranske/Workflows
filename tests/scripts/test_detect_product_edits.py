@@ -657,21 +657,26 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
     summary_script.write_text(
         _maint68_step_script("Reconcile product-edit upstream issues"), encoding="utf-8"
     )
+
+    def run_upstream_summary(summary_file: Path) -> str:
+        summary = subprocess.run(
+            ["bash", "-e", str(summary_script)],
+            cwd=tmp_path,
+            env={
+                "PATH": os.environ["PATH"],
+                "DRY_RUN": "true",
+                "GITHUB_REPOSITORY": "stranske/Workflows",
+                "GITHUB_STEP_SUMMARY": str(summary_file),
+            },
+            capture_output=True,
+            text=True,
+        )
+        assert summary.returncode == 0, summary.stdout + summary.stderr
+        return summary.stdout
+
     summary_file = tmp_path / "upstream-summary.md"
-    summary = subprocess.run(
-        ["bash", "-e", str(summary_script)],
-        cwd=tmp_path,
-        env={
-            "PATH": os.environ["PATH"],
-            "DRY_RUN": "true",
-            "GITHUB_REPOSITORY": "stranske/Workflows",
-            "GITHUB_STEP_SUMMARY": str(summary_file),
-        },
-        capture_output=True,
-        text=True,
-    )
-    assert summary.returncode == 0, summary.stdout + summary.stderr
-    assert f"[dry-run] would upsert upstream issue for {source}" in summary.stdout
+    summary_stdout = run_upstream_summary(summary_file)
+    assert f"[dry-run] would upsert upstream issue for {source}" in summary_stdout
     assert (
         f"- `{consumer}` `{source}`: replaced (issue #{issue['number']})"
         in summary_file.read_text(encoding="utf-8")
@@ -725,8 +730,13 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
     assert replay_result["status"] == "no_changes"
     assert replay_result["product_edit_checked"] == [source]
     assert replay_result["product_edits"] == []
-    replay_plan = dpe.plan_upstream_issues([replay_result], [persisted_issue])
-    assert replay_plan == {"upsert": [], "close": []}
+    replay_summary = tmp_path / "replay-summary.md"
+    replay_stdout = run_upstream_summary(replay_summary)
+    assert "[dry-run] would " not in replay_stdout
+    assert (
+        "Upstream issues opened or updated: 0; closed: 0; failures: 0"
+        in replay_summary.read_text(encoding="utf-8")
+    )
 
 
 def test_python_except_bracket_style_difference_is_copied(tmp_path: Path) -> None:
