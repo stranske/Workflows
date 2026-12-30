@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.70.4](https://github.com/stranske/Workflows/compare/v1.70.3...v1.70.4) (2026-12-30)
+
+
+### Bug Fixes
+
+* **autofix:** fence autofix Run context when diagnostics extraction is empty ([#6720](https://github.com/stranske/Workflows/issues/6720)) ([8dbc168](https://github.com/stranske/Workflows/commit/8dbc16827524b6746b1e647ef8ff7ebf91d0520a))
+
 ## [1.70.3](https://github.com/stranske/Workflows/compare/v1.70.2...v1.70.3) (2026-12-30)
 
 
