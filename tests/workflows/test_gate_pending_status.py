@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import textwrap
 from pathlib import Path
 from typing import Any
@@ -129,30 +130,30 @@ def _run_pending_script(
         pytest.skip("node is required to execute agents-gate-pending github-script")
 
     script = script_override or _extract_step_script(PENDING_WORKFLOW, STEP_NAME)
-    workdir = Path(os.environ.get("PYTEST_CURRENT_TEST", "gate-pending"))
-    workdir = REPO_ROOT / ".pytest_cache" / "gate-pending-runner"
-    workdir.mkdir(parents=True, exist_ok=True)
-    script_path = workdir / "step.js"
-    runner_path = workdir / "runner.js"
-    input_path = workdir / "input.json"
-    script_path.write_text(script, encoding="utf-8")
-    runner_path.write_text(RUNNER_JS, encoding="utf-8")
     payload: dict[str, Any] = {"head_sha": head_sha, "statuses": statuses}
     if status_sequence is not None:
         payload["status_sequence"] = status_sequence
     if race_terminal_after_pending_write is not None:
         payload["race_terminal_after_pending_write"] = race_terminal_after_pending_write
-    input_path.write_text(json.dumps(payload), encoding="utf-8")
 
-    completed = subprocess.run(
-        [node, str(runner_path), str(input_path), str(script_path)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    with tempfile.TemporaryDirectory(prefix="gate-pending-runner-") as tmp_dir:
+        workdir = Path(tmp_dir)
+        script_path = workdir / "step.js"
+        runner_path = workdir / "runner.js"
+        input_path = workdir / "input.json"
+        script_path.write_text(script, encoding="utf-8")
+        runner_path.write_text(RUNNER_JS, encoding="utf-8")
+        input_path.write_text(json.dumps(payload), encoding="utf-8")
+
+        completed = subprocess.run(
+            [node, str(runner_path), str(input_path), str(script_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
     assert completed.returncode == 0, completed.stderr
-    payload = json.loads(completed.stdout)
-    return list(payload["writes"])
+    result = json.loads(completed.stdout)
+    return list(result["writes"])
 
 
 def _gate_context_from_pending_script() -> str:
