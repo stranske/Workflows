@@ -11,8 +11,10 @@ from scripts.gate_coverage_target_comparison_acceptance import (
     ISSUE_6719_ACCEPTANCE_CRITERIA,
     ISSUE_6719_PR_ACCEPTANCE_CRITERIA,
     RECORDED_COMPARISON_GATE,
+    all_documented_gates_pass,
     issue_body_with_keepalive_gates,
     pr_body_with_keepalive_gates,
+    pr_body_with_reconciled_passing_gates,
 )
 from scripts.runner_lib.acceptance_gate import (
     Command,
@@ -85,3 +87,22 @@ def test_issue_6719_documented_gate_commands_pass() -> None:
             env=gate_env,
         )
         assert completed.returncode == 0, gate
+
+
+def test_issue_6719_documented_gates_all_pass() -> None:
+    assert all_documented_gates_pass()
+
+
+def test_issue_6719_pr_body_reconciles_when_gates_pass() -> None:
+    reconciled = pr_body_with_reconciled_passing_gates(
+        ISSUE_6719_LEGACY_ACCEPTANCE,
+        gates_pass=True,
+    )
+    assert RECORDED_COMPARISON_GATE in reconciled
+    assert "deliberate-break:" in reconciled
+    acceptance = reconciled.split("### Acceptance Criteria", 1)[1]
+    assert "- [ ]" not in acceptance.split("###", 1)[0]
+    assert extract_commands(reconciled) == [
+        Command(0, RECORDED_COMPARISON_GATE),
+        Command(1, DELIBERATE_BREAK_GATE),
+    ]

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+from pathlib import Path
 
 ISSUE_NUMBER = 6719
 REPO = "stranske/Workflows"
@@ -52,6 +55,9 @@ ACCEPTANCE_CRITERIA_SECTION = ISSUE_6719_ACCEPTANCE_CRITERIA.strip()
 PR_ACCEPTANCE_CRITERIA_SECTION = ISSUE_6719_PR_ACCEPTANCE_CRITERIA.strip()
 
 _LEGACY_GATE_SUITE_MARKER = "Python 3.14 Gate"
+_DOCUMENTED_GATES = (RECORDED_COMPARISON_GATE, DELIBERATE_BREAK_GATE)
+_CHECKBOX_LINE_RE = re.compile(r"^- \[[ xX]\] ")
+_REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def should_patch_body(body: str) -> bool:
@@ -104,3 +110,47 @@ def issue_body_with_keepalive_gates(body: str) -> str:
 
 def pr_body_with_keepalive_gates(body: str) -> str:
     return _replace_section(body, "Acceptance Criteria", PR_ACCEPTANCE_CRITERIA_SECTION)
+
+
+def _set_checkbox(line: str, checked: bool) -> str:
+    match = _CHECKBOX_LINE_RE.match(line)
+    if not match:
+        return line
+    prefix = "- [x] " if checked else "- [ ] "
+    return prefix + line[match.end() :]
+
+
+def all_documented_gates_pass(env: dict[str, str] | None = None) -> bool:
+    """Return True when every canonical #6719 acceptance gate command exits 0."""
+    gate_env = {**os.environ, **(env or {})}
+    gate_env["PYTEST_ADDOPTS"] = ""
+    for gate in _DOCUMENTED_GATES:
+        completed = subprocess.run(
+            gate,
+            cwd=_REPO_ROOT,
+            shell=True,
+            check=False,
+            env=gate_env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if completed.returncode != 0:
+            return False
+    return True
+
+
+def pr_body_with_reconciled_passing_gates(body: str, *, gates_pass: bool | None = None) -> str:
+    """Patch PR prose to canonical gates and check acceptance when all gates pass."""
+    patched = pr_body_with_keepalive_gates(body)
+    if gates_pass is None:
+        gates_pass = all_documented_gates_pass()
+    if not gates_pass:
+        return patched
+    updated: list[str] = []
+    for line in patched.splitlines():
+        if _CHECKBOX_LINE_RE.match(line) and ("`" in line or _LEGACY_GATE_SUITE_MARKER in line):
+            updated.append(_set_checkbox(line, True))
+        else:
+            updated.append(line)
+    suffix = "\n" if body.endswith("\n") else ""
+    return "\n".join(updated) + suffix
