@@ -526,9 +526,10 @@ def _issue_for_conflict(source: str, consumer: str, diff: str, *, number: int = 
 
 
 def test_maint_68_replaces_recorded_deliberate_break_conflict(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = Path(__file__).resolve().parents[2]
+    detector = root / "scripts/consumer_sync/detect_product_edits.py"
     source = "scripts/check_deliberate_break.py"
     template = root / "templates/consumer-repo" / source
     consumer = "stranske/Portable-Alpha-Extension-Model"
@@ -592,12 +593,35 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
     assert updated_issue["number"] == issue["number"]
     assert diff.rstrip() in updated_issue["body"]
 
-    args = ["detect", "--workflows", str(repo), "--source", source, "--target", str(target)]
-    assert dpe.main(args) == 0
-    result = json.loads(capsys.readouterr().out)
-    template_match = dpe.detect(repo, source, template)
-    assert result["status"] == template_match.status == dpe.NOT_EDITED
-    assert result["base_blob"] == template_match.base_blob
+    results_dir = tmp_path / "consumer-sync-results"
+    results_dir.mkdir()
+    (results_dir / "paem.json").write_text(
+        json.dumps({"repo": consumer, **record}), encoding="utf-8"
+    )
+    summary_file = tmp_path / "upstream-summary.md"
+    summary = subprocess.run(
+        [
+            sys.executable,
+            str(detector),
+            "upstream-issues",
+            "--results-dir",
+            str(results_dir),
+            "--repo",
+            "stranske/Workflows",
+            "--summary",
+            str(summary_file),
+            "--dry-run",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert summary.returncode == 0, summary.stdout + summary.stderr
+    assert f"[dry-run] would upsert upstream issue for {source}" in summary.stdout
+    assert (
+        f"- `{consumer}` `{source}`: replaced (issue #{issue['number']})"
+        in summary_file.read_text(encoding="utf-8")
+    )
 
     # Replay against the published consumer file and the persisted upstream issue.
     old_blob = _git(consumer_root, "rev-parse", f"HEAD:{source}").strip()
@@ -606,6 +630,26 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
     delivered_blob = _git(consumer_root, "rev-parse", f"HEAD:{source}").strip()
     assert delivered_blob != old_blob
     assert delivered_blob == _git(repo, "hash-object", str(template)).strip()
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(detector),
+            "detect",
+            "--workflows",
+            str(repo),
+            "--source",
+            source,
+            "--target",
+            str(target),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    detection = json.loads(result.stdout)
+    assert detection["status"] == dpe.NOT_EDITED
+    assert detection["base_blob"] == delivered_blob
+
     persisted_issue = {**issue, "body": updated_issue["body"]}
     issues_file.write_text(json.dumps([persisted_issue]), encoding="utf-8")
 
