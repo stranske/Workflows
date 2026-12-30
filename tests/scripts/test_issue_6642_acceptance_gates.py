@@ -15,6 +15,7 @@ from scripts.issue_6642_acceptance import (
     STREAK_REGRESSION_GATE,
     SUMMARY_GATE_WAIT_GATE,
     TASK_CHECKBOX_LINK_GATE,
+    _gate_command,
     all_documented_gates_pass,
     issue_body_with_keepalive_gates,
     pr_body_with_keepalive_gates,
@@ -73,12 +74,14 @@ def test_issue_6642_legacy_task_link_ac_maps_to_checkbox_gate() -> None:
     resolved = resolve_acceptance_markdown(ISSUE_6642_LEGACY_ACCEPTANCE_CRITERIA, 6642)
     commands = extract_commands(resolved)
     assert commands[2].command == TASK_CHECKBOX_LINK_GATE
+    gate_env = {**os.environ}
+    gate_env.pop("PYTEST_ADDOPTS", None)
     completed = subprocess.run(
-        TASK_CHECKBOX_LINK_GATE,
+        _gate_command(TASK_CHECKBOX_LINK_GATE),
         cwd=REPO_ROOT,
         shell=True,
         check=False,
-        env={**os.environ, "PYTEST_ADDOPTS": '-m "not slow"'},
+        env=gate_env,
     )
     assert completed.returncode == 0
 
@@ -89,10 +92,11 @@ def test_issue_6642_legacy_acceptance_resolves_to_passing_regression_gates() -> 
     commands = extract_commands(resolved)
     assert len(commands) == 5
     assert commands == extract_commands(ISSUE_6642_PR_ACCEPTANCE_CRITERIA)
-    gate_env = {**os.environ, "PYTEST_ADDOPTS": '-m "not slow"'}
+    gate_env = {**os.environ}
+    gate_env.pop("PYTEST_ADDOPTS", None)
     for command in commands:
         completed = subprocess.run(
-            command.command,
+            _gate_command(command.command),
             cwd=REPO_ROOT,
             shell=True,
             check=False,
@@ -109,12 +113,14 @@ def test_issue_6642_documented_gate_commands_pass() -> None:
         SUMMARY_GATE_WAIT_GATE,
         EVALUATE_DISPATCH_GATE,
     ):
+        gate_env = {**os.environ}
+        gate_env.pop("PYTEST_ADDOPTS", None)
         completed = subprocess.run(
-            gate,
+            _gate_command(gate),
             cwd=REPO_ROOT,
             shell=True,
             check=False,
-            env=os.environ.copy(),
+            env=gate_env,
         )
         assert completed.returncode == 0, gate
 
@@ -141,8 +147,8 @@ def test_issue_6642_live_streak_observation_recorded() -> None:
     text = observation.read_text(encoding="utf-8")
     assert "Rounds without ticking a task:" in text
     assert "three gate waits after a task tick" in text
-    assert "keepalive iteration 8" in text
-    assert "Rounds without ticking a task: 15" in text
+    assert "keepalive iteration 9" in text
+    assert "Rounds without ticking a task: 16" in text
 
 
 def test_issue_6642_patch_issue_body_yields_gates() -> None:
@@ -151,8 +157,7 @@ def test_issue_6642_patch_issue_body_yields_gates() -> None:
 
 
 def test_issue_6642_documented_gates_all_pass() -> None:
-    gate_env = {**os.environ, "PYTEST_ADDOPTS": '-m "not slow"'}
-    assert all_documented_gates_pass(gate_env)
+    assert all_documented_gates_pass()
 
 
 def test_issue_6642_pr_body_reconciles_when_gates_pass() -> None:

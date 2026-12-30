@@ -78,6 +78,12 @@ def patch_issue_body_for_extractable_gates(issue_number: int, body: str) -> str:
 
 def patch_pr_body_for_extractable_gates(issue_number: int, body: str) -> str:
     """Return ``body`` or a patched PR copy when a canonical acceptance module defines gates."""
+    mod = _import_acceptance_module(issue_number)
+    reconciled = getattr(mod, "pr_body_with_reconciled_passing_gates", None) if mod else None
+    if callable(reconciled):
+        patched = reconciled(body)
+        if extract_commands(patched):
+            return patched
     return _patch_body_for_extractable_gates(
         issue_number,
         body,

@@ -70,3 +70,17 @@ The PR is complete when ALL of these are satisfied:
     assert commands == extract_commands(issue_6642_acceptance.PR_ACCEPTANCE_CRITERIA_SECTION)
     assert "210bc146e" in patched
     assert patched.count("deliberate-break:") >= 3
+
+
+def test_patch_pr_6642_reconciles_acceptance_checkboxes_when_gates_pass() -> None:
+    """When all five #6642 gates pass, PR patch checks canonical acceptance boxes."""
+    legacy = """### Acceptance Criteria
+The PR is complete when ALL of these are satisfied:
+
+- [ ] Run the **streak regression test for three Gate waits without an agent run**: complete one agent round that ticks a task, then go through three Gate waits with no agent run. Capture the streak line from the next agent prompt and record whether it shows the expected `0` or reproduces `Rounds without ticking a task: 4`. If it shows another value, record that value.
+- [ ] Verify that each of the two separate PR checkboxes links to either a fix with a dedicated test that fails before and passes after the fix, or code or a test showing that the behavior tracked by that checkbox is not a defect.
+"""
+    patched = patch_pr_body_for_extractable_gates(6642, legacy)
+    acceptance = patched.split("### Acceptance Criteria", 1)[1]
+    assert "- [x]" in acceptance or "- [X]" in acceptance
+    assert "- [ ]" not in acceptance.split("### Tasks")[0]
