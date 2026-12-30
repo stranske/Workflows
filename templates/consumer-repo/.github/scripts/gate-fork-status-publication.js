@@ -317,7 +317,9 @@ async function publishGateForkStatus({ github, context, core }) {
       return {
         skip: Boolean(
           statusBoundToRun(current, run) &&
-            (sameRepository || current.state !== 'pending' || current.state === result.state),
+            (sameRepository ||
+              current.state === result.state ||
+              (current.state !== 'pending' && result.state === 'pending')),
         ),
       };
     }
