@@ -1582,6 +1582,73 @@ def test_fact_set_validates_other_simulated_value_rules(tmp_path: Path) -> None:
         )
 
 
+@pytest.fixture
+def snapshot_allocation_fact_set() -> dict:
+    doc_hash = "f8f1041378a21e85715ff022099917a411baeff87fec08b57a479ac50445728f"
+    variable_id = "var:okfprs-equity-weight-2024-06-30"
+    return {
+        "schema_version": "fact-set/v1",
+        "producer": PRODUCER_REPO,
+        "dictionary_version": "1",
+        "facts": [
+            {
+                "schema_version": "tracked-variable/v1",
+                "variable_id": variable_id,
+                "ontology_key": "alloc.equity_weight",
+                "entity_ref": "pension:oklahoma_firefighters_pension_and_retirement_system",
+                "document_id": f"document:{doc_hash}",
+                "value": 0.624,
+                "unit": "ratio",
+                "as_of": "2024-06-30",
+                "provenance": {"document": {"source_id": doc_hash}, "mirror": {}},
+                "evidence": {
+                    "schema_version": "evidence-object/v1",
+                    "evidence_id": f"ev:{variable_id}",
+                    "fact_ref": variable_id,
+                    "source_id": doc_hash,
+                    "method": "text",
+                    "excerpt": None,
+                    "locator": {"page": 80},
+                },
+            }
+        ],
+    }
+
+
+def test_fact_set_accepts_snapshot_allocation_fact(
+    tmp_path: Path, capsys, snapshot_allocation_fact_set: dict
+) -> None:
+    mod = _import_validator()
+    dictionary_path = SCHEMA_DIR.parent / "dictionary" / "terms.json"
+    path = tmp_path / "snapshot_allocation.json"
+    path.write_text(json.dumps(snapshot_allocation_fact_set), encoding="utf-8")
+
+    report = mod.validate_fact_sets(
+        paths=[path], schema_dir=SCHEMA_DIR, dictionary_path=dictionary_path
+    )
+    assert report.conformant, [v.message for v in report.violations]
+    assert mod.main(["--fact-set", str(path)]) == 0
+    assert "fact-set/v1: 1 file(s) conform to schema" in capsys.readouterr().out
+
+
+def test_fact_set_refuses_snapshot_fact_without_as_of(
+    tmp_path: Path, snapshot_allocation_fact_set: dict
+) -> None:
+    mod = _import_validator()
+    dictionary_path = SCHEMA_DIR.parent / "dictionary" / "terms.json"
+    del snapshot_allocation_fact_set["facts"][0]["as_of"]
+    path = tmp_path / "snapshot_without_as_of.json"
+    path.write_text(json.dumps(snapshot_allocation_fact_set), encoding="utf-8")
+
+    report = mod.validate_fact_sets(
+        paths=[path], schema_dir=SCHEMA_DIR, dictionary_path=dictionary_path
+    )
+    assert not report.conformant
+    assert any("as_of" in v.message for v in report.violations), [
+        v.message for v in report.violations
+    ]
+
+
 def test_tracked_variables_cli_works_with_two_schema_directory(tmp_path: Path, capsys) -> None:
     """Legacy --tracked-variables must not require fact-set-v1.schema.json in
     --schema-dir."""
