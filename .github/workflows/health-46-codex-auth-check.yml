@@ -84,9 +84,33 @@ jobs:
               labels: 'auth-expiring',
               per_page: 100
             }));
-            const codexAlerts = issues.data.filter((issue) =>
-              String(issue.title || '').includes('CODEX_AUTH_JSON')
-            );
+            const ALERT_TITLE_PREFIXES = [
+              '🚨 CODEX_AUTH_JSON has expired',
+              '⚠️ CODEX_AUTH_JSON expires in ',
+              '🚨 CODEX_AUTH_JSON is missing',
+              '🚨 CODEX_AUTH_JSON is invalid',
+              '🚨 CODEX_AUTH_JSON check error',
+            ];
+            const STATUS_MARKER_RE =
+              /<!--\s*codex-auth-status:\s*[a-z-]+\s*-->/;
+            const TRANSITION_MARKER_RE = /<!--\s*codex-auth-transition:/;
+            const TRANSITION_SEQ_MARKER_RE =
+              /<!--\s*codex-auth-transition-seq:\s*\d+\s*-->/;
+            const isGenuineCodexAlert = (issue) => {
+              const title = String(issue.title || '');
+              const body = String(issue.body || '');
+              if (ALERT_TITLE_PREFIXES.some((prefix) => title.startsWith(prefix))) {
+                return true;
+              }
+              if (STATUS_MARKER_RE.test(body)) {
+                return true;
+              }
+              return (
+                TRANSITION_MARKER_RE.test(body) ||
+                TRANSITION_SEQ_MARKER_RE.test(body)
+              );
+            };
+            const codexAlerts = issues.data.filter(isGenuineCodexAlert);
             const existing = codexAlerts[0] || null;
             const exists = existing !== null;
             const issueFile = path.join(
