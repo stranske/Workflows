@@ -9,8 +9,18 @@ const { extractIssueNumberFromPull } = require('./source_context');
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 
+const _NESTED_GATE_ENV_KEYS_TO_DROP = [
+  'PYTEST_XDIST_WORKER',
+  'PYTEST_XDIST_WORKER_COUNT',
+  'PYTEST_XDIST_TESTRUNUID',
+];
+
 function acceptanceSubprocessEnv() {
-  return { ...process.env, PYTHONPATH: REPO_ROOT };
+  const env = { ...process.env, PYTHONPATH: REPO_ROOT, PYTEST_ADDOPTS: '' };
+  for (const key of _NESTED_GATE_ENV_KEYS_TO_DROP) {
+    delete env[key];
+  }
+  return env;
 }
 
 // Use the same extractor for the stop decision and the pre-agent runner. A
@@ -7794,4 +7804,5 @@ module.exports = {
   advanceSourceIssueDetailsState,
   // Rate limit detection for testing
   logContainsRateLimit,
+  acceptanceSubprocessEnv,
 };

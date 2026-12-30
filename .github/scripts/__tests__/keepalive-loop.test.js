@@ -33,6 +33,7 @@ const {
   extractScopePatterns,
   validateScopeCompliance,
   logContainsRateLimit,
+  acceptanceSubprocessEnv,
 } = require('../keepalive_loop.js');
 
 test('scope patterns ignore line references', () => {
@@ -1264,6 +1265,30 @@ ${legacyLine}`,
   assert.match(appendix, /test_recorded_pr6327_head_matches_advisory_panel_reduction/);
   assert.match(appendix, /test_issue_6719_reduction_regression_passes_after_restoring_branch_units/);
   assert.doesNotMatch(appendix, /A reduction of at least 93 uncovered units overturns/);
+});
+
+test('acceptanceSubprocessEnv isolates nested pytest from xdist parent workers', () => {
+  const priorWorker = process.env.PYTEST_XDIST_WORKER;
+  const priorAddopts = process.env.PYTEST_ADDOPTS;
+  process.env.PYTEST_XDIST_WORKER = 'gw0';
+  process.env.PYTEST_ADDOPTS = '-x --maxfail=1';
+  try {
+    const env = acceptanceSubprocessEnv();
+    assert.equal(env.PYTEST_ADDOPTS, '');
+    assert.equal(env.PYTEST_XDIST_WORKER, undefined);
+    assert.ok(env.PYTHONPATH.includes('Workflows'));
+  } finally {
+    if (priorWorker === undefined) {
+      delete process.env.PYTEST_XDIST_WORKER;
+    } else {
+      process.env.PYTEST_XDIST_WORKER = priorWorker;
+    }
+    if (priorAddopts === undefined) {
+      delete process.env.PYTEST_ADDOPTS;
+    } else {
+      process.env.PYTEST_ADDOPTS = priorAddopts;
+    }
+  }
 });
 
 test('deterministic verification refuses completion when the linked issue cannot be fetched', async () => {
