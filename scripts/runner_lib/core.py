@@ -864,7 +864,7 @@ def assemble_prompt(
 
     if appendix:
         run_context = (
-            _format_autofix_run_context(appendix) if diagnostics_block else appendix.rstrip()
+            _format_autofix_run_context(appendix) if mode == "autofix" else appendix.rstrip()
         )
         parts.extend(["\n\n## Run context\n", run_context])
 
