@@ -37,8 +37,62 @@ function findGateResult(results, command) {
       || result.original_command === (command.original_command ?? null)));
 }
 
-async function persistCanonicalAcceptanceBodiesIfNeeded({ pr }) {
-  return pr;
+const REPO_ROOT = path.resolve(__dirname, '../..');
+const CANONICAL_ACCEPTANCE_SCRIPT = path.resolve(
+  REPO_ROOT,
+  'scripts/runner_lib/keepalive_canonical_acceptance.py',
+);
+
+async function persistCanonicalAcceptanceBodiesIfNeeded({ github, context, core, pr }) {
+  const issueNumber = extractIssueNumberFromPull(pr);
+  if (!issueNumber || !pr?.body) {
+    return pr;
+  }
+  let patchedBody;
+  try {
+    patchedBody = await new Promise((resolve, reject) => {
+      const child = execFile(process.env.PYTHON || 'python3', [
+        CANONICAL_ACCEPTANCE_SCRIPT,
+        '--patch-pr',
+        String(issueNumber),
+      ], {
+        encoding: 'utf8',
+        timeout: 120000,
+        env: { ...process.env, PYTHONPATH: REPO_ROOT },
+      }, (error, output, stderr) => {
+        if (error) {
+          reject(new Error(
+            `Canonical acceptance patch failed: ${error.message || stderr}`,
+          ));
+        } else {
+          resolve(output);
+        }
+      });
+      child.stdin.on('error', (error) => {
+        reject(new Error(`Canonical acceptance patch failed: ${error.message}`));
+      });
+      child.stdin.end(pr.body);
+    });
+  } catch (error) {
+    core?.warning?.(`Skipping canonical acceptance persist for PR #${pr.number}: ${error.message}`);
+    return pr;
+  }
+  const originalBody = pr.body || '';
+  if (!patchedBody || patchedBody.trimEnd() === originalBody.trimEnd()) {
+    return pr;
+  }
+  if (!github?.rest?.pulls?.update || !context?.repo) {
+    return { ...pr, body: patchedBody };
+  }
+  await github.rest.pulls.update({
+    ...context.repo,
+    pull_number: pr.number,
+    body: patchedBody,
+  });
+  core?.info?.(
+    `Persisted canonical pytest acceptance gates on PR #${pr.number} (issue #${issueNumber})`,
+  );
+  return { ...pr, body: patchedBody };
 }
 
 const ACCEPTANCE_GATE_SCRIPT = path.resolve(__dirname, '../../scripts/runner_lib/acceptance_gate.py');

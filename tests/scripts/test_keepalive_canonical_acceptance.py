@@ -86,6 +86,22 @@ The PR is complete when ALL of these are satisfied:
     assert "- [ ]" not in acceptance.split("### Tasks")[0]
 
 
+def test_patch_pr_6719_legacy_acceptance_reconciles_when_gates_pass() -> None:
+    legacy = """### Acceptance Criteria
+The PR is complete when ALL of these are satisfied:
+
+- [ ] Run the `Python 3.14 Gate` test suite on current `main` and on the actual merge parent. Record the uncovered statement count and uncovered branch count across the seven targets for each run, and report the reduction against the merge-parent baseline. A reduction of at least 93 uncovered units overturns the finding; a reduction below 93 reproduces the shortfall.
+- [ ] If the shortfall reproduces, run the added regression test before and after the fix and verify that it fails before the fix and passes afterward.
+- [ ] If the shortfall does not reproduce, post an issue comment citing code or a test showing that the finding does not reproduce or that the behavior is intended.
+"""
+    patched = patch_pr_body_for_extractable_gates(6719, legacy)
+    commands = extract_commands(patched)
+    assert len(commands) == 3
+    acceptance = patched.split("### Acceptance Criteria", 1)[1]
+    assert "- [x]" in acceptance or "- [X]" in acceptance
+    assert "Python 3.14 Gate` test suite on current" not in acceptance
+
+
 def test_patch_issue_6672_upgrades_node_only_gate_to_pytest_deliberate_break() -> None:
     from scripts.keepalive_cancelled_gate_rate_limit_acceptance import DELIBERATE_BREAK_GATE
 

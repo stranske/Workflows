@@ -1045,24 +1045,45 @@ ${legacyLine}
   );
 });
 
-test('persistCanonicalAcceptanceBodiesIfNeeded does not patch GitHub bodies', async () => {
+test('persistCanonicalAcceptanceBodiesIfNeeded does not patch unknown acceptance prose', async () => {
   const prBody = 'Closes #6431\n## Acceptance\n- [ ] Manual prose only';
   const pr = { number: 6194, body: prBody, head: { sha: 'gate-head' } };
-  let issueBody = '## Acceptance\n- [ ] Manual prose only';
   const github = {
     rest: {
-      issues: {
-        get: async () => ({ data: { body: issueBody } }),
-        update: async () => assert.fail('issue body must not be patched'),
-      },
       pulls: {
         update: async () => assert.fail('PR body must not be patched'),
       },
     },
   };
-  const updated = await persistCanonicalAcceptanceBodiesIfNeeded({ pr });
+  const context = buildContext(pr.number);
+  const updated = await persistCanonicalAcceptanceBodiesIfNeeded({ github, context, pr });
   assert.equal(updated.body, prBody);
-  assert.equal(issueBody, '## Acceptance\n- [ ] Manual prose only');
+});
+
+test('persistCanonicalAcceptanceBodiesIfNeeded upgrades issue #6719 legacy Gate prose on the PR', async () => {
+  const legacyLine =
+    '- [ ] Run the `Python 3.14 Gate` test suite on current `main` and on the actual merge parent. '
+    + 'Record the uncovered statement count and uncovered branch count across the seven targets for each run, '
+    + 'and report the reduction against the merge-parent baseline. A reduction of at least 93 uncovered units '
+    + 'overturns the finding; a reduction below 93 reproduces the shortfall.';
+  const prBody = `Closes #6719\n### Tasks\n- [x] Compare Gate coverage.\n- [x] Add regression test.\n### Acceptance Criteria\n${legacyLine}`;
+  const pr = { number: 6722, body: prBody, head: { sha: 'gate-head' } };
+  let updatedBody = '';
+  const github = {
+    rest: {
+      pulls: {
+        update: async ({ body }) => {
+          updatedBody = body;
+        },
+      },
+    },
+  };
+  const context = buildContext(pr.number);
+  const updated = await persistCanonicalAcceptanceBodiesIfNeeded({ github, context, pr });
+  assert.ok(updatedBody.length > prBody.length);
+  assert.match(updatedBody, /test_recorded_main_vs_merge_parent_reduction_reproduces_shortfall/);
+  assert.match(updatedBody, /test_issue_6719_reduction_regression_passes_after_restoring_branch_units/);
+  assert.equal(updated.body, updatedBody);
 });
 
 test('task appendix keeps legacy acceptance when no runnable gates exist', async () => {
