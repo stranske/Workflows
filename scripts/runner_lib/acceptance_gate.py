@@ -231,7 +231,7 @@ def resolve_acceptance_markdown(body: str, issue_number: int | None) -> str:
         patch_pr_body_for_extractable_gates,
     )
 
-    patched = patch_pr_body_for_extractable_gates(issue_number, body)
+    patched = patch_pr_body_for_extractable_gates(issue_number, body, reconcile_passing=False)
     if patched != body and extract_commands(patched):
         return patched
     patched = patch_issue_body_for_extractable_gates(issue_number, body)

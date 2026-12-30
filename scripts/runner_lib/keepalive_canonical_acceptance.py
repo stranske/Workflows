@@ -85,14 +85,25 @@ def patch_issue_body_for_extractable_gates(issue_number: int, body: str) -> str:
     )
 
 
-def patch_pr_body_for_extractable_gates(issue_number: int, body: str) -> str:
-    """Return ``body`` or a patched PR copy when a canonical acceptance module defines gates."""
+def patch_pr_body_for_extractable_gates(
+    issue_number: int,
+    body: str,
+    *,
+    reconcile_passing: bool = False,
+) -> str:
+    """Return ``body`` or a patched PR copy when a canonical acceptance module defines gates.
+
+    When ``reconcile_passing`` is true (persist on the live PR), run documented gate
+    commands before checking acceptance boxes. Markdown resolution for gate planning
+    uses the default false so nested pytest suites are not executed on every extract.
+    """
     mod = _import_acceptance_module(issue_number)
-    reconciled = getattr(mod, "pr_body_with_reconciled_passing_gates", None) if mod else None
-    if callable(reconciled):
-        patched = reconciled(body)
-        if extract_commands(patched):
-            return patched
+    if mod is not None and reconcile_passing:
+        reconciled = getattr(mod, "pr_body_with_reconciled_passing_gates", None)
+        if callable(reconciled):
+            patched = reconciled(body)
+            if extract_commands(patched):
+                return patched
     return _patch_body_for_extractable_gates(
         issue_number,
         body,
@@ -112,7 +123,9 @@ def main(argv: list[str] | None = None) -> int:
     issue_number = int(args[1])
     body = sys.stdin.read()
     if args[0] == "--patch-pr":
-        sys.stdout.write(patch_pr_body_for_extractable_gates(issue_number, body))
+        sys.stdout.write(
+            patch_pr_body_for_extractable_gates(issue_number, body, reconcile_passing=True)
+        )
     else:
         sys.stdout.write(patch_issue_body_for_extractable_gates(issue_number, body))
     return 0

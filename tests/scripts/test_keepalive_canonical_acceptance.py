@@ -80,7 +80,7 @@ The PR is complete when ALL of these are satisfied:
 - [ ] Run the **streak regression test for three Gate waits without an agent run**: complete one agent round that ticks a task, then go through three Gate waits with no agent run. Capture the streak line from the next agent prompt and record whether it shows the expected `0` or reproduces `Rounds without ticking a task: 4`. If it shows another value, record that value.
 - [ ] Verify that each of the two separate PR checkboxes links to either a fix with a dedicated test that fails before and passes after the fix, or code or a test showing that the behavior tracked by that checkbox is not a defect.
 """
-    patched = patch_pr_body_for_extractable_gates(6642, legacy)
+    patched = patch_pr_body_for_extractable_gates(6642, legacy, reconcile_passing=True)
     acceptance = patched.split("### Acceptance Criteria", 1)[1]
     assert "- [x]" in acceptance or "- [X]" in acceptance
     assert "- [ ]" not in acceptance.split("### Tasks")[0]
@@ -94,7 +94,12 @@ The PR is complete when ALL of these are satisfied:
 - [ ] If the shortfall reproduces, run the added regression test before and after the fix and verify that it fails before the fix and passes afterward.
 - [ ] If the shortfall does not reproduce, post an issue comment citing code or a test showing that the finding does not reproduce or that the behavior is intended.
 """
-    patched = patch_pr_body_for_extractable_gates(6719, legacy)
+    fast_patched = patch_pr_body_for_extractable_gates(6719, legacy, reconcile_passing=False)
+    assert len(extract_commands(fast_patched)) == 3
+    assert "test_recorded_pr6327_head_matches_advisory_panel_reduction" in fast_patched
+    assert "- [ ]" in fast_patched.split("### Acceptance Criteria", 1)[1]
+
+    patched = patch_pr_body_for_extractable_gates(6719, legacy, reconcile_passing=True)
     commands = extract_commands(patched)
     assert len(commands) == 3
     acceptance = patched.split("### Acceptance Criteria", 1)[1]

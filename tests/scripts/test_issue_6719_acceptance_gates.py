@@ -19,6 +19,7 @@ from scripts.gate_coverage_target_comparison_acceptance import (
     pr_body_with_keepalive_gates,
     pr_body_with_reconciled_passing_gates,
 )
+from scripts.runner_lib.keepalive_canonical_acceptance import patch_pr_body_for_extractable_gates
 from scripts.runner_lib.acceptance_gate import (
     Command,
     extract_commands,
@@ -111,11 +112,25 @@ def test_resolve_acceptance_markdown_upgrades_issue_6719_legacy_prose() -> None:
     ]
 
 
-def test_resolve_acceptance_markdown_reconciles_checkboxes_when_gates_pass() -> None:
+def test_resolve_acceptance_markdown_does_not_execute_gates_to_check_boxes() -> None:
+    """Gate planning resolves to pytest commands without running nested suites."""
     resolved = resolve_acceptance_markdown(ISSUE_6719_LEGACY_ACCEPTANCE, 6719)
-    acceptance = resolved.split("## Acceptance Criteria", 1)[1]
+    acceptance = resolved.split("Acceptance Criteria", 1)[1]
+    assert "test_recorded_main_vs_merge_parent_reduction_reproduces_shortfall" in acceptance
+    assert "- [ ] `" in acceptance
+    assert "- [x] `" not in acceptance
+    assert extract_commands(resolved)
+
+
+def test_pr_persist_reconciles_checkboxes_when_gates_pass() -> None:
+    reconciled = patch_pr_body_for_extractable_gates(
+        6719,
+        ISSUE_6719_LEGACY_ACCEPTANCE,
+        reconcile_passing=True,
+    )
+    acceptance = reconciled.split("### Acceptance Criteria", 1)[1]
     assert "- [x] `" in acceptance or "- [X] `" in acceptance
-    assert extract_commands(resolved) == [
+    assert extract_commands(reconciled) == [
         Command(0, RECORDED_COMPARISON_GATE),
         Command(1, DELIBERATE_BREAK_GATE),
         Command(2, ISSUE_COMMENT_NA_GATE),
