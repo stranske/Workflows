@@ -506,7 +506,7 @@ def test_daily_runs_reload_native_sources_and_publish_before_recovery_closure(
     monkeypatch.setenv("GITHUB_REPOSITORY", budget.SOURCE_REPO)
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
     root = f"/repos/{budget.SOURCE_REPO}"
-    contents = f"{root}/contents/{budget.REPORT_PATH}"
+    contents = budget.REPORT_PATH
 
     class ReportAPI(FakeGitHub):
         def __init__(self):
@@ -514,14 +514,20 @@ def test_daily_runs_reload_native_sources_and_publish_before_recovery_closure(
             self.saved = {}
             self.revision = 0
             self.published = []
+            self.meta_path = f"{root}/contents/{contents.as_posix()}?ref=ci-time-budget"
 
-        def request(self, method, path, payload=None):
-            if method == "GET" and path == f"{contents}?ref=ci-time-budget":
+        def request_contents_metadata(self, path):
+            if path == self.meta_path:
                 return {
                     "content": base64.b64encode(json.dumps(self.saved).encode()).decode(),
                     "sha": str(self.revision),
                 }
-            if method == "PUT" and path == contents:
+            raise AssertionError(f"unexpected contents metadata path: {path}")
+
+        def request(self, method, path, payload=None):
+            if method == "GET" and path == self.meta_path:
+                pytest.fail("load_report must not request default Contents metadata")
+            if method == "PUT" and path == f"{root}/contents/{contents.as_posix()}":
                 assert payload["branch"] == "ci-time-budget"
                 assert payload["sha"] == str(self.revision)
                 self.saved = json.loads(base64.b64decode(payload["content"]))
@@ -600,7 +606,8 @@ def test_missing_report_on_existing_state_branch_is_not_an_empty_history():
     def fail(*args, **kwargs):
         raise RuntimeError("GitHub API error 404: report missing")
 
-    api.request = fail
+    api.request_contents_metadata = fail
+    api.optional = lambda path: {"ref": "refs/heads/ci-time-budget"}
     with pytest.raises(RuntimeError, match="report missing"):
         budget.load_report(api)
 
@@ -714,14 +721,23 @@ def test_github_client_and_pagination_edge_cases(tmp_path, monkeypatch):
 
     assert len(fetches) == 2
 
-    # request delegates to api_client._request_json when no Session is available
+    # request delegates to api_client._request_response when no Session is available
     called = []
+
+    class OkResponse:
+        status_code = 200
+
+        def json(self):
+            return {"ok": True}
+
+        text = "{}"
+
     api._session = None
     monkeypatch.setattr(
         budget.api_client,
-        "_request_json",
-        lambda method, url, token, payload, max_attempts: (
-            called.append((method, url, token, payload, max_attempts)) or {"ok": True}
+        "_request_response",
+        lambda method, url, token, payload, **kwargs: (
+            called.append((method, url, token, payload, kwargs.get("max_attempts"))) or OkResponse()
         ),
     )
     assert api.request("GET", "/test") == {"ok": True}
@@ -858,7 +874,7 @@ def test_reconcile_creates_missing_labels_and_load_report_and_main(monkeypatch):
     assert budget.load_report(api) == ({}, None)
     api.optional = lambda path: {"ref": "refs/heads/ci-time-budget"}
     encoded = base64.b64encode(b'{"hello": "world"}').decode()
-    api.request = lambda method, path, payload=None: {"content": encoded, "sha": "abc123"}
+    api.request_contents_metadata = lambda path: {"content": encoded, "sha": "abc123"}
     assert budget.load_report(api) == ({"hello": "world"}, "abc123")
 
     # run skips excluded repo
@@ -1325,15 +1341,23 @@ def test_load_report_reads_report_via_raw_when_contents_missing_inline():
         def __init__(self):
             super().__init__("tok")
             self.raw_calls = 0
+            self.meta_path = (
+                f"/repos/{budget.SOURCE_REPO}/contents/"
+                f"{budget.REPORT_PATH.as_posix()}?ref={budget.REPORT_BRANCH}"
+            )
 
         def optional(self, path):
             return {"ref": "refs/heads/ci-time-budget"}
 
+        def request_contents_metadata(self, path):
+            assert path == self.meta_path
+            return {"sha": "filesha", "size": 2_000_000, "encoding": "none", "content": ""}
+
         def request(self, method, path, payload=None):
-            assert method == "GET" and "ci-budget.json" in path
-            return {"sha": "filesha", "size": 2_000_000}
+            pytest.fail("large reports must not use default Contents metadata requests")
 
         def request_text(self, method, path, **kwargs):
+            assert path == self.meta_path
             self.raw_calls += 1
             return '{"stranske/Workflows": {"p50": 9}}'
 
@@ -1369,7 +1393,7 @@ def test_run_reuses_prior_run_summaries_without_jobs_fetch(tmp_path, monkeypatch
             return super().pages(path, key, **params)
 
     api = API("tok")
-    api.cache_dir = tmp_path
+    api.cache_dir = tmp_path / "baseline"
     baseline = budget.measure(budget.SOURCE_REPO, api=api, now=NOW)
     assert API.job_reads == 1
     summaries = baseline.pop("_run_summaries")
@@ -1388,6 +1412,8 @@ def test_run_reuses_prior_run_summaries_without_jobs_fetch(tmp_path, monkeypatch
     monkeypatch.setattr(budget, "reconcile", lambda *_a, **_kw: None)
 
     API.job_reads = 0
+    api.cache_dir = tmp_path / "replay-empty"
+    api.cache_dir.mkdir()
     assert budget.run(api, [budget.SOURCE_REPO], NOW) == 0
     assert API.job_reads == 0
     row = published[0][budget.SOURCE_REPO]
@@ -1395,3 +1421,174 @@ def test_run_reuses_prior_run_summaries_without_jobs_fetch(tmp_path, monkeypatch
     assert row["p90"] == baseline["p90"]
     assert row["longest_job"] == baseline["longest_job"]
     assert row["gate_wall_clock"] == timing
+
+
+def test_interrupted_backfill_checkpoints_summaries_and_resumes(tmp_path, monkeypatch):
+    monkeypatch.setattr(budget, "is_owner_excluded", lambda repo: repo == budget.SOURCE_REPO)
+    runs = [
+        {
+            "id": run_id,
+            "status": "completed",
+            "conclusion": "success",
+            "run_attempt": 1,
+            "head_sha": "e" * 40,
+            "updated_at": (NOW - timedelta(hours=run_id)).isoformat(),
+        }
+        for run_id in (1, 2, 3)
+    ]
+    jobs_by_id = {
+        1: [job("setup", 1), job("test (3.13)", 10)],
+        2: [job("setup", 1), job("test (3.14)", 20)],
+        3: [job("setup", 1), job("test (3.13)", 30)],
+    }
+    monkeypatch.setattr(budget, "gate_runs", lambda *_args, **_kwargs: runs)
+
+    class API(budget.GitHub):
+        job_reads = 0
+
+        def __init__(self, token):
+            super().__init__(token)
+            self.halt_third_jobs_once = True
+
+        def pages(self, path, key=None, **params):
+            if key == "jobs":
+                type(self).job_reads += 1
+                run_id = int(path.split("/runs/")[1].split("/")[0])
+                if run_id == 3 and self.halt_third_jobs_once:
+                    self.halt_third_jobs_once = False
+                    self.backfill_halted = True
+                    raise RuntimeError("GitHub API rate limit exhausted")
+                return jobs_by_id[run_id]
+            return super().pages(path, key, **params)
+
+    api = API("tok")
+    api.cache_dir = tmp_path / "first"
+    published: list[dict] = []
+    monkeypatch.setattr(budget, "load_report", lambda _api: ({}, None))
+    monkeypatch.setattr(
+        budget, "publish", lambda report, *, api, sha: published.append(dict(report)) or "sha"
+    )
+    monkeypatch.setattr(budget, "reconcile", lambda *_args, **_kwargs: None)
+
+    assert budget.run(api, [REPO], NOW) == 1
+    halted_row = published[0][REPO]
+    assert halted_row["status"] == "unknown"
+    assert len(halted_row["run_summaries"]) == 2
+
+    API.job_reads = 0
+    api.backfill_halted = False
+    api.cache_dir = tmp_path / "resume"
+    monkeypatch.setattr(budget, "load_report", lambda _api: ({REPO: halted_row}, "sha"))
+    published.clear()
+    assert budget.run(api, [REPO], NOW) == 0
+    assert API.job_reads == 1
+    assert published[0][REPO]["status"] == "measured"
+
+
+def test_durable_summaries_match_fresh_measure_when_cutoff_moves(tmp_path, monkeypatch):
+    boundary = NOW - timedelta(days=budget.SERIES_WINDOW_DAYS)
+    stable_run = {
+        "id": 88,
+        "status": "completed",
+        "conclusion": "success",
+        "run_attempt": 1,
+        "head_sha": "f" * 40,
+        "updated_at": NOW.isoformat(),
+    }
+    boundary_run = {
+        **stable_run,
+        "id": 89,
+        "head_sha": "0" * 40,
+        "created_at": (boundary + timedelta(seconds=5)).isoformat(),
+    }
+    jobs_by_id = {
+        88: [job("setup", 1), job("test (3.13)", 10)],
+        89: [
+            job(
+                "test (3.14)",
+                20,
+                started_at=(boundary + timedelta(minutes=1)).isoformat(),
+                completed_at=(boundary + timedelta(minutes=22)).isoformat(),
+            )
+        ],
+    }
+    later = NOW + timedelta(days=2)
+    monkeypatch.setattr(
+        budget,
+        "gate_runs",
+        lambda *_args, **_kwargs: [stable_run, boundary_run],
+    )
+
+    class API(budget.GitHub):
+        job_reads = 0
+
+        def pages(self, path, key=None, **params):
+            if key == "jobs":
+                type(self).job_reads += 1
+                run_id = int(path.split("/runs/")[1].split("/")[0])
+                return jobs_by_id[run_id]
+            return super().pages(path, key, **params)
+
+    api = API("tok")
+    api.cache_dir = tmp_path
+    at_now = budget.measure(REPO, api=api, now=NOW)
+    summaries = at_now.pop("_run_summaries")
+    assert at_now["sample_count"] == 2
+
+    API.job_reads = 0
+    replayed = budget.measure(REPO, api=api, now=later, prior_run_summaries=summaries)
+    replayed.pop("_run_summaries", None)
+    assert API.job_reads == 0
+
+    API.job_reads = 0
+    api.cache_dir = tmp_path / "fresh"
+    api.cache_dir.mkdir()
+    fresh = budget.measure(REPO, api=api, now=later)
+    fresh.pop("_run_summaries", None)
+    assert replayed == fresh
+    assert replayed["sample_count"] == 1
+    assert API.job_reads == 2
+
+
+def test_secondary_throttle_retries_without_blocking_publish(monkeypatch, tmp_path):
+    monkeypatch.setattr(budget, "is_owner_excluded", lambda repo: repo == budget.SOURCE_REPO)
+    slept: list[float] = []
+    monkeypatch.setattr(budget.time, "sleep", lambda seconds: slept.append(seconds))
+
+    class Response:
+        def __init__(self, status_code: int, body: dict | None, headers: dict | None = None):
+            self.status_code = status_code
+            self._body = body
+            self.headers = headers or {}
+            self.text = json.dumps(body) if body is not None else ""
+
+        def json(self):
+            return self._body if self._body is not None else {}
+
+    api = budget.GitHub("tok")
+    api.cache_dir = tmp_path
+
+    def transport_request(method, url, **kwargs):
+        path = urlsplit(url).path + ("?" + urlsplit(url).query if urlsplit(url).query else "")
+        if method == "GET" and "/actions/" in path:
+            if not slept:
+                return Response(
+                    403,
+                    {"message": "You have exceeded a secondary rate limit"},
+                    {"Retry-After": "0"},
+                )
+            return Response(200, {"total_count": 0, "workflow_runs": []})
+        return Response(200, None if method != "GET" else {})
+
+    api._session.request = transport_request
+    published: list[dict] = []
+    monkeypatch.setattr(budget, "load_report", lambda _api: ({}, None))
+    monkeypatch.setattr(
+        budget, "publish", lambda report, *, api, sha: published.append(dict(report)) or "sha"
+    )
+    monkeypatch.setattr(budget, "reconcile", lambda *_args, **_kwargs: None)
+
+    assert budget.run(api, [REPO], NOW) == 1
+    assert slept == [0.0]
+    assert not api.backfill_halted
+    assert len(published) == 2
