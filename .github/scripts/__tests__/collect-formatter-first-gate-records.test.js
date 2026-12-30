@@ -22,11 +22,12 @@ const job = (name, conclusion, steps = []) => ({
   steps,
 });
 
-async function metricsArchive(t, gateId) {
+async function metricsArchive(t, gateId, stopReason = '') {
   const directory = mkdtempSync(path.join(tmpdir(), 'formatter-first-metrics-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const file = 'autofix-metrics.ndjson';
-  writeFileSync(path.join(directory, file), JSON.stringify({ workflow_run_id: gateId }) + '\n');
+  const metrics = { workflow_run_id: gateId, stop_reason: stopReason };
+  writeFileSync(path.join(directory, file), JSON.stringify(metrics) + '\n');
   const { stdout } = await promisify(execFile)('zip', ['-q', '-', file], {
     cwd: directory, encoding: 'buffer',
   });
@@ -36,7 +37,7 @@ async function metricsArchive(t, gateId) {
 const gate = { id: 10, head_sha: 'a'.repeat(40), updated_at: '2026-12-30T12:00:00Z' };
 const since = '2026-12-30T11:00:00Z';
 
-function actionsClient({ candidateRuns, archives, gateInventory }) {
+function actionsClient({ candidateRuns, archives, gateInventory, earlierAutofixJobs = [] }) {
   const actions = {
     getWorkflow: async ({ workflow_id: file }) => ({
       data: { id: file === 'pr-00-gate.yml' ? 100 : 200 },
@@ -61,12 +62,15 @@ function actionsClient({ candidateRuns, archives, gateInventory }) {
       assert.equal(format, 'zip');
       return { data: archives.get(artifactId) };
     },
-    listJobsForWorkflowRun: async ({ run_id: runId }) => {
+    listJobsForWorkflowRun: async ({ run_id: runId, filter }) => {
       if (runId === gate.id) {
+        assert.equal(filter, undefined);
         return { data: { jobs: [job('Python CI / lint-format', 'failure'), job('summary', 'failure')] } };
       }
       assert.equal(runId, 31);
-      return { data: { jobs: [job('Prepare autofix context', 'success')] } };
+      const latestJobs = [job('Prepare autofix context', 'success')];
+      const jobs = filter === 'all' ? [...latestJobs, ...earlierAutofixJobs] : latestJobs;
+      return { data: { jobs } };
     },
   };
   return {
@@ -90,6 +94,22 @@ test('live collection uses the metrics Gate ID when nearby workflow runs overlap
   const records = await collectFormatterFirstRecordsLive(octokit, 'owner', 'repo', { since });
   assert.equal(records[0].autofix_run_id, 31);
   assert.deepEqual(measureFormatterFirst(records).sample, [{ gate_run_id: 10, agent_started: false }]);
+});
+
+test('a formatter-first rerun does not hide an earlier agent start for the same Gate', async (t) => {
+  const octokit = actionsClient({
+    candidateRuns: [{ id: 31, run_attempt: 2 }],
+    archives: new Map([[31, await metricsArchive(t, '10', 'formatter_first')]]),
+    earlierAutofixJobs: [job('Run Codex autofix / Codex (autofix)', 'cancelled', [{
+      name: 'Run Codex',
+      started_at: '2026-12-30T12:03:00Z',
+      conclusion: 'cancelled',
+    }])],
+  });
+  const records = await collectFormatterFirstRecordsLive(octokit, 'owner', 'repo', { since });
+  const result = measureFormatterFirst(records);
+  assert.equal(result.agent_starts, 1);
+  assert.deepEqual(result.sample, [{ gate_run_id: 10, agent_started: true }]);
 });
 
 test('live collection leaves missing or ambiguous Gate associations unknown', async (t) => {

@@ -75,20 +75,21 @@ test('leaves the effect pending for a short sample or a missing follow-up', () =
   assert.equal(result.sample.at(-1).gate_run_id, 10);
 });
 
-test('resolveAgentStarted honors formatter_first stop_reason over job evidence', () => {
+test('resolveAgentStarted preserves an observed start and uses a stop receipt when jobs are missing', () => {
   const agentJob = 'Run Codex autofix / Codex (autofix)';
   const jobs = [job(agentJob, 'success', [invocation('Codex', 'success')])];
-  assert.equal(resolveAgentStarted(jobs, 'formatter_first'), false);
-  assert.equal(resolveAgentStarted(jobs, ''), true);
+  assert.equal(resolveAgentStarted(jobs, 'formatter_first'), true);
+  assert.equal(resolveAgentStarted(null, 'formatter_first'), false);
+  assert.equal(resolveAgentStarted(null, ''), null);
 });
 
 test('measureFormatterFirst counts formatter_first metrics as no agent start', () => {
   const records = Array.from({ length: 10 }, (_, i) => redGate(i + 1));
   records[0].autofix_stop_reason = 'formatter_first';
-  records[0].autofix_jobs = [job('Run Codex autofix / Codex (autofix)', 'success', [
-    invocation('Codex', 'success'),
-  ])];
-  assert.equal(measureFormatterFirst(records).status, 'pass');
+  records[0].autofix_jobs = null;
+  const result = measureFormatterFirst(records);
+  assert.equal(result.status, 'pass');
+  assert.equal(result.agent_starts, 0);
 });
 
 test('rejects duplicate Gates and incomplete Gate job evidence', () => {

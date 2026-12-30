@@ -29,15 +29,17 @@ function agentStarted(jobs) {
 }
 
 function resolveAgentStarted(autofixJobs, stopReason) {
-  if (stopReason === 'formatter_first') {
+  const started = agentStarted(autofixJobs);
+  // A stop receipt can describe a later attempt than an observed agent invocation.
+  if (started === null && stopReason === 'formatter_first') {
     return false;
   }
-  return agentStarted(autofixJobs);
+  return started;
 }
 
 // Supply post-rollout PR Gate runs in completion order, one record per run ID.
 // gate_jobs is the complete jobs array for the red Gate attempt. autofix_jobs
-// contains jobs from the matching automatic Agents 67 follow-up. The root
+// contains jobs from all attempts of the matching automatic Agents 67 follow-up. The root
 // autofix-metrics artifact's workflow_run_id identifies the upstream Gate run.
 // Set autofix_jobs to null if the follow-up evidence is unavailable.
 function measureFormatterFirst(records) {

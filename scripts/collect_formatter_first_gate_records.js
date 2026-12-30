@@ -190,12 +190,10 @@ function createOctokitSources(octokit, owner, repo, options = {}) {
     return autofixWorkflowIdPromise;
   };
 
-  const getRunJobs = (run) => octokit.paginate(octokit.rest.actions.listJobsForWorkflowRun, {
-    owner, repo, run_id: run.id, per_page: 100,
-  });
-
   return {
-    getGateJobs: getRunJobs,
+    getGateJobs: (run) => octokit.paginate(octokit.rest.actions.listJobsForWorkflowRun, {
+      owner, repo, run_id: run.id, per_page: 100,
+    }),
     getAutofixRunsForGate: async (gateRun) => {
       const gateCompleted = Date.parse(gateRun.updated_at);
       if (Number.isNaN(gateCompleted)) return null;
@@ -222,7 +220,10 @@ function createOctokitSources(octokit, owner, repo, options = {}) {
       }
       return match;
     },
-    getAutofixJobs: getRunJobs,
+    // A rerun can skip the agent after an earlier attempt already started it.
+    getAutofixJobs: (run) => octokit.paginate(octokit.rest.actions.listJobsForWorkflowRun, {
+      owner, repo, run_id: run.id, filter: 'all', per_page: 100,
+    }),
     getAutofixMetricsForRun: async (autofixRun) => ({
       stopReason: autofixRun.autofix_stop_reason || '',
     }),
