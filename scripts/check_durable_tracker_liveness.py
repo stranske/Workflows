@@ -62,6 +62,7 @@ DEAD_SCHEDULE_DAILY_NO_SUCCESS_DAYS = 3
 DEAD_SCHEDULE_OTHER_NO_SUCCESS_DAYS = 8
 DEAD_SCHEDULE_DAILY_MAX_GAP_HOURS = 36.0
 DEAD_SCHEDULE_MIN_CONSECUTIVE_FAILURES = 2
+DEAD_SCHEDULE_MIN_JOB_TIMEOUT_CANCELLED_MINUTES = 15.0
 DEAD_SCHEDULE_MAX_OPEN_PER_DAY = 3
 DEAD_SCHEDULE_MAX_RUN_PAGES = 10
 DEAD_SCHEDULE_LOG_TAIL_LINES = 15
@@ -761,22 +762,50 @@ def _is_daily_schedule(failed_timestamps_desc: list[datetime]) -> bool:
     return median_gap <= DEAD_SCHEDULE_DAILY_MAX_GAP_HOURS
 
 
-def _fetch_failed_scheduled_runs(
+def _scheduled_run_wall_clock_minutes(run: dict[str, Any]) -> float | None:
+    started_raw = run.get("run_started_at")
+    updated_raw = run.get("updated_at")
+    if not isinstance(started_raw, str) or not isinstance(updated_raw, str):
+        return None
+    try:
+        return (_parse_iso(updated_raw) - _parse_iso(started_raw)).total_seconds() / 60.0
+    except ValueError:
+        return None
+
+
+def _counts_as_failed_scheduled_run(run: dict[str, Any]) -> bool:
+    conclusion = str(run.get("conclusion") or "")
+    if conclusion in {"failure", "timed_out"}:
+        return True
+    if conclusion != "cancelled":
+        return False
+    minutes = _scheduled_run_wall_clock_minutes(run)
+    return minutes is not None and minutes >= DEAD_SCHEDULE_MIN_JOB_TIMEOUT_CANCELLED_MINUTES
+
+
+def _fetch_scheduled_runs_for_status(
     repo: str,
     token: str,
     cutoff: datetime,
+    status: str,
 ) -> list[dict[str, Any]]:
-    """Ask once (paginating only when full) for failed scheduled runs since ``cutoff``."""
+    """Return scheduled workflow runs with the given GitHub ``status`` since ``cutoff``."""
     created_filter = cutoff.strftime("%Y-%m-%d")
     base_path = (
         f"repos/{repo}/actions/runs"
-        f"?event=schedule&status=failure&created=>={created_filter}&per_page=100"
+        f"?event=schedule&status={status}&created=>={created_filter}&per_page=100"
     )
     runs: list[dict[str, Any]] = []
-    seen_ids: set[Any] = set()
     for page in range(1, DEAD_SCHEDULE_MAX_RUN_PAGES + 1):
         path = base_path if page == 1 else f"{base_path}&page={page}"
-        payload = _gh_api(path, token)
+        try:
+            payload = _gh_api(path, token)
+        except Exception as exc:
+            if _is_not_found_error(exc):
+                if page == 1 and not runs:
+                    raise
+                return runs
+            raise
         batch = payload.get("workflow_runs")
         if not isinstance(batch, list):
             raise ValueError(f"{repo}: invalid workflow_runs payload")
@@ -795,19 +824,33 @@ def _fetch_failed_scheduled_runs(
                 oldest_in_batch = created_dt
             if str(run.get("event") or "") != "schedule":
                 continue
-            if str(run.get("conclusion") or "") != "failure":
-                continue
             if created_dt < cutoff:
+                continue
+            runs.append(run)
+        if len(batch) < 100 or (oldest_in_batch is not None and oldest_in_batch < cutoff):
+            break
+    return runs
+
+
+def _fetch_failed_scheduled_runs(
+    repo: str,
+    token: str,
+    cutoff: datetime,
+) -> list[dict[str, Any]]:
+    """Fetch failed, timed-out, and job-timeout cancelled scheduled runs since ``cutoff``."""
+    merged: list[dict[str, Any]] = []
+    seen_ids: set[Any] = set()
+    for status in ("failure", "timed_out", "cancelled"):
+        for run in _fetch_scheduled_runs_for_status(repo, token, cutoff, status):
+            if not _counts_as_failed_scheduled_run(run):
                 continue
             run_id = run.get("id")
             if run_id is not None:
                 if run_id in seen_ids:
                     continue
                 seen_ids.add(run_id)
-            runs.append(run)
-        if len(batch) < 100 or (oldest_in_batch is not None and oldest_in_batch < cutoff):
-            break
-    return runs
+            merged.append(run)
+    return merged
 
 
 def _fetch_last_good_scheduled_run(

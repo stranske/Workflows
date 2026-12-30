@@ -1411,7 +1411,11 @@ def _sched_run(
     conclusion: str = "failure",
     repo: str = "stranske/Manager-Database",
     name: str | None = None,
+    run_started_at: str | None = None,
+    updated_at: str | None = None,
 ) -> dict[str, object]:
+    started = run_started_at if run_started_at is not None else created_at
+    updated = updated_at if updated_at is not None else created_at
     return {
         "id": run_id,
         "name": name or workflow_file,
@@ -1420,8 +1424,34 @@ def _sched_run(
         "event": "schedule",
         "conclusion": conclusion,
         "created_at": created_at,
+        "run_started_at": started,
+        "updated_at": updated,
         "html_url": f"https://github.com/{repo}/actions/runs/{run_id}",
     }
+
+
+def _sched_run_job_timeout_cancelled(
+    run_id: int,
+    workflow_file: str,
+    created_at: str,
+    *,
+    duration_minutes: float = 60.0,
+    repo: str = "stranske/Workflows",
+) -> dict[str, object]:
+    from datetime import timedelta
+
+    created_dt = check_durable_tracker_liveness._parse_iso(created_at)
+    started = created_at
+    updated = (created_dt + timedelta(minutes=duration_minutes)).isoformat().replace("+00:00", "Z")
+    return _sched_run(
+        run_id,
+        workflow_file,
+        created_at,
+        conclusion="cancelled",
+        repo=repo,
+        run_started_at=started,
+        updated_at=updated,
+    )
 
 
 class _SavedFleetApi:
@@ -1486,14 +1516,26 @@ class _SavedFleetApi:
             return answer
 
         runs_match = re.fullmatch(
-            r"repos/([^/]+/[^/]+)/actions/runs\?event=schedule&status=failure&.+", path
+            r"repos/([^/]+/[^/]+)/actions/runs\?event=schedule&status=(failure|timed_out|cancelled)&.+",
+            path,
         )
         if runs_match:
             repo = runs_match.group(1)
+            status_filter = runs_match.group(2)
             answer = self.failed_runs[repo]
             if isinstance(answer, Exception):
                 raise answer
-            return {"workflow_runs": answer}
+            filtered: list[dict[str, object]] = []
+            for run in answer:
+                conclusion = str(run.get("conclusion") or "")
+                if status_filter == "failure" and conclusion != "failure":
+                    continue
+                if status_filter == "timed_out" and conclusion != "timed_out":
+                    continue
+                if status_filter == "cancelled" and conclusion != "cancelled":
+                    continue
+                filtered.append(run)
+            return {"workflow_runs": filtered}
 
         wf_match = re.fullmatch(r"repos/([^/]+/[^/]+)/actions/workflows/([^/?]+)", path)
         if wf_match:
@@ -1800,6 +1842,109 @@ def test_find_dead_schedules_daily_after_three_days_and_weekly_not(monkeypatch) 
     ] == [(repo_daily, "nightly.yml", True, 3)]
 
 
+def test_find_dead_schedules_daily_with_timeout_failures_flagged_dead(monkeypatch) -> None:
+    """Alternating failure, timed_out, and job-timeout cancelled runs count as daily failures."""
+    api = _SavedFleetApi()
+    repo = "stranske/Workflows"
+    wf = "health-85-ci-time-budget.yml"
+
+    api.add_repo(
+        repo,
+        failed_runs=[
+            _sched_run(525, wf, _iso_ago(days=1), conclusion="failure", repo=repo),
+            _sched_run_job_timeout_cancelled(524, wf, _iso_ago(days=2), repo=repo),
+            _sched_run(523, wf, _iso_ago(days=3), conclusion="timed_out", repo=repo),
+            _sched_run_job_timeout_cancelled(522, wf, _iso_ago(days=4), repo=repo),
+            _sched_run(521, wf, _iso_ago(days=5), conclusion="failure", repo=repo),
+        ],
+    )
+    api.add_workflow(
+        repo,
+        wf,
+        last_good=[
+            _sched_run(520, wf, _iso_ago(days=6), conclusion="success", repo=repo),
+        ],
+    )
+    api.install(monkeypatch)
+
+    result = check_durable_tracker_liveness.find_dead_schedules(
+        repos=[repo],
+        token="test-token",
+        now=_NOW,
+    )
+
+    assert len(result["dead"]) == 1
+    dead = result["dead"][0]
+    assert (dead["repo"], dead["workflow"], dead["daily"], dead["threshold_days"]) == (
+        repo,
+        wf,
+        True,
+        3,
+    )
+    assert dead["failure_count"] >= 5
+
+
+def test_find_dead_schedules_ignores_short_concurrency_cancelled_runs(monkeypatch) -> None:
+    api = _SavedFleetApi()
+    repo = "stranske/Workflows"
+    wf = "maint-82-sync-dependency-campaign.yml"
+    from datetime import timedelta
+
+    short_created = _iso_ago(days=1)
+    short_started = short_created
+    short_updated = (
+        (check_durable_tracker_liveness._parse_iso(short_created) + timedelta(minutes=3))
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+
+    api.add_repo(
+        repo,
+        failed_runs=[
+            _sched_run(801, wf, _iso_ago(days=2), conclusion="failure", repo=repo),
+            _sched_run(
+                802,
+                wf,
+                short_created,
+                conclusion="cancelled",
+                repo=repo,
+                run_started_at=short_started,
+                updated_at=short_updated,
+            ),
+            _sched_run(
+                803,
+                wf,
+                _iso_ago(hours=12),
+                conclusion="cancelled",
+                repo=repo,
+                run_started_at=_iso_ago(hours=12),
+                updated_at=(
+                    check_durable_tracker_liveness._parse_iso(_iso_ago(hours=12))
+                    + timedelta(minutes=4)
+                )
+                .isoformat()
+                .replace("+00:00", "Z"),
+            ),
+        ],
+    )
+    api.add_workflow(
+        repo,
+        wf,
+        last_good=[
+            _sched_run(800, wf, _iso_ago(days=10), conclusion="success", repo=repo),
+        ],
+    )
+    api.install(monkeypatch)
+
+    result = check_durable_tracker_liveness.find_dead_schedules(
+        repos=[repo],
+        token="test-token",
+        now=_NOW,
+    )
+
+    assert result["dead"] == []
+
+
 def test_find_dead_schedules_one_failure_is_not_dead(monkeypatch) -> None:
     api = _SavedFleetApi()
     repo = "stranske/Manager-Database"
@@ -1909,6 +2054,27 @@ def test_find_dead_schedules_excludes_actions_off_disabled_and_marks_not_read(
     assert "not read: 1" in summary
     assert "`stranske/Unreadable-Repo`: not read" in summary
     assert "dead 0" in summary
+
+
+def test_find_dead_schedules_repo_scheduled_runs_404_marks_not_read(monkeypatch) -> None:
+    """Repository-wide /actions/runs 404 must not count as an empty successful scan."""
+    api = _SavedFleetApi()
+    repo = "stranske/Unreadable-Runs"
+    api.add_repo(repo)
+    api.failed_runs[repo] = RuntimeError("GitHub API error 404: {'message': 'Not Found'}")
+    api.install(monkeypatch)
+
+    result = check_durable_tracker_liveness.find_dead_schedules(
+        repos=[repo],
+        token="test-token",
+        now=_NOW,
+    )
+
+    assert result["dead"] == []
+    assert len(result["not_read"]) == 1
+    assert result["not_read"][0]["repo"] == repo
+    assert "404" in result["not_read"][0]["error"]
+    assert repo not in result["repos_scanned"]
 
 
 def test_fleet_repositories_includes_registered_consumers_and_workflows() -> None:
