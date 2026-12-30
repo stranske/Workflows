@@ -38,6 +38,11 @@ DELIBERATE_BREAK_GATE = (
     f"test_issue_6719_reduction_regression_passes_after_restoring_branch_units {_GATE_ADDOPTS}"
 )
 
+ISSUE_COMMENT_NA_GATE = (
+    "python -m pytest tests/scripts/test_issue_6719_acceptance_gates.py::"
+    f"test_issue_6719_shortfall_reproduces_issue_comment_criterion_not_applicable {_GATE_ADDOPTS}"
+)
+
 _DELIBERATE_BREAK_COMMENT = (
     "<!-- deliberate-break: "
     "test=tests/scripts/test_issue_6719_gate_coverage_deliberate_break.py::"
@@ -51,6 +56,7 @@ ISSUE_6719_ACCEPTANCE_CRITERIA = f"""
 
 - [ ] `{RECORDED_COMPARISON_GATE}` passes: records merge-parent baseline 52 missing units (30+9 sync drift, 1+2 docs drift, 3+2 langchain_client, 1+2 post_ci_summary, 1+1 registry freshness), origin/main final 305 missing units (143+114 sync drift, 29+19 post_ci_summary), reduction −253 versus baseline (shortfall below 93 overturn threshold); PR #6327 head inventory shows 52→3 (−49) versus the same parent.
 - [ ] `{DELIBERATE_BREAK_GATE}` passes: recorded transcript shows the PR #6327 reduction regression failing when ``TargetCounts.missing_units`` counts lines only, and passing after restore. {_DELIBERATE_BREAK_COMMENT}
+- [ ] `{ISSUE_COMMENT_NA_GATE}` passes: recorded inventories reproduce the shortfall (reduction below 93), so an issue comment for non-reproduction is not required.
 """
 
 ISSUE_6719_PR_ACCEPTANCE_CRITERIA = f"""
@@ -59,13 +65,14 @@ The PR is complete when ALL of these are satisfied:
 
 - [ ] `{RECORDED_COMPARISON_GATE}` passes: records merge-parent baseline 52 missing units (30+9 sync drift, 1+2 docs drift, 3+2 langchain_client, 1+2 post_ci_summary, 1+1 registry freshness), origin/main final 305 missing units (143+114 sync drift, 29+19 post_ci_summary), reduction −253 versus baseline (shortfall below 93 overturn threshold); PR #6327 head inventory shows 52→3 (−49) versus the same parent.
 - [ ] `{DELIBERATE_BREAK_GATE}` passes: recorded transcript shows the PR #6327 reduction regression failing when ``TargetCounts.missing_units`` counts lines only, and passing after restore. {_DELIBERATE_BREAK_COMMENT}
+- [ ] `{ISSUE_COMMENT_NA_GATE}` passes: recorded inventories reproduce the shortfall (reduction below 93), so an issue comment for non-reproduction is not required.
 """
 
 ACCEPTANCE_CRITERIA_SECTION = ISSUE_6719_ACCEPTANCE_CRITERIA.strip()
 PR_ACCEPTANCE_CRITERIA_SECTION = ISSUE_6719_PR_ACCEPTANCE_CRITERIA.strip()
 
 _LEGACY_GATE_SUITE_MARKER = "Python 3.14 Gate"
-_DOCUMENTED_GATES = (RECORDED_COMPARISON_GATE, DELIBERATE_BREAK_GATE)
+_DOCUMENTED_GATES = (RECORDED_COMPARISON_GATE, DELIBERATE_BREAK_GATE, ISSUE_COMMENT_NA_GATE)
 _CHECKBOX_LINE_RE = re.compile(r"^- \[[ xX]\] ")
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 

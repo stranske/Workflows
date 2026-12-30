@@ -1167,7 +1167,7 @@ test('acceptanceGatePlan loads #6719 canonical gates when no legacy prose is ext
     return { data: { body: 'Related to #6301; acceptance lives on the PR only.' } };
   };
   const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
-  assert.equal(plan.total, 2);
+  assert.equal(plan.total, 3);
   assert.match(plan.commands[0].command, /test_recorded_main_vs_merge_parent_reduction_reproduces_shortfall/);
 });
 
@@ -1188,11 +1188,15 @@ test('acceptanceGatePlan upgrades legacy issue #6719 Python 3.14 Gate prose to p
     return { data: { body: issueBody } };
   };
   const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
-  assert.equal(plan.total, 2);
+  assert.equal(plan.total, 3);
   assert.match(plan.commands[0].command, /test_recorded_main_vs_merge_parent_reduction_reproduces_shortfall/);
   assert.match(
     plan.commands[1].command,
     /test_issue_6719_reduction_regression_passes_after_restoring_branch_units/,
+  );
+  assert.match(
+    plan.commands[2].command,
+    /test_issue_6719_shortfall_reproduces_issue_comment_criterion_not_applicable/,
   );
 });
 

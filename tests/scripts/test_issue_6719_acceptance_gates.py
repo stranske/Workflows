@@ -13,6 +13,7 @@ from scripts.gate_coverage_target_comparison_acceptance import (
     DELIBERATE_BREAK_GATE,
     ISSUE_6719_ACCEPTANCE_CRITERIA,
     ISSUE_6719_PR_ACCEPTANCE_CRITERIA,
+    ISSUE_COMMENT_NA_GATE,
     RECORDED_COMPARISON_GATE,
     all_documented_gates_pass,
     issue_body_with_keepalive_gates,
@@ -78,6 +79,7 @@ def test_issue_6719_pr_acceptance_exposes_pytest_gates() -> None:
     assert extract_commands(ISSUE_6719_PR_ACCEPTANCE_CRITERIA) == [
         Command(0, RECORDED_COMPARISON_GATE),
         Command(1, DELIBERATE_BREAK_GATE),
+        Command(2, ISSUE_COMMENT_NA_GATE),
     ]
 
 
@@ -85,6 +87,7 @@ def test_issue_6719_acceptance_exposes_pytest_gates() -> None:
     assert extract_commands(ISSUE_6719_ACCEPTANCE_CRITERIA) == [
         Command(0, RECORDED_COMPARISON_GATE),
         Command(1, DELIBERATE_BREAK_GATE),
+        Command(2, ISSUE_COMMENT_NA_GATE),
     ]
 
 
@@ -94,6 +97,7 @@ def test_patch_pr_6719_legacy_acceptance_upgrades_to_pytest_gates() -> None:
     assert extract_commands(patched) == [
         Command(0, RECORDED_COMPARISON_GATE),
         Command(1, DELIBERATE_BREAK_GATE),
+        Command(2, ISSUE_COMMENT_NA_GATE),
     ]
 
 
@@ -102,6 +106,7 @@ def test_resolve_acceptance_markdown_upgrades_issue_6719_legacy_prose() -> None:
     assert extract_commands(resolved) == [
         Command(0, RECORDED_COMPARISON_GATE),
         Command(1, DELIBERATE_BREAK_GATE),
+        Command(2, ISSUE_COMMENT_NA_GATE),
     ]
 
 
@@ -112,6 +117,7 @@ def test_resolve_acceptance_markdown_reconciles_checkboxes_when_gates_pass() -> 
     assert extract_commands(resolved) == [
         Command(0, RECORDED_COMPARISON_GATE),
         Command(1, DELIBERATE_BREAK_GATE),
+        Command(2, ISSUE_COMMENT_NA_GATE),
     ]
 
 
@@ -124,7 +130,7 @@ def test_issue_6719_issue_and_pr_patchers_agree_on_gate() -> None:
 
 def test_issue_6719_documented_gate_commands_pass() -> None:
     gate_env = _gate_subprocess_env()
-    for gate in (RECORDED_COMPARISON_GATE, DELIBERATE_BREAK_GATE):
+    for gate in (RECORDED_COMPARISON_GATE, DELIBERATE_BREAK_GATE, ISSUE_COMMENT_NA_GATE):
         completed = _run_documented_gate(gate, gate_env)
         assert completed.returncode == 0, gate
 
@@ -158,4 +164,5 @@ def test_issue_6719_pr_body_reconciles_when_gates_pass() -> None:
     assert extract_commands(reconciled) == [
         Command(0, RECORDED_COMPARISON_GATE),
         Command(1, DELIBERATE_BREAK_GATE),
+        Command(2, ISSUE_COMMENT_NA_GATE),
     ]
