@@ -58,11 +58,10 @@ ACTION_REPLACED = "replaced"
 _PROGRAM_ROOTS = (".github/", "scripts/", "tools/")
 _JS_DYNAMIC_IMPORT_RE = re.compile(r"""(?:require|import)\s*\(\s*['"](\.[^'"]+)['"]\s*\)""")
 _JS_STATIC_IMPORT_RE = re.compile(
-    r"""^\s*import\s+(?:[\w*{}\s,]+\s+from\s+)?['"](\.[^'"]+)['"]\s*;?\s*$""",
+    r"""^\s*import\s+(?:[\w*{}\s,]+\s+from\s+)?['"](\.[^'"]+)['"]\s*;?\s*(?://[^\n]*)?$""",
     re.MULTILINE,
 )
-_PY_REL_IMPORT_RE = re.compile(r"^\s*from\s+(\.+)([\w.]*)\s+import\b", re.MULTILINE)
-_PY_FROM_IMPORT_NAMES_RE = re.compile(r"^\s*from\s+((?:\.)+)\s+import\s+([^#\n]+)", re.MULTILINE)
+_PENDING_UPSTREAM_UPSERTS = "pending_upstream_issue_upserts.json"
 _JS_MODULE_SUFFIXES = (".js", ".mjs", ".cjs")
 
 _TODO_LINE = re.compile(r"^\W*(TODO|FIXME|TBD)\b", re.IGNORECASE)
@@ -173,54 +172,48 @@ def _normalize_consumer_relative(path: Path) -> str:
     return "/".join(parts)
 
 
-def _resolve_relative_module(
-    base_file: Path, dots: str, tail: str, consumer_root: Path | None
-) -> str | None:
-    parts = list(base_file.parent.parts)
-    climb = len(dots) - 1
-    if climb > len(parts):
-        return None
-    base = Path(*parts[: len(parts) - climb]) if climb else base_file.parent
-    root = consumer_root or Path(".")
-    tails = [tail.replace(".", "/")] if tail else []
-    if not tails:
-        return None
-    for module_tail in tails:
-        module_path = base / module_tail
-        candidates = [module_path]
-        if module_path.suffix != ".py":
-            candidates.append(module_path.with_suffix(".py"))
-        candidates.append(module_path / "__init__.py")
-        for candidate in candidates:
-            rel = _normalize_consumer_relative(candidate)
-            if (root / rel).is_file():
-                return rel
-    return None
+def _append_existing_py_dep(deps: list[str], seen: set[str], root: Path, candidate: Path) -> None:
+    rel = _normalize_consumer_relative(candidate)
+    if (root / rel).is_file() and rel not in seen:
+        seen.add(rel)
+        deps.append(rel)
 
 
-def _resolve_py_import_names(
-    base_file: Path, dots: str, import_clause: str, consumer_root: Path | None
+def _python_relative_import_deps(
+    base_file: Path, text: str, consumer_root: Path | None
 ) -> list[str]:
-    names: list[str] = []
-    for piece in import_clause.split(","):
-        name = piece.strip().split(" as ", 1)[0].strip()
-        if not name or name == "*":
-            continue
-        names.append(name)
-    resolved: list[str] = []
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
     root = consumer_root or Path(".")
-    parts = list(base_file.parent.parts)
-    climb = len(dots) - 1
-    if climb > len(parts):
-        return resolved
-    base = Path(*parts[: len(parts) - climb]) if climb else base_file.parent
-    for name in names:
-        for candidate in (base / f"{name}.py", base / name / "__init__.py"):
-            rel = _normalize_consumer_relative(candidate)
-            if (root / rel).is_file():
-                resolved.append(rel)
-                break
-    return resolved
+    deps: list[str] = []
+    seen: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ImportFrom) or node.level < 1:
+            continue
+        parts = list(base_file.parent.parts)
+        climb = node.level - 1
+        if climb > len(parts):
+            continue
+        base = Path(*parts[: len(parts) - climb]) if climb else base_file.parent
+        module = node.module or ""
+        if module:
+            pkg_path = base / module.replace(".", "/")
+            _append_existing_py_dep(deps, seen, root, pkg_path / "__init__.py")
+            _append_existing_py_dep(deps, seen, root, pkg_path.with_suffix(".py"))
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                _append_existing_py_dep(deps, seen, root, pkg_path / f"{alias.name}.py")
+                _append_existing_py_dep(deps, seen, root, pkg_path / alias.name / "__init__.py")
+        else:
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                _append_existing_py_dep(deps, seen, root, base / f"{alias.name}.py")
+                _append_existing_py_dep(deps, seen, root, base / alias.name / "__init__.py")
+    return deps
 
 
 def _resolve_js_module(base_file: Path, spec: str, consumer_root: Path) -> str | None:
@@ -257,20 +250,10 @@ def program_local_dependencies(
                 seen.add(target)
                 deps.append(target)
     elif normalized.endswith(".py"):
-        for match in _PY_REL_IMPORT_RE.finditer(text):
-            tail = match.group(2)
-            if tail:
-                target = _resolve_relative_module(base, match.group(1), tail, consumer_root)
-                if target and target not in seen:
-                    seen.add(target)
-                    deps.append(target)
-        for match in _PY_FROM_IMPORT_NAMES_RE.finditer(text):
-            for target in _resolve_py_import_names(
-                base, match.group(1), match.group(2), consumer_root
-            ):
-                if target not in seen:
-                    seen.add(target)
-                    deps.append(target)
+        for target in _python_relative_import_deps(base, text, consumer_root):
+            if target not in seen:
+                seen.add(target)
+                deps.append(target)
     return deps
 
 
@@ -919,11 +902,61 @@ def _ensure_priority_label(repo: str, number: int, issue: dict | None) -> None:
 def _load_results(results_dir: Path) -> list[dict]:
     results = []
     for path in sorted(results_dir.glob("*.json")) if results_dir.is_dir() else []:
+        if path.name == _PENDING_UPSTREAM_UPSERTS:
+            continue
         try:
             results.append(json.loads(path.read_text(encoding="utf-8")))
         except (OSError, json.JSONDecodeError) as exc:
             print(f"::warning::Unreadable sync result {path.name}: {exc}")
     return results
+
+
+def _pending_upserts_path(results_dir: Path) -> Path:
+    return results_dir / _PENDING_UPSTREAM_UPSERTS
+
+
+def _load_pending_upserts(results_dir: Path) -> list[dict]:
+    path = _pending_upserts_path(results_dir)
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    return data if isinstance(data, list) else []
+
+
+def _save_pending_upserts(results_dir: Path, items: list[dict]) -> None:
+    path = _pending_upserts_path(results_dir)
+    if not items:
+        if path.is_file():
+            path.unlink()
+        return
+    results_dir.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(items, sort_keys=True), encoding="utf-8")
+
+
+def _merge_pending_into_plan(plan: dict[str, list], pending: list[dict]) -> None:
+    upsert_sources = {str(item.get("source")) for item in plan["upsert"]}
+    for item in pending:
+        source = item.get("source")
+        if not isinstance(source, str):
+            continue
+        plan["close"] = [entry for entry in plan["close"] if entry.get("source") != source]
+        if source not in upsert_sources:
+            plan["upsert"].append(item)
+            upsert_sources.add(source)
+
+
+def _record_pending_upsert(pending: list[dict], item: dict) -> list[dict]:
+    source = item.get("source")
+    updated = [entry for entry in pending if entry.get("source") != source]
+    updated.append(item)
+    return updated
+
+
+def _drop_pending_upsert(pending: list[dict], source: str) -> list[dict]:
+    return [entry for entry in pending if entry.get("source") != source]
 
 
 def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_path: str) -> int:
@@ -934,7 +967,9 @@ def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_pat
     except subprocess.CalledProcessError as exc:
         print(f"::error::Could not list upstream issues: {exc.stderr}")
         return 1
+    pending_upserts = _load_pending_upserts(results_dir)
     plan = plan_upstream_issues(results, candidates)
+    _merge_pending_into_plan(plan, pending_upserts)
 
     closing = {item["source"] for item in plan["close"]}
     open_sources = {
@@ -985,9 +1020,28 @@ def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_pat
                 )
             open_sources.add(item["source"])
             upserted += 1
+            pending_upserts = _drop_pending_upsert(pending_upserts, item["source"])
         except subprocess.CalledProcessError as exc:
             failures += 1
+            pending_upserts = _record_pending_upsert(pending_upserts, item)
             print(f"::warning::Could not upsert upstream issue for {item['source']}: {exc.stderr}")
+    for issue in candidates:
+        meta = _issue_meta(issue)
+        if not meta:
+            continue
+        source = meta.get("source")
+        if not isinstance(source, str) or source in closing:
+            continue
+        number = issue.get("number")
+        if not number:
+            continue
+        if dry_run:
+            continue
+        try:
+            _ensure_priority_label(repo, int(number), issue)
+        except subprocess.CalledProcessError as exc:
+            failures += 1
+            print(f"::warning::Could not label upstream issue #{number}: {exc.stderr}")
     closed = 0
     for item in plan["close"]:
         if dry_run:
@@ -1040,6 +1094,8 @@ def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_pat
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as handle:
             handle.write(text + "\n")
+    if not dry_run:
+        _save_pending_upserts(results_dir, pending_upserts)
     return 1 if failures else 0
 
 

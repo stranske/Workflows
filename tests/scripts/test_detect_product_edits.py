@@ -376,7 +376,12 @@ def test_upstream_issue_summary_counts_only_issues_this_run_touched(
     assert dpe.run_upstream_issues(results_dir, "stranske/Workflows", False, str(summary)) == 0
 
     text = summary.read_text(encoding="utf-8")
-    assert [call[:2] for call in calls] == [("issue", "list"), ("issue", "create")]
+    assert [call[:2] for call in calls] == [
+        ("issue", "list"),
+        ("issue", "create"),
+        ("issue", "edit"),
+    ]
+    assert any(call[:3] == ("issue", "edit", "3") and "--add-label" in call for call in calls)
     assert "Files held back by product edits: 1" in text
     assert "Held files with an open upstream issue: 1" in text
     assert "Upstream issues opened or updated: 1; closed: 0; failures: 0" in text
@@ -816,7 +821,8 @@ def test_program_local_dependencies_resolve_extensionless_and_static_imports(
     loop = root / "keepalive_loop.js"
     loop.write_text(
         "const p = require('./issue_scope_parser');\n"
-        "import { run } from '../scripts/jobs/run.js';\n",
+        "import { run } from '../scripts/jobs/run.js';\n"
+        "import { note } from './issue_scope_parser.js'; // sidecar\n",
         encoding="utf-8",
     )
     (consumer / ".github/scripts/jobs").mkdir(parents=True)
@@ -827,6 +833,26 @@ def test_program_local_dependencies_resolve_extensionless_and_static_imports(
     )
     assert ".github/scripts/issue_scope_parser.js" in deps
     assert ".github/scripts/jobs/run.js" in deps
+    assert deps.count(".github/scripts/issue_scope_parser.js") == 1
+
+
+def test_program_local_dependencies_python_relative_imports(tmp_path: Path) -> None:
+    consumer = tmp_path / "consumer"
+    pkg = consumer / "scripts/pkg"
+    helpers = pkg / "helpers"
+    helpers.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (helpers / "__init__.py").write_text("", encoding="utf-8")
+    (helpers / "parser.py").write_text("def parse():\n    return 1\n", encoding="utf-8")
+    body = "from . import (\n" "    helpers,\n" ")\n" "from .helpers import parser\n"
+    run = pkg / "run.py"
+    run.write_text(body, encoding="utf-8")
+
+    deps = dpe.program_local_dependencies(
+        "scripts/pkg/run.py", run.read_text(encoding="utf-8"), consumer
+    )
+    assert "scripts/pkg/helpers/__init__.py" in deps
+    assert "scripts/pkg/helpers/parser.py" in deps
 
 
 def test_ensure_priority_label_skips_existing_priority(tmp_path: Path, monkeypatch) -> None:
@@ -1086,3 +1112,122 @@ def test_run_upstream_issues_backfills_priority_and_prints_zero_counts(
     )
     text = summary.read_text(encoding="utf-8")
     assert "Files replaced with Workflows version (recorded upstream issue): 0" in text
+
+
+def test_run_upstream_issues_backfills_priority_when_upsert_plan_empty(
+    tmp_path: Path, monkeypatch
+) -> None:
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    body = dpe.render_issue_body(
+        SOURCE,
+        [
+            {
+                "repo": "stranske/A",
+                "target": SOURCE,
+                "action": dpe.ACTION_REPLACED,
+                "last_product_commit": "abc",
+                "upstream_diff": "+ line\n",
+            }
+        ],
+    )
+    listed = [
+        {
+            "number": 15,
+            "title": dpe.ISSUE_TITLE_PREFIX + SOURCE,
+            "body": body,
+            "labels": [],
+        }
+    ]
+    cleared = [
+        {
+            "repo": "stranske/A",
+            "product_edits": [],
+            "product_edit_checked": [SOURCE],
+        }
+    ]
+    (results_dir / "cleared.json").write_text(json.dumps(cleared[0]), encoding="utf-8")
+    calls: list[tuple[str, ...]] = []
+
+    def fake_gh(*args: str, input_text: str | None = None) -> str:
+        calls.append(args)
+        return json.dumps(listed) if args[:2] == ("issue", "list") else ""
+
+    monkeypatch.setattr(dpe, "_gh", fake_gh)
+    assert dpe.plan_upstream_issues(cleared, listed)["upsert"] == []
+    assert dpe.run_upstream_issues(results_dir, "stranske/Workflows", False, "") == 0
+    assert any(
+        call[:3] == ("issue", "edit", "15") and "--add-label" in call and "priority:normal" in call
+        for call in calls
+    )
+
+
+def test_refused_issue_upsert_after_replaced_prevents_close_on_next_sync(
+    tmp_path: Path, monkeypatch
+) -> None:
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    diff = "+ consumer-only line\n"
+    kept_body = dpe.render_issue_body(
+        SOURCE,
+        [
+            {
+                "repo": "stranske/A",
+                "target": SOURCE,
+                "action": dpe.ACTION_KEPT,
+                "last_product_commit": "abc",
+                "upstream_diff": diff,
+            }
+        ],
+    )
+    issue = {"number": 22, "title": dpe.ISSUE_TITLE_PREFIX + SOURCE, "body": kept_body}
+    replaced_edit = {
+        "source": SOURCE,
+        "target": SOURCE,
+        "action": dpe.ACTION_REPLACED,
+        "upstream_diff": diff,
+    }
+    (results_dir / "replaced.json").write_text(
+        json.dumps(
+            {
+                "repo": "stranske/A",
+                "product_edits": [replaced_edit],
+                "product_edit_checked": [SOURCE],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    phase = {"upsert": 0}
+    calls: list[tuple[str, ...]] = []
+
+    def fake_gh(*args: str, input_text: str | None = None) -> str:
+        calls.append(args)
+        if args[:2] == ("issue", "list"):
+            return json.dumps([issue])
+        if args[:3] == ("issue", "edit", "22") and "--body-file" in args:
+            phase["upsert"] += 1
+            if phase["upsert"] == 1:
+                raise subprocess.CalledProcessError(1, "gh", stderr="refused")
+        return ""
+
+    monkeypatch.setattr(dpe, "_gh", fake_gh)
+    assert dpe.run_upstream_issues(results_dir, "stranske/Workflows", False, "") == 1
+    pending_path = results_dir / dpe._PENDING_UPSTREAM_UPSERTS
+    assert pending_path.is_file()
+
+    cleared = [
+        {
+            "repo": "stranske/A",
+            "product_edits": [],
+            "product_edit_checked": [SOURCE],
+        }
+    ]
+    (results_dir / "cleared.json").write_text(json.dumps(cleared[0]), encoding="utf-8")
+    (results_dir / "replaced.json").unlink()
+
+    next_plan = dpe.plan_upstream_issues(cleared, [issue])
+    assert next_plan["close"] == [{"source": SOURCE, "number": 22}]
+    assert dpe.run_upstream_issues(results_dir, "stranske/Workflows", False, "") == 0
+    assert not any(call[:2] == ("issue", "close") for call in calls)
+    assert pending_path.is_file() is False
