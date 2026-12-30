@@ -745,15 +745,15 @@ def issue_body(repo: str, row: dict, previous: dict | None = None) -> str:
         )
     return f"""## Why
 
-The trailing-{window}-day Gate p50 is {row['p50']:.2f} min against a
-{row['target']:g} min target. Longest observed job: [{job['name']}]({job['url']})
-({job['minutes']:.2f} min), in `.github/workflows/pr-00-gate.yml`.
-Current share: {row['share']:.2%}; distance: {row['distance']:.3f};
-drainable_in: {row['drainable_in']} days.
+The trailing-{window}-day Gate p50 is {row["p50"]:.2f} min against a
+{row["target"]:g} min target. Longest observed job: [{job["name"]}]({job["url"]})
+({job["minutes"]:.2f} min), in `.github/workflows/pr-00-gate.yml`.
+Current share: {row["share"]:.2%}; distance: {row["distance"]:.3f};
+drainable_in: {row["drainable_in"]} days.
 {earlier}
 ## Scope
 
-Reduce the measured `{job['name']}` bottleneck in {repo}'s Gate without weakening checks.
+Reduce the measured `{job["name"]}` bottleneck in {repo}'s Gate without weakening checks.
 The deliverable is the code change and its measured effect on this PR's own Gate run.
 
 ## Non-Goals
@@ -765,21 +765,21 @@ code change to the named job is unfinished.
 
 ## Tasks
 
-- [ ] Inspect the `{job['name']}` job in `.github/workflows/pr-00-gate.yml` and the workflow it calls, using the linked run; identify the duration bottleneck.
-- [ ] Change the `{job['name']}` job, its called workflow, or the tests it runs to remove that bottleneck, keeping every required check.
-- [ ] Record in the PR body the `{job['name']}` job duration from the PR head's Gate run (`gh run view <run-id> --json jobs`) next to the linked run's {job['minutes']:.2f} min, with both run URLs.
+- [ ] Inspect the `{job["name"]}` job in `.github/workflows/pr-00-gate.yml` and the workflow it calls, using the linked run; identify the duration bottleneck.
+- [ ] Change the `{job["name"]}` job, its called workflow, or the tests it runs to remove that bottleneck, keeping every required check.
+- [ ] Record in the PR body the `{job["name"]}` job duration from the PR head's Gate run (`gh run view <run-id> --json jobs`) next to the linked run's {job["minutes"]:.2f} min, with both run URLs.
 
 ## Acceptance Criteria
 
-- [ ] The PR diff changes the `{job['name']}` job, its called workflow, or the tests it runs, and the PR body names the bottleneck the change removes.
+- [ ] The PR diff changes the `{job["name"]}` job, its called workflow, or the tests it runs, and the PR body names the bottleneck the change removes.
 - [ ] `pr-00-gate.yml` passes on the PR head with the same required check names as the base branch, verified with `gh pr checks <pr-number>`.
-- [ ] The PR body lists the `{job['name']}` duration from the PR head's own Gate run, read with `gh run view <run-id> --json jobs`, next to the linked over-target run's {job['minutes']:.2f} min, with both run URLs.
+- [ ] The PR body lists the `{job["name"]}` duration from the PR head's own Gate run, read with `gh run view <run-id> --json jobs`, next to the linked over-target run's {job["minutes"]:.2f} min, with both run URLs.
 
 ## Observation (Health 85 owns it; not an acceptance criterion)
 
 Whether the change holds is measured by Health 85 over a {window}-day series, not by
 this issue or its PR. Health 85 closes this issue itself after {window} consecutive
-daily p50s at or below {row['target']:g} min. If this issue is closed when the fix
+daily p50s at or below {row["target"]:g} min. If this issue is closed when the fix
 merges, Health 85 does not refile for one {window}-day series window after that
 close, so its trailing window holds only post-fix runs; after that it refiles only
 if the p50 is still over target, citing this issue.
@@ -789,7 +789,7 @@ if the p50 is still over target, citing this issue.
 Health 85 updates measurements daily. The opener reserves `ceil(share * cap)`
 slots for this repo before other materializations; the coordinator applies that
 rule. Source report: `{SOURCE_REPO}@{REPORT_BRANCH}:{REPORT_PATH}`.
-First over-target measurement: {row.get('first_over_target_at', 'unknown')}.
+First over-target measurement: {row.get("first_over_target_at", "unknown")}.
 <!-- ci-time-budget:v1 -->
 """
 
