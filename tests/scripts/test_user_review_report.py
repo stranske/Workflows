@@ -649,6 +649,39 @@ def test_fixed_reply_mentioning_invalid_is_a_code_change(
     assert result == expected
 
 
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "False positive: intended behavior, nothing needs to be changed.",
+        "Not a bug; already handled by the guard.",
+        "Won't fix - nothing updated.",
+        "Disagree, no change needed; existing test already addressed this.",
+    ],
+)
+def test_false_positive_with_fix_verb_is_wrong(reply: str) -> None:
+    thread = {
+        "isResolved": True,
+        "isOutdated": False,
+        "comments": {
+            "nodes": [
+                {
+                    "body": f"{user_review_report.USER_REVIEW_MARKER}\nPoint 1",
+                    "createdAt": "2026-12-27T10:00:00Z",
+                },
+                {"body": reply, "createdAt": "2026-12-27T10:35:00Z"},
+            ]
+        },
+    }
+    result = user_review_report.classify_thread(
+        thread,
+        pr_state="MERGED",
+        merged_at=user_review_report._parse_iso("2026-12-27T12:00:00Z"),
+        commit_times=[datetime(2026, 12, 27, 10, 30, tzinfo=UTC)],
+    )
+    assert result.answered_as_wrong is True
+    assert result.answered_with_code_change is False
+
+
 def test_machine_notice_is_no_answer() -> None:
     """Replies carrying another tool's machine marker (such as test-reversal-notice) are ignored."""
     marker = user_review_report.USER_REVIEW_MARKER

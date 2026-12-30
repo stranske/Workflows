@@ -44,13 +44,10 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_REGISTRY_PATH = _REPO_ROOT / "config" / "repo_review_registry.json"
 DEFAULT_CONFIG_PATH = _REPO_ROOT / "config" / "user_review.json"
 
-_WRONG_REPLY_RE = re.compile(
+_EXPLICIT_WRONG_REPLY_RE = re.compile(
     r"\b("
     r"false positive|"
     r"not a (?:bug|fault|defect|problem|issue)|"
-    r"incorrect|"
-    r"wrong|"
-    r"invalid|"
     r"by design|"
     r"intended(?:\s+behaviou?r)?|"
     r"expected\s+behaviou?r|"
@@ -62,6 +59,8 @@ _WRONG_REPLY_RE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
+
+_WRONG_REPLY_RE = re.compile(r"\b(?:incorrect|wrong|invalid)\b", re.IGNORECASE)
 
 _FIX_REPLY_RE = re.compile(
     r"\b("
@@ -437,10 +436,18 @@ def _is_machine_reply(body: str) -> bool:
 
 
 def _classify_reply(reply: str) -> str:
-    first_five = " ".join(_WORD_RE.findall(reply)[:5])
-    if _FIX_REPLY_RE.search(first_five) is not None:
+    words = list(_WORD_RE.finditer(reply))
+    first_five_end = words[min(5, len(words)) - 1].end() if words else 0
+    fix = _FIX_REPLY_RE.search(reply)
+    rejection = _EXPLICIT_WRONG_REPLY_RE.search(reply)
+    if rejection is not None:
+        if fix is None or fix.start() >= rejection.start() or fix.end() > first_five_end:
+            return "wrong"
+        # A negated early fix is not an affirmative disposition.
+        if re.search(r"\b(?:not|never|nothing|no|won't|wont)\b", reply[: fix.start()], re.I):
+            return "wrong"
         return "fix"
-    if _FIX_REPLY_RE.search(reply) is not None:
+    if fix is not None:
         return "fix"
     if _WRONG_REPLY_RE.search(reply) is not None:
         return "wrong"
