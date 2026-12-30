@@ -207,6 +207,88 @@ def test_issue_6642_documented_gates_runs_each_external_gate_once_without_nested
     assert recorded_argvs == [issue_6642_acceptance._gate_argv(gate) for gate in expected_external]
 
 
+def test_issue_6642_pytest_gate_uses_active_interpreter_without_cacheprovider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded_argvs: list[list[str]] = []
+
+    def fake_run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        recorded_argvs.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout="")
+
+    monkeypatch.setattr(issue_6642_acceptance.subprocess, "run", fake_run)
+    result = all_documented_gates_pass(gates=(TASK_CHECKBOX_LINK_GATE,))
+    expected_argv = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "-p",
+        "no:cacheprovider",
+        TASK_CHECKBOX_LINK_GATE.removeprefix("pytest "),
+        "-m",
+        "not slow",
+    ]
+    assert result
+    assert issue_6642_acceptance._gate_argv(TASK_CHECKBOX_LINK_GATE) == expected_argv
+    assert recorded_argvs == [expected_argv]
+
+
+def test_issue_6642_all_documented_gates_pass_reports_launch_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        raise FileNotFoundError(2, "No such file or directory", argv[0])
+
+    monkeypatch.setattr(issue_6642_acceptance.subprocess, "run", fake_run)
+    result = all_documented_gates_pass(gates=("missing-gate-tool --flag",))
+    assert not result
+    assert result.passed is False
+    assert len(result.failures) == 1
+    failure = result.failures[0]
+    assert failure.command == "missing-gate-tool --flag"
+    assert failure.exit_code == 127
+    assert "No such file or directory" in failure.output_tail
+    assert "missing-gate-tool" in failure.output_tail
+    assert "missing-gate-tool --flag" in result.message
+    assert "exit 127" in result.message
+
+
+def test_issue_6642_all_documented_gates_pass_truncates_chars_and_marks_blank_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    long_output = "HEAD-MARKER-" + ("x" * 2500) + "-TAIL-MARKER"
+    responses = iter(
+        [
+            subprocess.CompletedProcess(["noisy-gate"], 4, stdout=long_output),
+            subprocess.CompletedProcess(["silent-gate"], 3, stdout="   \n\t\n"),
+        ]
+    )
+
+    def fake_run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        return next(responses)
+
+    monkeypatch.setattr(issue_6642_acceptance.subprocess, "run", fake_run)
+
+    char_limited = all_documented_gates_pass(gates=("noisy-gate",))
+    assert not char_limited
+    assert len(char_limited.failures) == 1
+    char_failure = char_limited.failures[0]
+    assert char_failure.exit_code == 4
+    assert len(char_failure.output_tail) == 2000
+    assert char_failure.output_tail == long_output[-2000:]
+    assert "HEAD-MARKER" not in char_failure.output_tail
+    assert char_failure.output_tail.endswith("-TAIL-MARKER")
+    assert "-TAIL-MARKER" in char_limited.message
+
+    blank_result = all_documented_gates_pass(gates=("silent-gate",))
+    assert not blank_result
+    assert len(blank_result.failures) == 1
+    blank_failure = blank_result.failures[0]
+    assert blank_failure.exit_code == 3
+    assert blank_failure.output_tail == "<no output>"
+    assert "<no output>" in blank_result.message
+
+
 def test_issue_6642_pr_body_reconciles_when_gates_pass() -> None:
     legacy_tasks = (
         "- [x] Test the streak increment on Gate waits with no agent run at "
