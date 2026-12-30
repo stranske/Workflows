@@ -17,6 +17,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from scripts.runner_lib.acceptance_gate import (
     Command,
     extract_commands,
@@ -24,6 +26,16 @@ from scripts.runner_lib.acceptance_gate import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _git_ref_available(ref: str) -> bool:
+    completed = subprocess.run(
+        ["git", "rev-parse", "--verify", f"{ref}^{{commit}}"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        check=False,
+    )
+    return completed.returncode == 0
 
 _REGISTRATION_GATE = (
     "python -m pytest tests/docs/test_labels_template_sync.py::"
@@ -149,6 +161,10 @@ def test_issue_6671_documented_gate_commands_pass() -> None:
         assert completed.returncode == 0, gate
 
 
+@pytest.mark.skipif(
+    not _git_ref_available("origin/main"),
+    reason="deliberate-break archive needs origin/main (unavailable in Gate shallow checkout)",
+)
 def test_issue_6671_registration_deliberate_break_marker_passes(tmp_path: Path) -> None:
     pr_body = (
         "## Acceptance Criteria\n\n"
@@ -162,6 +178,8 @@ def test_issue_6671_registration_deliberate_break_marker_passes(tmp_path: Path) 
             str(REPO_ROOT / "scripts" / "check_deliberate_break.py"),
             "--pr-body-file",
             str(body_file),
+            # Tamper-check needs base..head history; Gate shallow checkout is depth-1.
+            "--no-tamper-check",
         ],
         cwd=REPO_ROOT,
         check=False,
