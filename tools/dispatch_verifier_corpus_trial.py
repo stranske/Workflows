@@ -8,6 +8,7 @@ docs/ops/VERIFIER_SHADOW.md.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -17,12 +18,13 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urlparse
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from scripts.api_client import post_github_api_no_content  # noqa: E402
+from scripts.api_client import post_github_api_no_content, request_json_once  # noqa: E402
 
 WORKFLOW_FILE = "maint-89-verifier-shadow-report.yml"
 WORKFLOW_TITLE = "Maint 89 Verifier Shadow Report"
@@ -72,13 +74,84 @@ def production_pair_keys(registry: dict) -> set[str]:
     return keys
 
 
-def load_registry_at_ref(ref: str) -> dict:
-    ref = ref.strip()
-    if not ref:
+def _registry_from_github_contents(payload: object) -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError(f"unexpected GitHub contents response for {_REGISTRY_PATH}")
+    if payload.get("type") != "file":
+        raise ValueError(f"{_REGISTRY_PATH} is not a file at this ref")
+    encoding = payload.get("encoding")
+    content = payload.get("content")
+    if encoding != "base64" or not isinstance(content, str):
+        raise ValueError(f"{_REGISTRY_PATH} contents are not base64-encoded")
+    raw = base64.b64decode(content.replace("\n", ""), validate=True).decode("utf-8")
+    return json.loads(raw)
+
+
+def load_registry_from_github_api(*, repo: str, ref: str, token: str) -> dict:
+    """Read ``config/model_registry.json`` at ``ref`` on the dispatch target repo."""
+    if not repo or "/" not in repo:
+        raise ValueError("repo must be owner/name")
+    ref_clean = ref.strip()
+    if not ref_clean:
         raise ValueError("ref must be non-empty")
+    if not token.strip():
+        raise ValueError("token must be non-empty for GitHub API registry lookup")
+    path = f"/repos/{repo}/contents/{_REGISTRY_PATH}?ref={quote(ref_clean, safe='')}"
+    payload = request_json_once("GET", path, token.strip())
+    return _registry_from_github_contents(payload)
+
+
+def _parse_origin_owner_repo(url: str) -> tuple[str, str, str] | None:
+    """Return ``(host, owner, name)`` parsed from a git remote URL."""
+    raw = url.strip()
+    if not raw:
+        return None
+    if raw.startswith("git@"):
+        host_part, _, path = raw.partition(":")
+        host = host_part.removeprefix("git@").lower()
+        repo_path = path.strip().removesuffix(".git")
+        owner, slash, name = repo_path.partition("/")
+        if not slash:
+            return None
+        return host, owner.lower(), name.lower()
+    parsed = urlparse(raw)
+    host = (parsed.hostname or "").lower()
+    repo_path = parsed.path.strip("/").removesuffix(".git")
+    parts = repo_path.split("/", 1)
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        return None
+    return host, parts[0].lower(), parts[1].lower()
+
+
+def _local_origin_matches_repo(repo: str) -> bool:
+    if not repo or "/" not in repo:
+        return False
     try:
         proc = subprocess.run(
-            ["git", "show", f"{ref}:{_REGISTRY_PATH}"],
+            ["git", "remote", "get-url", "origin"],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=_REPO_ROOT,
+        )
+    except OSError:
+        return False
+    if proc.returncode != 0:
+        return False
+    origin = _parse_origin_owner_repo(proc.stdout.strip())
+    if origin is None:
+        return False
+    _host, owner, name = origin
+    want_owner, want_name = repo.lower().split("/", 1)
+    want_name = want_name.removesuffix(".git")
+    return owner == want_owner and name == want_name
+
+
+def _load_registry_via_git_show(ref: str, *, object_ref: str | None = None) -> dict:
+    git_ref = object_ref or ref
+    try:
+        proc = subprocess.run(
+            ["git", "show", f"{git_ref}:{_REGISTRY_PATH}"],
             capture_output=True,
             text=True,
             check=False,
@@ -104,6 +177,7 @@ def load_registry_at_ref(ref: str) -> dict:
     )
     if (
         proc.returncode != 0
+        and object_ref is None
         and head.returncode == 0
         and resolve_ref.returncode == 0
         and head.stdout.strip() == resolve_ref.stdout.strip()
@@ -112,6 +186,60 @@ def load_registry_at_ref(ref: str) -> dict:
         return json.loads(local_path.read_text(encoding="utf-8"))
     detail = (proc.stderr or proc.stdout or "git show failed").strip()[:300]
     raise ValueError(f"cannot load {_REGISTRY_PATH} at ref {ref!r}: {detail}")
+
+
+def _load_registry_after_git_fetch(*, repo: str, ref: str) -> dict:
+    if not _local_origin_matches_repo(repo):
+        raise ValueError(f"local origin does not match dispatch repo {repo!r}")
+    ref_clean = ref.strip()
+    try:
+        fetch = subprocess.run(
+            ["git", "fetch", "--quiet", "origin", ref_clean],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=_REPO_ROOT,
+        )
+    except OSError as exc:
+        raise ValueError(f"git fetch origin {ref_clean!r} failed: {exc}") from exc
+    if fetch.returncode != 0:
+        detail = (fetch.stderr or fetch.stdout or "git fetch failed").strip()[:300]
+        raise ValueError(f"git fetch origin {ref_clean!r} failed: {detail}")
+    return _load_registry_via_git_show(ref_clean, object_ref="FETCH_HEAD")
+
+
+def load_registry_at_ref(ref: str, *, repo: str = "", token: str = "") -> dict:
+    """Load the production registry at ``ref`` for corpus-trial preflight.
+
+    Prefers the GitHub contents API for the dispatch ``repo``/``ref`` pair so
+    preflight matches what Maint 89 will read in Actions, then ``git fetch`` for
+    local clones without a token, then local ``git show``.
+    """
+    ref = ref.strip()
+    if not ref:
+        raise ValueError("ref must be non-empty")
+    repo = repo.strip()
+    token = token.strip()
+
+    if repo and "/" in repo:
+        errors: list[str] = []
+        if token:
+            try:
+                return load_registry_from_github_api(repo=repo, ref=ref, token=token)
+            except (HTTPError, URLError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
+                errors.append(f"GitHub API: {exc}")
+        else:
+            try:
+                return _load_registry_after_git_fetch(repo=repo, ref=ref)
+            except ValueError as exc:
+                errors.append(str(exc))
+        detail = "; ".join(errors)[:500]
+        raise ValueError(f"cannot load {_REGISTRY_PATH} at ref {ref!r}: {detail}")
+
+    try:
+        return _load_registry_via_git_show(ref)
+    except ValueError as exc:
+        raise ValueError(f"cannot load {_REGISTRY_PATH} at ref {ref!r}: {exc}") from exc
 
 
 def dispatch_via_github_api(
@@ -148,7 +276,13 @@ def dispatch_via_github_api(
     return 0
 
 
-def validate_corpus_dispatch(candidates: str, ref: str) -> None:
+def validate_corpus_dispatch(
+    candidates: str,
+    ref: str,
+    *,
+    repo: str = "",
+    token: str = "",
+) -> None:
     """Refuse a dispatch that would not grade the candidate against the
     registry incumbent.
 
@@ -163,7 +297,7 @@ def validate_corpus_dispatch(candidates: str, ref: str) -> None:
     if not cand_parts:
         raise ValueError("candidates must be non-empty (provider:model or comma-separated list)")
 
-    registry = load_registry_at_ref(ref)
+    registry = load_registry_at_ref(ref, repo=repo, token=token)
     prod = production_pair_keys(registry)
     if not prod:
         raise ValueError("no openai/anthropic production judges resolved from the registry")
@@ -352,9 +486,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 2
 
+    preflight_repo = (args.repo or default_github_repository()).strip()
+    preflight_token = github_api_token()
+
     try:
         if not args.skip_preflight:
-            validate_corpus_dispatch(args.candidates, args.ref)
+            validate_corpus_dispatch(
+                args.candidates,
+                args.ref,
+                repo=preflight_repo,
+                token=preflight_token,
+            )
         cmd = build_gh_argv(
             ref=args.ref,
             candidates=args.candidates,
