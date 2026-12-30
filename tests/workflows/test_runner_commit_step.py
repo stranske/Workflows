@@ -154,6 +154,7 @@ def _prepare_no_sleep_shims(shims_dir: Path) -> tuple[Path, Path]:
 
 def _run_commit_step(
     ctx: dict[str, Any],
+    **extra_env: str,
 ) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
     step = _load_commit_step(ctx["workflow"])
     script = str(step["run"]).replace("${{ github.repository }}", REPO)
@@ -185,6 +186,10 @@ def _run_commit_step(
         "PUSH_CODEX_BRANCH": "",
         "CODEX_API_CLIENT": "",
         "PUSH_FETCH_RETRY_SLEEP": "0",
+        "START_SHA": ctx["base"],
+        "RECOVERY_ARTIFACT": "blocked-delivery-1-1",
+        "BLOCKED_DELIVERY_DIR": f"{ctx['agent']}-blocked-delivery",
+        **extra_env,
     }
     for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
         env.pop(key, None)
@@ -357,3 +362,88 @@ def test_missing_remote_branch_pushes_local_commits(tmp_path: Path, workflow_pat
     assert outputs.get("commit-sha") == commit_sha
     assert _git(ctx["remote"], "rev-parse", f"refs/heads/{BRANCH}").stdout.strip() == commit_sha
     assert len(_push_log_lines(ctx["remote"])) == 1
+
+
+@pytest.mark.parametrize("workflow_path", RUNNER_WORKFLOWS, ids=lambda p: p.name)
+def test_missing_remote_branch_counts_files_of_every_agent_commit(
+    tmp_path: Path, workflow_path: Path
+) -> None:
+    ctx = _setup_repo(tmp_path, workflow_path, push_base_branch=False)
+    _commit_agent_work(ctx["work"], message="first agent commit")
+    (ctx["work"] / "src/other.py").write_text("OTHER = 1\n", encoding="utf-8")
+    _git(ctx["work"], "add", "src/other.py")
+    _git(ctx["work"], "commit", "-q", "-m", "second agent commit")
+
+    result, outputs = _run_commit_step(ctx)
+
+    assert result.returncode == 0, f"stderr:\n{result.stderr}\nstdout:\n{result.stdout}"
+    assert outputs.get("files-changed") == "2"
+
+
+@pytest.mark.parametrize("workflow_path", RUNNER_WORKFLOWS, ids=lambda p: p.name)
+def test_staged_bootstrap_edit_does_not_block_a_waiting_commit(
+    tmp_path: Path, workflow_path: Path
+) -> None:
+    ctx = _setup_repo(tmp_path, workflow_path)
+    _commit_agent_work(ctx["work"])
+    # The remote branch changed the same bootstrap file while the agent ran.
+    other = tmp_path / "other"
+    _git(tmp_path, "clone", "-q", str(ctx["remote"]), str(other))
+    _git(other, "config", "user.name", "Other")
+    _git(other, "config", "user.email", "other@example.invalid")
+    (other / "agents/bootstrap.md").write_text("# Remote edit\n", encoding="utf-8")
+    _git(other, "commit", "-qam", "remote bootstrap edit")
+    _git(other, "push", "-q", "origin", f"HEAD:refs/heads/{BRANCH}")
+    (ctx["work"] / "agents/bootstrap.md").write_text("# Agent edit\n", encoding="utf-8")
+    _git(ctx["work"], "add", "agents/bootstrap.md")
+
+    result, _outputs = _run_commit_step(ctx)
+
+    assert result.returncode == 0, f"stderr:\n{result.stderr}\nstdout:\n{result.stdout}"
+    branch = f"refs/heads/{BRANCH}"
+    assert _git(ctx["remote"], "show", f"{branch}:src/app.py").stdout == "VALUE = 2\n"
+    assert _git(ctx["remote"], "show", f"{branch}:agents/bootstrap.md").stdout == "# Remote edit\n"
+
+
+@pytest.mark.parametrize("worktree_state", ["committed", "uncommitted"])
+@pytest.mark.parametrize("start_sha", ["known", "missing"])
+def test_codex_saves_work_when_the_pull_request_closes_before_the_push(
+    tmp_path: Path, worktree_state: str, start_sha: str
+) -> None:
+    ctx = _setup_repo(tmp_path, WORKFLOWS_DIR / "reusable-codex-run.yml")
+    if worktree_state == "committed":
+        _commit_agent_work(ctx["work"])
+    else:
+        (ctx["work"] / "src/app.py").write_text("VALUE = 2\n", encoding="utf-8")
+
+    env = {"PUSH_CODEX_BRANCH": "exit 78"}
+    if start_sha == "missing":
+        env["START_SHA"] = ""
+    result, outputs = _run_commit_step(ctx, **env)
+
+    assert _push_log_lines(ctx["remote"]) == []
+    if start_sha == "missing":
+        assert result.returncode != 0, "nothing was published or saved, so the run must fail"
+        assert "artifact" not in outputs
+        return
+    assert result.returncode == 0, f"stderr:\n{result.stderr}\nstdout:\n{result.stdout}"
+    assert outputs["artifact"] == "blocked-delivery-1-1"
+    assert "::warning::The pull request closed before the push" in result.stdout
+    bundle = ctx["runner_temp"] / "codex-blocked-delivery/commits.bundle"
+    restored = tmp_path / "restored"
+    _git(tmp_path, "clone", "-q", str(ctx["remote"]), str(restored))
+    _git(restored, "fetch", "-q", str(bundle), "HEAD")
+    assert _git(restored, "show", "FETCH_HEAD:src/app.py").stdout == "VALUE = 2\n"
+
+
+def test_codex_uploads_what_the_commit_step_saved() -> None:
+    doc = yaml.safe_load((WORKFLOWS_DIR / "reusable-codex-run.yml").read_text(encoding="utf-8"))
+    steps = next(iter(doc["jobs"].values()))["steps"]
+    names = [step.get("name") for step in steps]
+    commit = _load_commit_step(WORKFLOWS_DIR / "reusable-codex-run.yml")
+    upload = steps[names.index("Upload delivery blocked during publication")]
+    assert names.index(upload["name"]) > names.index(commit["name"])
+    assert upload["if"] == "always() && steps.commit.outputs.artifact != ''"
+    assert upload["with"]["name"] == "${{ steps.commit.outputs.artifact }}"
+    folder = commit["env"]["BLOCKED_DELIVERY_DIR"]
+    assert upload["with"]["path"] == f"${{{{ runner.temp }}}}/{folder}/"

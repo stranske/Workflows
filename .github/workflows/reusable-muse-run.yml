@@ -1065,6 +1065,7 @@ jobs:
           steps.target_pr.outputs.push-allowed == 'true'
         env:
           REFUSED_PATCH: ${{ runner.temp }}/refused-workflow-files.patch
+          START_SHA: ${{ steps.muse_base.outputs.sha }}
           UNPUSHED_ARTIFACT_DIR: ${{ runner.temp }}/unpushed-commits
           GIT_AUTHOR_NAME: muse
           GIT_AUTHOR_EMAIL: muse@users.noreply.github.com
@@ -1089,7 +1090,6 @@ jobs:
           }
 
           push_unpushed_commits() {
-            local unpushed="$1"
             local sha agent_files
             sha=$(git rev-parse HEAD)
             echo "commit-sha=${sha}" >> "$GITHUB_OUTPUT"
@@ -1098,8 +1098,8 @@ jobs:
             # does not treat this as a zero-activity round.
             if git rev-parse "FETCH_HEAD" >/dev/null 2>&1; then
               agent_files=$(git diff --name-only FETCH_HEAD..HEAD | wc -l | tr -d ' ')
-            elif git rev-parse --verify --quiet "HEAD~${unpushed}" >/dev/null 2>&1; then
-              agent_files=$(git diff --name-only "HEAD~${unpushed}..HEAD" | wc -l | tr -d ' ')
+            elif [ -n "${START_SHA:-}" ]; then
+              agent_files=$(git diff --name-only "${START_SHA}..HEAD" | wc -l | tr -d ' ')
             else
               agent_files=$(
                 git diff-tree --no-commit-id --name-only -r --root HEAD | wc -l | tr -d ' '
@@ -1148,7 +1148,7 @@ jobs:
 
             if [ "$UNPUSHED_COMMITS" -gt 0 ]; then
               echo "Found ${UNPUSHED_COMMITS} unpushed commit(s) from Muse — pushing them."
-              push_unpushed_commits "$UNPUSHED_COMMITS"
+              push_unpushed_commits
               exit 0
             fi
 
@@ -1176,11 +1176,12 @@ jobs:
           STATUS_ONLY_CHANGES=${STATUS_ONLY_CHANGES:-0}
           if [ "$STATUS_ONLY_CHANGES" -eq 0 ] && [ "$CHANGED_FILES" -gt 0 ] &&
             ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+            git reset -q -- agents/ 2>/dev/null || true
             git checkout -- agents/ 2>/dev/null || true
             UNPUSHED=$(count_unpushed)
             if [ "$UNPUSHED" -gt 0 ]; then
               echo "::notice::Found ${UNPUSHED} unpushed commit(s) from Muse — pushing them."
-              push_unpushed_commits "$UNPUSHED"
+              push_unpushed_commits
               exit 0
             fi
             echo "Only agent bootstrap files changed - skipping commit to reduce noise."
@@ -1202,7 +1203,7 @@ jobs:
             UNPUSHED=$(count_unpushed)
             if [ "$UNPUSHED" -gt 0 ]; then
               echo "::notice::Found ${UNPUSHED} unpushed commit(s) from Muse — pushing them."
-              push_unpushed_commits "$UNPUSHED"
+              push_unpushed_commits
               exit 0
             fi
             echo "changes-made=false" >> "$GITHUB_OUTPUT"
