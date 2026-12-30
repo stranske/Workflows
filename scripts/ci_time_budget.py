@@ -16,11 +16,13 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import hashlib
 import json
 import math
 import os
 import re
+import sys
 import tempfile
 import time
 from datetime import UTC, date, datetime, timedelta
@@ -57,6 +59,15 @@ CONTENTS_METADATA_ACCEPT = "application/vnd.github.object+json"
 THROTTLE_RETRY_BUDGET_SECONDS = 120.0
 CHECKPOINT_WAIT_SECONDS = 60.0
 CHECKPOINT_QUOTA_RESERVE = 250
+# Wall-clock seconds one invocation may spend on Actions backfill reads before
+# halting so checkpoint publishing, issue reconciliation, cache retention, and
+# artifact upload finish well below the workflow's 60-minute timeout.
+BACKFILL_WALL_CLOCK_BUDGET_SECONDS = 35 * 60.0
+BACKFILL_WALL_CLOCK_ERROR = "Backfill wall-clock budget exhausted"
+# Minimum elapsed seconds between incremental per-repo checkpoint publishes
+# during a multi-repo backfill so progress survives runner interruption without
+# creating a commit per repository on fast warm runs.
+CHECKPOINT_INTERVAL_SECONDS = 5 * 60.0
 
 
 class MeasurementStopped(RuntimeError):
@@ -65,6 +76,18 @@ class MeasurementStopped(RuntimeError):
     def __init__(self, message: str, *, run_summaries: dict):
         super().__init__(message)
         self.run_summaries = run_summaries
+
+
+def _backfill_budget_exhausted(deadline: float | None) -> bool:
+    return deadline is not None and time.monotonic() >= deadline
+
+
+def _configure_line_buffered_output() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            with contextlib.suppress(OSError, ValueError):
+                reconfigure(line_buffering=True)
 
 
 def _github_error_message(detail: Any) -> str:
@@ -161,6 +184,7 @@ class GitHub:
         self.token = token
         self.cache_dir = Path(os.environ.get("CI_TIME_BUDGET_CACHE", ".cache/ci-time-budget"))
         self.backfill_halted = False
+        self.backfill_deadline: float | None = None
         self.throttle_retry_budget = THROTTLE_RETRY_BUDGET_SECONDS
         self._session = api_client.requests.Session() if api_client.requests else None
 
@@ -171,7 +195,12 @@ class GitHub:
         return "/actions/" in path
 
     def _ensure_can_read(self, method: str, path: str) -> None:
-        if self.backfill_halted and self._blocks_backfill_reads(method, path):
+        if not self._blocks_backfill_reads(method, path):
+            return
+        if _backfill_budget_exhausted(self.backfill_deadline):
+            self.backfill_halted = True
+            raise RuntimeError(BACKFILL_WALL_CLOCK_ERROR)
+        if self.backfill_halted:
             raise RuntimeError("GitHub API rate limit exhausted")
 
     def run_jobs(self, repo: str, run: dict) -> list[dict]:
@@ -229,7 +258,12 @@ class GitHub:
         """Sleep as GitHub asks when the budget allows; otherwise stop backfill reads."""
         delay = _throttle_delay(headers)
         reserved = CHECKPOINT_WAIT_SECONDS if backfill else 0.0
-        if waits < 2 and delay <= self.throttle_retry_budget - reserved:
+        within_wall_clock = (
+            not backfill
+            or self.backfill_deadline is None
+            or delay <= self.backfill_deadline - time.monotonic()
+        )
+        if waits < 2 and delay <= self.throttle_retry_budget - reserved and within_wall_clock:
             self.throttle_retry_budget -= delay
             time.sleep(delay)
             return True
@@ -566,17 +600,31 @@ def measure(
     api: GitHub,
     now: datetime,
     prior_run_summaries: dict | None = None,
+    deadline: float | None = None,
 ) -> dict:
     if is_owner_excluded(repo):
         raise ValueError("Repository is excluded")
     start = now - timedelta(days=SERIES_WINDOW_DAYS)
     durable_summaries = prune_run_summaries(prior_run_summaries or {}, start)
     updated_summaries = dict(durable_summaries)
+    effective_deadline = (
+        deadline if deadline is not None else getattr(api, "backfill_deadline", None)
+    )
+    if _backfill_budget_exhausted(effective_deadline):
+        if hasattr(api, "backfill_halted"):
+            api.backfill_halted = True
+        raise MeasurementStopped(BACKFILL_WALL_CLOCK_ERROR, run_summaries=updated_summaries)
     samples: list[float] = []
     longest: dict = {}
     wall_clock: list[float] = []
     matched_reruns = 0
-    for run in gate_runs(api, repo, start, now):
+    try:
+        runs = gate_runs(api, repo, start, now)
+    except RuntimeError as exc:
+        if updated_summaries:
+            raise MeasurementStopped(str(exc), run_summaries=updated_summaries) from exc
+        raise
+    for run in runs:
         if run["conclusion"] not in {"success", "failure", "timed_out"}:
             continue
         identity = immutable_run_identity(repo, run)
@@ -588,6 +636,10 @@ def measure(
                 summary = candidate
         read_jobs = getattr(api, "run_jobs", None)
         if summary is None:
+            if _backfill_budget_exhausted(effective_deadline):
+                if hasattr(api, "backfill_halted"):
+                    api.backfill_halted = True
+                raise MeasurementStopped(BACKFILL_WALL_CLOCK_ERROR, run_summaries=updated_summaries)
             try:
                 jobs = (
                     read_jobs(repo, run)
@@ -1033,30 +1085,90 @@ def run(api: GitHub, repos: list[str], now: datetime) -> int:
     previous, sha = load_report(api)
     report: dict = {}
     errors: list[str] = []
-    for repo in sorted(set(repos) | {SOURCE_REPO}):
-        if is_owner_excluded(repo):
-            continue
-        try:
-            measured = measure(
-                repo,
-                api=api,
-                now=now,
-                prior_run_summaries=(previous.get(repo) or {}).get("run_summaries"),
+    target_repos = [
+        repo for repo in sorted(set(repos) | {SOURCE_REPO}) if not is_owner_excluded(repo)
+    ]
+    started_at = time.monotonic()
+    deadline = started_at + BACKFILL_WALL_CLOCK_BUDGET_SECONDS
+    last_checkpoint_at = started_at
+    pending_checkpoint_summaries = False
+    had_deadline_attr = hasattr(api, "backfill_deadline")
+    prior_deadline = getattr(api, "backfill_deadline", None)
+    effective_deadline = min(prior_deadline, deadline) if prior_deadline is not None else deadline
+    try:
+        api.backfill_deadline = effective_deadline
+    except AttributeError:
+        had_deadline_attr = False
+    try:
+        for index, repo in enumerate(target_repos):
+            previous_row = previous.get(repo, {})
+            previous_summaries = (previous_row or {}).get("run_summaries") or {}
+            if _backfill_budget_exhausted(effective_deadline):
+                if hasattr(api, "backfill_halted"):
+                    api.backfill_halted = True
+                report[repo] = observation(previous_row, None, now, repo=repo)
+                report[repo]["error"] = BACKFILL_WALL_CLOCK_ERROR
+                errors.append(f"{repo}: measurement unavailable")
+                print(
+                    f"{repo}: backfill skipped ({BACKFILL_WALL_CLOCK_ERROR}; "
+                    f"preserved {len(report[repo].get('run_summaries') or {})} run_summaries)"
+                )
+                continue
+            try:
+                measured = measure(
+                    repo,
+                    api=api,
+                    now=now,
+                    prior_run_summaries=previous_summaries or None,
+                )
+                run_summaries = measured.pop("_run_summaries", None)
+                report[repo] = observation(previous_row, measured, now, repo=repo)
+                if run_summaries is not None:
+                    report[repo]["run_summaries"] = run_summaries
+            except MeasurementStopped as exc:
+                report[repo] = observation(previous_row, None, now, repo=repo)
+                report[repo]["error"] = str(exc)
+                if exc.run_summaries:
+                    report[repo]["run_summaries"] = exc.run_summaries
+                errors.append(f"{repo}: measurement unavailable")
+                print(
+                    f"{repo}: measurement stopped ({exc}; "
+                    f"retained {len(report[repo].get('run_summaries') or {})} run_summaries)"
+                )
+            except (RuntimeError, ValueError, KeyError) as exc:
+                report[repo] = observation(previous_row, None, now, repo=repo)
+                report[repo]["error"] = str(exc)
+                errors.append(f"{repo}: measurement unavailable")
+            if set(report[repo].get("run_summaries") or {}) - set(previous_summaries):
+                pending_checkpoint_summaries = True
+            has_more_repos = index + 1 < len(target_repos)
+            backfill_stopped = _backfill_budget_exhausted(effective_deadline) or bool(
+                getattr(api, "backfill_halted", False)
             )
-            run_summaries = measured.pop("_run_summaries", None)
-            report[repo] = observation(previous.get(repo, {}), measured, now, repo=repo)
-            if run_summaries is not None:
-                report[repo]["run_summaries"] = run_summaries
-        except MeasurementStopped as exc:
-            report[repo] = observation(previous.get(repo, {}), None, now, repo=repo)
-            report[repo]["error"] = str(exc)
-            if exc.run_summaries:
-                report[repo]["run_summaries"] = exc.run_summaries
-            errors.append(f"{repo}: measurement unavailable")
-        except (RuntimeError, ValueError, KeyError) as exc:
-            report[repo] = observation(previous.get(repo, {}), None, now, repo=repo)
-            report[repo]["error"] = str(exc)
-            errors.append(f"{repo}: measurement unavailable")
+            if (
+                pending_checkpoint_summaries
+                and has_more_repos
+                and not backfill_stopped
+                and time.monotonic() - last_checkpoint_at >= CHECKPOINT_INTERVAL_SECONDS
+            ):
+                checkpoint = {
+                    name: report[name] if name in report else previous[name]
+                    for name in target_repos
+                    if name in report or name in previous
+                }
+                sha = publish(checkpoint, api=api, sha=sha)
+                last_checkpoint_at = time.monotonic()
+                pending_checkpoint_summaries = False
+                print(
+                    f"{repo}: checkpointed run_summaries "
+                    f"({len(report[repo].get('run_summaries') or {})} retained)"
+                )
+    finally:
+        if had_deadline_attr:
+            api.backfill_deadline = prior_deadline
+        elif hasattr(api, "backfill_deadline"):
+            with contextlib.suppress(AttributeError):
+                delattr(api, "backfill_deadline")
     # Persist first detection before filing. A crash or denied issue write cannot
     # erase the start of the <24h filing-latency clock on the next daily run.
     sha = publish(report, api=api, sha=sha)
@@ -1088,6 +1200,7 @@ def run(api: GitHub, repos: list[str], now: datetime) -> int:
 
 
 def main() -> int:
+    _configure_line_buffered_output()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.parse_args()
     token = os.environ.get("GH_TOKEN", "")

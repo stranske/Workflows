@@ -44,6 +44,7 @@ jobs:
         env:
           # Never silently fall back to the source-only workflow token.
           GH_TOKEN: ${{ secrets.OWNER_PR_PAT || secrets.SERVICE_BOT_PAT }}
+          PYTHONUNBUFFERED: "1"
         run: |
           set -euo pipefail
           python -m scripts.ci_time_budget | tee ci-time-budget.txt
