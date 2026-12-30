@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 import yaml
+from scripts.list_registered_consumer_repos import extract_repos
+from scripts.sync_manifest_compiler import compile_manifest
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "agents_guard_3898"
@@ -99,9 +101,9 @@ def test_guard_publisher_is_manifest_managed_and_template_aligned():
     source_env = dict(publishers[0]["env"])
     assert source_env.pop("ROUTING_EVIDENCE") == "${{ needs.routing_preflight.outputs.evidence }}"
     receiver_env = dict(publishers[1]["env"])
-    assert receiver_env.pop("ROUTING_EVIDENCE") == "${{ needs.routing_preflight.outputs.evidence }}"
-    assert receiver_env.pop("REFRESHED_EVIDENCE") == "${{ steps.routing_refresh.outputs.evidence }}"
-    assert receiver_env.pop("ROUTING_RESULT") == "${{ steps.routing_refresh.outputs.result }}"
+    assert "ROUTING_EVIDENCE" not in receiver_env
+    assert "REFRESHED_EVIDENCE" not in receiver_env
+    assert "ROUTING_RESULT" not in receiver_env
     assert source_env == receiver_env
     source_script, receiver_script = [dict(step["with"]) for step in publishers]
     for publisher in (source_script, receiver_script):
@@ -1209,47 +1211,83 @@ const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
 
 
 def test_lms_assessment_reaches_publisher_after_github_script_sets_its_return_output():
+    """learning-management-system now gets the shared guard, so no second wakeup carries its result.
+
+    A label change starts the guard itself, and the evaluation step hands its outputs to the
+    step that writes the commit status.
+    """
     workflow = yaml.safe_load(
         (ROOT / "templates/consumer-repo/.github/workflows/agents-guard.yml").read_text()
     )
+    triggers = workflow[True]
+    assert "workflow_run" not in triggers
+    assert {"labeled", "unlabeled"} <= set(triggers["pull_request_target"]["types"])
+    assert list(workflow["jobs"]) == ["guard"]
     steps = workflow["jobs"]["guard"]["steps"]
-    refresh = next(step for step in steps if step.get("id") == "routing_refresh")
-    publisher = next(step for step in steps if step["name"] == "Report agents guard commit status")
-    assert publisher["env"]["ROUTING_RESULT"] == "${{ steps.routing_refresh.outputs.result }}"
-    assert refresh["env"]["READ_CURRENT_STATUS"] == "true"
-    script = refresh["with"]["script"]
-    adapter = script[script.index("const result = await evaluateLmsRoutingWakeup();") :]
-    # github-script writes the encoded return value to result after the inline script finishes.
-    runner = """
-const script = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
-const outputs = {};
-const evidence = { pr: 891, head: '140478117fd935c69deb76ee64cd21a8c5583424' };
-const input = { evidence, assessment: { eligible: true, state: 'success', description: 'Guard passed',
-  evaluation: { summary: 'Allowed' } }, previous: { id: 60404692789, state: 'success' } };
-const run = new (Object.getPrototypeOf(async () => {}).constructor)('core', 'evaluateLmsRoutingWakeup', script);
-process.env.READ_CURRENT_STATUS = 'true';
-run({ setOutput: (key, value) => { outputs[key] = value; } }, async () => input).then(value => {
-  outputs.result = JSON.stringify(value) ?? '';
-  process.stdout.write(JSON.stringify(outputs));
-}).catch(error => { console.error(error); process.exitCode = 1; });
-"""
-    out = json.loads(
-        subprocess.check_output(["node", "-e", runner], input=json.dumps(adapter), text=True)
-    )
-    assert out["result"], "the hosted action overwrote its result with an empty return value"
-    assessment = json.loads(out["result"])
-    assert assessment["state"] == "success" and assessment["eligible"] is True
-    assert assessment["previous"]["id"] == 60404692789
-    assert json.loads(out["evidence"])["head"] == out["head_sha"]
+    ids = [step.get("id") for step in steps]
+    assert ids.index("evaluate") < ids.index("publish_status")
+    publisher = steps[ids.index("publish_status")]
+    assert "github.event_name == 'pull_request_target'" in publisher["if"]
+    assert publisher["env"]["EVALUATE_OUTCOME"] == "${{ steps.evaluate.outcome }}"
+    assert publisher["env"]["BLOCKED"] == "${{ steps.evaluate.outputs.blocked }}"
+
+
+RECEIVER_CHECKS = (
+    ".github/workflows/agents-guard.yml",
+    ".github/workflows/pr-46-dependency-repair-contract.yml",
+)
+
+
+def _delivered_sources(target: str) -> dict[str, list[str]]:
+    """Return, for each registered receiver, every manifest source that lands on ``target``."""
+    plan = compile_manifest(ROOT / ".github/sync-manifest.yml", repo_root=ROOT).to_plan()
+    receivers = extract_repos(ROOT / ".github/workflows/maint-68-sync-consumer-repos.yml")
+    found: dict[str, list[str]] = {repo: [] for repo in receivers}
+    for entry in plan["entries"]:
+        base = entry["target"].rstrip("/")
+        source = entry["resolved_source"].rstrip("/")
+        if entry.get("is_directory"):
+            if not target.startswith(f"{base}/"):
+                continue
+            source = f"{source}/{target[len(base) + 1 :]}"
+            if not (ROOT / source).is_file():
+                continue
+        elif base != target:
+            continue
+        only = entry.get("include_repos") or receivers
+        skipped = {
+            item["repo"] if isinstance(item, dict) else item for item in entry.get("skip_repos", [])
+        }
+        for repo in receivers:
+            if repo in only and repo not in skipped:
+                found[repo].append(source)
+    return found
+
+
+@pytest.mark.parametrize("target", RECEIVER_CHECKS)
+def test_all_receivers_get_one_guard_version(target):
+    delivered = _delivered_sources(target)
+    assert len(delivered) >= 16
+    expected = [f"templates/consumer-repo/{target}"]
+    assert {repo: found for repo, found in delivered.items() if found != expected} == {}
+
+
+def test_no_delivered_workflow_is_limited_to_one_receiver():
+    """A job condition that names a receiver makes a fleet template a private copy."""
+    named = []
+    for path in sorted((ROOT / "templates/consumer-repo").rglob("*.yml")):
+        if "workflows" not in path.parts:
+            continue
+        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for name, job in (workflow.get("jobs") or {}).items():
+            if "stranske/learning-management-system" in str(job.get("if", "")):
+                named.append(f"{path.relative_to(ROOT)}:{name}")
+    assert named == []
 
 
 GUARD_WORKFLOW_COPIES = [
     pytest.param(".github/workflows/agents-guard.yml", id="source"),
-    pytest.param("templates/consumer-repo/.github/workflows/agents-guard.yml", id="template-lms"),
-    pytest.param(
-        "templates/consumer-repo/overrides/pr46-legacy/agents-guard.yml",
-        id="template-pr46-legacy",
-    ),
+    pytest.param("templates/consumer-repo/.github/workflows/agents-guard.yml", id="template"),
 ]
 
 
