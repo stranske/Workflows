@@ -67,6 +67,7 @@ def test_keepalive_loop_rejects_foreign_recovery_owner_markers() -> None:
     command = [
         "node",
         "--test",
+        "--test-isolation=none",
         "--test-reporter=tap",
         f"--test-name-pattern=^{re.escape(test_name)}$",
         str(test_file),
