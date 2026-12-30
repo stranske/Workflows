@@ -156,6 +156,7 @@ async function listFailedGateRunsChronological(octokit, owner, repo, options) {
       owner,
       repo,
       workflow_id: workflowId,
+      event: 'pull_request',
       status: 'failure',
       created: `>=${new Date(rolloutTime).toISOString()}`,
       per_page: 100,

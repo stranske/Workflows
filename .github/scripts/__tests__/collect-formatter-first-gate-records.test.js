@@ -44,6 +44,7 @@ function actionsClient({ candidateRuns, archives, gateInventory, earlierAutofixJ
     }),
     listWorkflowRuns: async (params) => {
       if (params.workflow_id === 100) {
+        assert.equal(params.event, 'pull_request');
         assert.equal(params.status, 'failure');
         assert.equal(params.created, '>=2026-12-30T11:00:00.000Z');
         return { data: gateInventory ?? { workflow_runs: [gate], total_count: 1 } };
