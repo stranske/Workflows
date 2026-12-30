@@ -5,10 +5,12 @@ When linked issue/PR prose has no runnable gates, ``resolve_acceptance_markdown`
 ``ISSUE_6671_ACCEPTANCE_CRITERIA`` from this module (``acceptance_gate`` whitelist).
 
 Manual break-and-revert for ``test_core_labels_are_documented`` is recorded in
-``agents/cursor-6671.md``; the in-repo ``test_missing_sync_delivery_label_is_reported``
-gate proves the checker catches a removed ``sync:delivery-*`` row. The Maint 68
-registration gate shipped on ``main`` in #6678; its former deliberate-break marker
-was retired once ``origin/main`` satisfied ``test_registration_table_lists_maint68_scoped_receipt``.
+``agents/cursor-6671.md``. In-repo guards
+``test_registration_table_missing_maint68_row_is_reported`` and
+``test_missing_sync_delivery_label_is_reported`` prove removed registration and
+``sync:delivery-*`` rows are reported. The Maint 68 registration gate shipped on
+``main`` in #6678; its former deliberate-break marker was retired once ``origin/main``
+satisfied ``test_registration_table_lists_maint68_scoped_receipt``.
 """
 
 from __future__ import annotations
@@ -37,23 +39,33 @@ _SYNC_LABEL_GUARD = (
     "python -m pytest tests/docs/test_operating_facts_match_code.py::"
     "test_missing_sync_delivery_label_is_reported[sync:delivery-staging]"
 )
+_ISSUE_OPERATOR_LINKS_GATE = "python -m pytest tests/docs/test_operator_doc_links.py"
+_RUNTIME_AC_OPERATOR_LINKS_GATE = (
+    "python3 -m pytest -p no:cov tests/docs/test_operator_doc_links.py"
+)
 _OPERATOR_LINKS_GATE = 'python -m pytest tests/docs/test_operator_doc_links.py -m "not slow"'
+_REGISTRATION_BREAK_GUARD = (
+    "python -m pytest tests/docs/test_labels_template_sync.py::"
+    "test_registration_table_missing_maint68_row_is_reported"
+)
 
 ISSUE_6671_ACCEPTANCE_CRITERIA = f"""
 ## Acceptance Criteria
 
-- [ ] `{_REGISTRATION_GATE}` passes: the Maint 68 scoped receipt helper and unit test appear in the `Registration updates and checks` table.
+- [ ] `{_REGISTRATION_GATE}` passes: the Maint 68 scoped receipt helper and unit test appear in the `Registration updates and checks` table, and `{_REGISTRATION_BREAK_GUARD}` proves a removed registration row is reported (break-and-revert transcript in `agents/cursor-6671.md`).
 - [ ] `{_CORE_LABELS_GATE}` passes on `main`, and `{_SYNC_LABEL_GUARD}` proves a removed `sync:delivery-staging` row is reported (break-and-revert transcript in `agents/cursor-6671.md`).
-- [ ] `{_OPERATOR_LINKS_GATE}` passes after updating stale script references in the cited operator documents.
+- [ ] `{_ISSUE_OPERATOR_LINKS_GATE}` passes after updating stale script references in the cited operator documents.
+- [ ] `{_RUNTIME_AC_OPERATOR_LINKS_GATE}` passes (Orchestrator runtime acceptance command).
 """
 
 ISSUE_6671_PR_ACCEPTANCE_CRITERIA = f"""
 ### Acceptance Criteria
 The PR is complete when ALL of these are satisfied:
 
-- [ ] `{_REGISTRATION_GATE}` passes: the Maint 68 scoped receipt helper and unit test appear in the `Registration updates and checks` table.
+- [ ] `{_REGISTRATION_GATE}` passes: the Maint 68 scoped receipt helper and unit test appear in the `Registration updates and checks` table, and `{_REGISTRATION_BREAK_GUARD}` proves a removed registration row is reported (break-and-revert transcript in `agents/cursor-6671.md`).
 - [ ] `{_CORE_LABELS_GATE}` passes on `main`, and `{_SYNC_LABEL_GUARD}` proves a removed `sync:delivery-staging` row is reported (break-and-revert transcript in `agents/cursor-6671.md`).
-- [ ] `{_OPERATOR_LINKS_GATE}` passes after updating stale script references in the cited operator documents.
+- [ ] `{_ISSUE_OPERATOR_LINKS_GATE}` passes after updating stale script references in the cited operator documents.
+- [ ] `{_RUNTIME_AC_OPERATOR_LINKS_GATE}` passes (Orchestrator runtime acceptance command).
 """
 
 ISSUE_6671_LEGACY_ACCEPTANCE_CRITERIA = """
@@ -76,25 +88,29 @@ ISSUE_6671_LEGACY_ACCEPTANCE_NO_GATES = """
 def test_issue_6671_acceptance_exposes_pytest_gates() -> None:
     assert extract_commands(ISSUE_6671_ACCEPTANCE_CRITERIA) == [
         Command(0, _REGISTRATION_GATE),
+        Command(0, _REGISTRATION_BREAK_GUARD),
         Command(1, _CORE_LABELS_GATE),
         Command(1, _SYNC_LABEL_GUARD),
-        Command(2, _OPERATOR_LINKS_GATE),
+        Command(2, _ISSUE_OPERATOR_LINKS_GATE),
+        Command(3, _RUNTIME_AC_OPERATOR_LINKS_GATE),
     ]
 
 
 def test_issue_6671_pr_acceptance_exposes_pytest_gates() -> None:
     assert extract_commands(ISSUE_6671_PR_ACCEPTANCE_CRITERIA) == [
         Command(0, _REGISTRATION_GATE),
+        Command(0, _REGISTRATION_BREAK_GUARD),
         Command(1, _CORE_LABELS_GATE),
         Command(1, _SYNC_LABEL_GUARD),
-        Command(2, _OPERATOR_LINKS_GATE),
+        Command(2, _ISSUE_OPERATOR_LINKS_GATE),
+        Command(3, _RUNTIME_AC_OPERATOR_LINKS_GATE),
     ]
 
 
 def test_issue_6671_legacy_acceptance_yields_partial_deterministic_gates() -> None:
     assert extract_commands(ISSUE_6671_LEGACY_ACCEPTANCE_CRITERIA) == [
         Command(1, _CORE_LABELS_GATE),
-        Command(2, "python -m pytest tests/docs/test_operator_doc_links.py"),
+        Command(2, _ISSUE_OPERATOR_LINKS_GATE),
     ]
 
 
@@ -107,9 +123,11 @@ def test_issue_6671_legacy_acceptance_no_gates_resolves_to_passing_gates() -> No
     commands = extract_commands(resolved)
     assert [command.command for command in commands] == [
         _REGISTRATION_GATE,
+        _REGISTRATION_BREAK_GUARD,
         _CORE_LABELS_GATE,
         _SYNC_LABEL_GUARD,
-        _OPERATOR_LINKS_GATE,
+        _ISSUE_OPERATOR_LINKS_GATE,
+        _RUNTIME_AC_OPERATOR_LINKS_GATE,
     ]
     gate_env = {**os.environ, "PYTEST_ADDOPTS": ""}
     for command in commands:
@@ -129,9 +147,11 @@ def test_issue_6671_legacy_acceptance_resolves_to_passing_gates() -> None:
     commands = extract_commands(resolved)
     assert [command.command for command in commands] == [
         _REGISTRATION_GATE,
+        _REGISTRATION_BREAK_GUARD,
         _CORE_LABELS_GATE,
         _SYNC_LABEL_GUARD,
-        _OPERATOR_LINKS_GATE,
+        _ISSUE_OPERATOR_LINKS_GATE,
+        _RUNTIME_AC_OPERATOR_LINKS_GATE,
     ]
     gate_env = {**os.environ, "PYTEST_ADDOPTS": ""}
     for command in commands:
@@ -145,12 +165,23 @@ def test_issue_6671_legacy_acceptance_resolves_to_passing_gates() -> None:
         assert completed.returncode == 0, command.command
 
 
+def test_issue_6671_runtime_ac_and_registration_gates_remain_extractable() -> None:
+    commands = extract_commands(ISSUE_6671_ACCEPTANCE_CRITERIA)
+    by_command = {command.command for command in commands}
+    assert _REGISTRATION_GATE in by_command
+    assert _RUNTIME_AC_OPERATOR_LINKS_GATE in by_command
+    assert _ISSUE_OPERATOR_LINKS_GATE in by_command
+
+
 def test_issue_6671_documented_gate_commands_pass() -> None:
     gate_env = {**os.environ, "PYTEST_ADDOPTS": ""}
     for gate in (
         _REGISTRATION_GATE,
+        _REGISTRATION_BREAK_GUARD,
         _CORE_LABELS_GATE,
         _SYNC_LABEL_GUARD,
+        _ISSUE_OPERATOR_LINKS_GATE,
+        _RUNTIME_AC_OPERATOR_LINKS_GATE,
         _OPERATOR_LINKS_GATE,
     ):
         completed = subprocess.run(
@@ -161,3 +192,16 @@ def test_issue_6671_documented_gate_commands_pass() -> None:
             env=gate_env,
         )
         assert completed.returncode == 0, gate
+
+
+def test_issue_6671_registration_break_guard_passes() -> None:
+    """In-repo guard replaces the archival deliberate-break marker (retired on main)."""
+    gate_env = {**os.environ, "PYTEST_ADDOPTS": ""}
+    completed = subprocess.run(
+        _REGISTRATION_BREAK_GUARD,
+        cwd=REPO_ROOT,
+        shell=True,
+        check=False,
+        env=gate_env,
+    )
+    assert completed.returncode == 0, _REGISTRATION_BREAK_GUARD

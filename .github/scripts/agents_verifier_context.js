@@ -789,11 +789,11 @@ function positiveEvidenceLines(text) {
     // Remaining prose is never granted evidence scope by a preceding header.
     const remainder = line.trimStart()
       .replace(/^(?:(?:[-+*]|\d+[.)])\s+)?(?:\[[ xX]\]\s+)?/, '')
-      .replace(/\[[^\]\n]*\]\((?:https?:\/\/[^\s)]+)?\/actions\/runs\/\d+(?:[/?#][^\s)]*)?\)/g, '')
-      .replace(/<?(?:https?:\/\/[^\s<>`]+)?\/actions\/runs\/\d+(?:[/?#][^\s<>`]+)?>?/g, '')
+      .replace(/\[[^\]\n]*\]\((?:https?:\/\/[^\s)]+)?\/actions\/(?:runs|artifacts)\/\d+(?:[/?#][^\s)]*)?\)/g, '')
+      .replace(/<?(?:https?:\/\/[^\s<>`]+)?\/actions\/(?:runs|artifacts)\/\d+(?:[/?#][^\s<>`]+)?>?/g, '')
       .replace(/[)\]}]+$/g, '')
       .replace(/[`*_\s,;.!?:<>)-]/g, '');
-    if (section && extractReferencedRunIds([line]).length && !remainder) {
+    if (section && (extractReferencedRunIds([line]).length || /\/actions\/artifacts\/\d+(?!\d)/.test(line)) && !remainder) {
       selected.push(line);
       continue;
     }
@@ -1323,7 +1323,11 @@ async function fetchVerifierEvidence({
   const criteriaChannels = requiredEvidenceChannels instanceof Set
     ? requiredEvidenceChannels : new Set(['comments', 'artifacts']);
   const diagnostics = { counters: { comment_pages: 0, comment_records: 0, comment_chars: 0, body_chars: 0, artifact_chars: 0, run_pages: 0, run_records: 0, artifact_pages: 0, artifact_records: 0, archive_bytes: 0, extracted_bytes: 0, entries: 0, unsupported_payloads: 0, provenance_failures: 0 }, failures: [] };
-  const fail = (channel, kind, detail, scope) => diagnostics.failures.push({ channel, kind, detail, ...scope });
+  const fail = (channel, kind, detail, scope) => {
+    const entry = { channel, kind, detail, ...scope };
+    diagnostics.failures.push(entry);
+    return entry;
+  };
   const commentPageLimit = positiveLimit('VERIFIER_EVIDENCE_COMMENT_PAGES', 10);
   const totalArchiveBytes = positiveLimit('VERIFIER_EVIDENCE_TOTAL_ARCHIVE_BYTES', 32 * 1024 * 1024);
   const totalExtractBytes = positiveLimit('VERIFIER_EVIDENCE_TOTAL_EXTRACT_BYTES', 64 * 1024 * 1024);
@@ -1629,6 +1633,7 @@ async function fetchVerifierEvidence({
     }
   }
   const unresolvedCitedArtifactIds = new Set(citedArtifactIds);
+  const unresolvedArtifactDiscoveryFailures = [];
   const citedRunIds = new Set(extractReferencedRunIds(prEvidenceLines));
   const explicitEvidenceRunIds = new Set(citedRunIds);
   const explicitReferenceTexts = explicitEvidenceRunIds.size || artifactSelectors.length
@@ -1666,10 +1671,12 @@ async function fetchVerifierEvidence({
   const historicalExplicitRunIds = new Set();
   const seenRunIds = new Set();
   let artifactIncomplete = allRunIds.length > referencedRunIds.length;
-  if (artifactIncomplete) fail('artifacts', 'reference_record', 'explicit reference union exceeds run limit', {
-    required_material: allRunIds.slice(referencedRunIds.length).some(runId =>
-      citedRunIds.has(runId) || sourceIssueLabelledRunIds.has(runId)),
-  });
+  if (artifactIncomplete) unresolvedArtifactDiscoveryFailures.push(
+    fail('artifacts', 'reference_record', 'explicit reference union exceeds run limit', {
+      required_material: allRunIds.slice(referencedRunIds.length).some(runId =>
+        citedRunIds.has(runId) || sourceIssueLabelledRunIds.has(runId)),
+    })
+  );
   const referenceInspectionComplete = body.complete && referenceSourcesComplete && proseClassificationComplete
     && (comments.complete || !criteriaChannels.has('comments'));
   diagnostics.references = {
@@ -1682,7 +1689,7 @@ async function fetchVerifierEvidence({
   if (!referenceInspectionComplete) {
     artifactIncomplete = true;
     artifacts.reason = 'reference-bearing body, comments, or linked issue sources were not completely inspected';
-    fail('artifacts', 'reference_source', artifacts.reason);
+    unresolvedArtifactDiscoveryFailures.push(fail('artifacts', 'reference_source', artifacts.reason));
   }
 
   const commitShas = Array.from(new Set((associatedCommitShas || []).filter(Boolean)));
@@ -1943,7 +1950,7 @@ async function fetchVerifierEvidence({
         if (result.failure) {
           listing.failure = result.failure;
           listing.detail = `${workflowId || 'repository'}: ${result.detail || result.failure}`;
-          fail('artifacts', `run_${result.failure}`, listing.detail);
+          unresolvedArtifactDiscoveryFailures.push(fail('artifacts', `run_${result.failure}`, listing.detail));
         }
       }
       const workflowRuns = listing.items;
@@ -1951,7 +1958,7 @@ async function fetchVerifierEvidence({
         associatedRunDiscoveryComplete = false;
         artifactIncomplete = true;
         artifacts.reason = `workflow run discovery for commit ${commitSha} exceeded the bounded result limit${listing.detail ? `: ${listing.detail}` : ""}`;
-        fail('artifacts', `run_${listing.failure}`, artifacts.reason);
+        unresolvedArtifactDiscoveryFailures.push(fail('artifacts', `run_${listing.failure}`, artifacts.reason));
       }
       for (const workflowRun of workflowRuns) {
         if (String(workflowRun?.head_sha || '').toLowerCase() !== commitSha.toLowerCase()) {
@@ -1979,7 +1986,7 @@ async function fetchVerifierEvidence({
             artifactIncomplete = true;
             artifacts.reason = 'workflow run count limit prevented complete artifact inspection';
             associatedRunDiscoveryComplete = false;
-            fail('artifacts', 'run_record', artifacts.reason);
+            unresolvedArtifactDiscoveryFailures.push(fail('artifacts', 'run_record', artifacts.reason));
             break;
           }
           seenRunIds.add(runId);
@@ -1993,7 +2000,7 @@ async function fetchVerifierEvidence({
       associatedRunDiscoveryComplete = false;
       artifactIncomplete = true;
       artifacts.reason = `workflow run discovery failed for commit ${commitSha}: ${error.message}`;
-      fail('artifacts', evidenceFailureKind(error), artifacts.reason);
+      unresolvedArtifactDiscoveryFailures.push(fail('artifacts', evidenceFailureKind(error), artifacts.reason));
       core?.warning?.(`Verifier workflow-run discovery unavailable: ${error.message}`);
     }
   }
@@ -2255,7 +2262,15 @@ async function fetchVerifierEvidence({
       diagnostics.counters.provenance_failures+=1;
     }
   }
-  const blockingOptionalArtifactFailures = diagnostics.failures.some(failure =>
+  if (unresolvedCitedArtifactIds.size > 0) {
+    for (const failure of unresolvedArtifactDiscoveryFailures) {
+      failure.required_material = true;
+    }
+  }
+  const blockingOptionalArtifactFailures = (
+    unresolvedCitedArtifactIds.size > 0
+    && (!associatedRunDiscoveryComplete || !referenceInspectionComplete || allRunIds.length > referencedRunIds.length)
+  ) || diagnostics.failures.some(failure =>
     failure.channel === 'artifacts'
       && (failure.required_material || failure.kind === 'provenance' || failure.kind === 'expired'));
   if (artifactIncomplete) {
