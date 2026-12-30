@@ -787,3 +787,134 @@ def test_publish_does_not_split_for_other_failures_or_verification(
         )
         == 79
     )  # fmt: skip
+
+
+def test_count_unpushed_distinguishes_counted_missing_and_unreadable(
+    agent_repo: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 1. Reachable remote with branch: counts exact unpushed commits (1).
+    counted = pac.count_unpushed_commits(str(agent_repo["remote"]), "feature", sleep_seconds=0)
+    assert counted.status == pac.COUNT_OK
+    assert counted.count == 1
+
+    # 2. Reachable remote without branch yet: distinguishes branch_missing and counts HEAD.
+    missing = pac.count_unpushed_commits(
+        str(agent_repo["remote"]), "brand-new-branch", sleep_seconds=0
+    )
+    assert missing.status == pac.COUNT_BRANCH_MISSING
+    assert missing.count == 2  # base + agent commit
+
+    # 3. Unreachable remote: retries limited times, preserves commits, names HEAD, exits 1.
+    artifact_dir = tmp_path / "preserved"
+    status = pac.main(
+        [
+            "count-unpushed",
+            "--remote",
+            str(tmp_path / "does-not-exist.git"),
+            "--branch",
+            "feature",
+            "--attempts",
+            "2",
+            "--sleep-seconds",
+            "0",
+            "--artifact-dir",
+            str(artifact_dir),
+        ]
+    )
+    assert status == 1
+    err = capsys.readouterr().err
+    head_sha = _git(agent_repo["work"], "rev-parse", "HEAD")
+    assert "attempt 1/2" in err and "attempt 2/2" in err
+    assert head_sha in err
+    assert (artifact_dir / "unpushed-commits.bundle").is_file()
+    assert (artifact_dir / "unpushed-commits.patch").is_file()
+    assert (artifact_dir / "receipt.txt").is_file()
+    assert _outputs(agent_repo["output"])["unpushed-commits-artifact"] == str(artifact_dir)
+
+
+def test_count_unpushed_retries_transient_fetch_failure(
+    agent_repo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = 0
+    real_fetch = pac.fetch_branch_status
+
+    def flaky_fetch(remote: str, branch: str) -> tuple[str, str]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return pac.COUNT_UNREADABLE, "transient network error"
+        return real_fetch(remote, branch)
+
+    monkeypatch.setattr(pac, "fetch_branch_status", flaky_fetch)
+    result = pac.count_unpushed_commits(
+        str(agent_repo["remote"]), "feature", attempts=3, sleep_seconds=0
+    )
+    assert calls == 2
+    assert result.status == pac.COUNT_OK
+    assert result.count == 1
+
+
+def test_sanitize_git_output_strips_https_credentials() -> None:
+    raw = "fatal: unable to access 'https://x-access-token:ghs_secret123@github.com/o/r.git/': err"
+    sanitized = pac._sanitize_git_output(raw)
+    assert "ghs_secret123" not in sanitized
+    assert "https://***@github.com/o/r.git/" in sanitized
+
+
+@pytest.mark.parametrize("with_tracking_ref", [True, False])
+def test_preserve_unpushed_commits_recovery_restores_full_commit_range(
+    agent_repo: dict[str, Any], tmp_path: Path, with_tracking_ref: bool
+) -> None:
+    work = _reset_to_base(agent_repo)
+    base = agent_repo["base"]
+    if with_tracking_ref:
+        _git(work, "update-ref", "refs/remotes/origin/feature", base)
+
+    # Create two unpushed commits adding separate files; the second also builds on the first.
+    (work / "src/first.py").write_text("FIRST = 1\n", encoding="utf-8")
+    _git(work, "add", "src/first.py")
+    _git(work, "commit", "-q", "-m", "first unpushed commit")
+    first_sha = _git(work, "rev-parse", "HEAD")
+
+    (work / "src/first.py").write_text("FIRST = 2\n", encoding="utf-8")
+    (work / "src/second.py").write_text("SECOND = 1\n", encoding="utf-8")
+    _git(work, "add", "src/first.py", "src/second.py")
+    _git(work, "commit", "-q", "-m", "second unpushed commit")
+    second_sha = _git(work, "rev-parse", "HEAD")
+
+    artifact_dir = tmp_path / f"preserved-{with_tracking_ref}"
+    pac.preserve_unpushed_commits("feature", artifact_dir, reason="network timeout")
+
+    receipt = (artifact_dir / "receipt.txt").read_text(encoding="utf-8")
+    if with_tracking_ref:
+        assert f"base: {base}\n" in receipt
+        assert first_sha in receipt and second_sha in receipt
+        expected_cmd = (
+            f"git fetch unpushed-commits.bundle HEAD && git cherry-pick {base}..FETCH_HEAD"
+        )
+    else:
+        assert "base: none (full history)\n" in receipt
+        expected_cmd = "git fetch unpushed-commits.bundle HEAD && git cherry-pick HEAD..FETCH_HEAD"
+    assert f"  {expected_cmd}\n" in receipt
+
+    # Follow the exact receipt recovery command in a fresh clone (including one that has moved
+    # ahead on an unrelated file) and verify both preserved commits are restored in order.
+    recovery_repo = tmp_path / f"recovery-{with_tracking_ref}"
+    subprocess.run(
+        ["git", "clone", "-q", str(agent_repo["remote"]), str(recovery_repo)], check=True
+    )
+    (recovery_repo / "src/concurrent.py").write_text("CONCURRENT = True\n", encoding="utf-8")
+    _git(recovery_repo, "add", "src/concurrent.py")
+    _git(recovery_repo, "commit", "-q", "-m", "concurrent remote commit")
+
+    bundle_copy = recovery_repo / "unpushed-commits.bundle"
+    bundle_copy.write_bytes((artifact_dir / "unpushed-commits.bundle").read_bytes())
+    subprocess.run(["sh", "-c", expected_cmd], cwd=recovery_repo, check=True)
+
+    assert (recovery_repo / "src/concurrent.py").read_text(
+        encoding="utf-8"
+    ) == "CONCURRENT = True\n"
+    assert (recovery_repo / "src/first.py").read_text(encoding="utf-8") == "FIRST = 2\n"
+    assert (recovery_repo / "src/second.py").read_text(encoding="utf-8") == "SECOND = 1\n"
+    subjects = _git(recovery_repo, "log", "-2", "--format=%s").splitlines()
+    assert subjects == ["second unpushed commit", "first unpushed commit"]

@@ -201,7 +201,17 @@ exec(compile(sys.stdin.read(), "<publisher>", "exec"))
         "HEAD_REF": "topic",
         "HEAD_REPO": REPO,
         "PR_HEAD": head,
+        "START_SHA": head,
+        "RECOVERY_ARTIFACT": "codex-blocked-delivery-1-1",
+        "BLOCKED_DELIVERY_DIR": "codex-blocked-delivery",
+        "RUNNER_TEMP": str(tmp_path / "runner-temp"),
     }
+    # The hosted job checks this repository out under .workflows-lib.
+    library = local / ".workflows-lib/scripts"
+    library.mkdir(parents=True)
+    (library / "runner_lib").symlink_to(ROOT / "scripts/runner_lib")
+    with (local / ".git/info/exclude").open("a", encoding="utf-8") as exclude:
+        exclude.write("\n.workflows-lib\n")
     return worker, final, local, bare, patch, env, calls, outputs
 
 
@@ -219,6 +229,13 @@ def run_final(publisher):
     )
 
 
+def assert_work_saved(env, outputs):
+    """A closed pull request gets no push, so the commit must be in the uploaded folder."""
+    assert outputs["artifact"] == env["RECOVERY_ARTIFACT"]
+    bundle = Path(env["RUNNER_TEMP"]) / env["BLOCKED_DELIVERY_DIR"] / "commits.bundle"
+    assert bundle.is_file()
+
+
 @pytest.mark.parametrize("work", ["staged-work", "existing-commit", "artifact-and-commit"])
 def test_closed_pr_refuses_final_publication(publisher, work):
     _, final, local, bare, patch, env, _, _ = publisher
@@ -234,6 +251,7 @@ def test_closed_pr_refuses_final_publication(publisher, work):
     result, calls, outputs = run_final(publisher)
     assert result.returncode == 0, result.stderr
     assert calls == ["read"], "closed PR must make zero Git push attempts"
+    assert_work_saved(env, outputs)
     assert outputs["changes-made"] == "false"
     assert outputs["commit-sha"] == ""
 
@@ -271,6 +289,8 @@ def test_publication_matches_open_target(publisher, state, head_repo, mode, pr_n
     published = "push" in calls
     if published or (mode == "autofix" and state == "closed"):
         assert result.returncode == 0, result.stderr
+        if not published:
+            assert_work_saved(env, outputs)
     else:
         assert result.returncode != 0, result.stderr
     assert outputs["changes-made"] == str(published).lower()
@@ -315,6 +335,7 @@ def test_closed_pr_with_conflicting_existing_commit_skips_publication(publisher,
     assert result.returncode == 0, result.stderr
     assert calls == ["read"]
     assert outputs["changes-made"] == "false"
+    assert_work_saved(env, outputs)
     assert outputs["commit-sha"] == ""
 
 
