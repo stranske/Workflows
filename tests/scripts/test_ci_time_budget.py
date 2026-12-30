@@ -550,7 +550,7 @@ def test_daily_runs_reload_native_sources_and_publish_before_recovery_closure(
         }
     )
 
-    def measure(repo, *, api, now):
+    def measure(repo, *, api, now, prior_run_summaries=None):
         assert repo == budget.SOURCE_REPO
         if now == NOW + timedelta(days=3) and interruption == "unavailable":
             raise RuntimeError("Actions unavailable")
@@ -714,8 +714,9 @@ def test_github_client_and_pagination_edge_cases(tmp_path, monkeypatch):
 
     assert len(fetches) == 2
 
-    # request delegates to api_client._request_json
+    # request delegates to api_client._request_json when no Session is available
     called = []
+    api._session = None
     monkeypatch.setattr(
         budget.api_client,
         "_request_json",
@@ -1129,7 +1130,9 @@ def test_recovery_close_is_still_recognised_after_the_final_publish_fails(monkey
 
     monkeypatch.setattr(budget, "publish", publish)
     p50 = {}
-    monkeypatch.setattr(budget, "measure", lambda repo, *, api, now: metrics(p50[now]))
+    monkeypatch.setattr(
+        budget, "measure", lambda repo, *, api, now, prior_run_summaries=None: metrics(p50[now])
+    )
     window = budget.SERIES_WINDOW_DAYS
     for day in range(window + 2):
         now = NOW + timedelta(days=day)
@@ -1238,7 +1241,9 @@ def test_recovery_close_is_still_recognised_when_the_marker_comment_fails(monkey
 
     monkeypatch.setattr(budget, "publish", publish)
     p50 = {}
-    monkeypatch.setattr(budget, "measure", lambda repo, *, api, now: metrics(p50[now]))
+    monkeypatch.setattr(
+        budget, "measure", lambda repo, *, api, now, prior_run_summaries=None: metrics(p50[now])
+    )
     original = api.request
 
     def marker_fails(method, path, payload=None):
@@ -1264,3 +1269,129 @@ def test_recovery_close_is_still_recognised_when_the_marker_comment_fails(monkey
     assert row["recovery_closes"] == {str(issue["number"]): issue["closed_at"]}
     assert "refile_hold" not in row
     assert [i.get("state", "open") for i in api.issues] == ["closed", "open"]
+
+
+def test_prior_run_summaries_skip_jobs_fetch_when_disk_cache_empty(tmp_path, monkeypatch):
+    """Durable ci-time-budget run_summaries must satisfy Gate metrics without /jobs calls."""
+    runs = [
+        {
+            "id": run_id,
+            "status": "completed",
+            "conclusion": "success",
+            "run_attempt": 1,
+            "head_sha": "c" * 40,
+            "updated_at": (NOW - timedelta(hours=run_id)).isoformat(),
+        }
+        for run_id in (1, 2, 3)
+    ]
+    jobs_by_id = {
+        1: [job("setup", 1), job("test (3.13)", 10)],
+        2: [job("setup", 1), job("test (3.14)", 20)],
+        3: [job("setup", 1), job("test (3.13)", 30)],
+    }
+    monkeypatch.setattr(budget, "gate_runs", lambda *_args, **_kwargs: runs)
+
+    class API(budget.GitHub):
+        job_reads = 0
+
+        def pages(self, path, key=None, **params):
+            if key == "jobs":
+                type(self).job_reads += 1
+                run_id = int(path.split("/runs/")[1].split("/")[0])
+                return jobs_by_id[run_id]
+            return super().pages(path, key, **params)
+
+    api = API("tok")
+    api.cache_dir = tmp_path
+    baseline = budget.measure(REPO, api=api, now=NOW)
+    summaries = baseline.pop("_run_summaries")
+    assert baseline == {
+        "p50": 20,
+        "p90": 28,
+        "longest_job": {"name": "test (3.13)", "minutes": 30, "url": "https://example.org/job"},
+        "sample_count": 3,
+    }
+    assert API.job_reads == 3
+
+    API.job_reads = 0
+    remeasured = budget.measure(REPO, api=api, now=NOW, prior_run_summaries=summaries)
+    remeasured.pop("_run_summaries", None)
+    assert remeasured == baseline
+    assert API.job_reads == 0
+
+
+def test_load_report_reads_report_via_raw_when_contents_missing_inline():
+    class MetaAPI(budget.GitHub):
+        def __init__(self):
+            super().__init__("tok")
+            self.raw_calls = 0
+
+        def optional(self, path):
+            return {"ref": "refs/heads/ci-time-budget"}
+
+        def request(self, method, path, payload=None):
+            assert method == "GET" and "ci-budget.json" in path
+            return {"sha": "filesha", "size": 2_000_000}
+
+        def request_text(self, method, path, **kwargs):
+            self.raw_calls += 1
+            return '{"stranske/Workflows": {"p50": 9}}'
+
+    api = MetaAPI()
+    assert budget.load_report(api) == ({"stranske/Workflows": {"p50": 9}}, "filesha")
+    assert api.raw_calls == 1
+
+
+def test_run_reuses_prior_run_summaries_without_jobs_fetch(tmp_path, monkeypatch):
+    """run() must match measure() metrics without /jobs when durable summaries exist."""
+    run = {
+        "id": 123,
+        "status": "completed",
+        "conclusion": "success",
+        "run_attempt": 1,
+        "head_sha": "a" * 40,
+        "updated_at": NOW.isoformat(),
+        "created_at": (NOW - timedelta(seconds=733 + 60)).isoformat(),
+    }
+    gate_jobs = [
+        job("python ci / python 3.14", 533 / 60, run_id=123, status="completed"),
+        job("summary", 28 / 60, run_id=123, status="completed"),
+    ]
+    monkeypatch.setattr(budget, "gate_runs", lambda *_: [run])
+
+    class API(budget.GitHub):
+        job_reads = 0
+
+        def pages(self, path, key=None, **params):
+            if key == "jobs":
+                type(self).job_reads += 1
+                return gate_jobs
+            return super().pages(path, key, **params)
+
+    api = API("tok")
+    api.cache_dir = tmp_path
+    baseline = budget.measure(budget.SOURCE_REPO, api=api, now=NOW)
+    assert API.job_reads == 1
+    summaries = baseline.pop("_run_summaries")
+    timing = baseline.pop("gate_wall_clock")
+    prior_row = budget.observation({}, baseline, NOW, repo=budget.SOURCE_REPO)
+    prior_row["run_summaries"] = summaries
+    published: list[dict] = []
+    monkeypatch.setattr(
+        budget, "load_report", lambda _api: ({budget.SOURCE_REPO: prior_row}, "sha")
+    )
+    monkeypatch.setattr(
+        budget,
+        "publish",
+        lambda report, *, api, sha: published.append(dict(report)) or "sha2",
+    )
+    monkeypatch.setattr(budget, "reconcile", lambda *_a, **_kw: None)
+
+    API.job_reads = 0
+    assert budget.run(api, [budget.SOURCE_REPO], NOW) == 0
+    assert API.job_reads == 0
+    row = published[0][budget.SOURCE_REPO]
+    assert row["p50"] == baseline["p50"]
+    assert row["p90"] == baseline["p90"]
+    assert row["longest_job"] == baseline["longest_job"]
+    assert row["gate_wall_clock"] == timing
