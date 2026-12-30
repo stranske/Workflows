@@ -366,9 +366,13 @@ jobs:
               : { withRetry: (fn) => fn(github) };
             const { withRetry } = retryHelpers;
             const reportPath = 'artifacts/consumer-sync-drift-report.json';
-            const report = fs.existsSync(reportPath)
-              ? JSON.parse(fs.readFileSync(reportPath, 'utf8'))
-              : {};
+            if (!fs.existsSync(reportPath)) {
+              core.warning(
+                'consumer-sync-drift-report.json missing; skipping canary stuck-delivery reconciliation.',
+              );
+              return;
+            }
+            const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
             const runUrl = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}` +
               `/actions/runs/${process.env.GITHUB_RUN_ID}`;
             await reconcileCanaryStuckIssue({
