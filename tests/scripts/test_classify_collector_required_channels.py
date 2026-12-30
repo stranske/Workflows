@@ -81,8 +81,12 @@ def test_classifier_json_array_preserves_nested_optional_heading_scope() -> None
         "## Required duties\n\n- [ ] Evidence must be posted in a PR comment."
     )
     completed = subprocess.run(
-        [sys.executable, str(CLASSIFIER)], input=json.dumps([section]),
-        cwd=ROOT, check=True, capture_output=True, text=True,
+        [sys.executable, str(CLASSIFIER)],
+        input=json.dumps([section]),
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
     )
     assert json.loads(completed.stdout.strip()) == ["comments"]
 
