@@ -63,6 +63,24 @@ def test_explicit_deliberate_break_command_preserves_author_options() -> None:
     assert "addopts=" not in spec.command
 
 
+def test_explicit_marker_prefers_custom_command_over_stale_pytest_fallback() -> None:
+    """Stale task markers without command= must not beat canonical node gate markers."""
+    from scripts.issue_6642_acceptance import ISSUE_6642_PR_ACCEPTANCE_CRITERIA
+
+    stale_task_marker = (
+        "<!-- deliberate-break: "
+        "test=.github/scripts/__tests__/keepalive-loop.test.js::three gate waits "
+        "test-file=.github/scripts/__tests__/keepalive-loop.test.js "
+        "break-file=.github/scripts/keepalive_loop.js -->"
+    )
+    body = f"### Tasks\n- [x] stale <!-- {stale_task_marker} -->\n{ISSUE_6642_PR_ACCEPTANCE_CRITERIA}"
+    spec = parse_deliberate_break_spec(body)
+    assert spec is not None
+    assert spec.command[0] == "node"
+    assert "three gate waits after a task tick" in " ".join(spec.command)
+    assert spec.test_id.endswith("do not inflate the next agent prompt streak")
+
+
 def _init_repo(repo: Path) -> None:
     _run(repo, "git", "init", "-q")
     _run(repo, "git", "config", "user.email", "test@example.com")
