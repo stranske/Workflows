@@ -4,8 +4,18 @@ const ISSUE_MARKER_RE = /<!-- consumer-sync-canary-stuck:v1 \{[\s\S]*?\} -->/;
 
 function canaryStuckWatch(report) {
   const remediation = report && report.sync_remediation ? report.sync_remediation : {};
+  const present = Object.prototype.hasOwnProperty.call(remediation, 'canary_delivery_watch');
   const watch = remediation.canary_delivery_watch || {};
+  const globalErrors = Array.isArray(remediation.global_errors) ? remediation.global_errors : [];
+  const lookupErrors = Array.isArray(watch.lookup_errors) ? watch.lookup_errors : [];
+  const incomplete =
+    watch.complete === false ||
+    lookupErrors.length > 0 ||
+    globalErrors.length > 0;
+  const complete = present && !incomplete;
   return {
+    present,
+    complete,
     max_age_hours: watch.max_age_hours || 24,
     pull_requests: Array.isArray(watch.pull_requests) ? watch.pull_requests : [],
     past_limit_count: Number(watch.past_limit_count || 0),
@@ -15,8 +25,14 @@ function canaryStuckWatch(report) {
 
 function formatHoldDetail(item) {
   const merge = item.mergeStateStatus ? String(item.mergeStateStatus) : 'unknown';
-  const threads = Number(item.open_review_thread_count || 0);
-  const threadText = threads === 1 ? '1 open review thread' : `${threads} open review threads`;
+  const rawThreads = item.open_review_thread_count;
+  let threadText;
+  if (rawThreads == null || !Number.isFinite(Number(rawThreads))) {
+    threadText = 'unknown open review thread count';
+  } else {
+    const threads = Number(rawThreads);
+    threadText = threads === 1 ? '1 open review thread' : `${threads} open review threads`;
+  }
   return `merge state \`${merge}\`, ${threadText}`;
 }
 
@@ -86,6 +102,12 @@ async function reconcileCanaryStuckIssue({
   };
 
   if (watch.past_limit_count <= 0) {
+    if (!watch.present || !watch.complete) {
+      core.info(
+        'Skipping canary stuck-delivery close: drift report or canary delivery watch is incomplete.',
+      );
+      return { closed: false, skippedIncomplete: true };
+    }
     const tracker = await findOrCreateTracker({
       ...trackerArgs,
       createIfMissing: false,

@@ -2488,6 +2488,8 @@ jobs:
           LABELS_OUTCOME: ${{ steps.labels.outcome || 'skipped' }}
           CREATE_PR_OUTCOME: ${{ steps.create_pr.outcome || 'skipped' }}
           CREATE_PR_STATUS: ${{ steps.create_pr.outputs.status || '' }}
+          OPEN_PR_OUTCOME: ${{ steps.open_pr.outcome || 'skipped' }}
+          JOB_STATUS: ${{ job.status }}
           LEGACY_IN_FLIGHT: ${{ steps.open_pr.outputs.legacy_in_flight || 'false' }}
           PR_NUMBER: ${{ steps.create_pr.outputs.pr_number || '' }}
           PR_URL: ${{ steps.create_pr.outputs.pr_url || '' }}
@@ -2510,6 +2512,8 @@ jobs:
           labels_outcome = os.environ.get("LABELS_OUTCOME", "skipped")
           create_outcome = os.environ.get("CREATE_PR_OUTCOME", "skipped")
           create_status = os.environ.get("CREATE_PR_STATUS", "")
+          open_pr_outcome = os.environ.get("OPEN_PR_OUTCOME", "skipped")
+          job_status = os.environ.get("JOB_STATUS", "success")
           legacy_in_flight = os.environ.get("LEGACY_IN_FLIGHT", "false") == "true"
           # Product edits kept/merged and "cannot tell" copies (#6134).
           record_path = Path("product_edits.json")
@@ -2531,6 +2535,8 @@ jobs:
           elif create_outcome == "failure":
               # A PR creation or refresh failure takes precedence over product edit hold (#6134).
               status = "create_pr_failed"
+          elif open_pr_outcome == "failure" or job_status != "success":
+              status = "sync_failed"
           elif not has_changes:
               # Withheld files must never be recorded as no-change evidence when no
               # other files changed (#6134). When other files changed, deliver them

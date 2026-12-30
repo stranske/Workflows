@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -15,6 +16,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 WORKFLOW = ROOT / "templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml"
+COMPLETION_WORKFLOWS = [
+    (ROOT / ".github/workflows/agents-autofix-loop.yml", "record-autofix-completion"),
+    (WORKFLOW, "metrics"),
+]
 HELPER_SOURCES = [
     ".github/scripts/autofix_metrics.js",
     "templates/consumer-repo/.github/scripts/autofix_metrics.js",
@@ -33,12 +38,61 @@ OBSERVATIONS = {
 }
 
 
-def _metrics_steps():
-    steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["metrics"]["steps"]
+def _metrics_steps(workflow_path: Path = WORKFLOW, job_name: str = "metrics"):
+    steps = yaml.safe_load(workflow_path.read_text())["jobs"][job_name]["steps"]
     collect = next(s for s in steps if s.get("id") == "collect")
     completion = next(s for s in steps if s.get("name") == "Record autofix completion")
-    checkout = next(s for s in steps if "checkout@" in s.get("uses", ""))
+    checkout = next(
+        s
+        for s in steps
+        if "sparse-checkout" in s.get("with", {})
+        and ".github/scripts/autofix_metrics.js" in s["with"]["sparse-checkout"]
+    )
     return collect, completion, checkout
+
+
+def _sparse_checkout_entries(checkout_step: dict) -> list[str]:
+    return [
+        line.strip()
+        for line in checkout_step["with"]["sparse-checkout"].splitlines()
+        if line.strip().startswith(".github/")
+    ]
+
+
+def _normalize_github_script(path: str) -> str:
+    path = path.lstrip("./")
+    if path.startswith("github/"):
+        return f".{path}"
+    return path
+
+
+def _job_script_paths(workflow_path: Path, job_name: str) -> list[str]:
+    job = yaml.safe_load(workflow_path.read_text())["jobs"][job_name]
+    paths: set[str] = set()
+    for step in job["steps"]:
+        bodies = [
+            step.get("with", {}).get("script", ""),
+            step.get("run", ""),
+        ]
+        for body in bodies:
+            path_vars: dict[str, str] = {}
+            for match in re.finditer(
+                r"(?:const|let|var)\s+(\w+)\s*=\s*['\"](\./\.github/[^'\"]+)['\"]",
+                body,
+            ):
+                path_vars[match.group(1)] = _normalize_github_script(match.group(2))
+            paths.update(
+                _normalize_github_script(match.group(1))
+                for match in re.finditer(r"require\(\s*['\"](\./\.github/[^'\"]+)['\"]", body)
+            )
+            for match in re.finditer(r"require\(\s*(\w+)\s*\)", body):
+                if match.group(1) in path_vars:
+                    paths.add(path_vars[match.group(1)])
+            paths.update(
+                _normalize_github_script(match.group(1))
+                for match in re.finditer(r"\bnode (\.?/?\.github/[^\s]+)", body)
+            )
+    return sorted(paths)
 
 
 def _run_collector(
@@ -46,13 +100,15 @@ def _run_collector(
     helper_source: str,
     observation: str,
     extra_values: dict[str, str] | None = None,
+    workflow_path: Path = WORKFLOW,
+    job_name: str = "metrics",
 ):
     """Execute the wired Collect metrics script in a sparse-checkout workspace.
 
     The helper is copied from the shipped source into the path the workflow's
     sparse checkout delivers; head_observed comes only from that helper.
     """
-    collect, _completion, checkout = _metrics_steps()
+    collect, _completion, checkout = _metrics_steps(workflow_path, job_name)
     sparse = checkout["with"]["sparse-checkout"].split()
     assert ".github/scripts/autofix_metrics.js" in sparse
     helper = workspace / ".github/scripts/autofix_metrics.js"
@@ -318,6 +374,149 @@ def test_consumer_autofix_records_its_own_completion(tmp_path, monkeypatch, adva
     decision = core.should_dispatch(1286, env["HEAD_SHA"], "codex", storage=storage)
     assert decision.should_dispatch
     assert decision.reason == "retry-unproductive-completion"
+
+
+@pytest.mark.parametrize("workflow_path,job_name", COMPLETION_WORKFLOWS)
+def test_round_without_commit_can_be_retried(
+    tmp_path, monkeypatch, workflow_path: Path, job_name: str
+):
+    """Unchanged head completion must allow retry-unproductive-completion on the same commit."""
+    _collect, completion, _checkout = _metrics_steps(workflow_path, job_name)
+    workspace = tmp_path / "workspace"
+    metrics_json = _run_collector(
+        workspace, HELPER_SOURCES[0], "unchanged", workflow_path=workflow_path, job_name=job_name
+    )["metrics_json"]
+
+    state = tmp_path / "reservation.json"
+    state.write_text(
+        json.dumps(
+            {
+                "provider": "codex",
+                "pr_number": 1286,
+                "head_sha": NATIVE_HEAD,
+                "key": core._runner_key(1286, NATIVE_HEAD, "codex"),
+                "status": "pending",
+                "workflow_attempt_id": "test-source",
+                "unproductive_completions": 1,
+            }
+        )
+    )
+    env = _completion_env(tmp_path, metrics_json, state)
+    result = subprocess.run(
+        ["bash", "-c", completion["run"]],
+        cwd=workspace,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    recorded = json.loads(state.read_text())
+    assert recorded["status"] == "completed"
+    assert recorded["productive"] is False
+    assert recorded["completion"]["reason"] == "no_progress"
+
+    monkeypatch.setattr(core, "_workflow_attempt_id", lambda: "test-next")
+    decision = core.should_dispatch(1286, NATIVE_HEAD, "codex", storage=_memory_storage(state))
+    assert decision.should_dispatch
+    assert decision.reason == "retry-unproductive-completion"
+
+
+def _memory_storage(state_path: Path):
+    class Memory:
+        def read_record(self, *_):
+            return json.loads(state_path.read_text())
+
+        def write_record(self, _pr, _provider, record):
+            state_path.write_text(json.dumps(record))
+
+    return Memory()
+
+
+@pytest.mark.parametrize("workflow_path,job_name", COMPLETION_WORKFLOWS)
+def test_completion_job_sparse_checkout_closure(tmp_path, workflow_path: Path, job_name: str):
+    """Listed checkout files must be enough for every script the completion job loads."""
+    _collect, _completion, checkout = _metrics_steps(workflow_path, job_name)
+    listed = _sparse_checkout_entries(checkout)
+    loaded = _job_script_paths(workflow_path, job_name)
+    for script in loaded:
+        assert script in listed, f"{script} is required but not sparse-checked out"
+
+    workspace = tmp_path / "sparse"
+    for entry in listed:
+        dest = workspace / entry
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / entry, dest)
+    args = [arg for script in loaded for arg in ("--require", f"./{script}")]
+    subprocess.run(
+        ["node", *args, "-"],
+        cwd=workspace,
+        input="",
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+
+def test_completion_sparse_checkout_fails_without_error_classifier(tmp_path):
+    """Removing error_classifier from the list must break github-api-with-retry loads."""
+    workflow_path, job_name = COMPLETION_WORKFLOWS[0]
+    _collect, _completion, checkout = _metrics_steps(workflow_path, job_name)
+    listed = [
+        entry
+        for entry in _sparse_checkout_entries(checkout)
+        if entry != ".github/scripts/error_classifier.js"
+    ]
+    workspace = tmp_path / "sparse"
+    for entry in listed:
+        dest = workspace / entry
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / entry, dest)
+    result = subprocess.run(
+        ["node", "--require", "./.github/scripts/github-api-with-retry.js", "-"],
+        cwd=workspace,
+        input="",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "error_classifier" in result.stderr
+
+
+@pytest.mark.parametrize("workflow_path,job_name", COMPLETION_WORKFLOWS)
+def test_round_with_commit_stored_as_progressed(
+    tmp_path, monkeypatch, workflow_path: Path, job_name: str
+):
+    _collect, completion, _checkout = _metrics_steps(workflow_path, job_name)
+    workspace = tmp_path / "workspace"
+    metrics_json = _run_collector(
+        workspace, HELPER_SOURCES[0], "changed", workflow_path=workflow_path, job_name=job_name
+    )["metrics_json"]
+    state = tmp_path / "reservation.json"
+    state.write_text(
+        json.dumps(
+            {
+                "provider": "codex",
+                "pr_number": 1286,
+                "head_sha": NATIVE_HEAD,
+                "key": core._runner_key(1286, NATIVE_HEAD, "codex"),
+                "status": "pending",
+                "workflow_attempt_id": "test-source",
+            }
+        )
+    )
+    env = _completion_env(tmp_path, metrics_json, state)
+    result = subprocess.run(
+        ["bash", "-c", completion["run"]],
+        cwd=workspace,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    recorded = json.loads(state.read_text())
+    assert recorded["productive"] is True
+    assert recorded["completion"]["reason"] == "progressed"
 
 
 def test_collect_metrics_passes_untrusted_trigger_fields_via_env(tmp_path):

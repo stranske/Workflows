@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.68.1](https://github.com/stranske/Workflows/compare/v1.68.0...v1.68.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **agents-guard:** preserve foreign blocking statuses on shared commit SHA ([#6588](https://github.com/stranske/Workflows/issues/6588)) ([#6631](https://github.com/stranske/Workflows/issues/6631)) ([5b380ac](https://github.com/stranske/Workflows/commit/5b380ac2b15415515809bbfea9376297017d2c83))
+* **keepalive:** require full path match when task names a folder path ([#6567](https://github.com/stranske/Workflows/issues/6567)) ([0f721d6](https://github.com/stranske/Workflows/commit/0f721d6868b157a158360244b7878e3b6eff3d0b))
+* **maint-82:** don't spend recovery retry while Gate is red ([#6627](https://github.com/stranske/Workflows/issues/6627)) ([7d5b2de](https://github.com/stranske/Workflows/commit/7d5b2de40dd52a5ea943e6411ccad37836cb3848))
+* **product_user_session:** direct CLI ImportError with foreign scripts/ on PYTHONPATH ([#6633](https://github.com/stranske/Workflows/issues/6633)) ([#6634](https://github.com/stranske/Workflows/issues/6634)) ([424a35e](https://github.com/stranske/Workflows/commit/424a35e3bfac85125e1e60101ce07dd2d3de3ba2))
+* **source-context:** honour negation before repository-qualified references ([#6636](https://github.com/stranske/Workflows/issues/6636)) ([#6638](https://github.com/stranske/Workflows/issues/6638)) ([c6f564c](https://github.com/stranske/Workflows/commit/c6f564c27e364939beab2b4969b4ec20ccc9957d))
+* **sync:** record pre-sync Maint 68 failures as sync_failed ([#6428](https://github.com/stranske/Workflows/issues/6428)) ([#6487](https://github.com/stranske/Workflows/issues/6487)) ([58b8410](https://github.com/stranske/Workflows/commit/58b84108f0064759856b24654540b560278dc250))
+* **tests:** drop the [#6614](https://github.com/stranske/Workflows/issues/6614) test that needs a commit missing from main ([#6646](https://github.com/stranske/Workflows/issues/6646)) ([0276319](https://github.com/stranske/Workflows/commit/0276319e327737534fea628d6e713c0e61e949f2))
+* **verifier:** ignore release and automation PRs in open-sibling check ([#6626](https://github.com/stranske/Workflows/issues/6626)) ([#6629](https://github.com/stranske/Workflows/issues/6629)) ([b67da27](https://github.com/stranske/Workflows/commit/b67da2705c5f2c3cb50a58bd7ef4c3fe6dc1fa35))
+
 ## [1.68.0](https://github.com/stranske/Workflows/compare/v1.67.1...v1.68.0) (2026-12-29)
 
 
