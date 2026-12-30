@@ -101,6 +101,9 @@ def test_guard_publisher_is_manifest_managed_and_template_aligned():
     source_env = dict(publishers[0]["env"])
     assert source_env.pop("ROUTING_EVIDENCE") == "${{ needs.routing_preflight.outputs.evidence }}"
     receiver_env = dict(publishers[1]["env"])
+    assert "ROUTING_EVIDENCE" not in receiver_env
+    assert "REFRESHED_EVIDENCE" not in receiver_env
+    assert "ROUTING_RESULT" not in receiver_env
     assert source_env == receiver_env
     source_script, receiver_script = [dict(step["with"]) for step in publishers]
     for publisher in (source_script, receiver_script):
@@ -1205,6 +1208,28 @@ const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
         assert all(
             "guard-result-sha256:" in record["description"] for record in evidence["createRecords"]
         )
+
+
+def test_lms_assessment_reaches_publisher_after_github_script_sets_its_return_output():
+    """learning-management-system now gets the shared guard, so no second wakeup carries its result.
+
+    A label change starts the guard itself, and the evaluation step hands its outputs to the
+    step that writes the commit status.
+    """
+    workflow = yaml.safe_load(
+        (ROOT / "templates/consumer-repo/.github/workflows/agents-guard.yml").read_text()
+    )
+    triggers = workflow[True]
+    assert "workflow_run" not in triggers
+    assert {"labeled", "unlabeled"} <= set(triggers["pull_request_target"]["types"])
+    assert list(workflow["jobs"]) == ["guard"]
+    steps = workflow["jobs"]["guard"]["steps"]
+    ids = [step.get("id") for step in steps]
+    assert ids.index("evaluate") < ids.index("publish_status")
+    publisher = steps[ids.index("publish_status")]
+    assert "github.event_name == 'pull_request_target'" in publisher["if"]
+    assert publisher["env"]["EVALUATE_OUTCOME"] == "${{ steps.evaluate.outcome }}"
+    assert publisher["env"]["BLOCKED"] == "${{ steps.evaluate.outputs.blocked }}"
 
 
 RECEIVER_CHECKS = (
