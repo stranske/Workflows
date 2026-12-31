@@ -527,6 +527,52 @@ def test_maint_68_records_checked_sources_and_unblocks_kept_with_other_changes(
         assert len(artifact["product_edits"]) == 1
 
 
+def test_maint_68_summary_job_persists_pending_upstream_issue_upserts() -> None:
+    root = Path(__file__).resolve().parents[2]
+    workflow = yaml.safe_load(
+        (root / ".github/workflows/maint-68-sync-consumer-repos.yml").read_text(encoding="utf-8")
+    )
+    step_names = [step.get("name") for step in workflow["jobs"]["summary"]["steps"]]
+    restore_idx = step_names.index("Restore pending upstream issue upserts")
+    reconcile_idx = step_names.index("Reconcile product-edit upstream issues")
+    save_idx = step_names.index("Save pending upstream issue upserts")
+    assert restore_idx < reconcile_idx < save_idx
+    restore = workflow["jobs"]["summary"]["steps"][restore_idx]
+    save = workflow["jobs"]["summary"]["steps"][save_idx]
+    pending_path = "artifacts/consumer-sync-results/pending_upstream_issue_upserts.json"
+    assert pending_path in restore["with"]["path"]
+    assert pending_path in save["with"]["path"]
+    assert "maint-68-pending-upstream-upserts" in restore["with"]["key"]
+    assert save["with"]["key"] == "${{ steps.pending_upserts_cache.outputs.cache-primary-key }}"
+
+
+def test_fresh_results_without_restored_pending_queue_plans_issue_close() -> None:
+    """Reproduce adversarial #6846 path: ephemeral pending loss lets a cleared sync close."""
+    diff = "+ consumer-only line\n"
+    kept_body = dpe.render_issue_body(
+        SOURCE,
+        [
+            {
+                "repo": "stranske/A",
+                "target": SOURCE,
+                "action": dpe.ACTION_KEPT,
+                "last_product_commit": "abc",
+                "upstream_diff": diff,
+            }
+        ],
+    )
+    issue = {"number": 22, "title": dpe.ISSUE_TITLE_PREFIX + SOURCE, "body": kept_body}
+    cleared = [
+        {
+            "repo": "stranske/A",
+            "product_edits": [],
+            "product_edit_checked": [SOURCE],
+        }
+    ]
+    plan = dpe.plan_upstream_issues(cleared, [issue])
+    assert plan["close"] == [{"source": SOURCE, "number": 22}]
+
+
 def test_maint_68_summary_job_wires_upstream_issues() -> None:
     root = Path(__file__).resolve().parents[2]
     workflow = yaml.safe_load(
@@ -1593,6 +1639,78 @@ def test_invalid_pending_upserts_abort_before_issue_calls(
     assert dpe.run_upstream_issues(tmp_path, "stranske/Workflows", False, "") == 1
     assert calls == []
     assert f"::error::Could not load {pending_path.name}:" in capsys.readouterr().out
+
+
+def test_refused_upsert_restored_on_fresh_runner_prevents_premature_close(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Simulate cross-run cache restore into a fresh results directory."""
+    first_run = tmp_path / "run1"
+    first_run.mkdir()
+    diff = "+ consumer-only line\n"
+    kept_body = dpe.render_issue_body(
+        SOURCE,
+        [
+            {
+                "repo": "stranske/A",
+                "target": SOURCE,
+                "action": dpe.ACTION_KEPT,
+                "last_product_commit": "abc",
+                "upstream_diff": diff,
+            }
+        ],
+    )
+    issue = {"number": 22, "title": dpe.ISSUE_TITLE_PREFIX + SOURCE, "body": kept_body}
+    replaced_edit = {
+        "source": SOURCE,
+        "target": SOURCE,
+        "action": dpe.ACTION_REPLACED,
+        "upstream_diff": diff,
+    }
+    (first_run / "replaced.json").write_text(
+        json.dumps(
+            {
+                "repo": "stranske/A",
+                "product_edits": [replaced_edit],
+                "product_edit_checked": [SOURCE],
+            }
+        ),
+        encoding="utf-8",
+    )
+    phase = {"upsert": 0}
+    calls: list[tuple[str, ...]] = []
+
+    def fake_gh(*args: str, input_text: str | None = None) -> str:
+        calls.append(args)
+        if args[:2] == ("issue", "list"):
+            return json.dumps([issue])
+        if args[:3] == ("issue", "edit", "22") and "--body-file" in args:
+            phase["upsert"] += 1
+            if phase["upsert"] == 1:
+                raise subprocess.CalledProcessError(1, "gh", stderr="refused")
+        return ""
+
+    monkeypatch.setattr(dpe, "_gh", fake_gh)
+    assert dpe.run_upstream_issues(first_run, "stranske/Workflows", False, "") == 1
+    pending_payload = (first_run / dpe._PENDING_UPSTREAM_UPSERTS).read_text(encoding="utf-8")
+
+    fresh_run = tmp_path / "run2"
+    fresh_run.mkdir()
+    (fresh_run / dpe._PENDING_UPSTREAM_UPSERTS).write_text(pending_payload, encoding="utf-8")
+    (fresh_run / "cleared.json").write_text(
+        json.dumps(
+            {
+                "repo": "stranske/A",
+                "product_edits": [],
+                "product_edit_checked": [SOURCE],
+            }
+        ),
+        encoding="utf-8",
+    )
+    calls.clear()
+    assert dpe.run_upstream_issues(fresh_run, "stranske/Workflows", False, "") == 0
+    assert not any(call[:2] == ("issue", "close") for call in calls)
 
 
 def test_refused_issue_upsert_after_replaced_prevents_close_on_next_sync(

@@ -2650,6 +2650,15 @@ jobs:
           path: artifacts/consumer-sync-results
           merge-multiple: true
 
+      - name: Restore pending upstream issue upserts
+        id: pending_upserts_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: artifacts/consumer-sync-results/pending_upstream_issue_upserts.json
+          key: maint-68-pending-upstream-upserts-${{ github.repository }}-${{ github.run_id }}
+          restore-keys: |
+            maint-68-pending-upstream-upserts-${{ github.repository }}-
+
       - name: Build sync run report
         id: sync_run_report
         run: |
@@ -2786,6 +2795,22 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$exit_code"
+
+      - name: Stage pending upstream issue upserts for cache
+        if: always()
+        run: |
+          mkdir -p artifacts/consumer-sync-results
+          target="artifacts/consumer-sync-results/pending_upstream_issue_upserts.json"
+          if [ ! -f "$target" ]; then
+            printf '[]\n' > "$target"
+          fi
+
+      - name: Save pending upstream issue upserts
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: artifacts/consumer-sync-results/pending_upstream_issue_upserts.json
+          key: ${{ steps.pending_upserts_cache.outputs.cache-primary-key }}
 
       - name: Setup promotion health API client
         if: always()

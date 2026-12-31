@@ -76,6 +76,9 @@ const PREVIEW_WORKFLOWS = new Set([
   // Pre-acknowledge replacement during co-keep discovery so refused writes hold deps (#6453 closer repair P2).
   // Sync/summary jobs only; preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
   'f199999a6e6c1edeaefcb344b2cf600ef0863b1dca62ea4f3c12b08bd1929ec3',
+  // Persist failed upstream issue-body upserts across summary runs (#6846).
+  // Summary job cache restore/save only; preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '7dae841bd86590f210270431c62d9b12676cf3df6904abebb8b7e8893cef9048',
 ]);
 const PREPARE = 'Prepare sync from manifest';
 const UPLOAD = 'Upload plan and prospective-diff evidence';
@@ -290,6 +293,9 @@ const SOURCE_WORKFLOWS = new Set([
   // Pre-acknowledge replacement during co-keep discovery so refused writes hold deps (#6453 closer repair P2).
   // Sync/summary jobs only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
   'f199999a6e6c1edeaefcb344b2cf600ef0863b1dca62ea4f3c12b08bd1929ec3',
+  // Persist failed upstream issue-body upserts across summary runs (#6846).
+  // Summary job cache restore/save only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '7dae841bd86590f210270431c62d9b12676cf3df6904abebb8b7e8893cef9048',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates, noImpactPreview = false }) {
