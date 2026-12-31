@@ -58,7 +58,7 @@ def test_fallback_selects_the_implementation_target(helper, kind):
         "tests/test_proof.py::test_policy",
         "-o",
         "addopts=",
-        "-v",
+        "-q",
     )
 
 
