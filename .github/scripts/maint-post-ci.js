@@ -217,35 +217,29 @@ async function collectBlockerFacts({
     return facts;
   }
 
-  const timeline = await nextCall('source issue timeline', () => github.paginate(
-    github.rest.issues.listEventsForTimeline,
-    {
-      owner,
-      repo,
-      issue_number: issueNumber,
-      per_page: 100,
-    },
-  ));
-  if (Array.isArray(timeline)) {
-    const closedIndex = timeline.findLastIndex(event => event?.event === 'closed');
-    if (closedIndex >= 0) {
-      for (let index = closedIndex - 1; index >= 0; index -= 1) {
-        const event = timeline[index];
-        const sourceIssue = event?.source?.issue;
-        if (event?.event !== 'cross-referenced' || !sourceIssue?.pull_request || !sourceIssue.number) {
-          continue;
+  // GitHub records what closed an issue. A merged PR that only mentions it is not the closer.
+  const closer = await nextCall('source issue closer', () => github.graphql(
+    `query ($owner: String!, $repo: String!, $number: Int!) {
+      repository(owner: $owner, name: $repo) {
+        issue(number: $number) {
+          timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) {
+            nodes { ... on ClosedEvent { closer {
+              ... on PullRequest { number merged repository { nameWithOwner } }
+            } } }
+          }
         }
-        const pull = await nextCall(`closing PR #${sourceIssue.number}`, () => github.rest.pulls.get({
-          owner,
-          repo,
-          pull_number: sourceIssue.number,
-        }).then(response => response.data).catch(() => null));
-        if (pull?.merged_at) {
-          facts.source_issue.closed_by_pr = sourceIssue.number;
-        }
-        break;
       }
-    }
+    }`,
+    { owner, repo, number: issueNumber },
+  ).then(data => data?.repository?.issue?.timelineItems?.nodes?.[0]?.closer || null)
+    .catch((error) => {
+      core.warning(`Could not read what closed issue #${issueNumber}: ${error.message}`);
+      return null;
+    }));
+  const sameRepo = String(closer?.repository?.nameWithOwner || '').toLowerCase()
+    === `${owner}/${repo}`.toLowerCase();
+  if (closer?.merged && closer.number && sameRepo) {
+    facts.source_issue.closed_by_pr = closer.number;
   }
   return facts;
 }
@@ -1815,6 +1809,7 @@ function trackedGateContext(context, run) {
 }
 
 module.exports = {
+  collectBlockerFacts,
   trackedGateContext,
   discoverWorkflowRuns,
   collectBlockerData,

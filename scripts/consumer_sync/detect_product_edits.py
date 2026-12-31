@@ -65,6 +65,14 @@ _JS_STATIC_IMPORT_RE = re.compile(
 _PENDING_UPSTREAM_UPSERTS = "pending_upstream_issue_upserts.json"
 _JS_MODULE_SUFFIXES = (".js", ".mjs", ".cjs")
 
+# Paths that Workflows once delivered to the same target. A copy of one is a Workflows
+# version, not a product edit; without this, receivers of a removed variant keep it forever.
+_LEGACY_PR46 = "templates/consumer-repo/overrides/pr46-legacy"
+FORMER_SOURCES: dict[str, tuple[str, ...]] = {
+    f"templates/consumer-repo/.github/workflows/{name}": (f"{_LEGACY_PR46}/{name}",)
+    for name in ("agents-guard.yml", "pr-46-dependency-repair-contract.yml")
+}
+
 _TODO_LINE = re.compile(r"^\W*(TODO|FIXME|TBD)\b", re.IGNORECASE)
 
 
@@ -458,7 +466,7 @@ def _history_revs(workflows_root: Path) -> list[str]:
 
 
 def source_versions(workflows_root: Path, source_path: str) -> tuple[list[str], str]:
-    """Return distinct blob IDs of ``source_path``, newest first, or ``([], reason)``."""
+    """Return distinct blob IDs of ``source_path`` and its former sources, newest first."""
     shallow = _git(workflows_root, "rev-parse", "--is-shallow-repository")
     if shallow.returncode != 0:
         return [], "not a git checkout"
@@ -474,6 +482,7 @@ def source_versions(workflows_root: Path, source_path: str) -> tuple[list[str], 
         *_history_revs(workflows_root),
         "--",
         source_path,
+        *FORMER_SOURCES.get(source_path, ()),
     )
     if log.returncode != 0:
         return [], f"git log failed: {log.stderr.strip()[:200]}"
