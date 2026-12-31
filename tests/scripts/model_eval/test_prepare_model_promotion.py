@@ -748,3 +748,15 @@ def test_repo_policy_has_automatic_promotion_retired():
     ]["verifier-balanced"]["approval_stage"]
     assert stage["status"] == "retired"
     assert stage["retired_at"] == "2026-10-30"
+
+
+def test_consumer_template_provisional_stage_matches_root_policy():
+    root = pmp._REPO_ROOT
+    root_policy = json.loads((root / "config/model_selection_policy.json").read_text())
+    template_policy = json.loads(
+        (root / "templates/consumer-repo/config/model_selection_policy.json").read_text()
+    )
+    assert (
+        template_policy["profiles"]["verifier-balanced"]["provisional_stage"]
+        == root_policy["profiles"]["verifier-balanced"]["provisional_stage"]
+    )
