@@ -4300,20 +4300,20 @@
       "bytes": 136835
     },
     "tests/scripts/test_check_deliberate_break_archive.py": {
-      "sha256": "d5a154a5648d035672f066ba4280de35dc0e283262797be274f72d71151bf79e",
-      "bytes": 7804
+      "sha256": "ef81f130bb65b752979041e5c2f6732a1ba795e7d4fd9b6b1e2d20a86f0c17b2",
+      "bytes": 7755
     },
     "tests/scripts/test_check_deliberate_break_fallback_target_selection.py": {
       "sha256": "e0bf127ecd92541c2b44e6eb0199ffca023dd38854b06310d3de6584e661fd67",
       "bytes": 16462
     },
     "tests/scripts/test_check_deliberate_break_head_launch.py": {
-      "sha256": "3bbebdb14325021fffa1065b8137ba64d640daca72873614a3250a52b2b18557",
-      "bytes": 3265
+      "sha256": "e86b8364eb66c469e55738581a193773b8d2b6f5cb45b0f27672c8eb74e493b4",
+      "bytes": 3159
     },
     "tests/scripts/test_check_deliberate_break_launch_boundaries.py": {
-      "sha256": "9f219e71695091c53dbcdcc6b7fbea433c713245717033e4284769cd561aa4d2",
-      "bytes": 6695
+      "sha256": "54ee9771ff1b5e36443acb276fc977a785038edc33a2ab6c3f9353c411290a16",
+      "bytes": 6376
     },
     "tests/scripts/test_check_deliberate_break_launcher_admission.py": {
       "sha256": "842b4f9427a14f406fdc075db55c91e66a3c51fe448324c44e16efe14d94ceca",
@@ -4328,8 +4328,8 @@
       "bytes": 2604
     },
     "tests/scripts/test_check_deliberate_break_repair_failures.py": {
-      "sha256": "308c3cdfc3b306e3ad58a3233f35ed633dc07f98454f81abede57bb3474021e2",
-      "bytes": 8977
+      "sha256": "55577ea8b34c3fa391ed0daa754e30c369040652b0bd014e5bf2dce9240cee1b",
+      "bytes": 8862
     },
     "tests/scripts/test_check_deliberate_break_runtime_health.py": {
       "sha256": "f27013701bbc1be89258d5e17fa0b9074bebc8d1beed593ea364ca9c72e16fcf",
@@ -4417,9 +4417,9 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "2d4b9be9efc9197da776ac68cc44779ed42c10d6ede6d06ad4081a9ec6f8c32b",
-    "bytes": 75311,
+    "sha256": "007d59f0a6a22fe2921600ec5ef9589b56d9aa85fcc41b6694c290faa4b8be86",
+    "bytes": 75306,
     "verified_manifest_members": 19,
-    "manifest_sha256": "2c51d02fa61c234786083c3a72acdf5dd37399d52c8b50156f0da584df5fd202"
+    "manifest_sha256": "ea7b1f375884ed4d85f7ae580c7187ff3faec1e0d5916ca62e31525003ea5189"
   }
 }

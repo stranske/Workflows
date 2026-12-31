@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.70.17](https://github.com/stranske/Workflows/compare/v1.70.16...v1.70.17) (2026-12-31)
+
+
+### Bug Fixes
+
+* **#6836:** Counter_Risk[#1309](https://github.com/stranske/Workflows/issues/1309) clearance requires post-regeneration sync-core round ([#6843](https://github.com/stranske/Workflows/issues/6843)) ([f354a72](https://github.com/stranske/Workflows/commit/f354a72f8c82102de7e180788e048625c1bcd839))
+* finish stranske/Workflows[#6831](https://github.com/stranske/Workflows/issues/6831) (closer repair) ([#6851](https://github.com/stranske/Workflows/issues/6851)) ([913aa9b](https://github.com/stranske/Workflows/commit/913aa9b417f7c19b97d2ba9a6b6d274a8a2b8f33))
+* **health-68:** require completion marker for dead-schedule good runs ([#6841](https://github.com/stranske/Workflows/issues/6841)) ([528fa6c](https://github.com/stranske/Workflows/commit/528fa6c715c17721d17aa29b5ad9b3186fdea2c8))
+* **ledger_validate:** align stderr loop with trip-planner upstream ([#6858](https://github.com/stranske/Workflows/issues/6858)) ([1b51395](https://github.com/stranske/Workflows/commit/1b51395dffc3c0a6235a18e55eece9010a838e69))
+* **pr-meta:** defer Closes [#6318](https://github.com/stranske/Workflows/issues/6318) until runner workflow A3/A4 complete ([#6850](https://github.com/stranske/Workflows/issues/6850)) ([130f640](https://github.com/stranske/Workflows/commit/130f6402ffcbcd6ab60cdc9e362930fb3f2f8672))
+* **sync:** align discover_model_catalog with trip-planner 6d32002 ([#6791](https://github.com/stranske/Workflows/issues/6791)) ([#6838](https://github.com/stranske/Workflows/issues/6838)) ([b9d7dbc](https://github.com/stranske/Workflows/commit/b9d7dbca84807b8fdf1763e3baf3957206cb40fb))
+* **user-review-report:** verify github-actions[bot] publisher identity for markers ([#6849](https://github.com/stranske/Workflows/issues/6849)) ([06f8976](https://github.com/stranske/Workflows/commit/06f8976ca5a0135439edca2e5b655308f5b901cf))
+
 ## [1.70.16](https://github.com/stranske/Workflows/compare/v1.70.15...v1.70.16) (2026-12-31)
 
 

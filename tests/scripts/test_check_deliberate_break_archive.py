@@ -191,5 +191,5 @@ def test_archive_escape_returns_broken_without_overwriting_external_file(
         "verdict": "FAIL_BROKEN",
         "reason": "archive-extract-failed",
         "detail": f"unsafe archive path: {member_name}",
-        "marker_hint": "deliberate-break: test=test_proof.py::test_proof test-file=test_proof.py break-file=app.py",
+        "marker_hint": archive_helper["_format_marker_hint"](spec),
     }
