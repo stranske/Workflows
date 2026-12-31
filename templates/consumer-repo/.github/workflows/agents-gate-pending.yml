@@ -1,0 +1,87 @@
+name: Agents Gate Pending
+
+# Intentionally not part of agents-81-gate-followups.yml: followups keeps one
+# concurrency group per pull request (cancel-in-progress: false queues then
+# drops waiting runs) and does not subscribe to pull_request_target opened.
+# This workflow posts the pending Gate / gate placeholder from default-branch
+# code without checkout so a held pr-00-gate.yml change cannot block it.
+# pr-00-gate.yml step "Report Gate commit status" overwrites the same context
+# with success/failure when Gate finishes; while a Gate run is held, pending
+# remains. The placeholder is not a required check — merges are still allowed.
+
+on:
+  # zizmor: ignore[dangerous-triggers] trusted default-branch code only; no PR checkout
+  pull_request_target:
+    types:
+      - opened
+      - reopened
+      - synchronize
+
+permissions:
+  statuses: write
+
+concurrency:
+  group: agents-gate-pending-${{ github.event.pull_request.head.sha || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  pending:
+    name: Placeholder Gate status
+    # For a fork, pr-00-gate-fork-status.yml writes pending and the verdict itself.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: Ensure pending Gate / gate when absent
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const GATE_CONTEXT = 'Gate / gate';
+            const PENDING_DESCRIPTION = 'Gate has not reported yet';
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const sha = context.payload.pull_request?.head?.sha;
+
+            if (!sha) {
+              core.info('No pull request head SHA; skipping Gate pending placeholder.');
+              return;
+            }
+
+            const gateStatuses = async () =>
+              (
+                await github.paginate(github.rest.repos.listCommitStatusesForRef, {
+                  owner,
+                  repo,
+                  ref: sha,
+                  per_page: 100,
+                })
+              ).filter((status) => status?.context === GATE_CONTEXT);
+
+            if ((await gateStatuses()).length > 0) {
+              core.info(`${GATE_CONTEXT} has already reported on ${sha}.`);
+              return;
+            }
+            await github.rest.repos.createCommitStatus({
+              owner,
+              repo,
+              sha,
+              state: 'pending',
+              context: GATE_CONTEXT,
+              description: PENDING_DESCRIPTION,
+            });
+
+            // The Gate can report between the read and the write above. Never copy its verdict back
+            // from the history: GitHub has no conditional write, so the copy could cover a newer
+            // verdict. pr-00-gate-fork-status.yml publishes the verdict of the finished run again
+            // when the newest status is not that run's own.
+            const hidden = (await gateStatuses()).find(
+              (status) => status.description !== PENDING_DESCRIPTION,
+            );
+            if (hidden) {
+              core.warning(
+                `The placeholder on ${sha} hides a Gate verdict (${hidden.state}) until the Gate ` +
+                  `is published again. If it stays pending, rerun ${hidden.target_url}`,
+              );
+            }
