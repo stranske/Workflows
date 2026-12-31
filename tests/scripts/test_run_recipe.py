@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -1246,3 +1247,289 @@ stdout_log.chmod(0o000)
     assert record["first_failure"]["at"] == "expect"
     assert "unable to read" in record["first_failure"]["detail"]
     assert [entry["ok"] for entry in record["expect"]] == [False, False, True]
+
+
+def _single_step_stdout_recipe(recipe_id: str, expected_stdout: str) -> dict[str, Any]:
+    return {
+        "schema_version": "recipe/v1",
+        "id": recipe_id,
+        "title": f"Single-step recipe {recipe_id}",
+        "stage": "fixtures",
+        "steps": [
+            {
+                "id": "a",
+                "repo": "example/step-a",
+                "ref": "main",
+                "extras": [],
+                "module": "step_a",
+                "args": [],
+                "inputs": [],
+            }
+        ],
+        "expect": [{"step": "a", "stdout_contains": expected_stdout}],
+    }
+
+
+@pytest.mark.parametrize("precreate_out", [False, True], ids=["absent-out", "empty-out"])
+def test_concurrent_out_dir_interleaving_prevents_overwriting_owner_outputs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    precreate_out: bool,
+) -> None:
+    first_repo = _make_step_repo(tmp_path / "repo_first", "step_a", "print('from-first')\n")
+    second_repo = _make_step_repo(tmp_path / "repo_second", "step_a", "print('from-second')\n")
+    first_recipe = _write_json(
+        tmp_path / "run-first.json", _single_step_stdout_recipe("run-first", "from-first")
+    )
+    second_recipe = _write_json(
+        tmp_path / "run-second.json", _single_step_stdout_recipe("run-second", "from-second")
+    )
+
+    out_dir = tmp_path / "shared-out"
+    if precreate_out:
+        out_dir.mkdir()
+
+    first_checked = threading.Event()
+    second_finished = threading.Event()
+    real_check = run_recipe._check_out_dir_empty
+
+    def _paused_check(path: Path) -> str | None:
+        result = real_check(path)
+        if threading.current_thread().name == "first-run":
+            first_checked.set()
+            assert second_finished.wait(timeout=5), "timed out waiting for second invocation"
+        return result
+
+    monkeypatch.setattr(run_recipe, "_check_out_dir_empty", _paused_check)
+
+    first_outcome: dict[str, Any] = {}
+    second_outcome: dict[str, Any] = {}
+
+    def _run_first() -> None:
+        try:
+            first_outcome["result"] = run_recipe.run_recipe(
+                first_recipe,
+                out_dir,
+                checkouts={"example/step-a": first_repo},
+                pythons={"example/step-a": sys.executable},
+            )
+        except Exception as exc:
+            first_outcome["error"] = exc
+
+    def _run_second() -> None:
+        try:
+            assert first_checked.wait(timeout=5), "timed out waiting for first invocation check"
+            second_outcome["result"] = run_recipe.run_recipe(
+                second_recipe,
+                out_dir,
+                checkouts={"example/step-a": second_repo},
+                pythons={"example/step-a": sys.executable},
+            )
+        except Exception as exc:
+            second_outcome["error"] = exc
+        finally:
+            second_finished.set()
+
+    t1 = threading.Thread(target=_run_first, name="first-run")
+    t2 = threading.Thread(target=_run_second, name="second-run")
+    t1.start()
+    t2.start()
+    t1.join(timeout=15)
+    t2.join(timeout=15)
+    assert not t1.is_alive() and not t2.is_alive()
+
+    assert "error" not in second_outcome, f"second invocation failed: {second_outcome.get('error')}"
+    second_code, second_record = second_outcome["result"]
+    assert second_code == 0
+    assert second_record["recipe_id"] == "run-second"
+
+    assert isinstance(first_outcome.get("error"), ValueError), (
+        "first invocation must fail to claim --out instead of overwriting the owner's outputs; "
+        f"got {first_outcome!r}"
+    )
+
+    stdout_text = (out_dir / "logs" / "a.stdout.txt").read_text(encoding="utf-8")
+    assert "from-second" in stdout_text
+    assert "from-first" not in stdout_text
+
+    persisted = json.loads((out_dir / "recipe-run.json").read_text(encoding="utf-8"))
+    assert persisted["recipe_id"] == "run-second"
+    assert persisted["status"] == "passed"
+    assert not (out_dir / ".recipe-run.lock").exists()
+
+
+@pytest.mark.parametrize("precreate_out", [False, True], ids=["absent-out", "empty-out"])
+def test_concurrent_out_dir_blocked_while_owner_is_active_before_step_runs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    precreate_out: bool,
+) -> None:
+    owner_repo = _make_step_repo(tmp_path / "repo_owner", "step_a", "print('from-owner')\n")
+    contender_sentinel = tmp_path / "contender_ran.txt"
+    contender_repo = _make_step_repo(
+        tmp_path / "repo_contender",
+        "step_a",
+        f"""
+from pathlib import Path
+Path({str(contender_sentinel)!r}).write_text("ran", encoding="utf-8")
+print("from-contender")
+""",
+    )
+    owner_recipe = _write_json(
+        tmp_path / "run-owner.json", _single_step_stdout_recipe("run-owner", "from-owner")
+    )
+    contender_recipe = _write_json(
+        tmp_path / "run-contender.json",
+        _single_step_stdout_recipe("run-contender", "from-contender"),
+    )
+
+    out_dir = tmp_path / "shared-out"
+    if precreate_out:
+        out_dir.mkdir()
+
+    owner_in_prepare = threading.Event()
+    contender_done = threading.Event()
+    real_git_commit_sha = run_recipe._git_commit_sha
+    owner_repo_resolved = owner_repo.resolve()
+
+    def _paused_git_commit_sha(checkout_dir: Path) -> str | None:
+        if checkout_dir.resolve() == owner_repo_resolved:
+            owner_in_prepare.set()
+            assert contender_done.wait(timeout=5), "timed out waiting for contender invocation"
+        return real_git_commit_sha(checkout_dir)
+
+    monkeypatch.setattr(run_recipe, "_git_commit_sha", _paused_git_commit_sha)
+
+    owner_outcome: dict[str, Any] = {}
+    contender_outcome: dict[str, Any] = {}
+
+    def _run_owner() -> None:
+        try:
+            owner_outcome["result"] = run_recipe.run_recipe(
+                owner_recipe,
+                out_dir,
+                checkouts={"example/step-a": owner_repo},
+                pythons={"example/step-a": sys.executable},
+            )
+        except Exception as exc:
+            owner_outcome["error"] = exc
+
+    def _run_contender() -> None:
+        try:
+            assert owner_in_prepare.wait(timeout=5), "timed out waiting for owner in prepare"
+            contender_outcome["exit_code"] = run_recipe.main(
+                [
+                    str(contender_recipe),
+                    "--out",
+                    str(out_dir),
+                    "--checkout",
+                    f"example/step-a={contender_repo}",
+                    "--python",
+                    f"example/step-a={sys.executable}",
+                ]
+            )
+        except Exception as exc:
+            contender_outcome["error"] = exc
+        finally:
+            contender_done.set()
+
+    t1 = threading.Thread(target=_run_owner, name="owner-run")
+    t2 = threading.Thread(target=_run_contender, name="contender-run")
+    t1.start()
+    t2.start()
+    t1.join(timeout=15)
+    t2.join(timeout=15)
+    assert not t1.is_alive() and not t2.is_alive()
+
+    assert "error" not in owner_outcome, f"owner invocation failed: {owner_outcome.get('error')}"
+    owner_code, owner_record = owner_outcome["result"]
+    assert owner_code == 0
+    assert owner_record["recipe_id"] == "run-owner"
+
+    assert "error" not in contender_outcome
+    assert contender_outcome["exit_code"] == 2
+    assert not contender_sentinel.exists()
+
+    stdout_text = (out_dir / "logs" / "a.stdout.txt").read_text(encoding="utf-8")
+    assert "from-owner" in stdout_text
+    assert "from-contender" not in stdout_text
+
+    persisted = json.loads((out_dir / "recipe-run.json").read_text(encoding="utf-8"))
+    assert persisted["recipe_id"] == "run-owner"
+    assert persisted["status"] == "passed"
+    assert not (out_dir / ".recipe-run.lock").exists()
+
+
+@pytest.mark.parametrize("precreate_out", [False, True], ids=["absent-out", "empty-out"])
+def test_concurrent_out_dir_simultaneous_race_allows_only_one_owner(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    precreate_out: bool,
+) -> None:
+    alpha_repo = _make_step_repo(tmp_path / "repo_alpha", "step_a", "print('from-alpha')\n")
+    beta_repo = _make_step_repo(tmp_path / "repo_beta", "step_a", "print('from-beta')\n")
+    alpha_recipe = _write_json(
+        tmp_path / "run-alpha.json", _single_step_stdout_recipe("run-alpha", "from-alpha")
+    )
+    beta_recipe = _write_json(
+        tmp_path / "run-beta.json", _single_step_stdout_recipe("run-beta", "from-beta")
+    )
+
+    out_dir = tmp_path / "shared-out"
+    if precreate_out:
+        out_dir.mkdir()
+
+    barrier = threading.Barrier(2, timeout=5)
+    real_check = run_recipe._check_out_dir_empty
+
+    def _barrier_check(path: Path) -> str | None:
+        result = real_check(path)
+        barrier.wait()
+        return result
+
+    monkeypatch.setattr(run_recipe, "_check_out_dir_empty", _barrier_check)
+
+    outcomes: dict[str, dict[str, Any]] = {"run-alpha": {}, "run-beta": {}}
+
+    def _worker(label: str, recipe_path: Path, repo_path: Path) -> None:
+        try:
+            outcomes[label]["result"] = run_recipe.run_recipe(
+                recipe_path,
+                out_dir,
+                checkouts={"example/step-a": repo_path},
+                pythons={"example/step-a": sys.executable},
+            )
+        except Exception as exc:
+            outcomes[label]["error"] = exc
+
+    t1 = threading.Thread(target=_worker, args=("run-alpha", alpha_recipe, alpha_repo))
+    t2 = threading.Thread(target=_worker, args=("run-beta", beta_recipe, beta_repo))
+    t1.start()
+    t2.start()
+    t1.join(timeout=15)
+    t2.join(timeout=15)
+    assert not t1.is_alive() and not t2.is_alive()
+
+    winners = [label for label, data in outcomes.items() if "result" in data]
+    losers = [label for label, data in outcomes.items() if "error" in data]
+    assert len(winners) == 1, f"expected exactly one winner, got {outcomes!r}"
+    assert len(losers) == 1, f"expected exactly one loser, got {outcomes!r}"
+
+    winner = winners[0]
+    loser = losers[0]
+    assert isinstance(outcomes[loser]["error"], ValueError)
+    winner_code, winner_record = outcomes[winner]["result"]
+    assert winner_code == 0
+    assert winner_record["recipe_id"] == winner
+
+    expected_token = "from-alpha" if winner == "run-alpha" else "from-beta"
+    other_token = "from-beta" if winner == "run-alpha" else "from-alpha"
+
+    stdout_text = (out_dir / "logs" / "a.stdout.txt").read_text(encoding="utf-8")
+    assert expected_token in stdout_text
+    assert other_token not in stdout_text
+
+    persisted = json.loads((out_dir / "recipe-run.json").read_text(encoding="utf-8"))
+    assert persisted["recipe_id"] == winner
+    assert persisted["status"] == "passed"
+    assert not (out_dir / ".recipe-run.lock").exists()

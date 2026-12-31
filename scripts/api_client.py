@@ -56,7 +56,7 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         req: urllib.request.Request,
         fp: Any,
         code: int,
-        msg: str,
+        _msg: str,
         headers: Any,
         newurl: str,
     ) -> urllib.request.Request | None:

@@ -51,6 +51,12 @@ def _graphql_page(
     )
 
 
+_REVIEW_PUBLISHER_AUTHOR: dict[str, Any] = {
+    "__typename": "Bot",
+    "login": "github-actions",
+}
+
+
 def _make_reviewed_pr(
     number: int,
     *,
@@ -62,6 +68,7 @@ def _make_reviewed_pr(
     wrong_point: bool = False,
     unclear_point: bool = False,
     repo: str | None = None,
+    author: dict[str, Any] | None = _REVIEW_PUBLISHER_AUTHOR,
 ) -> dict[str, Any]:
     marker = user_review_report.USER_REVIEW_MARKER
     ts = review_time.isoformat().replace("+00:00", "Z")
@@ -75,10 +82,15 @@ def _make_reviewed_pr(
     threads: list[dict[str, Any]] = []
     commits: list[dict[str, Any]] = []
     comments: list[dict[str, Any]] = []
+    author_payload = dict(author) if author is not None else None
 
     if fixed_point or wrong_point or unclear_point:
         thread_comments: list[dict[str, Any]] = [
-            {"body": f"{marker}\nPoint on PR #{number}", "createdAt": ts}
+            {
+                "body": f"{marker}\nPoint on PR #{number}",
+                "createdAt": ts,
+                "author": author_payload,
+            }
         ]
         if fixed_point:
             commit_ts = (review_time + timedelta(minutes=20)).isoformat().replace("+00:00", "Z")
@@ -118,7 +130,13 @@ def _make_reviewed_pr(
             }
         )
     else:
-        comments.append({"body": f"No problems found.\n\n{marker}", "createdAt": ts})
+        comments.append(
+            {
+                "body": f"No problems found.\n\n{marker}",
+                "createdAt": ts,
+                "author": author_payload,
+            }
+        )
 
     pr: dict[str, Any] = {
         "number": number,
@@ -178,7 +196,11 @@ def test_collect_review_stats_classifies_threads_and_caps_at_limit() -> None:
                         "isOutdated": True,
                         "comments": {
                             "nodes": [
-                                {"body": f"{marker}\nPoint 1", "createdAt": "2026-12-20T10:00:00Z"}
+                                {
+                                    "body": f"{marker}\nPoint 1",
+                                    "createdAt": "2026-12-20T10:00:00Z",
+                                    "author": dict(_REVIEW_PUBLISHER_AUTHOR),
+                                }
                             ]
                         },
                     },
@@ -189,7 +211,11 @@ def test_collect_review_stats_classifies_threads_and_caps_at_limit() -> None:
                         "isOutdated": False,
                         "comments": {
                             "nodes": [
-                                {"body": f"{marker}\nPoint 2", "createdAt": "2026-12-20T10:00:00Z"},
+                                {
+                                    "body": f"{marker}\nPoint 2",
+                                    "createdAt": "2026-12-20T10:00:00Z",
+                                    "author": dict(_REVIEW_PUBLISHER_AUTHOR),
+                                },
                                 {
                                     "body": "Fixed in next commit.",
                                     "createdAt": "2026-12-20T10:31:00Z",
@@ -204,7 +230,11 @@ def test_collect_review_stats_classifies_threads_and_caps_at_limit() -> None:
                         "isOutdated": False,
                         "comments": {
                             "nodes": [
-                                {"body": f"{marker}\nPoint 3", "createdAt": "2026-12-20T10:00:00Z"},
+                                {
+                                    "body": f"{marker}\nPoint 3",
+                                    "createdAt": "2026-12-20T10:00:00Z",
+                                    "author": dict(_REVIEW_PUBLISHER_AUTHOR),
+                                },
                                 {
                                     "body": "False positive: this is intended behavior.",
                                     "createdAt": "2026-12-20T10:15:00Z",
@@ -219,7 +249,11 @@ def test_collect_review_stats_classifies_threads_and_caps_at_limit() -> None:
                         "isOutdated": False,
                         "comments": {
                             "nodes": [
-                                {"body": f"{marker}\nPoint 4", "createdAt": "2026-12-20T10:00:00Z"}
+                                {
+                                    "body": f"{marker}\nPoint 4",
+                                    "createdAt": "2026-12-20T10:00:00Z",
+                                    "author": dict(_REVIEW_PUBLISHER_AUTHOR),
+                                }
                             ]
                         },
                     },
@@ -242,7 +276,14 @@ def test_collect_review_stats_classifies_threads_and_caps_at_limit() -> None:
             "number": 11,
             "state": "MERGED",
             "mergedAt": "2026-12-21T12:00:00Z",
-            "comments": {"nodes": [{"body": f"No problems found.\n\n{marker}"}]},
+            "comments": {
+                "nodes": [
+                    {
+                        "body": f"No problems found.\n\n{marker}",
+                        "author": dict(_REVIEW_PUBLISHER_AUTHOR),
+                    }
+                ]
+            },
             "commits": {"nodes": []},
             "reviewThreads": {"nodes": []},
         },
@@ -608,6 +649,26 @@ def test_first_forty_by_review_date() -> None:
             id="late-fix",
         ),
         pytest.param(
+            "Thanks for catching this regression. Fixed in abc123 to restore the intended behavior.",
+            (True, False, False, False),
+            id="late-fix-restores-intended-behavior",
+        ),
+        pytest.param(
+            "Thanks for catching this regression. Fixed in abc123 to restore the expected behavior.",
+            (True, False, False, False),
+            id="late-fix-restores-expected-behavior",
+        ),
+        pytest.param(
+            "No worries, fixed in abc123 to restore the intended behavior.",
+            (True, False, False, False),
+            id="affirmative-fix-after-reassurance",
+        ),
+        pytest.param(
+            "Restored intended behavior; fixed in abc123.",
+            (True, False, False, False),
+            id="affirmative-fix-after-behavior",
+        ),
+        pytest.param(
             "This is a false positive.",
             (False, True, False, False),
             id="wrong-only",
@@ -647,6 +708,43 @@ def test_fixed_reply_mentioning_invalid_is_a_code_change(
         commit_times=commit_times,
     )
     assert result == expected
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "False positive: intended behavior, nothing needs to be changed.",
+        "Not a bug; already handled by the guard.",
+        "Won't fix - nothing updated.",
+        "Disagree, no change needed; existing test already addressed this.",
+        "Not fixed because this is intended behavior.",
+        "This is intended behavior; nothing needs to be changed.",
+        "This is expected behavior; it wasn't updated.",
+        "The guard was updated last week. This is a false positive.",
+    ],
+)
+def test_false_positive_with_fix_verb_is_wrong(reply: str) -> None:
+    thread = {
+        "isResolved": True,
+        "isOutdated": False,
+        "comments": {
+            "nodes": [
+                {
+                    "body": f"{user_review_report.USER_REVIEW_MARKER}\nPoint 1",
+                    "createdAt": "2026-12-27T10:00:00Z",
+                },
+                {"body": reply, "createdAt": "2026-12-27T10:35:00Z"},
+            ]
+        },
+    }
+    result = user_review_report.classify_thread(
+        thread,
+        pr_state="MERGED",
+        merged_at=user_review_report._parse_iso("2026-12-27T12:00:00Z"),
+        commit_times=[datetime(2026, 12, 27, 10, 30, tzinfo=UTC)],
+    )
+    assert result.answered_as_wrong is True
+    assert result.answered_with_code_change is False
 
 
 def test_machine_notice_is_no_answer() -> None:
@@ -704,6 +802,7 @@ def test_point_in_the_review_text_is_counted() -> None:
                 {
                     "state": "COMMENTED",
                     "submittedAt": "2026-12-27T09:00:00Z",
+                    "author": dict(_REVIEW_PUBLISHER_AUTHOR),
                     "body": (
                         "User review found 1 point.\n\n"
                         f"{marker}\n"
@@ -734,6 +833,7 @@ def test_point_in_the_review_text_is_counted() -> None:
                 {
                     "state": "COMMENTED",
                     "submittedAt": "2026-12-27T10:00:00Z",
+                    "author": dict(_REVIEW_PUBLISHER_AUTHOR),
                     "body": (
                         "User review found 1 point.\n\n"
                         f"{marker}\n"
@@ -750,7 +850,11 @@ def test_point_in_the_review_text_is_counted() -> None:
                     "isOutdated": False,
                     "comments": {
                         "nodes": [
-                            {"body": f"{marker}\nInline point", "createdAt": "2026-12-27T10:00:05Z"}
+                            {
+                                "body": f"{marker}\nInline point",
+                                "createdAt": "2026-12-27T10:00:05Z",
+                                "author": dict(_REVIEW_PUBLISHER_AUTHOR),
+                            }
                         ]
                     },
                 }
@@ -1642,3 +1746,267 @@ def test_machine_marker_detection_avoids_backtracking_and_handles_edge_cases() -
     assert not user_review_report._is_machine_reply("<!-- hello world -->")
     assert not user_review_report._is_machine_reply("<!--0-" + "--" * 500)
     assert user_review_report._is_machine_reply("<!--0-" + "--" * 500 + "-->")
+
+
+def test_non_publisher_marker_cannot_displace_first_forty_or_fabricate_pass() -> None:
+    """Quoted markers from non-publishers cannot enter the first 40 or turn AWAITING ANSWERS into PASS."""
+    marker = user_review_report.USER_REVIEW_MARKER
+    base = datetime(2026, 12, 27, 1, 0, tzinfo=UTC)
+
+    genuine_merged = [
+        _make_reviewed_pr(
+            i,
+            review_time=base + timedelta(hours=i),
+            state="MERGED",
+            fixed_point=(i <= 20),
+            repo="stranske/Product-A",
+        )
+        for i in range(1, 40)
+    ]
+    genuine_open_40th = _make_reviewed_pr(
+        40,
+        review_time=base + timedelta(hours=40),
+        state="OPEN",
+        fixed_point=False,
+        repo="stranske/Product-A",
+    )
+
+    # Spoofed PRs with earlier timestamps must not displace PR #40.
+    spoof_comment_user = {
+        "number": 901,
+        "title": "Human quotes marker in PR comment",
+        "state": "MERGED",
+        "repo": "stranske/Product-A",
+        "updatedAt": "2026-12-27T01:30:00Z",
+        "mergedAt": "2026-12-27T01:30:00Z",
+        "comments": {
+            "nodes": [
+                {
+                    "body": f"Quoting {marker} in a discussion.",
+                    "createdAt": "2026-12-27T01:05:00Z",
+                    "author": {"__typename": "User", "login": "stranske"},
+                }
+            ]
+        },
+        "reviews": {"nodes": []},
+        "commits": {"nodes": []},
+        "reviewThreads": {"nodes": []},
+    }
+    spoof_review_user = {
+        "number": 902,
+        "title": "Human quotes marker in review body",
+        "state": "MERGED",
+        "repo": "stranske/Product-A",
+        "updatedAt": "2026-12-27T01:31:00Z",
+        "mergedAt": "2026-12-27T01:31:00Z",
+        "comments": {"nodes": []},
+        "reviews": {
+            "nodes": [
+                {
+                    "state": "COMMENTED",
+                    "submittedAt": "2026-12-27T01:06:00Z",
+                    "body": f"{marker}\n**Location:** `src/app.py:1`",
+                    "author": {"__typename": "User", "login": "github-actions"},
+                }
+            ]
+        },
+        "commits": {"nodes": []},
+        "reviewThreads": {"nodes": []},
+    }
+    spoof_thread_other_bot = _make_reviewed_pr(
+        903,
+        review_time=base + timedelta(minutes=7),
+        author={"__typename": "Bot", "login": "chatgpt-codex-connector"},
+        state="MERGED",
+        fixed_point=True,
+        repo="stranske/Product-A",
+    )
+    spoof_deleted_author = _make_reviewed_pr(
+        904,
+        review_time=base + timedelta(minutes=8),
+        author=None,
+        state="MERGED",
+        fixed_point=True,
+        repo="stranske/Product-A",
+    )
+    spoof_missing_typename = _make_reviewed_pr(
+        905,
+        review_time=base + timedelta(minutes=9),
+        author={"login": "github-actions"},
+        state="MERGED",
+        fixed_point=True,
+        repo="stranske/Product-A",
+    )
+
+    all_prs = [
+        spoof_comment_user,
+        spoof_review_user,
+        spoof_thread_other_bot,
+        spoof_deleted_author,
+        spoof_missing_typename,
+        *genuine_merged,
+        genuine_open_40th,
+    ]
+
+    selected = user_review_report.select_reviewed_prs(all_prs, limit=40, count_from=base)
+    selected_numbers = [pr["number"] for pr in selected]
+    assert selected_numbers == list(range(1, 41))
+
+    stats = user_review_report.collect_review_stats(all_prs, limit=40, count_from=base)
+    assert stats.reviewed_prs == 40
+    assert stats.points == 20
+    assert stats.answered_with_code_change == 20
+    assert stats.status == "AWAITING ANSWERS"
+    assert stats.open_prs == ("stranske/Product-A#40 PR 40",)
+
+
+def test_non_publisher_marked_items_on_reviewed_pr_are_ignored() -> None:
+    """Non-publisher threads, reviews, and comments on a genuinely reviewed PR do not count."""
+    marker = user_review_report.USER_REVIEW_MARKER
+    count_from = datetime(2026, 12, 27, 0, 0, tzinfo=UTC)
+    bot_author = {"__typename": "Bot", "login": "github-actions"}
+
+    pr = {
+        "number": 6412,
+        "title": "Authenticate review markers",
+        "state": "MERGED",
+        "updatedAt": "2026-12-27T13:00:00Z",
+        "mergedAt": "2026-12-27T12:00:00Z",
+        "comments": {
+            "nodes": [
+                {
+                    "body": f"Earlier discussion citing {marker}",
+                    "createdAt": "2026-12-27T08:00:00Z",
+                    "author": {"__typename": "User", "login": "reviewer"},
+                },
+                {
+                    "body": f"No problems found.\n\n{marker}",
+                    "createdAt": "2026-12-27T10:00:00Z",
+                    "author": {"login": "github-actions[bot]"},
+                },
+            ]
+        },
+        "reviews": {
+            "nodes": [
+                {
+                    "state": "COMMENTED",
+                    "submittedAt": "2026-12-27T09:00:00Z",
+                    "body": f"{marker}\n**Location:** `scripts/foo.py:10`",
+                    "author": {"__typename": "User", "login": "github-actions[bot]"},
+                },
+                {
+                    "state": "COMMENTED",
+                    "submittedAt": "2026-12-27T10:05:00Z",
+                    "body": f"User review found 1 point.\n\n{marker}",
+                    "author": bot_author,
+                },
+            ]
+        },
+        "commits": {"nodes": [{"commit": {"committedDate": "2026-12-27T10:30:00Z"}}]},
+        "reviewThreads": {
+            "nodes": [
+                {
+                    "id": "t-codex",
+                    "isResolved": True,
+                    "isOutdated": True,
+                    "comments": {
+                        "nodes": [
+                            {
+                                "body": f"Authenticate {marker} before trusting it.",
+                                "createdAt": "2026-12-27T09:30:00Z",
+                                "author": {
+                                    "__typename": "Bot",
+                                    "login": "chatgpt-codex-connector",
+                                },
+                            },
+                            {
+                                "body": "Fixed in follow-up commit.",
+                                "createdAt": "2026-12-27T10:35:00Z",
+                                "author": {"__typename": "User", "login": "stranske"},
+                            },
+                        ]
+                    },
+                },
+                {
+                    "id": "t-real",
+                    "isResolved": True,
+                    "isOutdated": False,
+                    "comments": {
+                        "nodes": [
+                            {
+                                "body": f"{marker}\nReal finding",
+                                "createdAt": "2026-12-27T10:05:00Z",
+                                "author": bot_author,
+                            },
+                            {
+                                "body": "Fixed in follow-up commit.",
+                                "createdAt": "2026-12-27T10:35:00Z",
+                                "author": {"__typename": "User", "login": "stranske"},
+                            },
+                        ]
+                    },
+                },
+            ]
+        },
+    }
+
+    assert user_review_report.pr_review_date(pr, count_from=count_from) == datetime(
+        2026, 12, 27, 10, 0, tzinfo=UTC
+    )
+    stats = user_review_report.collect_review_stats([pr], limit=40, count_from=count_from)
+    assert stats.reviewed_prs == 1
+    assert stats.points == 1
+    assert stats.answered_with_code_change == 1
+
+
+def test_fetch_reviewed_prs_queries_author_identity_and_filters_untrusted_markers() -> None:
+    """fetch_reviewed_prs queries author identity on comments/reviews/threads and filters non-publishers."""
+    marker = user_review_report.USER_REVIEW_MARKER
+    count_from = datetime(2026, 12, 27, 0, 0, tzinfo=UTC)
+    captured_queries: list[str] = []
+
+    spoofed_pr = {
+        "number": 10,
+        "title": "Spoofed comment only",
+        "state": "MERGED",
+        "updatedAt": "2026-12-27T10:00:00Z",
+        "mergedAt": "2026-12-27T10:00:00Z",
+        "comments": {
+            "nodes": [
+                {
+                    "body": f"Quoting {marker}",
+                    "createdAt": "2026-12-27T09:00:00Z",
+                    "author": {"__typename": "User", "login": "stranske"},
+                }
+            ]
+        },
+        "reviews": {"nodes": []},
+        "commits": {"nodes": []},
+        "reviewThreads": {"nodes": []},
+    }
+    genuine_pr = _make_reviewed_pr(
+        11,
+        review_time=datetime(2026, 12, 27, 9, 30, tzinfo=UTC),
+        state="MERGED",
+        repo="stranske/Product-A",
+    )
+
+    def runner(args: list[str]) -> str:
+        captured_queries.append(_extract_gh_vars(args)["query"])
+        return _graphql_page([spoofed_pr, genuine_pr])
+
+    prs = user_review_report.fetch_reviewed_prs(
+        "stranske",
+        "Product-A",
+        count_from=count_from,
+        runner=runner,
+    )
+    assert [pr["number"] for pr in prs] == [11]
+    assert len(captured_queries) == 1
+    query = captured_queries[0]
+    comments_block = query.split("comments(last: 100)", 1)[1].split("reviews(first: 100)", 1)[0]
+    reviews_block = query.split("reviews(first: 100)", 1)[1].split("commits(last: 100)", 1)[0]
+    threads_block = query.split("reviewThreads(first: 100)", 1)[1]
+    for block in (comments_block, reviews_block, threads_block):
+        assert "__typename" in block
+        assert "login" in block

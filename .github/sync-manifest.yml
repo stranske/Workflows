@@ -513,6 +513,9 @@ scripts:
   - source: .github/scripts/agent_registry.js
     description: "Agent registry helper - loads registry and resolves agent key from labels"
 
+  - source: .github/scripts/formatter_first_gate_wait.js
+    description: "Formatter-first wait helper shared by gate follow-up autofix evaluate steps"
+
   - source: .github/scripts/failed_job_lines.js
     description: "Extract masked CI failure excerpts for hosted autofix prompts"
 
@@ -1030,6 +1033,8 @@ llm_config:
     description: "Model registry - available LLM models, selections and optional reviewed exact native capacity/transport facts"
 
   - source: config/model_selection_policy.json
+    source_tree: root
+    template_sync: exact
     description: "Model selection policy - benchmark gates, measurements, optimization order, and review triggers"
 
 # Documentation synced to consumer repos

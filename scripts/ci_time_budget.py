@@ -16,12 +16,15 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import hashlib
 import json
 import math
 import os
 import re
+import sys
 import tempfile
+import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -48,6 +51,151 @@ RECOVERY_CLOSE_MARK = re.compile(r"<!-- ci-time-budget:recovery-close closed_at=
 REPORT_PATH = Path("docs/reports/ci-budget.json")
 REPORT_BRANCH = "ci-time-budget"
 SOURCE_REPO = "stranske/Workflows"
+RUN_SUMMARY_SCHEMA = "ci-budget-run-summary/v2"
+CONTENTS_METADATA_ACCEPT = "application/vnd.github.object+json"
+# Seconds one invocation may wait on throttling. Backfill reads must leave
+# CHECKPOINT_WAIT_SECONDS of it, and CHECKPOINT_QUOTA_RESERVE requests, so the
+# summaries collected so far can still be published. A halt lasts one invocation.
+THROTTLE_RETRY_BUDGET_SECONDS = 120.0
+CHECKPOINT_WAIT_SECONDS = 60.0
+CHECKPOINT_QUOTA_RESERVE = 250
+# Wall-clock seconds one invocation may spend on Actions backfill reads before
+# halting so checkpoint publishing, issue reconciliation, cache retention, and
+# artifact upload finish well below the hosted job timeout (see health-85 workflow).
+BACKFILL_WALL_CLOCK_BUDGET_SECONDS = 35 * 60.0
+BACKFILL_WALL_CLOCK_ERROR = "Backfill wall-clock budget exhausted"
+# Reserved wall-clock after backfill for publish, reconcile, cache save, and artifacts.
+PUBLISH_HEADROOM_SECONDS = 25 * 60.0
+# Minimum elapsed seconds between incremental per-repo checkpoint publishes
+# during a multi-repo backfill so progress survives runner interruption without
+# creating a commit per repository on fast warm runs.
+CHECKPOINT_INTERVAL_SECONDS = 5 * 60.0
+
+
+class MeasurementStopped(RuntimeError):
+    """Measurement interrupted; carries durable summaries collected so far."""
+
+    def __init__(self, message: str, *, run_summaries: dict):
+        super().__init__(message)
+        self.run_summaries = run_summaries
+
+
+def _backfill_budget_exhausted(deadline: float | None) -> bool:
+    return deadline is not None and time.monotonic() >= deadline
+
+
+def _recoverable_measurement_row(row: dict) -> bool:
+    return row.get("error") == BACKFILL_WALL_CLOCK_ERROR
+
+
+def _hard_failure_exit(errors: list[str], report: dict) -> int:
+    """Non-zero only when reconciliation fails or measurement cannot resume next run."""
+    for error in errors:
+        if error.endswith(": issue reconciliation failed"):
+            return 1
+        suffix = ": measurement unavailable"
+        if error.endswith(suffix):
+            repo = error[: -len(suffix)]
+            if not _recoverable_measurement_row(report.get(repo, {})):
+                return 1
+            continue
+        return 1
+    return 0
+
+
+def _configure_line_buffered_output() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            with contextlib.suppress(OSError, ValueError):
+                reconfigure(line_buffering=True)
+
+
+def _github_error_message(detail: Any) -> str:
+    if isinstance(detail, dict):
+        return str(detail.get("message") or "")
+    return str(detail or "")
+
+
+def _header_number(headers: Any, name: str) -> float | None:
+    if not headers:
+        return None
+    try:
+        value = headers.get(name)
+    except AttributeError:
+        return None
+    if value is None and hasattr(headers, "items"):
+        target = name.lower()
+        for key, candidate in headers.items():
+            if str(key).lower() == target:
+                value = candidate
+                break
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if math.isfinite(parsed) else None
+
+
+def _is_throttled(status_code: int, detail: Any, headers: Any) -> bool:
+    """Primary or secondary limit, as opposed to a permission 403."""
+    return status_code == 429 or (
+        status_code == 403
+        and (
+            "rate limit" in _github_error_message(detail).lower()
+            or _header_number(headers, "Retry-After") is not None
+            or _header_number(headers, "X-RateLimit-Remaining") == 0
+        )
+    )
+
+
+def _throttle_delay(headers: Any) -> float:
+    """GitHub's guidance: Retry-After, else the quota reset, else at least a minute."""
+    retry_after = _header_number(headers, "Retry-After")
+    if retry_after is not None:
+        return max(0.0, retry_after)
+    reset = _header_number(headers, "X-RateLimit-Reset")
+    if _header_number(headers, "X-RateLimit-Remaining") == 0 and reset is not None:
+        return max(0.0, reset - time.time())
+    return 60.0
+
+
+def immutable_run_identity(repo: str, run: dict) -> dict | None:
+    identity = {key: run.get(key) for key in ("id", "run_attempt", "head_sha", "updated_at")}
+    identity["repo"] = repo
+    if (
+        run.get("status") == "completed"
+        and type(identity["id"]) is int
+        and identity["id"] > 0
+        and type(identity["run_attempt"]) is int
+        and identity["run_attempt"] > 0
+        and re.fullmatch(r"[0-9a-f]{40}", str(identity["head_sha"]))
+        and isinstance(identity["updated_at"], str)
+        and identity["updated_at"]
+    ):
+        return identity
+    return None
+
+
+def run_summary_key(identity: dict) -> str:
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+
+def prune_run_summaries(summaries: dict, start: datetime) -> dict:
+    kept: dict = {}
+    for key, summary in summaries.items():
+        identity = summary.get("identity") if isinstance(summary, dict) else None
+        if not isinstance(identity, dict):
+            continue
+        updated_at = identity.get("updated_at")
+        if not isinstance(updated_at, str) or not updated_at:
+            continue
+        try:
+            if timestamp(updated_at) >= start:
+                kept[key] = summary
+        except ValueError:
+            continue
+    return kept
 
 
 class GitHub:
@@ -56,24 +204,33 @@ class GitHub:
     def __init__(self, token: str):
         self.token = token
         self.cache_dir = Path(os.environ.get("CI_TIME_BUDGET_CACHE", ".cache/ci-time-budget"))
+        self.backfill_halted = False
+        self.backfill_deadline: float | None = None
+        self.throttle_retry_budget = THROTTLE_RETRY_BUDGET_SECONDS
+        self._session = api_client.requests.Session() if api_client.requests else None
+
+    @staticmethod
+    def _blocks_backfill_reads(method: str, path: str) -> bool:
+        if method != "GET":
+            return False
+        return "/actions/" in path
+
+    def _ensure_can_read(self, method: str, path: str) -> None:
+        if not self._blocks_backfill_reads(method, path):
+            return
+        if _backfill_budget_exhausted(self.backfill_deadline):
+            self.backfill_halted = True
+            raise RuntimeError(BACKFILL_WALL_CLOCK_ERROR)
+        if self.backfill_halted:
+            raise RuntimeError("GitHub API rate limit exhausted")
 
     def run_jobs(self, repo: str, run: dict) -> list[dict]:
         """Completed jobs are immutable for an exact run attempt/update revision."""
         if is_owner_excluded(repo):
             raise ValueError("Repository is excluded")
         path = f"/repos/{repo}/actions/runs/{run['id']}/jobs"
-        identity = {key: run.get(key) for key in ("id", "run_attempt", "head_sha", "updated_at")}
-        identity["repo"] = repo
-        reusable = (
-            run.get("status") == "completed"
-            and type(identity["id"]) is int
-            and identity["id"] > 0
-            and type(identity["run_attempt"]) is int
-            and identity["run_attempt"] > 0
-            and re.fullmatch(r"[0-9a-f]{40}", str(identity["head_sha"]))
-            and isinstance(identity["updated_at"], str)
-            and identity["updated_at"]
-        )
+        identity = immutable_run_identity(repo, run)
+        reusable = identity is not None
         if not reusable:
             return self.pages(path, "jobs", filter="latest")
         key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
@@ -118,13 +275,132 @@ class GitHub:
             os.replace(temporary, cache)
         return jobs
 
+    def _wait_for_throttle(self, headers: Any, *, backfill: bool, waits: int) -> bool:
+        """Sleep as GitHub asks when the budget allows; otherwise stop backfill reads."""
+        delay = _throttle_delay(headers)
+        reserved = CHECKPOINT_WAIT_SECONDS if backfill else 0.0
+        within_wall_clock = (
+            not backfill
+            or self.backfill_deadline is None
+            or delay <= self.backfill_deadline - time.monotonic()
+        )
+        if waits < 2 and delay <= self.throttle_retry_budget - reserved and within_wall_clock:
+            self.throttle_retry_budget -= delay
+            time.sleep(delay)
+            return True
+        if backfill:
+            self.backfill_halted = True
+        return False
+
+    def _exchange(
+        self,
+        method: str,
+        path: str,
+        *,
+        payload: dict | None = None,
+        accept: str = "application/vnd.github+json",
+        parse_json: bool = True,
+    ) -> Any:
+        self._ensure_can_read(method, path)
+        max_attempts = 3 if method == "GET" else 1
+        url = f"{api_client.GITHUB_API}{path}"
+        backfill = self._blocks_backfill_reads(method, path)
+        if self._session is None:
+            try:
+                response = api_client._request_response(
+                    method,
+                    url,
+                    self.token,
+                    payload,
+                    accept=accept,
+                    max_attempts=max_attempts,
+                )
+            except RuntimeError as exc:
+                if self._is_rate_limit_error(exc) and backfill:
+                    self.backfill_halted = True
+                raise
+            if response.status_code >= 400:
+                raise RuntimeError(f"GitHub API error {response.status_code}: {response.text}")
+            remaining = _header_number(getattr(response, "headers", None), "X-RateLimit-Remaining")
+            if backfill and remaining is not None and remaining <= CHECKPOINT_QUOTA_RESERVE:
+                self.backfill_halted = True
+            if response.status_code == 204:
+                return None
+            return response.json() if parse_json else response.text
+        attempts = max(1, max_attempts)
+        headers = {
+            "Accept": accept,
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        transport = self._session
+        request_error = api_client.requests.RequestException if api_client.requests else Exception
+        attempt = 1
+        throttle_waits = 0
+        while True:
+            try:
+                kwargs: dict[str, Any] = {
+                    "headers": headers,
+                    "timeout": api_client.DEFAULT_TIMEOUT,
+                }
+                if payload is not None:
+                    kwargs["json"] = payload
+                response = transport.request(method, url, **kwargs)
+            except request_error as exc:
+                if attempt >= attempts:
+                    raise RuntimeError("GitHub API request failed.") from exc
+                api_client._sleep_with_backoff(api_client.DEFAULT_RETRY_BACKOFF, attempt)
+                attempt += 1
+                continue
+            if response.status_code >= 400:
+                try:
+                    detail = response.json()
+                except ValueError:
+                    detail = response.text
+                if _is_throttled(response.status_code, detail, response.headers):
+                    # GitHub rejected the request unprocessed, so writes may repeat it too.
+                    if self._wait_for_throttle(
+                        response.headers, backfill=backfill, waits=throttle_waits
+                    ):
+                        throttle_waits += 1
+                        continue
+                elif api_client._should_retry(response.status_code, detail) and attempt < attempts:
+                    api_client._sleep_with_backoff(api_client.DEFAULT_RETRY_BACKOFF, attempt)
+                    attempt += 1
+                    continue
+                raise RuntimeError(f"GitHub API error {response.status_code}: {detail}")
+            remaining = _header_number(response.headers, "X-RateLimit-Remaining")
+            if backfill and remaining is not None and remaining <= CHECKPOINT_QUOTA_RESERVE:
+                self.backfill_halted = True
+            if response.status_code == 204:
+                return None
+            return response.json() if parse_json else response.text
+
     def request(self, method: str, path: str, payload: dict | None = None) -> Any:
-        return api_client._request_json(
-            method,
-            f"{api_client.GITHUB_API}{path}",
-            self.token,
-            payload,
-            max_attempts=3 if method == "GET" else 1,
+        return self._exchange(method, path, payload=payload)
+
+    def request_contents_metadata(self, path: str) -> dict:
+        data = self._exchange("GET", path, accept=CONTENTS_METADATA_ACCEPT)
+        if not isinstance(data, dict):
+            raise RuntimeError("GitHub contents metadata response must be an object")
+        return data
+
+    def request_text(
+        self, method: str, path: str, *, accept: str = "application/vnd.github.raw"
+    ) -> str:
+        text = self._exchange(method, path, accept=accept, parse_json=False)
+        if not isinstance(text, str):
+            raise RuntimeError("GitHub API returned non-text body")
+        return text
+
+    @staticmethod
+    def _is_rate_limit_error(exc: RuntimeError) -> bool:
+        message = str(exc)
+        return message.startswith("GitHub API error 429:") or (
+            message.startswith("GitHub API error 403:") and "rate limit" in message.lower()
         )
 
     def optional(self, path: str) -> Any:
@@ -199,52 +475,231 @@ def percentile(values: list[float], fraction: float) -> float:
     return ordered[low] + (ordered[high] - ordered[low]) * (position - low)
 
 
-def measure(repo: str, *, api: GitHub, now: datetime) -> dict:
+def _valid_run_summary(summary: dict, identity: dict) -> bool:
+    if not isinstance(summary, dict) or summary.get("identity") != identity:
+        return False
+    # v1 stored finished metrics, which cannot be recomputed when the cutoff moves.
+    jobs = summary.get("jobs")
+    return (
+        summary.get("schema") == RUN_SUMMARY_SCHEMA
+        and isinstance(jobs, list)
+        and bool(jobs)
+        and all(
+            isinstance(item, dict)
+            and isinstance(item.get("name"), str)
+            and item.get("conclusion") in {"success", "failure", "timed_out"}
+            and isinstance(item.get("started_at"), str)
+            and bool(item.get("started_at"))
+            and isinstance(item.get("completed_at"), str)
+            and bool(item.get("completed_at"))
+            for item in jobs
+        )
+    )
+
+
+def _metrics_from_executed_jobs(
+    repo: str,
+    run: dict,
+    jobs: list[dict],
+    *,
+    start: datetime,
+    now: datetime,
+) -> dict | None:
+    durations: list[float] = []
+    run_longest: dict = {}
+    summary_windows: list[tuple[datetime, datetime]] = []
+    for job in jobs:
+        if job["conclusion"] not in {"success", "failure", "timed_out"}:
+            continue
+        if not job.get("started_at") or not job.get("completed_at"):
+            raise RuntimeError("Executed Gate job has no duration")
+        started, completed = timestamp(job["started_at"]), timestamp(job["completed_at"])
+        if not start <= started <= completed <= now:
+            continue
+        duration = (completed - started).total_seconds() / 60
+        durations.append(duration)
+        if repo == SOURCE_REPO and job["name"] == "summary":
+            summary_windows.append((started, completed))
+        if duration > run_longest.get("minutes", -1):
+            run_longest = {
+                "name": job["name"],
+                "minutes": duration,
+                "url": job.get("html_url", ""),
+            }
+    if not durations:
+        return None
+    wall_clock_minutes = None
+    matched_rerun = False
+    if repo == SOURCE_REPO and len(summary_windows) == 1:
+        created_raw = run.get("created_at")
+        try:
+            created = timestamp(created_raw) if created_raw else None
+        except (KeyError, ValueError, AttributeError):
+            created = None
+        if created is not None:
+            summary_started, summary_completed = summary_windows[0]
+            if start <= created <= summary_started:
+                wall_clock_minutes = (summary_completed - created).total_seconds() / 60
+                attempt = run.get("run_attempt")
+                matched_rerun = type(attempt) is int and attempt > 1
+    return {
+        "max_minutes": max(durations),
+        "longest_job": run_longest,
+        "wall_clock_minutes": wall_clock_minutes,
+        "matched_rerun": matched_rerun,
+    }
+
+
+def _materialize_run_summary(
+    summary: dict, run: dict, repo: str, start: datetime, now: datetime
+) -> dict | None:
+    created_at = summary.get("created_at")
+    if created_at and not run.get("created_at"):
+        run = {**run, "created_at": created_at}
+    return _metrics_from_executed_jobs(repo, run, summary.get("jobs") or [], start=start, now=now)
+
+
+def _compact_run_summary(
+    repo: str, run: dict, identity: dict, jobs: list[dict], start: datetime, now: datetime
+) -> dict | None:
+    executed: list[dict] = []
+    for job in jobs:
+        if job["conclusion"] not in {"success", "failure", "timed_out"}:
+            continue
+        if not job.get("started_at") or not job.get("completed_at"):
+            raise RuntimeError("Executed Gate job has no duration")
+        executed.append(
+            {
+                "name": job["name"],
+                "conclusion": job["conclusion"],
+                "started_at": job["started_at"],
+                "completed_at": job["completed_at"],
+                "html_url": job.get("html_url"),
+            }
+        )
+    if not executed:
+        return None
+    if _metrics_from_executed_jobs(repo, run, jobs, start=start, now=now) is None:
+        return None
+    return {
+        "schema": RUN_SUMMARY_SCHEMA,
+        "identity": identity,
+        "created_at": run.get("created_at"),
+        "jobs": executed,
+    }
+
+
+def _apply_run_summary(
+    repo: str,
+    summary: dict,
+    run: dict,
+    *,
+    start: datetime,
+    now: datetime,
+    samples: list[float],
+    longest: dict,
+    wall_clock: list[float],
+    matched_reruns: int,
+) -> tuple[dict, int]:
+    materialized = _materialize_run_summary(summary, run, repo, start, now)
+    if materialized is None:
+        return longest, matched_reruns
+    samples.append(materialized["max_minutes"])
+    run_longest = materialized.get("longest_job") or {}
+    if run_longest.get("minutes", -1) > longest.get("minutes", -1):
+        longest = run_longest
+    if repo == SOURCE_REPO and materialized.get("wall_clock_minutes") is not None:
+        wall_clock.append(materialized["wall_clock_minutes"])
+        if materialized.get("matched_rerun"):
+            matched_reruns += 1
+    return longest, matched_reruns
+
+
+def measure(
+    repo: str,
+    *,
+    api: GitHub,
+    now: datetime,
+    prior_run_summaries: dict | None = None,
+    deadline: float | None = None,
+) -> dict:
     if is_owner_excluded(repo):
         raise ValueError("Repository is excluded")
     start = now - timedelta(days=SERIES_WINDOW_DAYS)
+    durable_summaries = prune_run_summaries(prior_run_summaries or {}, start)
+    updated_summaries = dict(durable_summaries)
+    effective_deadline = (
+        deadline if deadline is not None else getattr(api, "backfill_deadline", None)
+    )
+    if _backfill_budget_exhausted(effective_deadline):
+        if hasattr(api, "backfill_halted"):
+            api.backfill_halted = True
+        raise MeasurementStopped(BACKFILL_WALL_CLOCK_ERROR, run_summaries=updated_summaries)
     samples: list[float] = []
     longest: dict = {}
     wall_clock: list[float] = []
     matched_reruns = 0
-    for run in gate_runs(api, repo, start, now):
+    try:
+        runs = gate_runs(api, repo, start, now)
+    except RuntimeError as exc:
+        if updated_summaries:
+            raise MeasurementStopped(str(exc), run_summaries=updated_summaries) from exc
+        raise
+    for run in runs:
         if run["conclusion"] not in {"success", "failure", "timed_out"}:
             continue
-        durations: list[float] = []
-        summaries: list[tuple[datetime, datetime]] = []
+        identity = immutable_run_identity(repo, run)
+        summary = None
+        if identity is not None:
+            key = run_summary_key(identity)
+            candidate = updated_summaries.get(key)
+            if _valid_run_summary(candidate, identity):
+                summary = candidate
         read_jobs = getattr(api, "run_jobs", None)
-        jobs = (
-            read_jobs(repo, run)
-            if callable(read_jobs)
-            else api.pages(f"/repos/{repo}/actions/runs/{run['id']}/jobs", "jobs", filter="latest")
+        if summary is None:
+            if _backfill_budget_exhausted(effective_deadline):
+                if hasattr(api, "backfill_halted"):
+                    api.backfill_halted = True
+                raise MeasurementStopped(BACKFILL_WALL_CLOCK_ERROR, run_summaries=updated_summaries)
+            try:
+                jobs = (
+                    read_jobs(repo, run)
+                    if callable(read_jobs)
+                    else api.pages(
+                        f"/repos/{repo}/actions/runs/{run['id']}/jobs", "jobs", filter="latest"
+                    )
+                )
+            except RuntimeError as exc:
+                raise MeasurementStopped(str(exc), run_summaries=updated_summaries) from exc
+            if identity is not None:
+                built = _compact_run_summary(repo, run, identity, jobs, start, now)
+                if built is not None:
+                    updated_summaries[run_summary_key(identity)] = built
+                    summary = built
+            elif jobs:
+                built = _compact_run_summary(
+                    repo,
+                    run,
+                    {"repo": repo, "id": run.get("id")},
+                    jobs,
+                    start,
+                    now,
+                )
+                if built is not None:
+                    summary = built
+        if summary is None:
+            continue
+        longest, matched_reruns = _apply_run_summary(
+            repo,
+            summary,
+            run,
+            start=start,
+            now=now,
+            samples=samples,
+            longest=longest,
+            wall_clock=wall_clock,
+            matched_reruns=matched_reruns,
         )
-        for job in jobs:
-            if job["conclusion"] not in {"success", "failure", "timed_out"}:
-                continue
-            if not job.get("started_at") or not job.get("completed_at"):
-                raise RuntimeError("Executed Gate job has no duration")
-            started, completed = timestamp(job["started_at"]), timestamp(job["completed_at"])
-            if not start <= started <= completed <= now:
-                # Jobs outside the trailing window do not contribute samples.
-                continue
-            duration = (completed - started).total_seconds() / 60
-            durations.append(duration)
-            if repo == SOURCE_REPO and job["name"] == "summary":
-                summaries.append((started, completed))
-            if duration > longest.get("minutes", -1):
-                longest = {"name": job["name"], "minutes": duration, "url": job["html_url"]}
-        if durations:
-            samples.append(max(durations))
-            if len(summaries) == 1:
-                try:
-                    created = timestamp(run["created_at"])
-                except (KeyError, ValueError, AttributeError):
-                    continue  # Unavailable wall-clock input must not alter the budget.
-                summary_started, summary_completed = summaries[0]
-                if start <= created <= summary_started:
-                    wall_clock.append((summary_completed - created).total_seconds() / 60)
-                    attempt = run.get("run_attempt")
-                    matched_reruns += int(type(attempt) is int and attempt > 1)
     if not samples:
         raise RuntimeError(
             f"No completed executed Gate jobs in the trailing {SERIES_WINDOW_DAYS} days"
@@ -267,6 +722,7 @@ def measure(repo: str, *, api: GitHub, now: datetime) -> dict:
             "over_10_minutes_count": over,
             "over_10_minutes_share": over / count if count else None,
         }
+    result["_run_summaries"] = updated_summaries
     return result
 
 
@@ -324,6 +780,13 @@ def observation(
         "status": "measured" if measured else "unknown",
     }
     row.pop("error", None)
+    if measured and measured.get("_run_summaries") is not None:
+        row["run_summaries"] = measured["_run_summaries"]
+    elif "run_summaries" in previous:
+        row["run_summaries"] = prune_run_summaries(
+            previous["run_summaries"],
+            now - timedelta(days=SERIES_WINDOW_DAYS),
+        )
     if not measured or "gate_wall_clock" not in measured:
         row.pop("gate_wall_clock", None)  # Do not present an earlier window as current.
     if (
@@ -355,15 +818,15 @@ def issue_body(repo: str, row: dict, previous: dict | None = None) -> str:
         )
     return f"""## Why
 
-The trailing-{window}-day Gate p50 is {row['p50']:.2f} min against a
-{row['target']:g} min target. Longest observed job: [{job['name']}]({job['url']})
-({job['minutes']:.2f} min), in `.github/workflows/pr-00-gate.yml`.
-Current share: {row['share']:.2%}; distance: {row['distance']:.3f};
-drainable_in: {row['drainable_in']} days.
+The trailing-{window}-day Gate p50 is {row["p50"]:.2f} min against a
+{row["target"]:g} min target. Longest observed job: [{job["name"]}]({job["url"]})
+({job["minutes"]:.2f} min), in `.github/workflows/pr-00-gate.yml`.
+Current share: {row["share"]:.2%}; distance: {row["distance"]:.3f};
+drainable_in: {row["drainable_in"]} days.
 {earlier}
 ## Scope
 
-Reduce the measured `{job['name']}` bottleneck in {repo}'s Gate without weakening checks.
+Reduce the measured `{job["name"]}` bottleneck in {repo}'s Gate without weakening checks.
 The deliverable is the code change and its measured effect on this PR's own Gate run.
 
 ## Non-Goals
@@ -375,21 +838,21 @@ code change to the named job is unfinished.
 
 ## Tasks
 
-- [ ] Inspect the `{job['name']}` job in `.github/workflows/pr-00-gate.yml` and the workflow it calls, using the linked run; identify the duration bottleneck.
-- [ ] Change the `{job['name']}` job, its called workflow, or the tests it runs to remove that bottleneck, keeping every required check.
-- [ ] Record in the PR body the `{job['name']}` job duration from the PR head's Gate run (`gh run view <run-id> --json jobs`) next to the linked run's {job['minutes']:.2f} min, with both run URLs.
+- [ ] Inspect the `{job["name"]}` job in `.github/workflows/pr-00-gate.yml` and the workflow it calls, using the linked run; identify the duration bottleneck.
+- [ ] Change the `{job["name"]}` job, its called workflow, or the tests it runs to remove that bottleneck, keeping every required check.
+- [ ] Record in the PR body the `{job["name"]}` job duration from the PR head's Gate run (`gh run view <run-id> --json jobs`) next to the linked run's {job["minutes"]:.2f} min, with both run URLs.
 
 ## Acceptance Criteria
 
-- [ ] The PR diff changes the `{job['name']}` job, its called workflow, or the tests it runs, and the PR body names the bottleneck the change removes.
+- [ ] The PR diff changes the `{job["name"]}` job, its called workflow, or the tests it runs, and the PR body names the bottleneck the change removes.
 - [ ] `pr-00-gate.yml` passes on the PR head with the same required check names as the base branch, verified with `gh pr checks <pr-number>`.
-- [ ] The PR body lists the `{job['name']}` duration from the PR head's own Gate run, read with `gh run view <run-id> --json jobs`, next to the linked over-target run's {job['minutes']:.2f} min, with both run URLs.
+- [ ] The PR body lists the `{job["name"]}` duration from the PR head's own Gate run, read with `gh run view <run-id> --json jobs`, next to the linked over-target run's {job["minutes"]:.2f} min, with both run URLs.
 
 ## Observation (Health 85 owns it; not an acceptance criterion)
 
 Whether the change holds is measured by Health 85 over a {window}-day series, not by
 this issue or its PR. Health 85 closes this issue itself after {window} consecutive
-daily p50s at or below {row['target']:g} min. If this issue is closed when the fix
+daily p50s at or below {row["target"]:g} min. If this issue is closed when the fix
 merges, Health 85 does not refile for one {window}-day series window after that
 close, so its trailing window holds only post-fix runs; after that it refiles only
 if the p50 is still over target, citing this issue.
@@ -399,7 +862,7 @@ if the p50 is still over target, citing this issue.
 Health 85 updates measurements daily. The opener reserves `ceil(share * cap)`
 slots for this repo before other materializations; the coordinator applies that
 rule. Source report: `{SOURCE_REPO}@{REPORT_BRANCH}:{REPORT_PATH}`.
-First over-target measurement: {row.get('first_over_target_at', 'unknown')}.
+First over-target measurement: {row.get("first_over_target_at", "unknown")}.
 <!-- ci-time-budget:v1 -->
 """
 
@@ -577,8 +1040,15 @@ def load_report(api: GitHub) -> tuple[dict, str | None]:
     ref = api.optional(f"/repos/{SOURCE_REPO}/git/ref/heads/{REPORT_BRANCH}")
     if ref is None:
         return {}, None
-    data = api.request("GET", f"/repos/{SOURCE_REPO}/contents/{REPORT_PATH}?ref={REPORT_BRANCH}")
-    return json.loads(base64.b64decode(data["content"])), data["sha"]
+    meta_path = f"/repos/{SOURCE_REPO}/contents/{REPORT_PATH.as_posix()}?ref={REPORT_BRANCH}"
+    data = api.request_contents_metadata(meta_path)
+    sha = data["sha"]
+    encoded = data.get("content")
+    if isinstance(encoded, str) and encoded.strip() and data.get("encoding", "base64") == "base64":
+        text = base64.b64decode(encoded).decode()
+    else:
+        text = api.request_text("GET", meta_path)
+    return json.loads(text), sha
 
 
 def publish(report: dict, *, api: GitHub, sha: str | None) -> str:
@@ -636,16 +1106,94 @@ def run(api: GitHub, repos: list[str], now: datetime) -> int:
     previous, sha = load_report(api)
     report: dict = {}
     errors: list[str] = []
-    for repo in sorted(set(repos) | {SOURCE_REPO}):
-        if is_owner_excluded(repo):
-            continue
-        try:
-            measured = measure(repo, api=api, now=now)
-            report[repo] = observation(previous.get(repo, {}), measured, now, repo=repo)
-        except (RuntimeError, ValueError, KeyError) as exc:
-            report[repo] = observation(previous.get(repo, {}), None, now, repo=repo)
-            report[repo]["error"] = str(exc)
-            errors.append(f"{repo}: measurement unavailable")
+    target_repos = [
+        repo for repo in sorted(set(repos) | {SOURCE_REPO}) if not is_owner_excluded(repo)
+    ]
+    started_at = time.monotonic()
+    deadline = started_at + BACKFILL_WALL_CLOCK_BUDGET_SECONDS
+    last_checkpoint_at = started_at
+    pending_checkpoint_summaries = False
+    had_deadline_attr = hasattr(api, "backfill_deadline")
+    prior_deadline = getattr(api, "backfill_deadline", None)
+    effective_deadline = min(prior_deadline, deadline) if prior_deadline is not None else deadline
+    try:
+        api.backfill_deadline = effective_deadline
+    except AttributeError:
+        had_deadline_attr = False
+    try:
+        for index, repo in enumerate(target_repos):
+            previous_row = previous.get(repo, {})
+            previous_summaries = (previous_row or {}).get("run_summaries") or {}
+            if _backfill_budget_exhausted(effective_deadline):
+                if hasattr(api, "backfill_halted"):
+                    api.backfill_halted = True
+                report[repo] = observation(previous_row, None, now, repo=repo)
+                report[repo]["error"] = BACKFILL_WALL_CLOCK_ERROR
+                errors.append(f"{repo}: measurement unavailable")
+                print(
+                    f"{repo}: backfill skipped ({BACKFILL_WALL_CLOCK_ERROR}; "
+                    f"preserved {len(report[repo].get('run_summaries') or {})} run_summaries)"
+                )
+                continue
+            try:
+                measured = measure(
+                    repo,
+                    api=api,
+                    now=now,
+                    prior_run_summaries=previous_summaries or None,
+                )
+                run_summaries = measured.pop("_run_summaries", None)
+                report[repo] = observation(previous_row, measured, now, repo=repo)
+                if run_summaries is not None:
+                    report[repo]["run_summaries"] = run_summaries
+            except MeasurementStopped as exc:
+                report[repo] = observation(previous_row, None, now, repo=repo)
+                report[repo]["error"] = str(exc)
+                if exc.run_summaries:
+                    report[repo]["run_summaries"] = exc.run_summaries
+                errors.append(f"{repo}: measurement unavailable")
+                print(
+                    f"{repo}: measurement stopped ({exc}; "
+                    f"retained {len(report[repo].get('run_summaries') or {})} run_summaries)"
+                )
+            except (RuntimeError, ValueError, KeyError) as exc:
+                report[repo] = observation(previous_row, None, now, repo=repo)
+                report[repo]["error"] = str(exc)
+                errors.append(f"{repo}: measurement unavailable")
+            print(
+                f"{repo}: pass status={report[repo]['status']} "
+                f"summaries={len(report[repo].get('run_summaries') or {})}"
+            )
+            if set(report[repo].get("run_summaries") or {}) - set(previous_summaries):
+                pending_checkpoint_summaries = True
+            has_more_repos = index + 1 < len(target_repos)
+            backfill_stopped = _backfill_budget_exhausted(effective_deadline) or bool(
+                getattr(api, "backfill_halted", False)
+            )
+            if (
+                pending_checkpoint_summaries
+                and has_more_repos
+                and not backfill_stopped
+                and time.monotonic() - last_checkpoint_at >= CHECKPOINT_INTERVAL_SECONDS
+            ):
+                checkpoint = {
+                    name: report[name] if name in report else previous[name]
+                    for name in target_repos
+                    if name in report or name in previous
+                }
+                sha = publish(checkpoint, api=api, sha=sha)
+                last_checkpoint_at = time.monotonic()
+                pending_checkpoint_summaries = False
+                print(
+                    f"{repo}: checkpointed run_summaries "
+                    f"({len(report[repo].get('run_summaries') or {})} retained)"
+                )
+    finally:
+        if had_deadline_attr:
+            api.backfill_deadline = prior_deadline
+        elif hasattr(api, "backfill_deadline"):
+            with contextlib.suppress(AttributeError):
+                delattr(api, "backfill_deadline")
     # Persist first detection before filing. A crash or denied issue write cannot
     # erase the start of the <24h filing-latency clock on the next daily run.
     sha = publish(report, api=api, sha=sha)
@@ -673,10 +1221,11 @@ def run(api: GitHub, repos: list[str], now: datetime) -> int:
     publish(report, api=api, sha=sha)
     for error in errors:
         print(f"ERROR: {error}")
-    return int(bool(errors))
+    return _hard_failure_exit(errors, report)
 
 
 def main() -> int:
+    _configure_line_buffered_output()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.parse_args()
     token = os.environ.get("GH_TOKEN", "")

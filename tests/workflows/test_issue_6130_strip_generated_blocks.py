@@ -45,6 +45,7 @@ def _run_named_node_test(name: str) -> subprocess.CompletedProcess[str]:
         [
             "node",
             "--test",
+            "--test-isolation=none",
             "--test-reporter=tap",
             f"--test-name-pattern=^{re.escape(name)}$",
             str(NODE_TEST.relative_to(REPO)),

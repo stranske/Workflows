@@ -6,6 +6,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -264,3 +265,62 @@ def test_guarded_popen_preserves_original_command_on_completion_and_timeout() ->
     with pytest.raises(subprocess.TimeoutExpired) as exc_info:
         subprocess.run(timeout_cmd, timeout=0.1, capture_output=True, text=True)
     assert exc_info.value.cmd == timeout_cmd
+
+
+def test_guarded_socket_allows_af_unix_domain_sockets() -> None:
+    """Issue #6465: Black multiprocessing AF_UNIX sockets must pass under the active guard."""
+    assert network_guard._host_allowed("/tmp/pymp-abc/sock-123")
+    assert network_guard._host_allowed(b"/tmp/pymp-abc/sock-123")
+    assert network_guard._host_allowed("\0pymp-sock")
+    assert network_guard._host_allowed(b"\0pymp-sock")
+    assert not network_guard._host_allowed(_OUTSIDE_HOST)
+
+    if not hasattr(socket, "AF_UNIX"):
+        pytest.skip("AF_UNIX sockets are not supported on this platform")
+
+    base_dir = "/tmp" if os.path.isdir("/tmp") else None
+    with tempfile.TemporaryDirectory(prefix="ng-", dir=base_dir) as sock_dir:
+        sock_path = os.path.join(sock_dir, "sock")
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            server.bind(sock_path)
+            server.listen(4)
+
+            for use_connect_ex in (False, True):
+                client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    if use_connect_ex:
+                        assert client.connect_ex(sock_path) == 0
+                    else:
+                        client.connect(sock_path)
+                    conn, _ = server.accept()
+                    conn.close()
+                finally:
+                    client.close()
+
+            child_code = (
+                "import socket\n"
+                f"s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
+                "try:\n"
+                f"    s.connect({sock_path!r})\n"
+                "finally:\n"
+                "    s.close()\n"
+                "try:\n"
+                f"    socket.create_connection(({_OUTSIDE_HOST!r}, {_OUTSIDE_PORT}), timeout=1)\n"
+                "except OSError as exc:\n"
+                "    assert 'test network guard refused connection' in str(exc), str(exc)\n"
+                "    print('af-unix-ok-outside-blocked')\n"
+                "else:\n"
+                "    raise AssertionError('outside connection was not refused')\n"
+            )
+            completed = subprocess.run(
+                [sys.executable, "-c", child_code],
+                capture_output=True,
+                text=True,
+            )
+            assert completed.returncode == 0, completed.stdout + completed.stderr
+            assert "af-unix-ok-outside-blocked" in completed.stdout
+            conn, _ = server.accept()
+            conn.close()
+        finally:
+            server.close()

@@ -38,94 +38,70 @@ jobs:
             const GATE_CONTEXT = 'Gate / gate';
             const PENDING_DESCRIPTION = 'Gate has not reported yet';
             const TERMINAL_STATES = new Set(['success', 'failure', 'error']);
+            const MAX_RESTORES = 3;
             const owner = context.repo.owner;
             const repo = context.repo.repo;
             const sha = context.payload.pull_request?.head?.sha;
-
-            const listStatuses = () =>
-              github.paginate(github.rest.repos.listCommitStatusesForRef, {
-                owner,
-                repo,
-                ref: sha,
-                per_page: 100,
-              });
-
-            const hasGateStatus = (statuses) =>
-              statuses.some((status) => status?.context === GATE_CONTEXT);
-
-            const latestGateStatus = (statuses) => {
-              let latest = null;
-              for (const status of statuses) {
-                if (status?.context !== GATE_CONTEXT) continue;
-                if (
-                  !latest ||
-                  new Date(status.created_at) > new Date(latest.created_at)
-                ) {
-                  latest = status;
-                }
-              }
-              return latest;
-            };
-
-            const newestTerminalGateStatus = (statuses) => {
-              const terminal = statuses.filter(
-                (status) =>
-                  status?.context === GATE_CONTEXT &&
-                  TERMINAL_STATES.has(status.state),
-              );
-              if (terminal.length === 0) return null;
-              return terminal.reduce((a, b) =>
-                new Date(a.created_at) > new Date(b.created_at) ? a : b,
-              );
-            };
 
             if (!sha) {
               core.info('No pull request head SHA; skipping Gate pending placeholder.');
               return;
             }
 
-            let statuses = await listStatuses();
-            if (hasGateStatus(statuses)) {
-              core.info(`${GATE_CONTEXT} already present on ${sha}; leaving unchanged.`);
-              return;
+            // Newest first. Two statuses can share a second, so the id decides then.
+            const gateStatuses = async () => {
+              const statuses = await github.paginate(github.rest.repos.listCommitStatusesForRef, {
+                owner,
+                repo,
+                ref: sha,
+                per_page: 100,
+              });
+              return statuses
+                .filter((status) => status?.context === GATE_CONTEXT)
+                .sort(
+                  (a, b) =>
+                    new Date(b.created_at) - new Date(a.created_at) || (b.id || 0) - (a.id || 0),
+                );
+            };
+            const write = async (fields) =>
+              (
+                await github.rest.repos.createCommitStatus({
+                  owner,
+                  repo,
+                  sha,
+                  context: GATE_CONTEXT,
+                  ...fields,
+                })
+              ).data;
+
+            let statuses = await gateStatuses();
+            if (statuses.length === 0) {
+              await write({ state: 'pending', description: PENDING_DESCRIPTION });
+              statuses = await gateStatuses();
             }
 
-            statuses = await listStatuses();
-            if (hasGateStatus(statuses)) {
-              core.info(`${GATE_CONTEXT} appeared before placeholder write on ${sha}; leaving unchanged.`);
-              return;
+            // The Gate can report between the read and the write above, and the placeholder then
+            // hides its verdict. Put the newest verdict of the Gate back. A rerun of this workflow
+            // starts here too, so an interrupted repair can be finished. After each repair read
+            // again: a verdict that arrived meanwhile must not stay hidden behind an older one.
+            const restored = new Set();
+            let repairedFrom = null;
+            for (let attempt = 0; attempt < MAX_RESTORES; attempt += 1) {
+              const latest = statuses[0];
+              const verdict = statuses.find(
+                (status) => TERMINAL_STATES.has(status.state) && !restored.has(status.id),
+              );
+              const hiddenByPlaceholder =
+                latest?.state === 'pending' && latest.description === PENDING_DESCRIPTION;
+              const hiddenByRepair = restored.has(latest?.id) && verdict?.id !== repairedFrom;
+              if (!verdict || !(hiddenByPlaceholder || hiddenByRepair)) return;
+              core.info(`Restoring ${GATE_CONTEXT} (${verdict.state}) on ${sha}.`);
+              const repair = await write({
+                state: verdict.state,
+                description: verdict.description || 'Gate status update',
+                target_url: verdict.target_url,
+              });
+              repairedFrom = verdict.id;
+              restored.add(repair.id);
+              statuses = await gateStatuses();
             }
-
-            await github.rest.repos.createCommitStatus({
-              owner,
-              repo,
-              sha,
-              state: 'pending',
-              context: GATE_CONTEXT,
-              description: PENDING_DESCRIPTION,
-            });
-
-            statuses = await listStatuses();
-            const latest = latestGateStatus(statuses);
-            const racedTerminal = newestTerminalGateStatus(statuses);
-            if (
-              !latest ||
-              latest.state !== 'pending' ||
-              latest.description !== PENDING_DESCRIPTION ||
-              !racedTerminal
-            ) {
-              return;
-            }
-
-            core.info(
-              `Restoring terminal ${GATE_CONTEXT} (${racedTerminal.state}) after placeholder race on ${sha}.`,
-            );
-            await github.rest.repos.createCommitStatus({
-              owner,
-              repo,
-              sha,
-              state: racedTerminal.state,
-              context: GATE_CONTEXT,
-              description: racedTerminal.description || 'Gate status update',
-              target_url: racedTerminal.target_url,
-            });

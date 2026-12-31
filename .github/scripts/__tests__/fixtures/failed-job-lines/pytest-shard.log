@@ -1,0 +1,8 @@
+2026-12-28T04:12:01.1234567Z ##[group]Run set -euo pipefail
+2026-12-28T04:12:01.1235000Z ##[36;1mset -euo pipefail
+2026-12-28T04:12:01.1235100Z ##[36;1mpytest tests/workflows/test_gate_trigger_contract.py -q
+2026-12-28T04:15:44.9876543Z ============================= test session starts ==============================
+2026-12-28T04:16:02.1111111Z FAILED tests/workflows/test_gate_trigger_contract.py::test_deliberate_break_marker_in_pr_body - AssertionError: missing marker in body
+2026-12-28T04:16:02.2222222Z >       assert "deliberate-break" in body
+2026-12-28T04:16:02.3333333Z E       AssertionError: missing marker in body
+2026-12-28T04:16:02.4444444Z ##[error]Process completed with exit code 1.

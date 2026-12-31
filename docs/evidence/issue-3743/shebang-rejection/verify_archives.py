@@ -8,6 +8,7 @@ stored interpreter paths, and measured validation file counts.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import re
@@ -356,12 +357,24 @@ def validate(root: Path) -> dict:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Verify the shebang-rejection archives and note.")
+    parser.add_argument(
+        "--write-note",
+        action="store_true",
+        help="Regenerate the note after verifying the archives.",
+    )
+    args = parser.parse_args()
     root = repo_root()
-    report = collect(root)
-    if report["problems"]:
-        raise SystemExit("; ".join(report["problems"]))
-    (root / DOC).write_text(render(report), encoding="utf-8")
-    validate(root)
+    try:
+        if args.write_note:
+            report = collect(root)
+            if report["problems"]:
+                raise ValueError("; ".join(report["problems"]))
+            (root / DOC).write_text(render(report), encoding="utf-8")
+        else:
+            report = validate(root)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     print(
         json.dumps(
             {

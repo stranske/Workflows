@@ -809,6 +809,73 @@ test('acceptanceGatePlan leaves prose-only criteria unchanged when no runnable g
   assert.equal(plan.markdown, issueBody);
 });
 
+test('task appendix resolves #6672 legacy node-only acceptance to pytest deliberate-break', async () => {
+  const legacyLine =
+    '- [ ] Recorded transcript shows `node --test --test-name-pattern="script text in a cancelled Gate log is not a rate limit" .github/scripts/__tests__/keepalive-loop.test.js` passes on `main`, fails under the deliberate break, and passes after restore.';
+  const pr = {
+    number: 6679,
+    head: { sha: 'gate-head' },
+    body: `Closes #6672
+### Acceptance Criteria
+${legacyLine}`,
+  };
+  const legacySections = {
+    tasks: '- [x] Baseline node test.\n- [x] Deliberate break and restore.',
+    acceptance: legacyLine,
+  };
+  const deterministicGates = {
+    markdown: `## Acceptance Criteria\n${legacyLine}`,
+    commands: [
+      {
+        index: 0,
+        command:
+          'node --test --test-name-pattern="script text in a cancelled Gate log is not a rate limit" .github/scripts/__tests__/keepalive-loop.test.js',
+      },
+    ],
+    total: 1,
+    passed: 0,
+    results: [],
+    head_sha: pr.head.sha,
+    source_hash: 'legacy-node',
+    complete: false,
+  };
+  const appendixSections = await resolveAppendixAcceptanceSections(
+    legacySections,
+    deterministicGates,
+    pr,
+  );
+  const appendix = buildTaskAppendix(
+    appendixSections,
+    { total: 2, checked: 2, unchecked: 0 },
+    {},
+  );
+  assert.match(appendix, /test_issue_6672_named_test_passes_after_restoring_line_level_scan/);
+  assert.doesNotMatch(appendix, /passes on `main`, fails under the deliberate break/);
+});
+
+test('acceptanceGatePlan upgrades legacy issue #6672 node-only gate to pytest deliberate-break', async () => {
+  const issueBody = `## Acceptance Criteria
+- [ ] Recorded transcript shows \`node --test --test-name-pattern="script text in a cancelled Gate log is not a rate limit" .github/scripts/__tests__/keepalive-loop.test.js\` passes on \`main\`, fails under the deliberate break, and passes after restore.
+`;
+  const pr = {
+    number: 6679,
+    head: { sha: 'gate-head' },
+    body: 'Closes #6672',
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6672);
+    return { data: { body: issueBody } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 1);
+  assert.match(
+    plan.commands[0].command,
+    /test_issue_6672_named_test_passes_after_restoring_line_level_scan/,
+  );
+  assert.doesNotMatch(plan.commands[0].command, /^node --test/);
+});
+
 test('acceptanceGatePlan loads pytest gates for legacy issue #6614 acceptance prose', async () => {
   const issueBody = `## Tasks
 - [x] Test workflowRefusalBlocksHead on main.
@@ -833,92 +900,6 @@ test('acceptanceGatePlan loads pytest gates for legacy issue #6614 acceptance pr
   assert.match(
     plan.commands[1].command,
     /test_issue_6614_deliberate_break_combined_checklist_redispatches_hosted_round/,
-  );
-});
-
-test('acceptanceGatePlan loads pytest gates for legacy issue #6573 acceptance prose', async () => {
-  const issueBody = `## Tasks
-- [x] Add agents-gate-pending.yml.
-## Acceptance Criteria
-The PR is complete when ALL of these are satisfied:
-
-- [ ] Named test: \`test_a_head_without_a_gate_run_shows_a_pending_gate\` in \`tests/workflows/test_gate_pending_status.py\`. It runs the script of the workflow against a fake GitHub client and asserts: no status on the head gives one \`pending\` with the context \`Gate / gate\`; an existing \`success\` or \`failure\` is left alone.
-- [ ] Deliberate-break, then revert: remove the check for an existing status; the named test fails; revert.
-- [ ] \`test_gate_and_pending_status_use_one_context\` in the same file: the context in the new workflow equals the one in the Gate template.
-- [ ] After the sync, a new pull request in Orchestrator shows \`Gate / gate\` as pending before its Gate has started.
-`;
-  const pr = {
-    number: 6621,
-    head: { sha: 'gate-head' },
-    body: 'Closes #6573',
-  };
-  const github = buildGithubStub({ pr });
-  github.rest.issues.get = async ({ issue_number }) => {
-    assert.equal(issue_number, 6573);
-    return { data: { body: issueBody } };
-  };
-  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
-  assert.equal(plan.total, 6);
-  assert.match(
-    plan.commands[0].command,
-    /test_a_head_without_a_gate_run_shows_a_pending_gate/,
-  );
-  assert.match(
-    plan.commands[1].command,
-    /test_deliberate_break_skipping_existing_gate_guard_writes_over_terminal/,
-  );
-  assert.match(
-    plan.commands[3].command,
-    /test_orchestrator_sync_receives_agents_gate_pending_workflow/,
-  );
-});
-
-test('task appendix resolves #6573 legacy acceptance when gate markdown is non-runnable', async () => {
-  const legacyAcceptance = `- [ ] Named test: \`test_a_head_without_a_gate_run_shows_a_pending_gate\` in \`tests/workflows/test_gate_pending_status.py\`. It runs the script of the workflow against a fake GitHub client and asserts: no status on the head gives one \`pending\` with the context \`Gate / gate\`; an existing \`success\` or \`failure\` is left alone.
-- [ ] Deliberate-break, then revert: remove the check for an existing status; the named test fails; revert.
-- [ ] \`test_gate_and_pending_status_use_one_context\` in the same file: the context in the new workflow equals the one in the Gate template.
-- [ ] After the sync, a new pull request in Orchestrator shows \`Gate / gate\` as pending before its Gate has started.`;
-  const pr = {
-    number: 6621,
-    head: { sha: 'gate-head' },
-    body: `Closes #6573
-### Tasks
-- [x] Add agents-gate-pending.yml.
-### Acceptance Criteria
-${legacyAcceptance}`,
-  };
-  const legacySections = {
-    tasks: '- [x] Add agents-gate-pending.yml.',
-    acceptance: legacyAcceptance,
-  };
-  const deterministicGates = {
-    markdown: `## Acceptance Criteria\n${legacyAcceptance}`,
-    commands: [],
-    total: 0,
-    passed: 0,
-    results: [],
-    head_sha: pr.head.sha,
-    source_hash: 'legacy',
-    complete: false,
-  };
-  const appendixSections = await resolveAppendixAcceptanceSections(
-    legacySections,
-    deterministicGates,
-    pr,
-  );
-  const appendix = buildTaskAppendix(
-    appendixSections,
-    { total: 1, checked: 1, unchecked: 0 },
-    {},
-  );
-  assert.match(appendix, /test_a_head_without_a_gate_run_shows_a_pending_gate -q -m "not slow"/);
-  assert.match(
-    appendix,
-    /test_orchestrator_sync_receives_agents_gate_pending_workflow -q -m "not slow"/,
-  );
-  assert.match(
-    appendix,
-    /test_deliberate_break_skipping_existing_gate_guard_writes_over_terminal -q -m "not slow"/,
   );
 });
 
@@ -2472,6 +2453,210 @@ test('evaluateKeepaliveLoop falls back to default budget for invalid max iterati
   }
 });
 
+test('issue 6642 evaluate does not pre-increment streak before dispatch', async () => {
+  const headSha = 'ab34'.repeat(10);
+  const pr = {
+    number: 6643,
+    head: { ref: 'feature/evaluate-streak', sha: headSha },
+    labels: [{ name: 'agent:codex' }],
+    body: '## Tasks\n- [ ] one\n## Acceptance Criteria\n- [ ] a',
+  };
+  const stateComment = formatStateComment({
+    trace: '',
+    iteration: 3,
+    max_iterations: 12,
+    rounds_without_task_completion: 2,
+    tasks: { total: 2, unchecked: 2 },
+    last_files_changed: 1,
+  });
+  const github = buildGithubStub({
+    pr,
+    comments: [{ id: 6643, body: stateComment, html_url: 'https://example.com/6643' }],
+    workflowRuns: [{ id: 66431, head_sha: headSha, conclusion: 'success' }],
+  });
+  const result = await evaluateKeepaliveLoop({
+    github,
+    context: buildContext(pr.number),
+    core: buildCore(),
+  });
+  assert.equal(result.action, 'run');
+  assert.equal(
+    result.roundsWithoutTaskCompletion,
+    2,
+    'evaluate must surface persisted streak without pre-increment on dispatch',
+  );
+  assert.match(result.taskAppendix, /Rounds without ticking a task: 2/);
+});
+
+test('issue 6642 summary preserves streak on gate-pending without agent run', async () => {
+  const headSha = 'cd56'.repeat(10);
+  const pr = {
+    number: 6644,
+    head: { ref: 'feature/summary-streak', sha: headSha },
+    labels: [{ name: 'agent:codex' }],
+    body: '## Tasks\n- [ ] one\n## Acceptance Criteria\n- [ ] a',
+  };
+  const comments = [{
+    id: 6644,
+    body: formatStateComment({
+      trace: 'trace-6644',
+      iteration: 2,
+      max_iterations: 12,
+      rounds_without_task_completion: 2,
+      tasks: { total: 2, unchecked: 2 },
+      last_files_changed: 1,
+    }),
+    user: { login: 'agents-workflows-bot[bot]', type: 'Bot' },
+    html_url: 'https://example.com/6644',
+  }];
+  const github = buildGithubStub({
+    pr,
+    comments,
+    workflowRuns: [{ id: 66441, head_sha: headSha, conclusion: null }],
+  });
+  await updateKeepaliveLoopSummary({
+    github,
+    context: buildContext(pr.number),
+    core: buildCore(),
+    inputs: {
+      prNumber: pr.number,
+      action: 'wait',
+      reason: 'gate-pending',
+      gateConclusion: '',
+      tasksTotal: 2,
+      tasksUnchecked: 2,
+      iteration: 2,
+      maxIterations: 12,
+      rounds_without_task_completion: 2,
+      keepaliveEnabled: true,
+      trace: 'trace-6644',
+    },
+  });
+  const update = github.actions.find((action) => action.type === 'update' && action.body.includes('keepalive-state'));
+  assert.ok(update);
+  const persisted = parseStateComment(update.body).data;
+  assert.equal(
+    persisted.rounds_without_task_completion,
+    2,
+    'summary recalculation must not increment on gate-pending',
+  );
+});
+
+test('three gate waits after a task tick do not inflate the next agent prompt streak', async () => {
+  const headSha = 'cc12'.repeat(10);
+  const prAfterTaskTick = {
+    number: 6642,
+    head: { ref: 'feature/streak-regression', sha: headSha },
+    labels: [{ name: 'agent:codex' }],
+    body: '## Tasks\n- [x] one\n- [ ] two\n## Acceptance Criteria\n- [ ] a',
+  };
+  const comments = [{
+    id: 6642,
+    body: formatStateComment({
+      trace: 'trace-6642-streak',
+      iteration: 1,
+      max_iterations: 12,
+      rounds_without_task_completion: 0,
+      tasks: { total: 3, unchecked: 3 },
+      last_files_changed: 0,
+    }),
+    user: { login: 'agents-workflows-bot[bot]', type: 'Bot' },
+    html_url: 'https://example.com/6642',
+  }];
+  const syncStateComment = (github) => {
+    const update = github.actions.find((action) => action.type === 'update' && action.body.includes('keepalive-state'));
+    if (update) {
+      comments[0].body = update.body;
+    }
+  };
+  const pendingGate = [{ id: 66421, head_sha: headSha, conclusion: null }];
+  const greenGate = [{ id: 66422, head_sha: headSha, conclusion: 'success' }];
+
+  const agentRoundGithub = buildGithubStub({
+    pr: prAfterTaskTick,
+    comments,
+    workflowRuns: greenGate,
+  });
+  await updateKeepaliveLoopSummary({
+    github: agentRoundGithub,
+    context: buildContext(prAfterTaskTick.number),
+    core: buildCore(),
+    inputs: {
+      prNumber: prAfterTaskTick.number,
+      head_sha: headSha,
+      action: 'run',
+      reason: 'ready',
+      runResult: 'success',
+      gateConclusion: 'success',
+      tasksTotal: 3,
+      tasksUnchecked: 2,
+      iteration: 1,
+      maxIterations: 12,
+      rounds_without_task_completion: 0,
+      keepaliveEnabled: true,
+      trace: 'trace-6642-streak',
+      codex_changes_made: 'true',
+      codex_files_changed: 1,
+    },
+  });
+  syncStateComment(agentRoundGithub);
+  const afterAgent = parseStateComment(comments[0].body).data;
+  assert.equal(afterAgent.rounds_without_task_completion, 0);
+  assert.equal(afterAgent.tasks.unchecked, 2);
+
+  for (let waitRound = 1; waitRound <= 3; waitRound += 1) {
+    const github = buildGithubStub({ pr: prAfterTaskTick, comments, workflowRuns: pendingGate });
+    const evaluated = await evaluateKeepaliveLoop({
+      github,
+      context: buildContext(prAfterTaskTick.number),
+      core: buildCore(),
+    });
+    assert.equal(evaluated.action, 'wait');
+    assert.equal(evaluated.reason, 'gate-pending');
+    assert.equal(
+      evaluated.roundsWithoutTaskCompletion,
+      0,
+      `evaluate must not increment on gate wait ${waitRound}`,
+    );
+    await updateKeepaliveLoopSummary({
+      github,
+      context: buildContext(prAfterTaskTick.number),
+      core: buildCore(),
+      inputs: {
+        prNumber: prAfterTaskTick.number,
+        action: evaluated.action,
+        reason: evaluated.reason,
+        gateConclusion: '',
+        tasksTotal: evaluated.checkboxCounts.total,
+        tasksUnchecked: evaluated.checkboxCounts.unchecked,
+        iteration: evaluated.iteration,
+        maxIterations: evaluated.maxIterations,
+        rounds_without_task_completion: evaluated.roundsWithoutTaskCompletion,
+        keepaliveEnabled: true,
+        trace: 'trace-6642-streak',
+      },
+    });
+    syncStateComment(github);
+    const persisted = parseStateComment(comments[0].body).data;
+    assert.equal(
+      persisted.rounds_without_task_completion,
+      0,
+      `summary must not increment on gate wait ${waitRound}`,
+    );
+  }
+
+  const dispatchGithub = buildGithubStub({ pr: prAfterTaskTick, comments, workflowRuns: greenGate });
+  const dispatch = await evaluateKeepaliveLoop({
+    github: dispatchGithub,
+    context: buildContext(prAfterTaskTick.number),
+    core: buildCore(),
+  });
+  assert.equal(dispatch.action, 'run');
+  assert.equal(dispatch.roundsWithoutTaskCompletion, 0);
+  assert.match(dispatch.taskAppendix, /Rounds without ticking a task: 0/);
+  assert.doesNotMatch(dispatch.taskAppendix, /Rounds without ticking a task: 4/);
+});
+
 test('rounds without a ticked task lead to an agent round', async (t) => {
   for (const rounds of [4, 9]) {
     await t.test(`${rounds} consecutive rounds`, async () => {
@@ -2504,7 +2689,7 @@ test('rounds without a ticked task lead to an agent round', async (t) => {
       assert.equal(result.reason, 'ready');
       assert.match(
         result.taskAppendix,
-        new RegExp(`Rounds without ticking a task: ${rounds}`),
+        new RegExp(`Rounds without ticking a task: ${rounds - 1}`),
       );
     });
   }
@@ -9974,6 +10159,334 @@ test('autoReconcileTasks skips when no high-confidence matches', async () => {
   assert.equal(result.tasksChecked, 0, 'Should not check any tasks');
   assert.equal(updateCalled, false, 'Should not call update API');
   assert.deepEqual(result.sources, { llm: 0, commit: 0 }, 'Should report zero sources');
+});
+
+async function runAutoReconcile(initialBody, llmCompletedTasks) {
+  let body = initialBody;
+  const github = {
+    rest: {
+      pulls: {
+        async get() {
+          return { data: { number: 1, body, head: { sha: 'h' }, base: { sha: 'b' } } };
+        },
+        async update({ body: next }) {
+          body = next;
+          return { data: {} };
+        },
+      },
+    },
+  };
+  const result = await autoReconcileTasks({
+    github,
+    context: { repo: { owner: 'o', repo: 'r' } },
+    prNumber: 1,
+    llmCompletedTasks,
+    core: buildCore(),
+  });
+  return { result, body };
+}
+
+test('autoReconcileTasks checks matching unchecked task', async () => {
+  const body = [
+    '### Tasks',
+    '- [ ] Add widget.js',
+    '- [ ] Document widget.js',
+    '',
+    '### Acceptance Criteria',
+    '- [ ] All tests pass',
+  ].join('\n');
+  const outcome = await runAutoReconcile(body, ['Add widget.js']);
+  assert.equal(outcome.result.updated, true);
+  const lines = outcome.body.split('\n');
+  assert.equal(lines[1], '- [x] Add widget.js');
+  assert.equal(lines[2], '- [ ] Document widget.js');
+  assert.equal(lines[5], '- [ ] All tests pass');
+});
+
+test('autoReconcileTasks preserves CRLF line endings', async () => {
+  const body = [
+    '### Tasks',
+    '- [ ] Add widget.js',
+    '- [ ] Document widget.js',
+    '',
+    '### Acceptance Criteria',
+    '- [ ] All tests pass',
+  ].join('\r\n');
+  const outcome = await runAutoReconcile(body, ['Add widget.js']);
+  assert.equal(outcome.result.updated, true);
+  const resultBody = outcome.body;
+  const lfCount = (resultBody.match(/\n/g) || []).length;
+  const crCount = (resultBody.match(/\r/g) || []).length;
+  const crlfCount = (resultBody.match(/\r\n/g) || []).length;
+  assert.equal(lfCount, crlfCount, 'Every LF must be part of a CRLF pair');
+  assert.equal(crCount, crlfCount, 'Every CR must be part of a CRLF pair');
+  const parts = resultBody.split('\r\n');
+  assert.equal(parts[1], '- [x] Add widget.js');
+  assert.equal(parts[2], '- [ ] Document widget.js');
+  assert.equal(parts[5], '- [ ] All tests pass');
+});
+
+test('autoReconcileTasks escapes regex metacharacters', async () => {
+  const body = [
+    '### Tasks',
+    '- [x] Add widget.js',
+    '- [ ] Add widgetXjs',
+    '',
+    '### Acceptance Criteria',
+    '- [ ] All tests pass',
+  ].join('\n');
+  const outcome = await runAutoReconcile(body, ['Add widget.js']);
+  assert.equal(outcome.result.updated, false);
+  assert.equal(outcome.body.split('\n')[2], '- [ ] Add widgetXjs');
+});
+
+for (const [newlineId, newline] of [['lf', '\n'], ['crlf', '\r\n']]) {
+  test(`autoReconcileTasks does not prefix-match a longer task (${newlineId})`, async () => {
+    const task = 'Add widget.js';
+    const body = [
+      '### Tasks',
+      `- [x] ${task}`,
+      `- [ ] ${task} tests`,
+      '',
+      '### Acceptance Criteria',
+      '- [ ] All tests pass',
+    ].join(newline);
+    const outcome = await runAutoReconcile(body, [task]);
+    const lines = outcome.body.split(newline);
+    assert.equal(outcome.result.updated, false);
+    assert.equal(outcome.result.tasksChecked, 0);
+    assert.equal(lines[1], `- [x] ${task}`);
+    assert.equal(lines[2], `- [ ] ${task} tests`, 'a longer task is not a prefix match');
+  });
+}
+
+for (const [headingId, heading] of [
+  ['h3_ac', '### Acceptance Criteria'],
+  ['h4_summary_ac', '#### Acceptance criteria'],
+  ['h3_dod', '### Definition of Done'],
+]) {
+  for (const [newlineId, newline] of [['lf', '\n'], ['crlf', '\r\n']]) {
+    test(`autoReconcileTasks never checks acceptance criteria (${headingId}, ${newlineId})`, async () => {
+      const task = 'Add widget.js';
+      const body = [
+        '### Tasks',
+        `- [x] ${task}`,
+        '',
+        heading,
+        `- [ ] ${task} without regressions`,
+        `- [ ] ${task}`,
+      ].join(newline);
+      const outcome = await runAutoReconcile(body, [task]);
+      const lines = outcome.body.split(newline);
+      assert.equal(outcome.result.updated, false);
+      assert.equal(outcome.result.tasksChecked, 0);
+      assert.equal(lines[4], `- [ ] ${task} without regressions`, 'acceptance stays unchecked');
+      assert.equal(lines[5], `- [ ] ${task}`, 'same-text acceptance stays unchecked');
+    });
+  }
+}
+
+test('autoReconcileTasks checks every task copy but never an acceptance criterion', async () => {
+  const task = 'Add widget.js';
+
+  const bodyAlreadyChecked = [
+    '### Tasks',
+    `- [x] ${task}`,
+    `- [ ] ${task} tests`,
+    '',
+    '### Acceptance Criteria',
+    `- [ ] ${task} without regressions`,
+    `- [ ] ${task}`,
+  ].join('\n');
+  const resChecked = await runAutoReconcile(bodyAlreadyChecked, [task]);
+  const checkedLines = resChecked.body.split('\n');
+
+  const bodyNoUncheckedTask = [
+    '### Tasks',
+    `- [x] ${task}`,
+    '',
+    '### Acceptance Criteria',
+    `- [ ] ${task} without regressions`,
+    `- [ ] ${task}`,
+  ].join('\n');
+  const resAcOnly = await runAutoReconcile(bodyNoUncheckedTask, [task]);
+  const acLines = resAcOnly.body.split('\n');
+
+  const bodyWithEcho = [
+    '### Tasks',
+    `- [ ] ${task}`,
+    `- [ ] ${task} tests`,
+    '',
+    '### Acceptance Criteria',
+    `- [ ] ${task} without regressions`,
+    `- [ ] ${task}`,
+    '',
+    '## Notes',
+    `- [ ] ${task}`,
+  ].join('\n');
+  const resEcho = await runAutoReconcile(bodyWithEcho, [task]);
+  const echoLines = resEcho.body.split('\n');
+
+  assert.equal(resChecked.result.updated, false);
+  assert.equal(checkedLines[2], `- [ ] ${task} tests`, 'a longer task is not a prefix match');
+  assert.equal(checkedLines[5], `- [ ] ${task} without regressions`, 'acceptance stays unchecked');
+  assert.equal(checkedLines[6], `- [ ] ${task}`, 'same-text acceptance stays unchecked');
+
+  assert.equal(resAcOnly.result.updated, false);
+  assert.equal(acLines[4], `- [ ] ${task} without regressions`, 'acceptance stays unchecked');
+  assert.equal(acLines[5], `- [ ] ${task}`, 'same-text acceptance stays unchecked');
+
+  assert.equal(resEcho.result.updated, true);
+  assert.equal(echoLines[1], `- [x] ${task}`);
+  assert.equal(echoLines[2], `- [ ] ${task} tests`, 'a longer task is not a prefix match');
+  assert.equal(echoLines[5], `- [ ] ${task} without regressions`, 'acceptance stays unchecked');
+  assert.equal(echoLines[6], `- [ ] ${task}`, 'an acceptance line with the same text stays unchecked');
+  assert.equal(echoLines[9], `- [x] ${task}`, 'an echoed copy outside acceptance is checked');
+});
+
+test('autoReconcileTasks keeps acceptance protection across nested subheadings', async () => {
+  const task = 'Add widget.js';
+  const body = [
+    '### Acceptance Criteria',
+    '#### Functional checks',
+    `- [ ] ${task}`,
+    '',
+    '### Tasks',
+    `- [ ] ${task}`,
+    '',
+    '## Notes',
+    `- [ ] ${task}`,
+  ].join('\n');
+  const outcome = await runAutoReconcile(body, [task]);
+  const lines = outcome.body.split('\n');
+  assert.equal(outcome.result.updated, true);
+  assert.equal(lines[2], `- [ ] ${task}`, 'acceptance nested subheading stays unchecked');
+  assert.equal(lines[5], `- [x] ${task}`, 'Tasks copy is checked');
+  assert.equal(lines[8], `- [x] ${task}`, 'Notes copy outside acceptance is checked');
+});
+
+test('autoReconcileTasks longer code fence does not close on shorter fence', async () => {
+  const task = 'Add widget.js';
+  const body = [
+    '### Tasks',
+    `- [ ] ${task}`,
+    '',
+    '````',
+    '```',
+    `- [ ] ${task}`,
+    '```',
+    '~~~example',
+    `- [ ] ${task}`,
+    '````',
+  ].join('\n');
+  const outcome = await runAutoReconcile(body, [task]);
+  const lines = outcome.body.split('\n');
+  assert.equal(outcome.result.updated, true);
+  assert.equal(lines[1], `- [x] ${task}`, 'Tasks copy is checked');
+  assert.equal(lines[5], `- [ ] ${task}`, 'checkbox inside 4-backtick block stays unchecked');
+  assert.equal(lines[8], `- [ ] ${task}`, 'second checkbox inside block stays unchecked');
+});
+
+for (const [newlineId, newline] of [['lf', '\n'], ['crlf', '\r\n']]) {
+  test(`autoReconcileTasks commented heading keeps acceptance protection (${newlineId})`, async () => {
+    const task = 'Add widget.js';
+    const body = [
+      '### Tasks',
+      `- [ ] ${task}`,
+      '',
+      '### Acceptance Criteria',
+      '<!--',
+      '### Notes',
+      '-->',
+      `- [ ] ${task}`,
+      `<!-- - [ ] ${task} -->`,
+      '<!-- ## Notes --> trailing',
+      `- [ ] ${task}`,
+    ].join(newline);
+    const outcome = await runAutoReconcile(body, [task]);
+    const lines = outcome.body.split(newline);
+    assert.equal(outcome.result.updated, true);
+    assert.equal(lines[1], `- [x] ${task}`, 'Tasks copy is checked');
+    assert.equal(lines[7], `- [ ] ${task}`, 'commented heading does not clear acceptance protection');
+    assert.equal(lines[10], `- [ ] ${task}`, 'inline-commented heading does not clear protection');
+  });
+}
+
+test('autoReconcileTasks never checks a commented checkbox', async () => {
+  const task = 'Add widget.js';
+  const body = [
+    '### Tasks',
+    `- [ ] ${task} <!-- note -->`,
+    '<!--',
+    `- [ ] ${task}`,
+    '-->',
+    `<!-- - [ ] ${task} -->`,
+  ].join('\n');
+  const outcome = await runAutoReconcile(body, [task]);
+  const lines = outcome.body.split('\n');
+  assert.equal(outcome.result.updated, true);
+  assert.equal(lines[1], `- [x] ${task} <!-- note -->`, 'visible checkbox is checked, comment kept');
+  assert.equal(lines[3], `- [ ] ${task}`, 'multi-line commented checkbox stays unchecked');
+  assert.equal(lines[5], `<!-- - [ ] ${task} -->`, 'inline commented checkbox stays unchecked');
+});
+
+for (const [formId, acceptance, peer, nested] of [
+  ['h3_acceptance', '### Acceptance', '### Tasks', '#### Functional checks'],
+  ['bold_ac', '**Acceptance Criteria**', '**Tasks**', '### Subchecks'],
+  ['underline_acceptance', '__Acceptance__', '__Tasks__', '**Functional checks**'],
+  ['colon_ac', 'Acceptance Criteria:', 'Tasks:', '#### Functional checks'],
+  ['colon_acc', 'Acceptance:', 'Tasks:', '**Functional checks**'],
+  ['colon_dod', 'Definition of Done:', 'Tasks:', '### Subchecks'],
+  ['bare_ac', 'Acceptance Criteria', 'Tasks', '#### Functional checks'],
+  ['bare_acc', 'Acceptance', 'Tasks', '**Functional checks**'],
+  ['bare_dod', 'Definition of Done', 'Tasks', '### Subchecks'],
+  ['bare_done', 'Done Criteria', 'Tasks', '#### Functional checks'],
+]) {
+  for (const [newlineId, newline] of [['lf', '\n'], ['crlf', '\r\n']]) {
+    test(`autoReconcileTasks recognizes scope parser acceptance heading forms (${formId}, ${newlineId})`, async () => {
+      const task = 'Add widget.js';
+      const body = [
+        acceptance,
+        `- [ ] ${task}`,
+        nested,
+        `- [ ] ${task}`,
+        '',
+        peer,
+        `- [ ] ${task}`,
+      ].join(newline);
+      const outcome = await runAutoReconcile(body, [task]);
+      const lines = outcome.body.split(newline);
+      assert.equal(outcome.result.updated, true);
+      assert.equal(lines[1], `- [ ] ${task}`, 'acceptance copy stays unchecked');
+      assert.equal(lines[3], `- [ ] ${task}`, 'nested acceptance copy stays unchecked');
+      assert.equal(lines[6], `- [x] ${task}`, 'Tasks copy is checked');
+    });
+  }
+}
+
+for (const [newlineId, newline] of [['lf', '\n'], ['crlf', '\r\n']]) {
+  test(`autoReconcileTasks preserves bare Acceptance Criteria copy after bare Tasks (${newlineId})`, async () => {
+    const task = 'Add widget.js';
+    const body = [
+      'Tasks',
+      `- [ ] ${task}`,
+      '',
+      'Acceptance Criteria',
+      `- [ ] ${task}`,
+    ].join(newline);
+    const outcome = await runAutoReconcile(body, [task]);
+    const lines = outcome.body.split(newline);
+    assert.equal(outcome.result.updated, true);
+    assert.equal(lines[1], `- [x] ${task}`, 'bare Tasks copy is checked');
+    assert.equal(lines[4], `- [ ] ${task}`, 'bare Acceptance Criteria copy stays unchecked');
+  });
+}
+
+test('autoReconcileTasks treats Acceptance notes heading as non-acceptance', async () => {
+  const task = 'Add widget.js';
+  const body = ['### Acceptance notes', `- [ ] ${task}`].join('\n');
+  const outcome = await runAutoReconcile(body, [task]);
+  assert.equal(outcome.body.split('\n')[1], `- [x] ${task}`);
 });
 
 // ========================================================

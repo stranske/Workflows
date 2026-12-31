@@ -40,13 +40,18 @@ def _normalize_provider(provider: str) -> str:
     return normalized
 
 
+def _profile_selections(registry: dict[str, Any], *, profile: str) -> list[dict[str, Any]]:
+    return [
+        sel
+        for sel in registry.get("selections", [])
+        if str(sel.get("profile", "")).strip() == profile
+    ]
+
+
 def _selection(registry: dict[str, Any], *, profile: str, provider: str) -> dict[str, Any] | None:
     provider = _normalize_provider(provider)
-    for sel in registry.get("selections", []):
-        if (
-            str(sel.get("profile", "")).strip() == profile
-            and _normalize_provider(str(sel.get("provider", ""))) == provider
-        ):
+    for sel in _profile_selections(registry, profile=profile):
+        if _normalize_provider(str(sel.get("provider", ""))) == provider:
             return sel
     return None
 
@@ -120,12 +125,28 @@ def apply_corpus_promotion(
     labels = report.get("labels")
     if not isinstance(labels, dict):
         raise ValueError("report is missing labels for incumbent verification")
-    incumbent_label = f"production:{provider_norm}:{from_id}"
-    if incumbent_label not in labels:
-        raise ValueError(f"report labels must include incumbent key {incumbent_label!r}")
+    for sel in _profile_selections(registry, profile=profile):
+        sel_provider = _normalize_provider(str(sel.get("provider", "")))
+        sel_model_id = str(sel.get("model_id", "")).strip()
+        incumbent_label = f"production:{sel_provider}:{sel_model_id}"
+        if incumbent_label not in labels:
+            raise ValueError(f"report labels must include incumbent key {incumbent_label!r}")
+
+    try:
+        adjudicated_n = int(row.get("adjudicated_runs"))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        adjudicated_n = -1
+    if adjudicated_n <= 0:
+        raise ValueError(
+            f"candidate {provider_norm}:{to_id} has no adjudicated runs "
+            f"({row.get('adjudicated_runs')!r}); "
+            "refusing registry promotion"
+        )
 
     if from_id == to_id:
-        return copy.deepcopy(registry)
+        raise ValueError(
+            f"selection already at model_id {to_id!r}; refusing no-op registry promotion"
+        )
 
     evidence_id = f"verifier-corpus-trial-{today.isoformat()}-{provider_norm}-{to_id}-run-{run_id}"
     new_registry = copy.deepcopy(registry)
@@ -155,9 +176,9 @@ def apply_corpus_promotion(
     new_selection["decided_at"] = today.isoformat()
     new_selection["review_by"] = (today + _dt.timedelta(days=REVIEW_INTERVAL_DAYS)).isoformat()
     new_selection["rationale"] = (
-        f"Owner direction 2026-12-06 (stranske/Workflows#5931): move to the current version of the "
+        f"Owner direction 2026-12-06 ({issue_ref}): move to the current version of the "
         f"line after a verifier corpus trial. maint-89 run {run_id} graded {to_id} **MEETS** against "
-        f"the incumbent {from_id} on the labelled corpus (same-tier successor at the same list price). "
+        f"the incumbent {from_id} on the labelled corpus. "
         "Trial evidence on recorded inputs, not production use; the revert is the selection_history entry."
     )
 

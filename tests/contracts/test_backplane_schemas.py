@@ -223,6 +223,34 @@ def test_dictionary_simulated_value_terms() -> None:
         assert data["terms"][term_key] == expected_entry
 
 
+def test_dictionary_snapshot_value_terms() -> None:
+    dictionary_path = SCHEMA_DIR.parent / "dictionary" / "terms.json"
+    data = json.loads(dictionary_path.read_text())
+    assert data["version"] == "1"
+
+    for term_key in (
+        "alloc.equity_weight",
+        "alloc.fixed_income_weight",
+        "alloc.real_estate_weight",
+        "alloc.alternatives_weight",
+        "alloc.cash_weight",
+    ):
+        term = data["terms"][term_key]
+        assert term["value_type"] == "number", term_key
+        assert term["canonical_unit"] == "ratio", term_key
+        assert term["sign"] == "non_negative", term_key
+        assert term["entity_types"] == ["pension"], term_key
+        assert term["kind"] == "snapshot_value", term_key
+        assert term["stepped"] is False, term_key
+        assert "frequencies" not in term, term_key
+        assert term["aliases"] == {
+            "Pension-Data": "pension_data.sources.ppd.variables.ALLOCATION_CLASS_SLUGS"
+        }, term_key
+        assert term["added_for_join"] == (
+            "Pension-Data to Deliverable-Render (peer context path)"
+        ), term_key
+
+
 def test_dictionary_return_terms_admit_annual_frequency() -> None:
     dictionary_path = SCHEMA_DIR.parent / "dictionary" / "terms.json"
     data = json.loads(dictionary_path.read_text())
@@ -436,6 +464,9 @@ def test_tracked_variable_typed_fields_validate() -> None:
     }
     assert list(validator.iter_errors(null_numeric_reported))
 
+    numeric_null_reported = {**typed, "as_reported_value": None}
+    assert list(validator.iter_errors(numeric_null_reported))
+
     bad_basis = {**typed, "text_basis": "scanned"}
     basis_errors = list(validator.iter_errors(bad_basis))
     assert any(
@@ -469,6 +500,16 @@ def test_tracked_variable_typed_fields_validate() -> None:
             list(err.absolute_path) == [field] and err.validator == validator_name
             for err in period_errors
         ), f"expected {field}={bad_value!r} to fail {validator_name}"
+
+
+@pytest.mark.parametrize("field", ["as_of", "period_end"])
+def test_tracked_variable_dates_are_calendar_checked(field: str) -> None:
+    validator = _validator("tracked-variable-v1.schema.json")
+    base = json.loads((FIXTURES / "valid_tracked_variable.json").read_text())
+    assert not list(validator.iter_errors({**base, field: "2024-02-29"}))
+    for impossible in ("2024-02-30", "2026-04-31"):
+        errors = list(validator.iter_errors({**base, field: impossible}))
+        assert [(list(e.absolute_path), e.validator) for e in errors] == [([field], "format")]
 
 
 def _mosaic_fixture(kind: str) -> dict:

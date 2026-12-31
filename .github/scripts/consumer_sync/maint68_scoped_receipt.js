@@ -63,6 +63,28 @@ const PREVIEW_WORKFLOWS = new Set([
   // Write sync result artifact records pre-sync failures as sync_failed, not no_changes (issue #6553).
   // Per-repo Sync result writer only; preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
   '330f0a24f584112fcf2391d7e7653c5cad17e4352ce167c106ec31c4538171c9',
+  // Product-edit reconciliation: replaced conflicts, co-kept require/import deps, upstream routing (#6453)
+  // merged with notify-failure diagnostics (#6515) and pre-sync sync_failed result writer (#6553).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  'e6908fbb0603933b252101fa444dc55b94af0ac74cc05d8fd66d8f9be1b4ee84',
+  // Product-edit reconciliation (#6453) on the merged Maint 68 workflow tree after syncing main (#6428).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '101dd2196be9d02a6d639af148a47cef0346bfbdaed407974292bcfc3a7b6cc3',
+  // Pre-replacement upstream acknowledgement write, co-kept dependency reporting, and actual upstream failure details (#6453 closer repair).
+  // Sync/summary jobs only; preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  'e4a82c30c2433e76a98d56d19fa77327d29bfe79b3e9697667b7e0a334d6cdad',
+  // Pre-acknowledge replacement during co-keep discovery so refused writes hold deps (#6453 closer repair P2).
+  // Sync/summary jobs only; preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  'f199999a6e6c1edeaefcb344b2cf600ef0863b1dca62ea4f3c12b08bd1929ec3',
+  // Persist failed upstream issue-body upserts across summary runs (#6846).
+  // Summary job cache restore/save only; preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '7dae841bd86590f210270431c62d9b12676cf3df6904abebb8b7e8893cef9048',
+  // Scope pending-queue cache per run attempt and exclude the queue from sync run report (#6581, #6846).
+  // Summary job cache restore/save and report reader only; preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '1233a34c2c06694bf2693a811eb05ce3f3f37cd9f7c81016a2e25af55631a339',
+  // Skip pending-upsert cache restore/save on preview and force dry-run for summary reconciliation (#6846).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '5d51dadefbad7b2112a970e71660f4420ecd3a5173a89d72277dd3158aa64edf',
 ]);
 const PREPARE = 'Prepare sync from manifest';
 const UPLOAD = 'Upload plan and prospective-diff evidence';
@@ -264,6 +286,28 @@ const SOURCE_WORKFLOWS = new Set([
   // Write sync result artifact records pre-sync failures as sync_failed, not no_changes (issue #6553).
   // Per-repo Sync result writer only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
   '330f0a24f584112fcf2391d7e7653c5cad17e4352ce167c106ec31c4538171c9',
+  // Product-edit reconciliation: replaced conflicts, co-kept require/import deps, upstream routing (#6453)
+  // merged with notify-failure diagnostics (#6515) and pre-sync sync_failed result writer (#6553).
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  'e6908fbb0603933b252101fa444dc55b94af0ac74cc05d8fd66d8f9be1b4ee84',
+  // Product-edit reconciliation (#6453) on the merged Maint 68 workflow tree after syncing main (#6428).
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '101dd2196be9d02a6d639af148a47cef0346bfbdaed407974292bcfc3a7b6cc3',
+  // Pre-replacement upstream acknowledgement write, co-kept dependency reporting, and actual upstream failure details (#6453 closer repair).
+  // Sync/summary jobs only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  'e4a82c30c2433e76a98d56d19fa77327d29bfe79b3e9697667b7e0a334d6cdad',
+  // Pre-acknowledge replacement during co-keep discovery so refused writes hold deps (#6453 closer repair P2).
+  // Sync/summary jobs only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  'f199999a6e6c1edeaefcb344b2cf600ef0863b1dca62ea4f3c12b08bd1929ec3',
+  // Persist failed upstream issue-body upserts across summary runs (#6846).
+  // Summary job cache restore/save only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '7dae841bd86590f210270431c62d9b12676cf3df6904abebb8b7e8893cef9048',
+  // Scope pending-queue cache per run attempt and exclude the queue from sync run report (#6581, #6846).
+  // Summary job cache restore/save and report reader only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '1233a34c2c06694bf2693a811eb05ce3f7c81016a2e25af55631a339',
+  // Skip pending-upsert cache restore/save on preview and force dry-run for summary reconciliation (#6846).
+  // Summary job cache restore/save and reconciliation inputs only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '5d51dadefbad7b2112a970e71660f4420ecd3a5173a89d72277dd3158aa64edf',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates, noImpactPreview = false }) {

@@ -46,38 +46,32 @@ RUNNER_JS = textwrap.dedent(r"""
       const input = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
       const src = fs.readFileSync(process.argv[3], 'utf8');
       const writes = [];
-      let listCall = 0;
-
-      const currentStatuses = () => {
-        if (input.status_sequence && input.status_sequence.length > 0) {
-          const index = Math.min(listCall, input.status_sequence.length - 1);
-          listCall += 1;
-          return input.status_sequence[index];
-        }
-        return input.statuses;
+      const statuses = input.statuses.map((status, index) => ({ id: index + 1, ...status }));
+      let clock = Date.parse('2026-06-01T00:00:00Z');
+      const add = (status) => {
+        clock += 1000;
+        const row = {
+          id: statuses.length + 1,
+          created_at: new Date(clock).toISOString(),
+          ...status,
+        };
+        statuses.push(row);
+        return row;
       };
-
       const githubStub = {
         rest: {
           repos: {
-            listCommitStatusesForRef: async () => ({ data: currentStatuses() }),
+            listCommitStatusesForRef: async () => ({ data: [...statuses].reverse() }),
             createCommitStatus: async (payload) => {
+              // What the Gate reports just before this write lands.
+              const raced = (input.gate_reports_before_write || {})[String(writes.length)];
+              if (raced) add(raced);
               writes.push(payload);
-              if (input.race_terminal_after_pending_write) {
-                input.statuses = [input.race_terminal_after_pending_write];
-                listCall = input.status_sequence ? input.status_sequence.length : 0;
-              }
-              return { data: payload };
+              return { data: add(payload) };
             },
           },
         },
-        paginate: async (method, params) => {
-          if (method === githubStub.rest.repos.listCommitStatusesForRef) {
-            const page = await githubStub.rest.repos.listCommitStatusesForRef(params);
-            return page.data;
-          }
-          throw new Error(`unexpected paginate call: ${method}`);
-        },
+        paginate: async (method, params) => (await method(params)).data,
       };
 
       const sandbox = {
@@ -119,8 +113,7 @@ def _run_pending_script(
     head_sha: str,
     statuses: list[dict[str, Any]],
     *,
-    status_sequence: list[list[dict[str, Any]]] | None = None,
-    race_terminal_after_pending_write: dict[str, Any] | None = None,
+    gate_reports_before_write: dict[int, dict[str, Any]] | None = None,
     script_override: str | None = None,
 ) -> list[dict[str, Any]]:
     node = shutil.which("node")
@@ -131,10 +124,8 @@ def _run_pending_script(
 
     script = script_override or _extract_step_script(PENDING_WORKFLOW, STEP_NAME)
     payload: dict[str, Any] = {"head_sha": head_sha, "statuses": statuses}
-    if status_sequence is not None:
-        payload["status_sequence"] = status_sequence
-    if race_terminal_after_pending_write is not None:
-        payload["race_terminal_after_pending_write"] = race_terminal_after_pending_write
+    if gate_reports_before_write is not None:
+        payload["gate_reports_before_write"] = gate_reports_before_write
 
     with tempfile.TemporaryDirectory(prefix="gate-pending-runner-") as tmp_dir:
         workdir = Path(tmp_dir)
@@ -314,6 +305,8 @@ def test_live_fleet_gate_workflows_publish_report_gate_commit_status() -> None:
                 [
                     "gh",
                     "api",
+                    "--method",
+                    "GET",
                     f"repos/{owner}/{name}/contents/{GATE_TARGET}",
                     "-f",
                     "ref=main",
@@ -342,23 +335,6 @@ def test_live_fleet_gate_workflows_publish_report_gate_commit_status() -> None:
     assert not missing, f"fleet Gate workflows without {GATE_STATUS_STEP!r}: {missing}"
 
 
-_EXISTING_GATE_GUARD = """if (hasGateStatus(statuses)) {
-  core.info(`${GATE_CONTEXT} already present on ${sha}; leaving unchanged.`);
-  return;
-}"""
-
-
-def test_deliberate_break_skipping_existing_gate_guard_writes_over_terminal() -> None:
-    """Acceptance deliberate-break: without the existing-status guard, pending overwrites success."""
-    script = _extract_step_script(PENDING_WORKFLOW, STEP_NAME)
-    assert _EXISTING_GATE_GUARD in script
-    broken = script.replace("if (hasGateStatus(statuses))", "if (false)")
-    prior = [{"context": "Gate / gate", "state": "success", "description": "prior"}]
-    writes = _run_pending_script("b" * 40, prior, script_override=broken)
-    assert len(writes) == 1
-    assert writes[0]["state"] == "pending"
-
-
 def test_a_head_without_a_gate_run_shows_a_pending_gate() -> None:
     writes = _run_pending_script("a" * 40, [])
     assert len(writes) == 1
@@ -377,28 +353,57 @@ def test_gate_and_pending_status_use_one_context() -> None:
     assert _gate_context_from_pending_script() == _gate_context_from_gate_template()
 
 
-def test_placeholder_reconciles_terminal_gate_status_after_write_race() -> None:
-    terminal = {
+def _verdict(state: str, description: str) -> dict[str, Any]:
+    return {
         "context": "Gate / gate",
-        "state": "success",
-        "description": "Gate passed",
-        "created_at": "2026-01-01T00:00:00Z",
-        "target_url": "https://example.com/gate",
+        "state": state,
+        "description": description,
+        "target_url": f"https://example.com/{state}",
     }
-    placeholder = {
-        "context": "Gate / gate",
-        "state": "pending",
-        "description": "Gate has not reported yet",
-        "created_at": "2026-01-01T00:00:01Z",
-    }
+
+
+PLACEHOLDER = {
+    "context": "Gate / gate",
+    "state": "pending",
+    "description": "Gate has not reported yet",
+    "created_at": "2026-01-01T00:00:05Z",
+}
+
+
+def test_a_verdict_hidden_by_the_placeholder_is_put_back() -> None:
     writes = _run_pending_script(
-        "c" * 40,
-        [],
-        status_sequence=[[], [], [placeholder, terminal]],
-        race_terminal_after_pending_write=terminal,
+        "c" * 40, [], gate_reports_before_write={0: _verdict("success", "Gate passed")}
     )
-    assert len(writes) == 2
-    assert writes[0]["state"] == "pending"
-    assert writes[1]["state"] == "success"
+    assert [write["state"] for write in writes] == ["pending", "success"]
     assert writes[1]["description"] == "Gate passed"
-    assert writes[1]["target_url"] == "https://example.com/gate"
+    assert writes[1]["target_url"] == "https://example.com/success"
+
+
+def test_a_rerun_finishes_an_interrupted_repair() -> None:
+    """The first run wrote its placeholder over a verdict and died before the repair."""
+    verdict = {**_verdict("failure", "Gate failed"), "created_at": "2026-01-01T00:00:00Z"}
+    writes = _run_pending_script("d" * 40, [verdict, PLACEHOLDER])
+    assert [write["state"] for write in writes] == ["failure"]
+    assert _run_pending_script("d" * 40, [PLACEHOLDER]) == []
+
+
+def test_a_newer_verdict_is_not_left_behind_an_older_one() -> None:
+    """A second Gate run reports while the first verdict is being put back."""
+    writes = _run_pending_script(
+        "e" * 40,
+        [],
+        gate_reports_before_write={
+            0: _verdict("success", "first run"),
+            1: _verdict("failure", "second run"),
+        },
+    )
+    assert [write["state"] for write in writes] == ["pending", "success", "failure"]
+    assert writes[-1]["description"] == "second run"
+
+
+def test_foreign_contexts_and_foreign_pending_states_are_left_alone() -> None:
+    other = {**_verdict("success", "x"), "context": "ci / tests"}
+    assert [w["state"] for w in _run_pending_script("f" * 40, [other])] == ["pending"]
+    running = {**PLACEHOLDER, "description": "Gate is running"}
+    older = {**_verdict("success", "old"), "created_at": "2026-01-01T00:00:00Z"}
+    assert _run_pending_script("f" * 40, [older, running]) == []

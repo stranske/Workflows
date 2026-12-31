@@ -32,6 +32,10 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 USER_REVIEW_MARKER = "<!-- user-review:v1 -->"
+# agents-user-review.yml posts with github.token. Anyone who can comment can quote the marker,
+# so marked comments, reviews, and review threads count only when published by github-actions[bot].
+REVIEW_PUBLISHER = "github-actions[bot]"
+_REVIEW_PUBLISHER_GRAPHQL_LOGIN = "github-actions"
 DEFAULT_LIMIT = 40
 DEFAULT_PAGE_SIZE = 50
 SMALL_PAGE_SIZE = 10
@@ -44,16 +48,11 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_REGISTRY_PATH = _REPO_ROOT / "config" / "repo_review_registry.json"
 DEFAULT_CONFIG_PATH = _REPO_ROOT / "config" / "user_review.json"
 
-_WRONG_REPLY_RE = re.compile(
+_EXPLICIT_WRONG_REPLY_RE = re.compile(
     r"\b("
     r"false positive|"
     r"not a (?:bug|fault|defect|problem|issue)|"
-    r"incorrect|"
-    r"wrong|"
-    r"invalid|"
     r"by design|"
-    r"intended(?:\s+behaviou?r)?|"
-    r"expected\s+behaviou?r|"
     r"already tested|"
     r"won'?t fix|"
     r"wontfix|"
@@ -62,6 +61,10 @@ _WRONG_REPLY_RE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
+
+_BEHAVIOR_REPLY_RE = re.compile(r"\b(?:intended|expected\s+behaviou?r)\b", re.IGNORECASE)
+
+_WRONG_REPLY_RE = re.compile(r"\b(?:incorrect|wrong|invalid)\b", re.IGNORECASE)
 
 _FIX_REPLY_RE = re.compile(
     r"\b("
@@ -79,7 +82,13 @@ _FIX_REPLY_RE = re.compile(
     re.IGNORECASE,
 )
 
-_WORD_RE = re.compile(r"\b\w[\w']*\b")
+_NEGATED_FIX_PREFIX_RE = re.compile(
+    r"\b(?:not|never|nothing|no|won['’]?t|"
+    r"(?:is|are|was|were|has|have|had|do|does|did|ca|could|would|should)n['’]t)"
+    r"(?:[ \t]+(?:be|been|being|is|are|was|were|has|have|had|yet|actually|"
+    r"already|needs?[ \t]+to))*[ \t]+\Z",
+    re.I,
+)
 
 _MACHINE_MARKER_TOKEN_RE = re.compile(
     r"^[a-zA-Z0-9][a-zA-Z0-9.]*[-_:][a-zA-Z0-9._-]+(?::[a-zA-Z0-9._-]+)*(?:$|\s)"
@@ -133,6 +142,10 @@ query($owner: String!, $repo: String!, $cursor: String, $pageSize: Int = 50) {
           nodes {
             body
             createdAt
+            author {
+              __typename
+              login
+            }
           }
         }
         reviews(first: 100) {
@@ -144,6 +157,10 @@ query($owner: String!, $repo: String!, $cursor: String, $pageSize: Int = 50) {
             submittedAt
             createdAt
             state
+            author {
+              __typename
+              login
+            }
           }
         }
         commits(last: 100) {
@@ -173,6 +190,7 @@ query($owner: String!, $repo: String!, $cursor: String, $pageSize: Int = 50) {
                 body
                 createdAt
                 author {
+                  __typename
                   login
                 }
               }
@@ -310,11 +328,35 @@ def _extract_commit_times(pr_node: dict[str, Any]) -> list[datetime]:
     return times
 
 
+def _is_review_publisher(author: Any) -> bool:
+    """Return True iff ``author`` identifies the ``github-actions[bot]`` publisher.
+
+    GitHub GraphQL represents ``github-actions[bot]`` as
+    ``{"__typename": "Bot", "login": "github-actions"}`` (without the
+    ``[bot]`` suffix). REST-normalized fixtures may provide
+    ``{"login": "github-actions[bot]"}`` (optionally with ``__typename == "Bot"``).
+    Non-Bot actors, other bots, and missing/null authors are rejected.
+    """
+    if not isinstance(author, Mapping):
+        return False
+    raw_login = author.get("login")
+    if not isinstance(raw_login, str):
+        return False
+    login = raw_login.strip().lower()
+    typename = author.get("__typename")
+    if typename == "Bot" and login == _REVIEW_PUBLISHER_GRAPHQL_LOGIN:
+        return True
+    return login == REVIEW_PUBLISHER and typename in (None, "", "Bot")
+
+
 def _is_marked_thread(thread: dict[str, Any]) -> bool:
     comments = ((thread.get("comments") or {}).get("nodes")) or []
     if not comments:
         return False
-    first_body = str((comments[0] or {}).get("body") or "")
+    first = comments[0]
+    if not isinstance(first, dict) or not _is_review_publisher(first.get("author")):
+        return False
+    first_body = str(first.get("body") or "")
     return USER_REVIEW_MARKER in first_body
 
 
@@ -329,7 +371,16 @@ def _is_submitted_marked_review(review: dict[str, Any]) -> bool:
     state = str(review.get("state") or "").strip().upper()
     if state == "PENDING":
         return False
+    if not _is_review_publisher(review.get("author")):
+        return False
     body = str(review.get("body") or "")
+    return USER_REVIEW_MARKER in body
+
+
+def _is_marked_comment(comment: dict[str, Any]) -> bool:
+    if not _is_review_publisher(comment.get("author")):
+        return False
+    body = str(comment.get("body") or "")
     return USER_REVIEW_MARKER in body
 
 
@@ -375,9 +426,7 @@ def pr_review_date(
 
     comments = ((pr_node.get("comments") or {}).get("nodes")) or []
     for comment in comments:
-        if not isinstance(comment, dict):
-            continue
-        if USER_REVIEW_MARKER not in str(comment.get("body") or ""):
+        if not isinstance(comment, dict) or not _is_marked_comment(comment):
             continue
         dt = _parse_iso(comment.get("createdAt"))
         if dt is not None and (count_from is None or dt >= count_from):
@@ -408,11 +457,7 @@ def _is_reviewed_pr(
     if any(_is_marked_thread(thread) for thread in threads if isinstance(thread, dict)):
         return True
     comments = ((pr_node.get("comments") or {}).get("nodes")) or []
-    return any(
-        USER_REVIEW_MARKER in str((comment or {}).get("body") or "")
-        for comment in comments
-        if isinstance(comment, dict)
-    )
+    return any(_is_marked_comment(comment) for comment in comments if isinstance(comment, dict))
 
 
 def _is_machine_reply(body: str) -> bool:
@@ -437,10 +482,15 @@ def _is_machine_reply(body: str) -> bool:
 
 
 def _classify_reply(reply: str) -> str:
-    first_five = " ".join(_WORD_RE.findall(reply)[:5])
-    if _FIX_REPLY_RE.search(first_five) is not None:
-        return "fix"
-    if _FIX_REPLY_RE.search(reply) is not None:
+    if _EXPLICIT_WRONG_REPLY_RE.search(reply):
+        return "wrong"
+    # Intended or expected behavior can describe what an affirmative fix restores.
+    if _BEHAVIOR_REPLY_RE.search(reply):
+        for fix in _FIX_REPLY_RE.finditer(reply):
+            if not _NEGATED_FIX_PREFIX_RE.search(reply[: fix.start()]):
+                return "fix"
+        return "wrong"
+    if _FIX_REPLY_RE.search(reply):
         return "fix"
     if _WRONG_REPLY_RE.search(reply) is not None:
         return "wrong"

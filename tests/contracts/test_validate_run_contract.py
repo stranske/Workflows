@@ -219,6 +219,68 @@ def test_tracked_variable_cli_needs_no_participant_context(fixture, expected, ca
         assert "1 file(s) conform" in output.out
 
 
+@pytest.mark.parametrize("schema_has_format", [True, False], ids=["bundled", "without-format"])
+@pytest.mark.parametrize(
+    "field,value,accepted",
+    [
+        ("as_of", "2024-02-30", False),
+        ("as_of", "2026-04-31", False),
+        ("as_of", "2024-02-29", True),
+        ("period_end", "2024-02-30", False),
+        ("period_end", "2026-04-31", False),
+        ("period_end", "2024-02-29", True),
+    ],
+)
+def test_tracked_variable_rejects_impossible_calendar_dates(
+    field: str, value: str, accepted: bool, schema_has_format: bool, tmp_path: Path, capsys
+) -> None:
+    """Both entry points reject impossible dates, even against a schema copy
+    that predates the date format."""
+    mod = _import_validator()
+    schema_dir = tmp_path / "schemas"
+    schema_dir.mkdir()
+    for name in ("tracked-variable-v1.schema.json", "evidence-object-v1.schema.json"):
+        schema = json.loads((SCHEMA_DIR / name).read_text(encoding="utf-8"))
+        if not schema_has_format and name.startswith("tracked-variable"):
+            for date_field in ("as_of", "period_end"):
+                schema["properties"][date_field].pop("format", None)
+        (schema_dir / name).write_text(json.dumps(schema), encoding="utf-8")
+
+    record = json.loads((FIXTURES / "valid_tracked_variable.json").read_text(encoding="utf-8"))
+    record[field] = value
+    path = tmp_path / "tracked.json"
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+    exit_code = mod.main(["--tracked-variables", str(path), "--schema-dir", str(schema_dir)])
+    captured = capsys.readouterr()
+    assert exit_code == (0 if accepted else 1)
+    if not accepted:
+        assert field in captured.err
+        assert record["evidence"]["excerpt"] not in captured.err
+
+    report = mod.validate_envelope(
+        envelope=record,
+        schema_dir=schema_dir,
+        registry={
+            "participants": [
+                {
+                    "repo": "stranske/Tracked-Consumer",
+                    "role": "consumer",
+                    "status": "conformant",
+                    "ingests": ["tracked-variable/v1"],
+                }
+            ]
+        },
+        repo="stranske/Tracked-Consumer",
+        manifest=None,
+    )
+    assert report.role == "consumer"
+    assert not report.skipped
+    assert report.conformant is accepted, [v.message for v in report.violations]
+    if not accepted:
+        assert {v.path.lstrip("/") for v in report.violations} == {field}
+
+
 def test_fact_set_validator_enforces_contract_and_dictionary(tmp_path: Path, capsys) -> None:
     """Exercise --fact-set and validate_fact_sets on valid two-step facts and
     negative cases."""
@@ -529,8 +591,8 @@ def test_fact_set_validator_enforces_contract_and_dictionary(tmp_path: Path, cap
     numeric_null_reported = _valid_payload()
     numeric_null_reported["facts"][0]["as_reported_value"] = None
     numeric_null_reported_path = _write("numeric_null_reported.json", numeric_null_reported)
-    assert mod.main(["--fact-set", str(numeric_null_reported_path)]) == 0
-    capsys.readouterr()
+    assert mod.main(["--fact-set", str(numeric_null_reported_path)]) == 1
+    assert "as_reported_value" in capsys.readouterr().err
 
     null_omitted_reported = _valid_payload()
     null_omitted_reported["facts"] = [
@@ -1580,6 +1642,73 @@ def test_fact_set_validates_other_simulated_value_rules(tmp_path: Path) -> None:
             label,
             [v.message for v in report.violations],
         )
+
+
+@pytest.fixture
+def snapshot_allocation_fact_set() -> dict:
+    doc_hash = "f8f1041378a21e85715ff022099917a411baeff87fec08b57a479ac50445728f"
+    variable_id = "var:okfprs-equity-weight-2024-06-30"
+    return {
+        "schema_version": "fact-set/v1",
+        "producer": PRODUCER_REPO,
+        "dictionary_version": "1",
+        "facts": [
+            {
+                "schema_version": "tracked-variable/v1",
+                "variable_id": variable_id,
+                "ontology_key": "alloc.equity_weight",
+                "entity_ref": "pension:oklahoma_firefighters_pension_and_retirement_system",
+                "document_id": f"document:{doc_hash}",
+                "value": 0.624,
+                "unit": "ratio",
+                "as_of": "2024-06-30",
+                "provenance": {"document": {"source_id": doc_hash}, "mirror": {}},
+                "evidence": {
+                    "schema_version": "evidence-object/v1",
+                    "evidence_id": f"ev:{variable_id}",
+                    "fact_ref": variable_id,
+                    "source_id": doc_hash,
+                    "method": "text",
+                    "excerpt": None,
+                    "locator": {"page": 80},
+                },
+            }
+        ],
+    }
+
+
+def test_fact_set_accepts_snapshot_allocation_fact(
+    tmp_path: Path, capsys, snapshot_allocation_fact_set: dict
+) -> None:
+    mod = _import_validator()
+    dictionary_path = SCHEMA_DIR.parent / "dictionary" / "terms.json"
+    path = tmp_path / "snapshot_allocation.json"
+    path.write_text(json.dumps(snapshot_allocation_fact_set), encoding="utf-8")
+
+    report = mod.validate_fact_sets(
+        paths=[path], schema_dir=SCHEMA_DIR, dictionary_path=dictionary_path
+    )
+    assert report.conformant, [v.message for v in report.violations]
+    assert mod.main(["--fact-set", str(path)]) == 0
+    assert "fact-set/v1: 1 file(s) conform to schema" in capsys.readouterr().out
+
+
+def test_fact_set_refuses_snapshot_fact_without_as_of(
+    tmp_path: Path, snapshot_allocation_fact_set: dict
+) -> None:
+    mod = _import_validator()
+    dictionary_path = SCHEMA_DIR.parent / "dictionary" / "terms.json"
+    del snapshot_allocation_fact_set["facts"][0]["as_of"]
+    path = tmp_path / "snapshot_without_as_of.json"
+    path.write_text(json.dumps(snapshot_allocation_fact_set), encoding="utf-8")
+
+    report = mod.validate_fact_sets(
+        paths=[path], schema_dir=SCHEMA_DIR, dictionary_path=dictionary_path
+    )
+    assert not report.conformant
+    assert any("as_of" in v.message for v in report.violations), [
+        v.message for v in report.violations
+    ]
 
 
 def test_tracked_variables_cli_works_with_two_schema_directory(tmp_path: Path, capsys) -> None:

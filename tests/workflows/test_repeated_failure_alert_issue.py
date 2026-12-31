@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -90,7 +91,7 @@ def _validate_issue_format(body: str, tmp_path: Path) -> None:
     body_path = tmp_path / ".tmp-issue-body.md"
     body_path.write_text(body, encoding="utf-8")
     subprocess.run(
-        ["python3", str(ISSUE_FORMAT), str(body_path)],
+        [sys.executable, str(ISSUE_FORMAT), str(body_path)],
         cwd=REPO,
         check=True,
     )
@@ -155,6 +156,17 @@ process.stdout.write(JSON.stringify({{ body: replaced, hasTick: replaced.include
     assert payload["hasTick"]
     assert payload["hasMarker"]
     assert "Failures in a row:** 4" in payload["body"]
+
+
+def test_maint52_alert_issue_targets_python_pytest_suite(tmp_path: Path) -> None:
+    workflow_name = "Maint 52 Sync Dev Versions"
+    body = _compose_body(workflow_name)
+    assert "tests/scripts/" in body
+    assert "pytest" in body
+    assert "test_sync_dev_dependencies.py" in body
+    assert ".github/scripts/__tests__/" not in body
+    assert "node --test" not in body
+    _validate_issue_format(body, tmp_path)
 
 
 def test_github_token_refusal_node_case_passes() -> None:

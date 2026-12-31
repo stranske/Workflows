@@ -13,6 +13,7 @@ CLASSIFICATION_MARKER = "<!-- sync-core/v1 handoff-classification/v1 -->"
 _CONSUMER_RE = re.compile(r"stranske/([A-Za-z0-9_.-]+)#\d+")
 _FINGERPRINT_RE = re.compile(r"fp=([a-f0-9]+)")
 _ROUND_RE = re.compile(r"\(round (\d{8}T\d{6}Z)\)")
+_HANDOFF_HEAD_RE = re.compile(r"head `([0-9a-f]{7,40})`", re.IGNORECASE)
 
 
 def _is_sync_core_handoff(body: str) -> bool:
@@ -51,6 +52,17 @@ def extract_sync_core_handoff_round(body: str) -> str | None:
         return None
     match = _ROUND_RE.search(body)
     return match.group(1) if match else None
+
+
+def extract_sync_core_handoff_head_sha(body: str) -> str | None:
+    if not _is_sync_core_handoff(body):
+        return None
+    match = _HANDOFF_HEAD_RE.search(body)
+    return match.group(1).lower() if match else None
+
+
+def handoff_body_cites_consumer_issue(body: str, consumer_issue: str) -> bool:
+    return consumer_issue in body
 
 
 @dataclass(frozen=True)

@@ -432,9 +432,9 @@ class TestLLMProviderInterface:
     def test_llm_provider_abstract_contract_requires_all_three_members(self):
         """LLMProvider enforces name, is_available, and analyze_completion as abstract members.
 
-        Note on coverage: the ``pass`` bodies of ``@abstractmethod`` stubs
-        (``tools/llm_provider.py:269,274,296``) are non-executable subclass contracts rather
-        than runtime behavior; this test pins the enforceable ABC contract instead.
+        Note on coverage: docstring-only ``@abstractmethod`` stubs in ``tools/llm_provider.py``
+        are non-executable subclass contracts rather than runtime behavior; this test pins the
+        enforceable ABC contract instead.
         """
         assert LLMProvider.__abstractmethods__ == frozenset(
             {"name", "is_available", "analyze_completion"}

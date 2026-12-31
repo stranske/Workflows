@@ -29,12 +29,6 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _ephemeral_inventory_member(relative: str) -> bool:
-    """Bytecode caches are not part of the reviewed frozen packet inventory."""
-    parts = relative.split("/")
-    return "__pycache__" in parts or relative.endswith(".pyc")
-
-
 def _source_path(base: Path, name: str, *, allow_root: bool = False) -> Path:
     if not isinstance(name, str) or not name or "\\" in name:
         raise ValueError("invalid source-owned packet path")
@@ -189,10 +183,7 @@ def load_packet() -> tuple[dict, dict]:
             if path.is_symlink():
                 raise ValueError("reviewed case inventory cannot contain symlinks")
             if path.is_file():
-                relative = path.relative_to(packet).as_posix()
-                if _ephemeral_inventory_member(relative):
-                    continue
-                actual.add(relative)
+                actual.add(path.relative_to(packet).as_posix())
             elif not path.is_dir():
                 raise ValueError("reviewed case inventory contains a non-regular member")
         expected = {name for name in proposal["frozen_files"] if name.startswith(case + "/")}

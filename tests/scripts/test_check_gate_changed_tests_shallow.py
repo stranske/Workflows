@@ -117,7 +117,17 @@ def test_main_pytest_exit_code_handling(
 
     recorded: list[tuple[list[str], Path]] = []
 
-    def _fake_run(cmd: list[str], *, cwd: Path, text: bool) -> subprocess.CompletedProcess[str]:
+    def _fake_run(
+        cmd: list[str], *, cwd: Path, text: bool, **kwargs
+    ) -> subprocess.CompletedProcess[str]:
+        if kwargs.get("capture_output"):
+            collected = len(selected)
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                f"{collected} tests collected in 0.00s\n",
+                "",
+            )
         assert text is True
         recorded.append((cmd, cwd))
         return subprocess.CompletedProcess(cmd, pytest_exit, "", "")
@@ -140,7 +150,11 @@ def test_main_forwards_custom_pytest_markers(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(shallow, "_shallow_checkout", lambda _head, _dest: None)
     recorded: list[list[str]] = []
 
-    def _fake_run(cmd: list[str], *, cwd: Path, text: bool) -> subprocess.CompletedProcess[str]:
+    def _fake_run(
+        cmd: list[str], *, cwd: Path, text: bool, **kwargs
+    ) -> subprocess.CompletedProcess[str]:
+        if kwargs.get("capture_output"):
+            return subprocess.CompletedProcess(cmd, 0, "1 test collected in 0.00s\n", "")
         recorded.append(cmd)
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
@@ -189,3 +203,88 @@ def test_main_runs_changed_suffix_test_in_depth_1_checkout(
     repo, c1, c2, _c3 = _init_repo_with_commits(tmp_path)
     monkeypatch.chdir(repo)
     assert shallow.main(["--base", c1, "--head", c2]) == 0
+
+
+def test_shallow_checkout_from_already_shallow_source_with_requested_commit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, _c1, c2, c3 = _init_repo_with_commits(tmp_path)
+    shallow_src = tmp_path / "shallow-src"
+    subprocess.run(
+        ["git", "clone", "-q", "--depth", "1", f"file://{repo.resolve()}", str(shallow_src)],
+        check=True,
+    )
+    _git(shallow_src, "fetch", "--depth", "1", f"file://{repo.resolve()}", c2)
+    monkeypatch.chdir(shallow_src)
+
+    dest = tmp_path / "nested-shallow"
+    shallow._shallow_checkout(c2, dest)
+    assert _git(dest, "rev-parse", "HEAD") == c2
+    assert len(_git(dest, "log", "--oneline").splitlines()) == 1
+
+    head_dest = tmp_path / "nested-shallow-head"
+    shallow._shallow_checkout("HEAD", head_dest)
+    assert _git(head_dest, "rev-parse", "HEAD") == c3
+
+
+def test_main_fails_when_changed_test_files_collect_zero_tests(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo, c1, _c2, _c3 = _init_repo_with_commits(tmp_path)
+    (repo / "tests" / "test_no_tests.py").write_text(
+        "# intentional empty test module\n", encoding="utf-8"
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "c4-empty")
+    c4 = _git(repo, "rev-parse", "HEAD")
+    parent = _git(repo, "rev-parse", "HEAD~1")
+    monkeypatch.chdir(repo)
+    assert shallow.main(["--base", parent, "--head", c4]) == 1
+    assert "collected zero tests" in capsys.readouterr().err
+
+
+def test_collected_count_ignores_stacked_quiet_flags(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "test_ok.py").write_text(
+        "def test_ok() -> None:\n    assert True\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-q")
+    assert shallow._collected_test_count(tmp_path, ["test_ok.py"]) == 1
+
+
+def test_collected_count_ignores_config_quiet_addopts(tmp_path: Path) -> None:
+    (tmp_path / "test_ok.py").write_text(
+        "def test_ok() -> None:\n    assert True\n", encoding="utf-8"
+    )
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = -q\n", encoding="utf-8")
+    assert shallow._collected_test_count(tmp_path, ["test_ok.py"]) == 1
+
+
+def test_collected_count_zero_for_empty_module(tmp_path: Path) -> None:
+    (tmp_path / "test_empty.py").write_text("# no tests\n", encoding="utf-8")
+    assert shallow._collected_test_count(tmp_path, ["test_empty.py"]) == 0
+
+
+def test_main_noops_when_collected_tests_all_deselected_by_markers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo, c1, _c2, _c3 = _init_repo_with_commits(tmp_path)
+    (repo / "tests" / "test_quarantined_only.py").write_text(
+        "import pytest\n\n\n@pytest.mark.quarantine\ndef test_skipped_by_gate_markers() -> None:\n"
+        "    assert True\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "c4-quarantined")
+    c4 = _git(repo, "rev-parse", "HEAD")
+    parent = _git(repo, "rev-parse", "HEAD~1")
+    monkeypatch.chdir(repo)
+    assert shallow.main(["--base", parent, "--head", c4]) == 0
+    assert "deselected by marker expression" in capsys.readouterr().out

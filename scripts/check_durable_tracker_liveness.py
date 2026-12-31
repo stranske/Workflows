@@ -62,6 +62,7 @@ DEAD_SCHEDULE_DAILY_NO_SUCCESS_DAYS = 3
 DEAD_SCHEDULE_OTHER_NO_SUCCESS_DAYS = 8
 DEAD_SCHEDULE_DAILY_MAX_GAP_HOURS = 36.0
 DEAD_SCHEDULE_MIN_CONSECUTIVE_FAILURES = 2
+DEAD_SCHEDULE_MIN_JOB_TIMEOUT_CANCELLED_MINUTES = 15.0
 DEAD_SCHEDULE_MAX_OPEN_PER_DAY = 3
 DEAD_SCHEDULE_MAX_RUN_PAGES = 10
 DEAD_SCHEDULE_LOG_TAIL_LINES = 15
@@ -76,6 +77,71 @@ def _github_token() -> str:
     if token:
         return token
     return subprocess.check_output(["gh", "auth", "token"], text=True).strip()
+
+
+def _execution_liveness_entries() -> list[dict[str, Any]]:
+    """Return configured execution-liveness rows (may be empty)."""
+    data = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
+    execution_only = data.get("execution_liveness") or []
+    if not isinstance(execution_only, list):
+        raise ValueError(f"{CONFIG_PATH} execution_liveness must be a list when present")
+    return execution_only
+
+
+def _execution_liveness_require_step(repo: str, workflow_file: str) -> str | None:
+    """Return the required step name when dead-schedule should probe step execution."""
+    wf_file = _normalize_workflow_file(workflow_file)
+    for entry in _execution_liveness_entries():
+        if str(entry.get("workflow") or "") != wf_file:
+            continue
+        entry_repo = str(entry.get("repo") or "stranske/Workflows")
+        if entry_repo != repo:
+            continue
+        require_step = entry.get("require_step")
+        return str(require_step) if require_step else None
+    return None
+
+
+def _execution_liveness_completed_step(repo: str, workflow_file: str) -> str | None:
+    """Return the comparison-complete marker step for dead-schedule assessment."""
+    wf_file = _normalize_workflow_file(workflow_file)
+    for entry in _execution_liveness_entries():
+        if str(entry.get("workflow") or "") != wf_file:
+            continue
+        entry_repo = str(entry.get("repo") or "stranske/Workflows")
+        if entry_repo != repo:
+            continue
+        completed_step = entry.get("completed_step")
+        return str(completed_step) if completed_step else None
+    return None
+
+
+def _scheduled_run_executed_required_step(
+    repo: str,
+    run: dict[str, Any],
+    require_step: str,
+    token: str,
+) -> bool:
+    """True when ``require_step`` ran to a conclusion other than ``skipped``."""
+    run_id = run.get("id")
+    if run_id is None:
+        return False
+    conclusion = run_step_conclusion(repo, run_id, require_step, token)
+    return conclusion is not None and conclusion != "skipped"
+
+
+def _scheduled_run_is_good_for_dead_schedule(
+    repo: str,
+    run: dict[str, Any],
+    completed_step: str,
+    token: str,
+) -> bool:
+    """True when a scheduled run's comparison-complete marker step succeeded."""
+    run_id = run.get("id")
+    if run_id is None:
+        return False
+    marker = run_step_conclusion(repo, run_id, completed_step, token)
+    return marker == "success"
 
 
 def _load_config() -> list[dict[str, Any]]:
@@ -164,6 +230,7 @@ def _latest_executable_run(
     token: str,
     allowed_events: frozenset[str] | None = None,
     require_step: str | None = None,
+    completed_step: str | None = None,
     branch: str | None = None,
 ) -> dict[str, Any] | None:
     """Newest run of ``workflow_file`` that actually executed, or None.
@@ -207,7 +274,8 @@ def _latest_executable_run(
         )
 
     candidates: list[dict[str, Any]] = []
-    if require_step is None:
+    step_probe_name = completed_step if completed_step is not None else require_step
+    if step_probe_name is None:
         for event in events:
             page = 1
             while True:
@@ -253,6 +321,14 @@ def _latest_executable_run(
                 progressed = True
                 run = state["pending"].pop(0)
                 remaining_step_probes -= 1
+                if completed_step is not None:
+                    qualified = _scheduled_run_is_good_for_dead_schedule(
+                        repo, run, completed_step, token
+                    )
+                    if qualified:
+                        candidates.append(dict(run))
+                        state["complete"] = True
+                    continue
                 conclusion = run_step_conclusion(repo, run.get("id"), require_step, token)
                 if conclusion is not None and conclusion != "skipped":
                     candidate = dict(run)
@@ -694,6 +770,11 @@ def _normalize_workflow_file(workflow_path: str) -> str:
     return Path(workflow_path.strip()).name
 
 
+def dead_schedule_issue_title(workflow_file: str) -> str:
+    """Return the exact title used for Health 71 dead-schedule issues."""
+    return f"Scheduled workflow `{_normalize_workflow_file(workflow_file)}` is failing every run"
+
+
 def dead_schedule_marker(workflow_file: str) -> str:
     """Hidden HTML marker placed in dead-schedule issues to prevent duplicates."""
     return (
@@ -709,6 +790,91 @@ def extract_dead_schedule_workflow(body: str | None) -> str | None:
         return None
     match = _DEAD_SCHEDULE_MARKER_RE.search(body)
     return _normalize_workflow_file(match.group(1)) if match else None
+
+
+def _extract_leading_dead_schedule_workflow(body: str | None) -> str | None:
+    """Return the workflow filename only when ``body`` begins with a dead-schedule marker."""
+    if not isinstance(body, str) or not body.strip():
+        return None
+    first_line = body.lstrip().splitlines()[0].strip()
+    match = _DEAD_SCHEDULE_MARKER_RE.fullmatch(first_line)
+    if not match:
+        return None
+    raw_workflow = match.group(1)
+    if raw_workflow in {".", ".."} or any(ch in raw_workflow for ch in ("/", "\\", "?", "#", "%")):
+        return None
+    normalized = _normalize_workflow_file(raw_workflow)
+    if not normalized or raw_workflow != normalized:
+        return None
+    if Path(normalized).suffix.lower() not in {".yml", ".yaml"}:
+        return None
+    return normalized
+
+
+def _authenticated_actor_identity(token: str) -> tuple[str, int | None]:
+    """Return ``(login, id)`` for the GitHub actor authenticated by ``token``."""
+    payload = _gh_api("user", token)
+    login = payload.get("login") if isinstance(payload, dict) else None
+    if not isinstance(login, str) or not login.strip():
+        raise ValueError("authenticated GitHub user response missing 'login'")
+    raw_id = payload.get("id") if isinstance(payload, dict) else None
+    if raw_id is None:
+        actor_id: int | None = None
+    elif isinstance(raw_id, int) and not isinstance(raw_id, bool):
+        actor_id = raw_id
+    else:
+        raise ValueError("authenticated GitHub user response has invalid 'id'")
+    return login.strip(), actor_id
+
+
+def _authenticated_actor_login(token: str) -> str:
+    """Return the GitHub login authenticated by ``token``."""
+    login, _ = _authenticated_actor_identity(token)
+    return login
+
+
+def _verified_health_71_dead_schedule_workflow(
+    issue: dict[str, Any],
+    *,
+    authenticated_login: str,
+    authenticated_id: int | None = None,
+) -> str | None:
+    """Return the workflow filename only when ``issue`` has verified Health 71 ownership.
+
+    An editable issue-body marker alone cannot prove Health 71 ownership for
+    closures executed with ``OWNER_PR_PAT``. Verification requires:
+    1. Immutable issue creator ``user.login`` (and numeric ``user.id`` when
+       provided by ``GET /user``) matches the authenticated actor, and
+       ``performed_via_github_app`` is absent/None.
+    2. The body starts with the exact Health 71 dead-schedule marker line
+       naming a single ``.yml``/``.yaml`` workflow file (not a quoted marker
+       embedded in prose or a code fence, and without path/URL metacharacters).
+    3. The issue title matches Health 71's exact title for that same workflow.
+    """
+    expected_login = authenticated_login.strip()
+    if not expected_login:
+        return None
+    user = issue.get("user")
+    creator_login = user.get("login") if isinstance(user, dict) else None
+    if not isinstance(creator_login, str) or not creator_login.strip():
+        return None
+    if creator_login.strip().casefold() != expected_login.casefold():
+        return None
+    if authenticated_id is not None:
+        creator_id = user.get("id") if isinstance(user, dict) else None
+        if isinstance(creator_id, bool) or not isinstance(creator_id, int):
+            return None
+        if creator_id != authenticated_id:
+            return None
+    if issue.get("performed_via_github_app") is not None:
+        return None
+    wf_file = _extract_leading_dead_schedule_workflow(issue.get("body"))
+    if wf_file is None:
+        return None
+    title = issue.get("title")
+    if not isinstance(title, str) or title.strip() != dead_schedule_issue_title(wf_file):
+        return None
+    return wf_file
 
 
 def _utc_now() -> datetime:
@@ -761,22 +927,50 @@ def _is_daily_schedule(failed_timestamps_desc: list[datetime]) -> bool:
     return median_gap <= DEAD_SCHEDULE_DAILY_MAX_GAP_HOURS
 
 
-def _fetch_failed_scheduled_runs(
+def _scheduled_run_wall_clock_minutes(run: dict[str, Any]) -> float | None:
+    started_raw = run.get("run_started_at")
+    updated_raw = run.get("updated_at")
+    if not isinstance(started_raw, str) or not isinstance(updated_raw, str):
+        return None
+    try:
+        return (_parse_iso(updated_raw) - _parse_iso(started_raw)).total_seconds() / 60.0
+    except ValueError:
+        return None
+
+
+def _counts_as_failed_scheduled_run(run: dict[str, Any]) -> bool:
+    conclusion = str(run.get("conclusion") or "")
+    if conclusion in {"failure", "timed_out"}:
+        return True
+    if conclusion != "cancelled":
+        return False
+    minutes = _scheduled_run_wall_clock_minutes(run)
+    return minutes is not None and minutes >= DEAD_SCHEDULE_MIN_JOB_TIMEOUT_CANCELLED_MINUTES
+
+
+def _fetch_scheduled_runs_for_status(
     repo: str,
     token: str,
     cutoff: datetime,
+    status: str,
 ) -> list[dict[str, Any]]:
-    """Ask once (paginating only when full) for failed scheduled runs since ``cutoff``."""
+    """Return scheduled workflow runs with the given GitHub ``status`` since ``cutoff``."""
     created_filter = cutoff.strftime("%Y-%m-%d")
     base_path = (
         f"repos/{repo}/actions/runs"
-        f"?event=schedule&status=failure&created=>={created_filter}&per_page=100"
+        f"?event=schedule&status={status}&created=>={created_filter}&per_page=100"
     )
     runs: list[dict[str, Any]] = []
-    seen_ids: set[Any] = set()
     for page in range(1, DEAD_SCHEDULE_MAX_RUN_PAGES + 1):
         path = base_path if page == 1 else f"{base_path}&page={page}"
-        payload = _gh_api(path, token)
+        try:
+            payload = _gh_api(path, token)
+        except Exception as exc:
+            if _is_not_found_error(exc):
+                if page == 1 and not runs:
+                    raise
+                return runs
+            raise
         batch = payload.get("workflow_runs")
         if not isinstance(batch, list):
             raise ValueError(f"{repo}: invalid workflow_runs payload")
@@ -795,27 +989,57 @@ def _fetch_failed_scheduled_runs(
                 oldest_in_batch = created_dt
             if str(run.get("event") or "") != "schedule":
                 continue
-            if str(run.get("conclusion") or "") != "failure":
-                continue
             if created_dt < cutoff:
                 continue
-            run_id = run.get("id")
-            if run_id is not None:
-                if run_id in seen_ids:
-                    continue
-                seen_ids.add(run_id)
             runs.append(run)
         if len(batch) < 100 or (oldest_in_batch is not None and oldest_in_batch < cutoff):
             break
     return runs
 
 
+def _fetch_failed_scheduled_runs(
+    repo: str,
+    token: str,
+    cutoff: datetime,
+) -> list[dict[str, Any]]:
+    """Fetch failed, timed-out, and job-timeout cancelled scheduled runs since ``cutoff``."""
+    merged: list[dict[str, Any]] = []
+    seen_ids: set[Any] = set()
+    for status in ("failure", "timed_out", "cancelled"):
+        for run in _fetch_scheduled_runs_for_status(repo, token, cutoff, status):
+            if not _counts_as_failed_scheduled_run(run):
+                continue
+            run_id = run.get("id")
+            if run_id is not None:
+                if run_id in seen_ids:
+                    continue
+                seen_ids.add(run_id)
+            merged.append(run)
+    return merged
+
+
 def _fetch_last_good_scheduled_run(
     repo: str,
     workflow_file: str,
     token: str,
+    *,
+    completed_step: str | None = None,
 ) -> dict[str, Any] | None:
-    """Return the newest successful scheduled run for ``workflow_file``, or None."""
+    """Return the newest successful scheduled run for ``workflow_file``, or None.
+
+    When ``completed_step`` is set (Health 68 dead-schedule probing), the newest
+    scheduled run whose comparison-complete marker step succeeded counts as "good".
+    """
+    if completed_step:
+        executed = _latest_executable_run(
+            repo,
+            workflow_file,
+            token,
+            allowed_events=frozenset({"schedule"}),
+            completed_step=completed_step,
+        )
+        return executed
+
     path = (
         f"repos/{repo}/actions/workflows/{workflow_file}/runs"
         "?event=schedule&status=success&per_page=1"
@@ -987,6 +1211,25 @@ def _scan_dead_schedules(
                 workflow_names[wf_file] = str(run["name"])
 
         for wf_file, wf_runs in sorted(by_workflow.items()):
+            completed_step = _execution_liveness_completed_step(repo, wf_file)
+            if completed_step:
+                filtered_runs: list[dict[str, Any]] = []
+                step_lookup_failed = False
+                for run in wf_runs:
+                    try:
+                        operational = _scheduled_run_is_good_for_dead_schedule(
+                            repo, run, completed_step, token
+                        )
+                    except Exception as exc:
+                        not_read.append({"repo": repo, "workflow": wf_file, "error": str(exc)})
+                        step_lookup_failed = True
+                        break
+                    if operational:
+                        continue
+                    filtered_runs.append(run)
+                if step_lookup_failed:
+                    continue
+                wf_runs = filtered_runs
             wf_runs_desc = sorted(
                 wf_runs,
                 key=lambda item: _parse_iso(str(item["created_at"])),
@@ -1012,7 +1255,9 @@ def _scan_dead_schedules(
                 continue
 
             try:
-                last_good = _fetch_last_good_scheduled_run(repo, wf_file, token)
+                last_good = _fetch_last_good_scheduled_run(
+                    repo, wf_file, token, completed_step=completed_step
+                )
             except Exception as exc:
                 not_read.append({"repo": repo, "workflow": wf_file, "error": str(exc)})
                 continue
@@ -1195,7 +1440,7 @@ def build_dead_schedule_issue(
     threshold_days = int(entry.get("threshold_days") or DEAD_SCHEDULE_OTHER_NO_SUCCESS_DAYS)
     marker = dead_schedule_marker(wf_file)
 
-    title = f"Scheduled workflow `{wf_file}` is failing every run"
+    title = dead_schedule_issue_title(wf_file)
     body = (
         f"{marker}\n\n"
         "## Why\n\n"
@@ -1241,8 +1486,15 @@ def _list_dead_schedule_issues(
     *,
     state: str = "open",
     since: str | None = None,
+    authenticated_login: str | None = None,
+    authenticated_id: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Return issues in ``repo`` with ``state`` carrying a dead-schedule hidden marker."""
+    """Return issues in ``repo`` with ``state`` that have verified Health 71 ownership."""
+    if isinstance(authenticated_login, str) and authenticated_login.strip():
+        actor_login = authenticated_login.strip()
+        actor_id = authenticated_id
+    else:
+        actor_login, actor_id = _authenticated_actor_identity(token)
     matched: list[dict[str, Any]] = []
     page = 1
     while True:
@@ -1258,9 +1510,21 @@ def _list_dead_schedule_issues(
         for issue in batch:
             if not isinstance(issue, dict) or "pull_request" in issue:
                 continue
-            wf_file = extract_dead_schedule_workflow(issue.get("body"))
+            wf_file = _verified_health_71_dead_schedule_workflow(
+                issue,
+                authenticated_login=actor_login,
+                authenticated_id=actor_id,
+            )
             if wf_file is None:
                 continue
+            user = issue.get("user")
+            creator_login = str(user["login"]).strip() if isinstance(user, dict) else ""
+            raw_creator_id = user.get("id") if isinstance(user, dict) else None
+            creator_id = (
+                raw_creator_id
+                if isinstance(raw_creator_id, int) and not isinstance(raw_creator_id, bool)
+                else None
+            )
             matched.append(
                 {
                     "repo": repo,
@@ -1269,6 +1533,9 @@ def _list_dead_schedule_issues(
                     "state": str(issue.get("state") or state),
                     "created_at": str(issue.get("created_at") or ""),
                     "html_url": issue.get("html_url"),
+                    "creator_login": creator_login,
+                    "creator_id": creator_id,
+                    "verified_health_71_owner": True,
                 }
             )
         if len(batch) < 100:
@@ -1280,9 +1547,18 @@ def _list_dead_schedule_issues(
 def _list_open_dead_schedule_issues(
     repo: str,
     token: str,
+    *,
+    authenticated_login: str | None = None,
+    authenticated_id: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Return open issues in ``repo`` carrying a dead-schedule hidden marker."""
-    return _list_dead_schedule_issues(repo, token, state="open")
+    """Return open issues in ``repo`` with verified Health 71 dead-schedule ownership."""
+    return _list_dead_schedule_issues(
+        repo,
+        token,
+        state="open",
+        authenticated_login=authenticated_login,
+        authenticated_id=authenticated_id,
+    )
 
 
 def manage_dead_schedules(
@@ -1314,16 +1590,44 @@ def manage_dead_schedules(
     open_issues_by_repo: dict[str, list[dict[str, Any]]] = {}
     closed_issues_since_today_by_repo: dict[str, list[dict[str, Any]]] = {}
     issue_list_unreadable: set[str] = set()
-    for repo in scan["repos_scanned"]:
+    authenticated_login: str | None = None
+    authenticated_id: int | None = None
+    if scan["repos_scanned"]:
         try:
-            open_issues_by_repo[repo] = _list_dead_schedule_issues(repo, auth, state="open")
+            authenticated_login, authenticated_id = _authenticated_actor_identity(auth)
+        except Exception as exc:
+            not_read.append(
+                {
+                    "repo": current_repo,
+                    "workflow": None,
+                    "error": f"unable to verify Health 71 actor identity: {exc}",
+                }
+            )
+            issue_list_unreadable.update(scan["repos_scanned"])
+
+    for repo in scan["repos_scanned"]:
+        if authenticated_login is None:
+            continue
+        try:
+            open_issues_by_repo[repo] = _list_dead_schedule_issues(
+                repo,
+                auth,
+                state="open",
+                authenticated_login=authenticated_login,
+                authenticated_id=authenticated_id,
+            )
         except Exception as exc:
             not_read.append({"repo": repo, "workflow": None, "error": str(exc)})
             issue_list_unreadable.add(repo)
             continue
         try:
             closed_issues_since_today_by_repo[repo] = _list_dead_schedule_issues(
-                repo, auth, state="closed", since=day_start_iso
+                repo,
+                auth,
+                state="closed",
+                since=day_start_iso,
+                authenticated_login=authenticated_login,
+                authenticated_id=authenticated_id,
             )
         except Exception as exc:
             not_read.append({"repo": repo, "workflow": None, "error": str(exc)})
@@ -1386,8 +1690,9 @@ def manage_dead_schedules(
             if not read_failed and close_reason is None:
                 if cache_key not in last_good_cache:
                     try:
+                        completed_step = _execution_liveness_completed_step(repo, wf_file)
                         last_good_cache[cache_key] = _fetch_last_good_scheduled_run(
-                            repo, wf_file, auth
+                            repo, wf_file, auth, completed_step=completed_step
                         )
                     except Exception as exc:
                         not_read.append({"repo": repo, "workflow": wf_file, "error": str(exc)})
@@ -1401,12 +1706,30 @@ def manage_dead_schedules(
                         > _parse_iso(str(issue["created_at"]))
                     ):
                         run_url = last_good.get("html_url") or last_good["created_at"]
+                        if str(last_good.get("conclusion") or "") == "success":
+                            recovery = "succeeded"
+                        else:
+                            recovery = "completed its comparison (drift reported)"
                         close_reason = (
-                            "first good scheduled run succeeded after this issue was opened: "
+                            f"first good scheduled run {recovery} after this issue was opened: "
                             f"{run_url} ({last_good['created_at']})"
                         )
 
             if close_reason is not None:
+                if (
+                    authenticated_login is None
+                    or issue.get("verified_health_71_owner") is not True
+                    or str(issue.get("creator_login") or "").casefold()
+                    != authenticated_login.casefold()
+                    or (
+                        authenticated_id is not None
+                        and (
+                            isinstance(issue.get("creator_id"), bool)
+                            or issue.get("creator_id") != authenticated_id
+                        )
+                    )
+                ):
+                    continue
                 if not dry_run:
                     try:
                         api_client.close_issue(repo, issue["number"], auth)

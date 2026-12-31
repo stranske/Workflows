@@ -76,9 +76,9 @@ may omit `step`), and leaves `as_reported_value`, `as_reported_unit`,
 
 | Field | Type / Format | Meaning |
 | --- | --- | --- |
-| `value` | `number` | Canonical numeric value in the dictionary term's `canonical_unit` (e.g. `0.0175` for `1.75%` per year). String rates such as `"1.75%"` and booleans are rejected. |
+| `value` | `number` or JSON `null` | Canonical numeric value in the dictionary term's `canonical_unit` (e.g. `0.0175` for `1.75%` per year), or explicit JSON `null` for a missing fact per interoperability rule A13 (requires a qualifying `status`). String rates such as `"1.75%"` and booleans are rejected. |
 | `unit` | `string` (non-empty) | Must equal the term's `canonical_unit` in [`terms.json`](https://github.com/stranske/Workflows/blob/main/docs/contracts/dictionary/terms.json) (e.g. `"ratio_per_year"`). Validators check the unit label and do **not** guess or rescale magnitudes. |
-| `as_reported_value` | `number` | Numeric value as printed in the source document (e.g. `1.75`). |
+| `as_reported_value` | `number` or JSON `null` | Numeric value as printed in the source document (e.g. `1.75`), or JSON `null` only when `value` is JSON `null`; omit the field when the source did not report a figure. |
 | `as_reported_unit` | `string` (non-empty) | Unit label as printed in the source document (e.g. `"percent_per_year"`). |
 | `as_of` | `string` (`YYYY-MM-DD`) | Valid ISO calendar statement date for point-in-time terms (calendar-checked; invalid dates such as `"2024-02-30"` fail). Refused on `window_value` facts. |
 | `period_end` | `string` (`YYYY-MM-DD`) | Period end date for `period_value` terms (same calendar checks as `as_of`). Refused on `window_value` facts. |
@@ -227,6 +227,51 @@ Example `sim.annual_return` fact:
         "var:index-ret-2025-05",
         "var:index-ret-2026-04"
       ]
+    }
+  }
+}
+```
+
+#### Snapshot values
+
+A `snapshot_value` records a value at one date from one source page.
+It requires an ISO calendar date in `as_of` and a zero-based page index in
+`evidence.locator.page`. The `alloc.*_weight` terms describe a pension plan's
+actual allocations in decimal fractions of total investments.
+
+This `alloc.equity_weight` fact combines the three equity lines on page
+index 80 (printed page 79) of the Oklahoma Firefighters Pension and Retirement
+System's FY2024 report.
+
+```json
+{
+  "schema_version": "tracked-variable/v1",
+  "variable_id": "var:okfprs-equity-weight-2024-06-30",
+  "ontology_key": "alloc.equity_weight",
+  "entity_ref": "pension:oklahoma_firefighters_pension_and_retirement_system",
+  "document_id": "document:f8f1041378a21e85715ff022099917a411baeff87fec08b57a479ac50445728f",
+  "value": 0.624,
+  "unit": "ratio",
+  "as_reported_value": 62.4,
+  "as_reported_unit": "percent",
+  "as_of": "2024-06-30",
+  "value_text": "43.2% domestic equity + 15.0% international equity + 4.2% other equity",
+  "text_basis": "native",
+  "provenance": {
+    "document": {
+      "source_id": "f8f1041378a21e85715ff022099917a411baeff87fec08b57a479ac50445728f"
+    },
+    "mirror": {}
+  },
+  "evidence": {
+    "schema_version": "evidence-object/v1",
+    "evidence_id": "ev:var:okfprs-equity-weight-2024-06-30",
+    "fact_ref": "var:okfprs-equity-weight-2024-06-30",
+    "source_id": "f8f1041378a21e85715ff022099917a411baeff87fec08b57a479ac50445728f",
+    "method": "text",
+    "excerpt": null,
+    "locator": {
+      "page": 80
     }
   }
 }

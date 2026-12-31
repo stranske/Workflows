@@ -13,10 +13,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 
@@ -29,6 +30,15 @@ from tools import verifier_corpus_fetch_run as fetch  # noqa: E402
 from tools.dispatch_verifier_corpus_trial import WORKFLOW_FILE  # noqa: E402
 
 REPORT_ARTIFACT = fetch.REPORT_ARTIFACT_NAME
+MAINT89_WORKFLOW_PATH = f".github/workflows/{WORKFLOW_FILE}"
+
+
+class CandidateReportProbe(NamedTuple):
+    """Outcome of downloading and parsing corpus-report.json for one candidate."""
+
+    status: str | None
+    adjudicated_runs: int | None
+    reason: str
 
 
 def _api_get_json(path: str, *, token: str = "") -> Any:
@@ -69,6 +79,40 @@ def run_has_corpus_report_artifact(*, repo: str, run_id: str, token: str = "") -
     if not isinstance(artifacts, list):
         return False
     return any(str(entry.get("name", "")).strip() == REPORT_ARTIFACT for entry in artifacts)
+
+
+def fetch_workflow_run(*, repo: str, run_id: str, token: str) -> dict[str, Any]:
+    if not str(run_id).strip().isdigit():
+        raise ValueError("run_id must be a numeric Actions run id")
+    path = f"/repos/{repo}/actions/runs/{run_id.strip()}"
+    payload = _api_get_json(path, token=token)
+    if not isinstance(payload, dict):
+        raise ValueError("unexpected workflow run payload")
+    return payload
+
+
+def run_is_maint89_corpus_dispatch(run: dict[str, Any]) -> bool:
+    workflow_path = str(run.get("path", "")).strip()
+    if not workflow_path:
+        return False
+    return workflow_path == MAINT89_WORKFLOW_PATH or workflow_path.endswith(f"/{WORKFLOW_FILE}")
+
+
+def validate_explicit_corpus_run(
+    *,
+    repo: str,
+    run_id: str,
+    token: str,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """When ``--run-id`` is set, ensure the run is Maint 89 with corpus artifacts."""
+    if not token.strip():
+        return None, "missing_token"
+    run = fetch_workflow_run(repo=repo, run_id=run_id, token=token)
+    if not run_is_maint89_corpus_dispatch(run):
+        return None, "wrong_workflow"
+    if not run_has_corpus_report_artifact(repo=repo, run_id=run_id, token=token):
+        return None, "missing_corpus_artifacts"
+    return run, None
 
 
 def find_latest_corpus_dispatch_run(
@@ -113,35 +157,45 @@ def report_candidate_status(
     candidate: str,
     token: str,
     dest: Path | None = None,
-) -> tuple[str | None, int | None]:
-    """Return (status string, adjudicated_runs) or (None, None) if report
-    unavailable."""
+) -> CandidateReportProbe:
+    """Download corpus-report.json and read the candidate row when possible."""
     if not token.strip():
-        return None, None
+        return CandidateReportProbe(None, None, "missing_token")
+    owns_dest = dest is None
     target = dest or Path(tempfile.mkdtemp(prefix="maint-89-status-"))
-    rc = fetch.download_run_corpus_artifacts_via_api(
-        repo=repo,
-        run_id=run_id,
-        token=token,
-        dest=target,
-        dry_run=False,
-    )
-    if rc != 0:
-        return None, None
-    report_path = fetch.discover_report_path(target)
-    if report_path is None:
-        return None, None
     try:
-        report = json.loads(report_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None, None
-    row = fetch.candidate_report_row(report, candidate=candidate)
-    if row is None:
-        return None, None
-    status = str(row.get("status", "")).strip() or None
-    adjudicated = row.get("adjudicated_runs")
-    adj_int = int(adjudicated) if isinstance(adjudicated, int) else None
-    return status, adj_int
+        rc = fetch.download_run_corpus_artifacts_via_api(
+            repo=repo,
+            run_id=run_id,
+            token=token,
+            dest=target,
+            dry_run=False,
+        )
+        if rc != 0:
+            return CandidateReportProbe(None, None, "download_error")
+        report_path = fetch.discover_report_path(target)
+        if report_path is None:
+            return CandidateReportProbe(None, None, "missing_report")
+        try:
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return CandidateReportProbe(None, None, "missing_report")
+        row = fetch.candidate_report_row(report, candidate=candidate)
+        if row is None:
+            return CandidateReportProbe(None, None, "missing_candidate")
+        status = str(row.get("status", "")).strip() or None
+        adjudicated = row.get("adjudicated_runs")
+        adj_int = int(adjudicated) if isinstance(adjudicated, int) else None
+        return CandidateReportProbe(status, adj_int, "ok")
+    finally:
+        if owns_dest:
+            try:
+                shutil.rmtree(target)
+            except OSError as exc:
+                print(
+                    f"warning: failed to remove temporary directory {target}: {exc}",
+                    file=sys.stderr,
+                )
 
 
 def evaluate_status(
@@ -163,9 +217,28 @@ def evaluate_status(
     if promoted == model_id:
         return "promoted", {"registry_model_id": promoted}
 
-    effective_run_id = (run_id or "").strip()
+    explicit_run_id = (run_id or "").strip()
+    effective_run_id = explicit_run_id
     run_meta: dict[str, Any] | None = None
-    if not effective_run_id:
+    if explicit_run_id:
+        run_meta, validation_error = validate_explicit_corpus_run(
+            repo=repo,
+            run_id=explicit_run_id,
+            token=token,
+        )
+        if validation_error == "missing_token":
+            return "missing_token", {
+                "run_id": explicit_run_id,
+                "registry_model_id": promoted,
+                "report_probe": "missing_token",
+            }
+        if validation_error is not None:
+            return "invalid_run", {
+                "run_id": explicit_run_id,
+                "registry_model_id": promoted,
+                "run_validation": validation_error,
+            }
+    elif not effective_run_id:
         run_meta = find_latest_corpus_dispatch_run(repo=repo, branch=branch, token=token)
         if run_meta is not None:
             effective_run_id = str(run_meta.get("id", "")).strip()
@@ -173,7 +246,7 @@ def evaluate_status(
     if not effective_run_id:
         return "dispatch_needed", {"registry_model_id": promoted}
 
-    status, adjudicated = report_candidate_status(
+    probe = report_candidate_status(
         repo=repo,
         run_id=effective_run_id,
         candidate=candidate,
@@ -182,18 +255,31 @@ def evaluate_status(
     details: dict[str, Any] = {
         "run_id": effective_run_id,
         "registry_model_id": promoted,
-        "report_status": status,
-        "adjudicated_runs": adjudicated,
+        "report_status": probe.status,
+        "adjudicated_runs": probe.adjudicated_runs,
+        "report_probe": probe.reason,
     }
     if run_meta is not None:
         details["run_url"] = run_meta.get("html_url")
         details["run_created_at"] = run_meta.get("created_at")
 
-    if status == "MEETS":
+    if probe.reason == "missing_token":
+        return "missing_token", details
+    if probe.reason != "ok":
+        return "report_unavailable", details
+
+    if (
+        probe.status == "MEETS"
+        and probe.adjudicated_runs is not None
+        and probe.adjudicated_runs > 0
+    ):
         return "meets_ready", details
-    if status is not None:
+    if (
+        probe.adjudicated_runs is not None
+        and probe.adjudicated_runs > 0
+        and probe.status != "MEETS"
+    ):
         return "adjudication_incomplete", details
-    # Report not readable (no token): corpus artifacts exist => session adjudication still owed.
     return "adjudication_pending", details
 
 
@@ -206,6 +292,12 @@ def phase_exit_code(phase: str) -> int:
         return 1
     if phase == "adjudication_incomplete":
         return 1
+    if phase == "missing_token":
+        return 2
+    if phase == "invalid_run":
+        return 2
+    if phase == "report_unavailable":
+        return 2
     if phase == "dispatch_needed":
         return 2
     return 2

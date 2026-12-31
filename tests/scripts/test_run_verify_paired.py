@@ -1193,19 +1193,3 @@ def test_explicit_formatter_arguments_protect_only_frozen_data(tool, tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert original.read_bytes() == before
-
-
-def test_load_packet_ignores_stray_pycache_under_reviewed_cases():
-    """Parallel pytest must not fail setup when bytecode lands under a frozen case tree."""
-    stray_dir = (
-        _VERIFY_PAIRED_ROOT / "representative-v1/workflows-4265-verified/source/tests/__pycache__"
-    )
-    stray_dir.mkdir(parents=True, exist_ok=True)
-    stray_file = stray_dir / "accidental.cpython-314.pyc"
-    stray_file.write_bytes(b"\x00")
-    try:
-        runner.load_packet()
-    finally:
-        stray_file.unlink(missing_ok=True)
-        if stray_dir.exists() and not any(stray_dir.iterdir()):
-            stray_dir.rmdir()

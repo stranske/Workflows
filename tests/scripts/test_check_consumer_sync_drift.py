@@ -54,6 +54,7 @@ def test_remote_tree_transport_failure_preserves_unknown(error_type, failed_stag
 
 def test_manual_repo_selection_preserves_valid_fleet_canaries(tmp_path, monkeypatch) -> None:
     configured = Path("config/consumer_sync_canaries.json")
+    github_output = tmp_path / "github-output.txt"
     args = SimpleNamespace(
         repos="stranske/trip-planner",
         manifest=".github/sync-manifest.yml",
@@ -65,11 +66,15 @@ def test_manual_repo_selection_preserves_valid_fleet_canaries(tmp_path, monkeypa
     monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
     monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [])
     monkeypatch.setattr(check_consumer_sync_drift, "select_read_token", read_token)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(github_output))
 
     assert check_consumer_sync_drift.main() == 1
     assert read_token.call_args.kwargs["repos"] == ["stranske/trip-planner"]
     report = json.loads(Path(args.report_json).read_text(encoding="utf-8"))
     assert report["errors"] == ["No GitHub token available for cross-repo reads"]
+    assert not github_output.exists() or "comparison_complete=true" not in github_output.read_text(
+        encoding="utf-8"
+    )
 
 
 def test_canary_config_validates_authority_before_scoping(tmp_path) -> None:
@@ -142,11 +147,14 @@ def test_main_caches_failed_blob_reads_by_repo_and_sha(tmp_path, monkeypatch) ->
         ),
     )
     monkeypatch.setattr(check_consumer_sync_drift, "remote_blob_text", read_blob)
+    github_output = tmp_path / "github-output.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(github_output))
 
     assert check_consumer_sync_drift.main() == 1
     assert Counter(call.args for call in read_blob.call_args_list) == Counter(
         {(session, repo, "unreadable-sha"): 1 for repo in repos}
     )
+    assert "comparison_complete=true" in github_output.read_text(encoding="utf-8")
     report = json.loads(report_path.read_text())
     expected_drift = [f"{repo}: {entry.target}" for repo in repos for entry in entries]
     expected_gate = [f"gate triggers: {repo} unknown (Gate unreadable)" for repo in repos]
@@ -1869,6 +1877,60 @@ def test_select_read_token_rejects_rate_limited_candidate() -> None:
     ]
 
 
+def test_select_read_token_rejects_candidate_without_fleet_wide_repo_access() -> None:
+    """Do not accept a token that reads the first probe repo but not the full fleet."""
+
+    class Response:
+        def __init__(self, status_code: int, message: str = "") -> None:
+            self.status_code = status_code
+            self.headers = {"x-ratelimit-remaining": "42"}
+            self._message = message
+
+        def json(self) -> dict[str, str]:
+            return {"message": self._message}
+
+    class Session:
+        def __init__(self) -> None:
+            self.headers: dict[str, str] = {}
+
+        def get(self, url: str) -> Response:
+            token = self.headers["Authorization"].removeprefix("Bearer ")
+            if token == "github-only-a":
+                if url.endswith("/repos/owner/repo-a"):
+                    return Response(200)
+                if url.endswith("/repos/owner/repo-b"):
+                    return Response(404, "Not Found")
+                if "/contents/" in url and "/repos/owner/repo-a/" in url:
+                    return Response(200)
+                return Response(404, "Not Found")
+            if token == "service-fleet":
+                if url.endswith("/repos/owner/repo-a") or url.endswith("/repos/owner/repo-b"):
+                    return Response(200)
+                if "/contents/" in url:
+                    return Response(200)
+                return Response(404, "Not Found")
+            return Response(403, "Resource not accessible by token")
+
+    session, diagnostics = check_consumer_sync_drift.select_read_token(
+        candidates=[
+            {"source": "GITHUB_TOKEN", "token": "github-only-a"},
+            {"source": "SERVICE_BOT_PAT", "token": "service-fleet"},
+        ],
+        repos=["owner/repo-a", "owner/repo-b"],
+        paths=[".github/workflows/agents.yml"],
+        session_factory=Session,
+    )
+
+    assert session is not None
+    assert diagnostics["selected_source"] == "SERVICE_BOT_PAT"
+    assert diagnostics["rejected"] == [
+        {
+            "source": "GITHUB_TOKEN",
+            "reason": "repo preflight failed for owner/repo-b: HTTP 404: Not Found",
+        }
+    ]
+
+
 def test_select_read_token_reports_no_usable_token() -> None:
     class Response:
         status_code = 403
@@ -2375,6 +2437,75 @@ def test_main_compares_manifest_files_and_writes_converged_summary(tmp_path, mon
 
     assert check_consumer_sync_drift.main() == 0
     assert json.loads(report_path.read_text(encoding="utf-8"))["status"] == "converged"
+    assert "No drift detected." in summary_path.read_text(encoding="utf-8")
+
+
+def test_main_recovers_from_scheduled_repo_access_failure(tmp_path, monkeypatch) -> None:
+    # In run 52464161016, the first repo was readable, but Counter_Risk returned 404.
+    repos = ["stranske/Travel-Plan-Permission", "stranske/Counter_Risk"]
+    source = tmp_path / "source.yml"
+    source.write_text("name: Example\n", encoding="utf-8")
+    target = ".github/workflows/agents-guard-fork-status.yml"
+    entry = _make_entry(source=str(source), target=target)
+    compiled = SimpleNamespace(
+        to_plan=lambda: {"plan_id": "sha256:" + "a" * 64},
+        section=lambda section: (entry,) if section == "workflows" else (),
+        removals=(),
+    )
+    report_path = tmp_path / "report.json"
+    summary_path = tmp_path / "summary.md"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "check_consumer_sync_drift.py",
+            "--repos",
+            ",".join(repos),
+            "--summary",
+            str(summary_path),
+            "--report-json",
+            str(report_path),
+        ],
+    )
+    monkeypatch.delenv("CONSUMER_SYNC_DELIVERIES_JSON", raising=False)
+    monkeypatch.delenv("CONSUMER_SYNC_UNCOVERED_CLOCK", raising=False)
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", lambda _path: compiled)
+    monkeypatch.setattr(check_consumer_sync_drift, "extract_repos", lambda _path: repos)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "token_candidates",
+        lambda: [
+            {"source": "GITHUB_TOKEN", "token": "job-token"},
+            {"source": "SERVICE_BOT_PAT", "token": "fleet-token"},
+        ],
+    )
+    sha = check_consumer_sync_drift.git_blob_hash(source.read_bytes())
+    tree = {"tree": [{"path": target, "type": "blob", "sha": sha}]}
+
+    def get(session, url):
+        owner, repo, *suffix = url.removeprefix("https://api.github.com/repos/").split("/", 2)
+        endpoint = suffix[0] if suffix else ""
+        assert f"{owner}/{repo}" in repos
+        if repo == "Counter_Risk" and session.headers["Authorization"] == "Bearer job-token":
+            return SimpleNamespace(status_code=404, json=lambda: {"message": "Not Found"})
+        if endpoint.startswith("git/trees/"):
+            payload = tree
+        elif endpoint.startswith("pulls?"):
+            payload = []
+        else:
+            assert endpoint in {"", f"contents/{target}"}
+            payload = {"default_branch": "main"}
+        return SimpleNamespace(status_code=200, json=lambda: payload)
+
+    monkeypatch.setattr(check_consumer_sync_drift.requests.Session, "get", get)
+
+    exit_code = check_consumer_sync_drift.main()
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert exit_code == 0, report["errors"]
+    assert report["status"] == "converged"
+    assert report["repos"] == repos
+    assert report["token_diagnostics"]["selected_source"] == "SERVICE_BOT_PAT"
     assert "No drift detected." in summary_path.read_text(encoding="utf-8")
 
 

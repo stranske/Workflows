@@ -853,6 +853,44 @@ def test_fleet_pins_are_checked_and_every_unknown_is_reported(tmp_path: Path) ->
     assert fleet["summary"] == ("fleet: 1 stale of 2 pins in 1 of 2 repos read; 3 declaration gaps")
 
 
+def test_fleet_json_literals_beside_a_structured_pin_are_checked(tmp_path: Path) -> None:
+    """One pin with a provider must not hide the other model ids in the same JSON file (#6725)."""
+    slots = {
+        "slots": [{"provider": "openai", "model": "gpt-5.4-mini", "why": "was gpt-4o-mini"}],
+        "default": {"model": "gpt-4o-mini"},
+        "fallbacks": ["gpt-5.4-mini", "claude-haiku-4-5"],
+        "limits": {"gpt-4o-mini": 5},
+        "notes": {"model": "gpt-4o-mini"},  # an object is not prose
+        "prices": {"gpt-4o-mini": "model-pin: not-a-pin (listing)"},
+        "backup": {"provider": "github-models", "model": "gpt-4o-mini"},
+    }
+    _write(tmp_path / "Alpha" / "config" / "llm_slots.json", json.dumps(slots))
+    config = {
+        "schema": cmp.FLEET_SCHEMA,
+        "repos": {"stranske/Alpha": {"pin_sources": {"config/llm_slots.json": "api"}}},
+    }
+    fleet = cmp.evaluate_fleet(tmp_path, config, {}, _FLEET_REGISTRY, _FLEET_DISCOVERY)
+    alpha = fleet["repos"]["stranske/Alpha"]
+    # Maint 77 closes the repository's issue only at zero stale pins.
+    assert alpha["stale_count"] == 4
+    assert sorted((item["location"], item["successor"]) for item in alpha["stale"]) == [
+        ("config/llm_slots.json:default.model", "gpt-5.4-mini"),
+        ("config/llm_slots.json:fallbacks[1]", "claude-haiku-5-5"),
+        ("config/llm_slots.json:limits.gpt-4o-mini", "gpt-5.4-mini"),
+        ("config/llm_slots.json:notes.model", "gpt-5.4-mini"),
+    ]
+    # The structured pin is counted once; the one with no catalog here stays unchecked.
+    assert alpha["pins_checked"] == 6
+    assert [item["provider"] for item in alpha["unchecked"]] == ["github-models"]
+
+
+def test_fleet_json_that_does_not_parse_is_read_as_text(tmp_path: Path) -> None:
+    _write(tmp_path / "bad.json", '{"model": "gpt-4o-mini",\n')
+    pins, missing = cmp.collect_fleet_pins(tmp_path, {"bad.json": "api"})
+    assert missing == []
+    assert [(pin.path, pin.model_id) for pin in pins] == [("L1", "gpt-4o-mini")]
+
+
 def test_drained_fleet_prints_zero_and_closes_nothing_it_did_not_read(tmp_path: Path) -> None:
     """At zero the summary says 0, and an unread repo is never reported as having 0 stale."""
     repo = tmp_path / "Alpha"
