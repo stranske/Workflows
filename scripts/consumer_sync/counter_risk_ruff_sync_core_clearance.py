@@ -85,6 +85,19 @@ def _heads_match(left: str, right: str) -> bool:
     return a == b or a.startswith(b) or b.startswith(a)
 
 
+def _cr1309_handoff_asserts_still_present(body: str) -> bool:
+    """True when a sync-core handoff cites CR1309 using the standard red template."""
+    if not handoff_body_cites_consumer_issue(body, COUNTER_RISK_ISSUE):
+        return False
+    return "Still present on" in body
+
+
+def _cr1309_handoff_on_regenerated_head_cleared(body: str) -> bool:
+    if cr1309_classifier.reports_counter_risk_lint_ruff_n816_n806(body):
+        return False
+    return not _cr1309_handoff_asserts_still_present(body)
+
+
 def sync_core_should_report_cr1309_finding(gate: Cr1309LintRuffGate) -> bool:
     return gate.sync_core_reports_finding
 
@@ -100,18 +113,6 @@ def _counter_risk_handoff_bodies(comments: Sequence[Mapping[str, Any]]) -> list[
     return bodies
 
 
-def _latest_round_id(comments: Sequence[Mapping[str, Any]]) -> str | None:
-    rounds: list[str] = []
-    for comment in comments:
-        body = str(comment.get("body") or "")
-        if not _is_sync_core_handoff(body):
-            continue
-        round_id = extract_sync_core_handoff_round(body)
-        if round_id:
-            rounds.append(round_id)
-    return max(rounds) if rounds else None
-
-
 def first_post_regeneration_sync_core_round_cleared(
     comments: Sequence[Mapping[str, Any]],
     *,
@@ -123,29 +124,16 @@ def first_post_regeneration_sync_core_round_cleared(
     if not cr_bodies:
         return False, None
 
-    def _round_for_body(body: str) -> str:
-        return extract_sync_core_handoff_round(body) or ""
-
-    latest_cr = max(cr_bodies, key=_round_for_body)
-    latest_cr_round = extract_sync_core_handoff_round(latest_cr)
-
     for body in cr_bodies:
         cited_head = extract_sync_core_handoff_head_sha(body)
         if cited_head is None or not _heads_match(cited_head, head_sha):
             continue
-        if cr1309_classifier.reports_counter_risk_lint_ruff_n816_n806(body):
-            return False, extract_sync_core_handoff_round(body)
-        return True, extract_sync_core_handoff_round(body)
+        round_id = extract_sync_core_handoff_round(body)
+        if not _cr1309_handoff_on_regenerated_head_cleared(body):
+            return False, round_id
+        return True, round_id
 
-    if _heads_match(head_sha, pre_regeneration_head_sha):
-        return False, None
-
-    global_latest = _latest_round_id(comments)
-    if not global_latest or not latest_cr_round or global_latest <= latest_cr_round:
-        return False, None
-
-    # Newer fleet round since the last Counter_Risk handoff; no handoff on the regenerated head.
-    return True, global_latest
+    return False, None
 
 
 def sync_core_classifies_cr1309_without_finding(gate: Cr1309LintRuffGate) -> bool:

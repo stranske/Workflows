@@ -20,6 +20,15 @@ _LATER_FLEET_ROUND = {
         "(round 20261209T081558Z). Threads/checks: https://example.test/job/1\n"
     ),
 }
+_POST_REG_CR_CLASSIFIED_HANDOFF = {
+    "id": 7544830080,
+    "created_at": "2026-12-09T08:20:00Z",
+    "body": (
+        "<!-- sync-core/v1 handoff fp=f5e7cf86c533 -->\n"
+        "stranske/Counter_Risk#1309 head `0dcca1a2ba9b6e89a59b375ff1df693ee71a4b84` "
+        "(round 20261209T081558Z). Threads/checks: https://example.test/job/2\n"
+    ),
+}
 
 
 def _regenerated_green_gate() -> clearance.Cr1309LintRuffGate:
@@ -51,16 +60,42 @@ def test_reproduce_6836_lint_only_clearance_without_sync_core_round() -> None:
     assert payload["post_regeneration_sync_core_round_id"] is None
 
 
-def test_post_regeneration_round_required_for_live_acceptance() -> None:
-    """T2: a later fleet sync-core round after the CR handoff can clear live acceptance."""
+def test_unrelated_fleet_round_does_not_clear_counter_risk() -> None:
     gate = _regenerated_green_gate()
     payload = clearance.assess_live_clearance(
         gate,
         [_PRE_REG_CR_HANDOFF, _LATER_FLEET_ROUND],
     )
+    assert not payload["post_regeneration_sync_core_round_cleared"]
+    assert not payload["live_acceptance_met"]
+
+
+def test_post_regeneration_round_required_for_live_acceptance() -> None:
+    """T2: sync-core must classify the regenerated CR1309 head, not only another consumer."""
+    gate = _regenerated_green_gate()
+    payload = clearance.assess_live_clearance(
+        gate,
+        [_PRE_REG_CR_HANDOFF, _LATER_FLEET_ROUND, _POST_REG_CR_CLASSIFIED_HANDOFF],
+    )
     assert payload["post_regeneration_sync_core_round_cleared"] is True
     assert payload["post_regeneration_sync_core_round_id"] == "20261209T081558Z"
     assert payload["live_acceptance_met"]
+
+
+def test_link_only_red_handoff_on_regenerated_head_blocks_clearance() -> None:
+    gate = _regenerated_green_gate()
+    link_only_red = {
+        "id": 2,
+        "created_at": "2026-12-09T09:00:00Z",
+        "body": _PRE_REG_CR_HANDOFF["body"].replace("e2ecd5ad9cb8", gate.head_sha[:12]),
+    }
+    cleared, round_id = clearance.first_post_regeneration_sync_core_round_cleared(
+        [link_only_red],
+        head_sha=gate.head_sha,
+        pre_regeneration_head_sha=clearance.PRE_REGENERATION_HEAD_SHA,
+    )
+    assert not cleared
+    assert round_id == "20261209T060255Z"
 
 
 def test_regenerated_head_handoff_with_finding_blocks_clearance() -> None:
