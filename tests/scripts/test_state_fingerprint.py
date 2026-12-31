@@ -166,18 +166,27 @@ def test_enforce_mode_does_not_rewrite_matching_fingerprint(
 
 
 @pytest.mark.parametrize(
-    ("has_prior", "should_run", "reason"),
-    [(False, "true", "no-prior-fingerprint"), (True, "false", "fingerprint-match")],
-    ids=["first-run", "matching-fingerprint"],
+    ("prior_head", "should_run", "reason"),
+    [
+        pytest.param(None, "true", "no-prior-fingerprint", id="first-run"),
+        pytest.param("abc", "false", "fingerprint-match", id="matching-fingerprint"),
+        pytest.param("old", "true", "fingerprint-changed", id="changed-fingerprint"),
+    ],
 )
 def test_compare_command_writes_github_outputs(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, has_prior: bool, should_run: str, reason: str
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    prior_head: str | None,
+    should_run: str,
+    reason: str,
 ) -> None:
     inputs = {"head_sha": "abc"}
     fingerprint = state_fingerprint.compute_fingerprint("wf", inputs)
-    prior_hash = fingerprint if has_prior else ""
-    marker = state_fingerprint._build_marker("wf", prior_hash) if has_prior else None
-    storage = MemoryStorage(marker)
+    storage = MemoryStorage()
+    prior_hash = ""
+    if prior_head is not None:
+        prior_hash = state_fingerprint.compute_fingerprint("wf", {"head_sha": prior_head})
+        storage.value = state_fingerprint._build_marker("wf", prior_hash)
     output_path = tmp_path / "github_output.txt"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output_path))
     monkeypatch.setattr(state_fingerprint, "_storage_from_name", lambda _name, _workflow: storage)
