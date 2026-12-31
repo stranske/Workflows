@@ -106,11 +106,13 @@ def test_missing_marker_is_first_run_behavior() -> None:
 
 
 def test_warning_mode_bypasses_skip_and_logs_delta(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     current = {"head_sha": "abc"}
     prior = state_fingerprint.compute_fingerprint("wf", current)
     storage = MemoryStorage(state_fingerprint._build_marker("wf", prior))
+    output_path = tmp_path / "github_output.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output_path))
 
     monkeypatch.setattr(state_fingerprint, "_storage_from_name", lambda _name, _workflow: storage)
 
@@ -134,12 +136,19 @@ def test_warning_mode_bypasses_skip_and_logs_delta(
     outputs = json.loads(captured.out)
     assert outputs["should_run"] == "true"
     assert outputs["reason"] == "warning-mode:fingerprint-match"
+    assert output_path.read_text(encoding="utf-8").splitlines(keepends=True) == [
+        "should_run=true\n",
+        "reason=warning-mode:fingerprint-match\n",
+        f"current_hash={prior}\n",
+        f"prior_hash={prior}\n",
+    ]
     assert storage.writes == []
 
 
 def test_enforce_mode_does_not_rewrite_matching_fingerprint(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     current = {"head_sha": "abc"}
     prior = state_fingerprint.compute_fingerprint("wf", current)
     storage = MemoryStorage(state_fingerprint._build_marker("wf", prior))
