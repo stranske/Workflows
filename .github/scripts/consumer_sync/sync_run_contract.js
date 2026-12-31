@@ -1,6 +1,7 @@
 'use strict';
 
 const REPORT_SCHEMA = 'workflows-consumer-sync-run/v1';
+const PENDING_UPSTREAM_ISSUE_UPSERTS = 'pending_upstream_issue_upserts.json';
 const CANARY_EVIDENCE_SCHEMA = 'workflows.consumer-sync-canary-evidence/v1';
 const NO_CHANGE_EVIDENCE_SCHEMA = 'workflows.consumer-sync-no-change-evidence/v1';
 
@@ -182,6 +183,22 @@ function classifyRepositoryOutcomes(results = [], missingResults = []) {
   };
 }
 
+function isConsumerSyncResultArtifactFileName(name) {
+  const fileName = String(name || '');
+  return fileName.endsWith('.json') && fileName !== PENDING_UPSTREAM_ISSUE_UPSERTS;
+}
+
+function loadSyncResultArtifactsFromDir(resultsDir, { fs, path } = {}) {
+  const nodeFs = fs || require('node:fs');
+  const nodePath = path || require('node:path');
+  const dir = String(resultsDir || '');
+  if (!dir || !nodeFs.existsSync(dir)) return [];
+  return nodeFs.readdirSync(dir)
+    .filter(isConsumerSyncResultArtifactFileName)
+    .sort()
+    .map((name) => JSON.parse(nodeFs.readFileSync(nodePath.join(dir, name), 'utf8')));
+}
+
 function summarizeResults(results) {
   const counts = {
     no_changes: 0,
@@ -318,6 +335,9 @@ module.exports = {
   buildNoChangeCanaryEvidence,
   keptProductEditsInSyncBody,
   DELIVERED_REPOSITORY_STATUSES,
+  PENDING_UPSTREAM_ISSUE_UPSERTS,
+  isConsumerSyncResultArtifactFileName,
+  loadSyncResultArtifactsFromDir,
   classifyRepositoryOutcomes,
   summarizeResults,
   findMissingResults,

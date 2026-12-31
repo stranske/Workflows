@@ -543,7 +543,14 @@ def test_maint_68_summary_job_persists_pending_upstream_issue_upserts() -> None:
     assert pending_path in restore["with"]["path"]
     assert pending_path in save["with"]["path"]
     assert "maint-68-pending-upstream-upserts" in restore["with"]["key"]
+    assert "github.run_attempt" in restore["with"]["key"]
     assert save["with"]["key"] == "${{ steps.pending_upserts_cache.outputs.cache-primary-key }}"
+    build_report = next(
+        step
+        for step in workflow["jobs"]["summary"]["steps"]
+        if step.get("name") == "Build sync run report"
+    )
+    assert "loadSyncResultArtifactsFromDir" in build_report["run"]
 
 
 def test_fresh_results_without_restored_pending_queue_plans_issue_close() -> None:
