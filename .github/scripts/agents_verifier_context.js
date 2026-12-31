@@ -202,20 +202,21 @@ function validateHistoricalManualArtifact(binding,artifact,archiveSha256) {
     && run.head_branch==='main' && run.head_sha===binding.wrapper_sha;
 }
 
-function resolveWorkflowsScriptsRoot(startDir) {
-  let dir = startDir;
+function resolveWorkflowsScriptsRoot() {
+  const marker = path.join('scripts', 'verifier', 'gate_deliberate_break_evidence.py');
+  let dir = path.resolve(__dirname);
   for (let depth = 0; depth < 6; depth += 1) {
-    if (fs.existsSync(path.join(dir, 'scripts', 'verifier', 'gate_deliberate_break_evidence.py'))) {
+    if (fs.existsSync(path.join(dir, marker))) {
       return dir;
     }
     const parent = path.dirname(dir);
     if (parent === dir) break;
     dir = parent;
   }
-  return path.resolve(startDir, '..', '..');
+  return path.resolve(__dirname, '..', '..');
 }
 
-const WORKFLOWS_REPO_ROOT = resolveWorkflowsScriptsRoot(__dirname);
+const WORKFLOWS_REPO_ROOT = resolveWorkflowsScriptsRoot();
 const PR_HISTORICAL_FAILURE_CONCLUSIONS = new Set(
   ['failure', 'timed_out', 'cancelled', 'startup_failure', 'stale', 'action_required']);
 const GATE_DELIBERATE_BREAK_CONTEXT_SOURCES = Object.freeze([
