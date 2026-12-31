@@ -1905,6 +1905,21 @@ def test_write_github_output_uses_writelines_for_all_pairs(
     handle.write.assert_not_called()
 
 
+def test_write_github_output_writelines_when_outputs_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    open_output = mock_open()
+    monkeypatch.setenv("GITHUB_OUTPUT", "github_output.txt")
+    monkeypatch.setattr(runner_core, "open", open_output, raising=False)
+
+    runner_core._write_github_output({})
+
+    handle = open_output.return_value
+    handle.writelines.assert_called_once()
+    assert list(handle.writelines.call_args.args[0]) == []
+    handle.write.assert_not_called()
+
+
 def test_record_completion_is_idempotent_for_same_key() -> None:
     storage = MemoryRunnerStorage()
     should_dispatch(42, "aaa", "claude", storage=storage)
