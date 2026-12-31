@@ -68,6 +68,8 @@ def _request_json(url: str, headers: dict[str, str]) -> Any:
     if url.split(_PAGE_TOKEN, 1)[0] not in CATALOG_URLS:
         raise ValueError(f"unsupported catalog URL: {url}")
     request = Request(url, headers=headers)
+    # Allowlisted in CATALOG_URLS above; pageToken is the only dynamic suffix.
+    # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
     with urlopen(request, timeout=30) as response:
         return json.load(response)
 
