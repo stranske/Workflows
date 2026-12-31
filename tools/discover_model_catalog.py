@@ -25,12 +25,12 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.error import URLError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
+
+import requests
 
 _OSERROR_OVERFLOW_VALUE_ERRORS = (OSError, OverflowError, ValueError)
-_OSERROR_URL_VALUE_ERRORS = (OSError, URLError, ValueError)
+_OSERROR_URL_VALUE_ERRORS = (OSError, ValueError, requests.RequestException)
 _OSERROR_VALUE_JSON_ERRORS = (OSError, ValueError, json.JSONDecodeError)
 
 
@@ -67,9 +67,9 @@ class CatalogModel:
 def _request_json(url: str, headers: dict[str, str]) -> Any:
     if url.split(_PAGE_TOKEN, 1)[0] not in CATALOG_URLS:
         raise ValueError(f"unsupported catalog URL: {url}")
-    request = Request(url, headers=headers)
-    with urlopen(request, timeout=30) as response:  # noqa: S310 - validated static catalog URL
-        return json.load(response)
+    response = requests.get(url, headers=headers, timeout=30)
+    response.raise_for_status()
+    return response.json()
 
 
 def _parse_timestamp(value: object) -> dt.datetime | None:
