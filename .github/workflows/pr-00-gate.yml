@@ -662,6 +662,7 @@ jobs:
     if: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).number != null && needs.detect.outputs.doc_only != 'true' }}
     runs-on: ubuntu-latest
     permissions:
+      actions: write
       contents: read
       issues: write
       pull-requests: read
@@ -775,7 +776,10 @@ jobs:
           set -euo pipefail
           python - <<'PYTHON' | python scripts/check_deliberate_break.py \
             --base "refs/remotes/upstream/${GATE_BASE_REF}" \
-            --head HEAD --pr-body-file /dev/stdin
+            --head HEAD --pr-body-file /dev/stdin \
+            --artifact-out gate-deliberate-break.json \
+            --pull-number "${GATE_PR_NUMBER}" \
+            --head-sha "${GATE_HEAD_SHA}"
           import json
           import os
           import sys
@@ -784,6 +788,17 @@ jobs:
           PYTHON
         env:
           GATE_BASE_REF: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).base.ref }}
+          GATE_PR_NUMBER: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).number }}
+          GATE_HEAD_SHA: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).head.sha }}
+      - name: Upload Gate deliberate-break verdict artifact
+        if: ${{ steps.deliberate_break.outputs.has_marker == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: gate-deliberate-break
+          path: gate-deliberate-break.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
       - name: Verify open sync-manifest issue citations
         if: ${{ hashFiles('tests/scripts/test_sync_manifest_docs.py') != '' }}
         env:
