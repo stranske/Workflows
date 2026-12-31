@@ -1,31 +1,31 @@
 {
   "scripts/check_deliberate_break.py": {
-    "sha256": "e8670c507ddfb71087d1e8d29d6017a584073c12325b54c75ddc7d6edc5bd0a6",
-    "bytes": 68089
+    "sha256": "144dedbbe734d20f515fff16e62cb01ee240720ed7dcdddfa00336b9ec26a05e",
+    "bytes": 71926
   },
   "templates/consumer-repo/scripts/check_deliberate_break.py": {
-    "sha256": "e8670c507ddfb71087d1e8d29d6017a584073c12325b54c75ddc7d6edc5bd0a6",
-    "bytes": 68089
+    "sha256": "144dedbbe734d20f515fff16e62cb01ee240720ed7dcdddfa00336b9ec26a05e",
+    "bytes": 71926
   },
   "tests/scripts/test_check_deliberate_break.py": {
-    "sha256": "c77075ae0d53b4aa3550bf9ab6c8ed4b191811cb9d12047bdc757dd4c59eb388",
-    "bytes": 129711
+    "sha256": "bc248457e4ce74cd378f92a0fc111185bcd0268dfc3a08dd1464e67549b0de51",
+    "bytes": 135482
   },
   "tests/scripts/test_check_deliberate_break_archive.py": {
-    "sha256": "b6387a191078d8d33d4efefecc8ec7256ddf4901e7901187f764a7f0f983b5db",
-    "bytes": 7687
+    "sha256": "ef81f130bb65b752979041e5c2f6732a1ba795e7d4fd9b6b1e2d20a86f0c17b2",
+    "bytes": 7755
   },
   "tests/scripts/test_check_deliberate_break_fallback_target_selection.py": {
-    "sha256": "7cf6b4fb66b6d4fe8fc7bacddc7903a0483bed2a7fb602344f143f684ecb49d1",
+    "sha256": "e0bf127ecd92541c2b44e6eb0199ffca023dd38854b06310d3de6584e661fd67",
     "bytes": 16462
   },
   "tests/scripts/test_check_deliberate_break_head_launch.py": {
-    "sha256": "9ddaeb3f4b923679335de449703d58773ca7e502765952a5cac4f3ee2d2edf44",
-    "bytes": 3099
+    "sha256": "e86b8364eb66c469e55738581a193773b8d2b6f5cb45b0f27672c8eb74e493b4",
+    "bytes": 3159
   },
   "tests/scripts/test_check_deliberate_break_launch_boundaries.py": {
-    "sha256": "7839e44f89a2335205c0337c7271ae710a8c6b81a0a0d7789cdc29187c55ea48",
-    "bytes": 6196
+    "sha256": "54ee9771ff1b5e36443acb276fc977a785038edc33a2ab6c3f9353c411290a16",
+    "bytes": 6376
   },
   "tests/scripts/test_check_deliberate_break_launcher_admission.py": {
     "sha256": "842b4f9427a14f406fdc075db55c91e66a3c51fe448324c44e16efe14d94ceca",
@@ -40,8 +40,8 @@
     "bytes": 2604
   },
   "tests/scripts/test_check_deliberate_break_repair_failures.py": {
-    "sha256": "63001d63a10e2a75449117ccd96410dedbc588d44d7c225154270f0a02e59233",
-    "bytes": 8798
+    "sha256": "55577ea8b34c3fa391ed0daa754e30c369040652b0bd014e5bf2dce9240cee1b",
+    "bytes": 8862
   },
   "tests/scripts/test_check_deliberate_break_runtime_health.py": {
     "sha256": "f27013701bbc1be89258d5e17fa0b9074bebc8d1beed593ea364ca9c72e16fcf",
