@@ -301,6 +301,7 @@ def test_dispatch_restores_event_for_seal_and_summary(workflow_path: str, tmp_pa
 @pytest.mark.parametrize("workflow_path", GATE_FILES)
 def test_base_metadata_is_shell_data(workflow_path: str, tmp_path: Path) -> None:
     """Execute base-ref commands with shell metacharacters in API metadata."""
+    import json
     import os
     import subprocess
 
@@ -331,13 +332,28 @@ def test_base_metadata_is_shell_data(workflow_path: str, tmp_path: Path) -> None
                 'python() { if [[ "${1:-}" == scripts/check_deliberate_break.py && '
                 '"${*: -1}" == /dev/stdin ]]; then cat >/dev/null; fi; printf "%s\\n" "$@"; };\n'
             )
+            replay_env = {
+                **os.environ,
+                "GATE_BASE_REF": hostile,
+                "GATE_BASE_REPO": hostile,
+            }
+            if step["name"] == "Check deliberate-break acceptance criterion":
+                replay_env.update(
+                    {
+                        "GATE_PR_JSON": json.dumps(
+                            {"body": "", "number": 1, "head": {"sha": "a" * 40}}
+                        ),
+                        "GATE_PR_NUMBER": "1",
+                        "GATE_HEAD_SHA": "a" * 40,
+                    }
+                )
             result = subprocess.run(
                 [
                     "bash",
                     "-c",
                     command_recorders + script,
                 ],
-                env={**os.environ, "GATE_BASE_REF": hostile, "GATE_BASE_REPO": hostile},
+                env=replay_env,
                 capture_output=True,
                 text=True,
                 check=True,

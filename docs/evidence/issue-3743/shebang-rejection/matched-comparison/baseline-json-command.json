@@ -5,13 +5,13 @@
     "coverage",
     "json",
     "--rcfile=docs/evidence/issue-3743/shebang-rejection/coverage.ini",
-    "--data-file=/var/folders/qm/w0dtc0j132gd6ymf1hxtd2p00000gp/T/shebang-matched-comparison-0yw603l3/baseline.coverage",
+    "--data-file=/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-matched-comparison-4drwtf9_/baseline.coverage",
     "-o",
-    "/private/tmp/claude-502/s/033192429362/scratchpad/wf/docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline.json"
+    "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6871__opener/docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline.json"
   ],
-  "cwd": "/private/tmp/claude-502/s/033192429362/scratchpad/wf",
+  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6871__opener",
   "exit": 0,
-  "duration_seconds": 0.26,
+  "duration_seconds": 0.295,
   "env_overrides": {
     "PYTEST_ADDOPTS": null,
     "COVERAGE_FILE": null
