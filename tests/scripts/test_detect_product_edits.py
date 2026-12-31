@@ -542,6 +542,52 @@ def _issue_for_conflict(source: str, consumer: str, diff: str, *, number: int = 
     return {"number": number, "title": dpe.ISSUE_TITLE_PREFIX + source, "body": body}
 
 
+def test_open_upstream_program_sources_returns_program_paths_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    held_body = dpe.render_issue_body(
+        "scripts/check_deliberate_break.py",
+        [
+            {
+                "repo": "stranske/Portable-Alpha-Extension-Model",
+                "target": "scripts/check_deliberate_break.py",
+                "action": dpe.ACTION_KEPT,
+            }
+        ],
+    )
+    doc_body = dpe.render_issue_body(
+        "docs/contracts/example.md",
+        [
+            {
+                "repo": "stranske/Example",
+                "target": "docs/contracts/example.md",
+                "action": dpe.ACTION_KEPT,
+            }
+        ],
+    )
+
+    def fake_list(_repo: str) -> list[dict]:
+        return [
+            {
+                "number": 1,
+                "title": dpe.ISSUE_TITLE_PREFIX + "scripts/check_deliberate_break.py",
+                "body": held_body,
+                "labels": [],
+            },
+            {
+                "number": 2,
+                "title": dpe.ISSUE_TITLE_PREFIX + "docs/contracts/example.md",
+                "body": doc_body,
+                "labels": [],
+            },
+        ]
+
+    monkeypatch.setattr(dpe, "list_open_upstream_issues", fake_list)
+    assert dpe.open_upstream_program_sources("stranske/Workflows") == [
+        "scripts/check_deliberate_break.py"
+    ]
+
+
 def test_maint_68_replaces_recorded_deliberate_break_conflict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
