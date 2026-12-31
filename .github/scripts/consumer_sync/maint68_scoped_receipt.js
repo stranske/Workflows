@@ -76,6 +76,9 @@ const PREVIEW_WORKFLOWS = new Set([
   // Pre-acknowledge replacement during co-keep discovery so refused writes hold deps (#6453 closer repair P2).
   // Sync/summary jobs only; preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
   'f199999a6e6c1edeaefcb344b2cf600ef0863b1dca62ea4f3c12b08bd1929ec3',
+  // Prepare job grants issues:read and GH_TOKEN so source-delta plans union upstream program holds (#6764).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '6310b3e6dc29b87be078e8fc5391ed69b8682875803c060a655ca50923a84623',
 ]);
 const PREPARE = 'Prepare sync from manifest';
 const UPLOAD = 'Upload plan and prospective-diff evidence';
@@ -290,6 +293,9 @@ const SOURCE_WORKFLOWS = new Set([
   // Pre-acknowledge replacement during co-keep discovery so refused writes hold deps (#6453 closer repair P2).
   // Sync/summary jobs only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
   'f199999a6e6c1edeaefcb344b2cf600ef0863b1dca62ea4f3c12b08bd1929ec3',
+  // Prepare job grants issues:read and GH_TOKEN so source-delta plans union upstream program holds (#6764).
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '6310b3e6dc29b87be078e8fc5391ed69b8682875803c060a655ca50923a84623',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates, noImpactPreview = false }) {
