@@ -52,26 +52,26 @@
   "universes_identical": true,
   "universes": {
     "scripts/check_deliberate_break.py": {
-      "baseline_statements": 1022,
-      "candidate_statements": 1022,
-      "baseline_branches": 504,
-      "candidate_branches": 504,
-      "statement_universe": 1022,
-      "candidate_statement_universe": 1022,
-      "branch_universe": 504,
-      "candidate_branch_universe": 504,
+      "baseline_statements": 1024,
+      "candidate_statements": 1024,
+      "baseline_branches": 506,
+      "candidate_branches": 506,
+      "statement_universe": 1024,
+      "candidate_statement_universe": 1024,
+      "branch_universe": 506,
+      "candidate_branch_universe": 506,
       "statements_identical": true,
       "branches_identical": true
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "baseline_statements": 1022,
-      "candidate_statements": 1022,
-      "baseline_branches": 504,
-      "candidate_branches": 504,
-      "statement_universe": 1022,
-      "candidate_statement_universe": 1022,
-      "branch_universe": 504,
-      "candidate_branch_universe": 504,
+      "baseline_statements": 1024,
+      "candidate_statements": 1024,
+      "baseline_branches": 506,
+      "candidate_branches": 506,
+      "statement_universe": 1024,
+      "candidate_statement_universe": 1024,
+      "branch_universe": 506,
+      "candidate_branch_universe": 506,
       "statements_identical": true,
       "branches_identical": true
     }
@@ -85,75 +85,75 @@
       "removed_lines": [],
       "added_branches": [
         [
-          1006,
-          1013
+          1008,
+          1015
         ]
       ],
       "removed_branches": []
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
       "added_lines": [
-        946,
-        947,
+        948,
         949,
-        952,
-        953,
-        959,
-        1005,
-        1006
+        951,
+        954,
+        955,
+        961,
+        1007,
+        1008
       ],
       "removed_lines": [],
       "added_branches": [
         [
-          948,
-          949
+          950,
+          951
         ],
         [
-          958,
-          959
-        ],
-        [
-          1004,
-          1005
+          960,
+          961
         ],
         [
           1006,
-          1013
+          1007
+        ],
+        [
+          1008,
+          1015
         ]
       ],
       "removed_branches": []
     }
   },
   "baseline_totals": {
-    "covered_lines": 1623,
-    "num_statements": 2044,
-    "percent_covered": 76.31061598951507,
+    "covered_lines": 1627,
+    "num_statements": 2048,
+    "percent_covered": 76.37254901960785,
     "percent_covered_display": "76",
     "missing_lines": 421,
     "excluded_lines": 0,
-    "percent_statements_covered": 79.40313111545989,
+    "percent_statements_covered": 79.443359375,
     "percent_statements_covered_display": "79",
-    "num_branches": 1008,
+    "num_branches": 1012,
     "num_partial_branches": 120,
-    "covered_branches": 706,
+    "covered_branches": 710,
     "missing_branches": 302,
-    "percent_branches_covered": 70.03968253968254,
+    "percent_branches_covered": 70.15810276679842,
     "percent_branches_covered_display": "70"
   },
   "candidate_totals": {
-    "covered_lines": 1631,
-    "num_statements": 2044,
-    "percent_covered": 76.73656618610747,
+    "covered_lines": 1635,
+    "num_statements": 2048,
+    "percent_covered": 76.79738562091504,
     "percent_covered_display": "77",
     "missing_lines": 413,
     "excluded_lines": 0,
-    "percent_statements_covered": 79.79452054794521,
+    "percent_statements_covered": 79.833984375,
     "percent_statements_covered_display": "80",
-    "num_branches": 1008,
+    "num_branches": 1012,
     "num_partial_branches": 117,
-    "covered_branches": 711,
+    "covered_branches": 715,
     "missing_branches": 297,
-    "percent_branches_covered": 70.53571428571429,
+    "percent_branches_covered": 70.65217391304348,
     "percent_branches_covered_display": "71"
   },
   "expected_added_nodes": [

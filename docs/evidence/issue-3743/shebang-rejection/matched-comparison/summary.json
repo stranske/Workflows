@@ -10,11 +10,11 @@
   "commands": {
     "baseline": {
       "exit": 0,
-      "duration_seconds": 166.473
+      "duration_seconds": 114.016
     },
     "candidate": {
       "exit": 0,
-      "duration_seconds": 168.516
+      "duration_seconds": 114.25
     }
   },
   "comparison": {
@@ -71,26 +71,26 @@
     "universes_identical": true,
     "universes": {
       "scripts/check_deliberate_break.py": {
-        "baseline_statements": 1022,
-        "candidate_statements": 1022,
-        "baseline_branches": 504,
-        "candidate_branches": 504,
-        "statement_universe": 1022,
-        "candidate_statement_universe": 1022,
-        "branch_universe": 504,
-        "candidate_branch_universe": 504,
+        "baseline_statements": 1024,
+        "candidate_statements": 1024,
+        "baseline_branches": 506,
+        "candidate_branches": 506,
+        "statement_universe": 1024,
+        "candidate_statement_universe": 1024,
+        "branch_universe": 506,
+        "candidate_branch_universe": 506,
         "statements_identical": true,
         "branches_identical": true
       },
       "templates/consumer-repo/scripts/check_deliberate_break.py": {
-        "baseline_statements": 1022,
-        "candidate_statements": 1022,
-        "baseline_branches": 504,
-        "candidate_branches": 504,
-        "statement_universe": 1022,
-        "candidate_statement_universe": 1022,
-        "branch_universe": 504,
-        "candidate_branch_universe": 504,
+        "baseline_statements": 1024,
+        "candidate_statements": 1024,
+        "baseline_branches": 506,
+        "candidate_branches": 506,
+        "statement_universe": 1024,
+        "candidate_statement_universe": 1024,
+        "branch_universe": 506,
+        "candidate_branch_universe": 506,
         "statements_identical": true,
         "branches_identical": true
       }
@@ -104,75 +104,75 @@
         "removed_lines": [],
         "added_branches": [
           [
-            1006,
-            1013
+            1008,
+            1015
           ]
         ],
         "removed_branches": []
       },
       "templates/consumer-repo/scripts/check_deliberate_break.py": {
         "added_lines": [
-          946,
-          947,
+          948,
           949,
-          952,
-          953,
-          959,
-          1005,
-          1006
+          951,
+          954,
+          955,
+          961,
+          1007,
+          1008
         ],
         "removed_lines": [],
         "added_branches": [
           [
-            948,
-            949
+            950,
+            951
           ],
           [
-            958,
-            959
-          ],
-          [
-            1004,
-            1005
+            960,
+            961
           ],
           [
             1006,
-            1013
+            1007
+          ],
+          [
+            1008,
+            1015
           ]
         ],
         "removed_branches": []
       }
     },
     "baseline_totals": {
-      "covered_lines": 1623,
-      "num_statements": 2044,
-      "percent_covered": 76.31061598951507,
+      "covered_lines": 1627,
+      "num_statements": 2048,
+      "percent_covered": 76.37254901960785,
       "percent_covered_display": "76",
       "missing_lines": 421,
       "excluded_lines": 0,
-      "percent_statements_covered": 79.40313111545989,
+      "percent_statements_covered": 79.443359375,
       "percent_statements_covered_display": "79",
-      "num_branches": 1008,
+      "num_branches": 1012,
       "num_partial_branches": 120,
-      "covered_branches": 706,
+      "covered_branches": 710,
       "missing_branches": 302,
-      "percent_branches_covered": 70.03968253968254,
+      "percent_branches_covered": 70.15810276679842,
       "percent_branches_covered_display": "70"
     },
     "candidate_totals": {
-      "covered_lines": 1631,
-      "num_statements": 2044,
-      "percent_covered": 76.73656618610747,
+      "covered_lines": 1635,
+      "num_statements": 2048,
+      "percent_covered": 76.79738562091504,
       "percent_covered_display": "77",
       "missing_lines": 413,
       "excluded_lines": 0,
-      "percent_statements_covered": 79.79452054794521,
+      "percent_statements_covered": 79.833984375,
       "percent_statements_covered_display": "80",
-      "num_branches": 1008,
+      "num_branches": 1012,
       "num_partial_branches": 117,
-      "covered_branches": 711,
+      "covered_branches": 715,
       "missing_branches": 297,
-      "percent_branches_covered": 70.53571428571429,
+      "percent_branches_covered": 70.65217391304348,
       "percent_branches_covered_display": "71"
     },
     "expected_added_nodes": [
@@ -4288,12 +4288,12 @@
   },
   "input_sha256": {
     "scripts/check_deliberate_break.py": {
-      "sha256": "e226f9d31c835c7e0e44a2e86305e7fc9029037b29bdd0206acf26544b181efe",
-      "bytes": 72649
+      "sha256": "6d75c3b28829e82c666dbb9af9ef941b527e85848b6539e1dbe0c6086d4c927f",
+      "bytes": 72691
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "e226f9d31c835c7e0e44a2e86305e7fc9029037b29bdd0206acf26544b181efe",
-      "bytes": 72649
+      "sha256": "6d75c3b28829e82c666dbb9af9ef941b527e85848b6539e1dbe0c6086d4c927f",
+      "bytes": 72691
     },
     "tests/scripts/test_check_deliberate_break.py": {
       "sha256": "fa5babedf90b27d8ae7692eaabf2b9bc00cc676df36e8677b3da5b0f9894795e",
@@ -4399,12 +4399,12 @@
       "bytes": 2652
     },
     "scripts/check_deliberate_break.py": {
-      "sha256": "e226f9d31c835c7e0e44a2e86305e7fc9029037b29bdd0206acf26544b181efe",
-      "bytes": 72649
+      "sha256": "6d75c3b28829e82c666dbb9af9ef941b527e85848b6539e1dbe0c6086d4c927f",
+      "bytes": 72691
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "e226f9d31c835c7e0e44a2e86305e7fc9029037b29bdd0206acf26544b181efe",
-      "bytes": 72649
+      "sha256": "6d75c3b28829e82c666dbb9af9ef941b527e85848b6539e1dbe0c6086d4c927f",
+      "bytes": 72691
     },
     "tests/scripts/test_check_deliberate_break_shebang_rejection.py": {
       "sha256": "e1a4ad6a51b8a29075e63a1ba67c3a294cd438a07abf27595d26d7f40e1ab89a",
@@ -4417,9 +4417,9 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "51b84adfc059fb2f1b0b69dfcaf87d696341ade918b0c940f5ab5e62f0253015",
-    "bytes": 75265,
+    "sha256": "ab0295199e63558e9c8334262b8c297a159f18709b10f49c0c05027b900f9850",
+    "bytes": 75156,
     "verified_manifest_members": 19,
-    "manifest_sha256": "d8b92df8ffd82e6eb7d80f8290a1fab42b1362b77f3be200e23ce0aaf8adb48a"
+    "manifest_sha256": "36b19fc11915da0db95e35d714bb75b57af0b3a3153d384b2e2113b6ece4d7aa"
   }
 }
