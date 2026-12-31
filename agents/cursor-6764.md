@@ -225,3 +225,26 @@ Maint 71 [52940202831](https://github.com/stranske/Workflows/actions/runs/529402
 | PR head `check_deliberate_break.py` blob / detect | `875c1166…` → `"status": "not_edited"` (not A2’s default-branch target) |
 
 **Next for sync-core:** Maint 71 seal + merge [Portable-Alpha-Extension-Model#2701](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2701) at current head (delivery record may need refresh after manual head move), then re-run default-branch `gh api` + `detect` to close A2.
+
+## Live verification round 10 — 2026-12-31T10:15Z
+
+Re-ran T1–T3 / A2 on PAEM **default branch** (unchanged):
+
+| Check | Result |
+| --- | --- |
+| T1 retained row (PAEM, after cutoff) | `52911805173` `success` `2026-12-31T05:54:11Z`; newer PAEM maint-68 success `52944801893` `2026-12-31T10:04:47Z` |
+| `gh api …/check_deliberate_break.py --jq '.sha'` | `c46ed79c87bbac1e70eb029a5fc0dbfc00ee5ab9` |
+| `detect` (saved main file) | `{"status": "edited", "reason": "content was never a Workflows version", "base_blob": "ebcb9f7db2d89bdd8ee07277bf79cf1b41f00b02", "versions_checked": 95}` |
+
+**A2:** not satisfied — PAEM `main` unchanged.
+
+### Delivery chain (round 10)
+
+| Event | Detail |
+| --- | --- |
+| Maint 71 rerun [52940202831](https://github.com/stranske/Workflows/actions/runs/52940202831) | Closer used `gh run rerun` (dispatch still refused); run closed stale [Portable-Alpha-Extension-Model#2701](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2701) (`stale_closed`) without merge |
+| Maint 68 refresh [52944801893](https://github.com/stranske/Workflows/actions/runs/52944801893) (`10:04Z`, `success`) | Opened replacement [Portable-Alpha-Extension-Model#2709](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2709); head `check_deliberate_break.py` blob `875c1166…` → detect `not_edited` on PR head |
+| Maint 71 [52945543796](https://github.com/stranske/Workflows/actions/runs/52945543796) (`10:10Z`) | `#2709` `seal_pending` / `stable_base_refresh_required`; 1h sealed-cycle refresh queue (trip-planner) |
+| Recovery on `#2709` | [Portable-Alpha-Extension-Model@50d4b02](https://github.com/stranske/Portable-Alpha-Extension-Model/commit/50d4b027d6976270cfa0aa5c6c663d5a86b29a84): gate helpers from Workflows `main`; resolved P2 thread `PRRT_kwDOO15QxM7Kz1yC`; Gate still pre-seal `delivery_not_sealed:staging` on head |
+
+**Next for sync-core:** Maint 71 seal + merge [Portable-Alpha-Extension-Model#2709](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2709) at `50d4b02…` (or later refresh head), then re-run default-branch `gh api` + `detect` to close A2. Closer cannot dispatch Maint 68/71.
