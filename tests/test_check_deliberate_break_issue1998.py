@@ -42,7 +42,7 @@ def test_issue1998_fallback_marker_targets_contract_and_named_test(helper) -> No
         "tests/test_product_contract.py::test_every_contract_function_names_an_existing_command",
         "-o",
         "addopts=",
-        "-q",
+        "-v",
     )
 
 
@@ -68,5 +68,5 @@ def test_issue1998_named_test_parsing(helper) -> None:
         "tests/test_product_contract.py::test_contract_rows_name_existing_files",
         "-o",
         "addopts=",
-        "-q",
+        "-v",
     )

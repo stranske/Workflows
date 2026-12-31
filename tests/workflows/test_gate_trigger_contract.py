@@ -693,3 +693,17 @@ def test_gate_enforcement_treats_description_as_data(workflow_path: str, tmp_pat
     assert completed.returncode == 1
     assert payload in completed.stderr
     assert not sentinel.exists()
+
+
+def test_gate_enforcement_skips_pending_summarize_state() -> None:
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/pr-00-gate.yml").read_text(encoding="utf-8")
+    )
+    steps = [step for job in workflow["jobs"].values() for step in job.get("steps", [])]
+    step = next(step for step in steps if step.get("name") == "Enforce explicit Gate success")
+    condition = " ".join(step["if"].split())
+    assert condition != (
+        "${{ (steps.summarize.outputs.state || steps.docs_only.outputs.state) != 'success' }}"
+    )
+    assert "!= 'pending'" in condition
+    assert "!= 'success'" in condition

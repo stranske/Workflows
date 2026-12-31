@@ -76,9 +76,18 @@ const PREVIEW_WORKFLOWS = new Set([
   // Pre-acknowledge replacement during co-keep discovery so refused writes hold deps (#6453 closer repair P2).
   // Sync/summary jobs only; preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
   'f199999a6e6c1edeaefcb344b2cf600ef0863b1dca62ea4f3c12b08bd1929ec3',
+  // Persist failed upstream issue-body upserts across summary runs (#6846).
+  // Summary job cache restore/save only; preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '7dae841bd86590f210270431c62d9b12676cf3df6904abebb8b7e8893cef9048',
+  // Scope pending-queue cache per run attempt and exclude the queue from sync run report (#6581, #6846).
+  // Summary job cache restore/save and report reader only; preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '1233a34c2c06694bf2693a811eb05ce3f7c81016a2e25af55631a339',
+  // Skip pending-upsert cache restore/save on preview and force dry-run for summary reconciliation (#6846).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '5d51dadefbad7b2112a970e71660f4420ecd3a5173a89d72277dd3158aa64edf',
   // Prepare job grants issues:read and GH_TOKEN so source-delta plans union upstream program holds (#6764).
   // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
-  '6310b3e6dc29b87be078e8fc5391ed69b8682875803c060a655ca50923a84623',
+  '483b778288228378f5b4953e54053707427cd790343c921dc5ff6ab53e186487',
 ]);
 const PREPARE = 'Prepare sync from manifest';
 const UPLOAD = 'Upload plan and prospective-diff evidence';
@@ -293,9 +302,18 @@ const SOURCE_WORKFLOWS = new Set([
   // Pre-acknowledge replacement during co-keep discovery so refused writes hold deps (#6453 closer repair P2).
   // Sync/summary jobs only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
   'f199999a6e6c1edeaefcb344b2cf600ef0863b1dca62ea4f3c12b08bd1929ec3',
+  // Persist failed upstream issue-body upserts across summary runs (#6846).
+  // Summary job cache restore/save only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '7dae841bd86590f210270431c62d9b12676cf3df6904abebb8b7e8893cef9048',
+  // Scope pending-queue cache per run attempt and exclude the queue from sync run report (#6581, #6846).
+  // Summary job cache restore/save and report reader only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '1233a34c2c06694bf2693a811eb05ce3f7c81016a2e25af55631a339',
+  // Skip pending-upsert cache restore/save on preview and force dry-run for summary reconciliation (#6846).
+  // Summary job cache restore/save and reconciliation inputs only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '5d51dadefbad7b2112a970e71660f4420ecd3a5173a89d72277dd3158aa64edf',
   // Prepare job grants issues:read and GH_TOKEN so source-delta plans union upstream program holds (#6764).
   // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
-  '6310b3e6dc29b87be078e8fc5391ed69b8682875803c060a655ca50923a84623',
+  '483b778288228378f5b4953e54053707427cd790343c921dc5ff6ab53e186487',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates, noImpactPreview = false }) {

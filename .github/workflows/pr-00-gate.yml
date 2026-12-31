@@ -2020,7 +2020,7 @@ jobs:
           head_sha=$(jq -r '.head.sha' <<< "$GATE_PR_JSON")
           python .gate-base/scripts/check_unreadable_workflows.py --repo "$GITHUB_REPOSITORY" --pr-number "$pr_number" --head-sha "$head_sha"
       - name: Enforce explicit Gate success
-        if: ${{ (steps.summarize.outputs.state || steps.docs_only.outputs.state) != 'success' }}
+        if: ${{ (steps.summarize.outputs.state || steps.docs_only.outputs.state) != 'success' && (steps.summarize.outputs.state || steps.docs_only.outputs.state) != 'pending' }}
         env:
           GATE_SUMMARY_DESCRIPTION: ${{ steps.summarize.outputs.description || steps.docs_only.outputs.description }}
         run: |

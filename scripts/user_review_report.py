@@ -32,6 +32,10 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 USER_REVIEW_MARKER = "<!-- user-review:v1 -->"
+# agents-user-review.yml posts with github.token. Anyone who can comment can quote the marker,
+# so marked comments, reviews, and review threads count only when published by github-actions[bot].
+REVIEW_PUBLISHER = "github-actions[bot]"
+_REVIEW_PUBLISHER_GRAPHQL_LOGIN = "github-actions"
 DEFAULT_LIMIT = 40
 DEFAULT_PAGE_SIZE = 50
 SMALL_PAGE_SIZE = 10
@@ -138,6 +142,10 @@ query($owner: String!, $repo: String!, $cursor: String, $pageSize: Int = 50) {
           nodes {
             body
             createdAt
+            author {
+              __typename
+              login
+            }
           }
         }
         reviews(first: 100) {
@@ -149,6 +157,10 @@ query($owner: String!, $repo: String!, $cursor: String, $pageSize: Int = 50) {
             submittedAt
             createdAt
             state
+            author {
+              __typename
+              login
+            }
           }
         }
         commits(last: 100) {
@@ -178,6 +190,7 @@ query($owner: String!, $repo: String!, $cursor: String, $pageSize: Int = 50) {
                 body
                 createdAt
                 author {
+                  __typename
                   login
                 }
               }
@@ -315,11 +328,35 @@ def _extract_commit_times(pr_node: dict[str, Any]) -> list[datetime]:
     return times
 
 
+def _is_review_publisher(author: Any) -> bool:
+    """Return True iff ``author`` identifies the ``github-actions[bot]`` publisher.
+
+    GitHub GraphQL represents ``github-actions[bot]`` as
+    ``{"__typename": "Bot", "login": "github-actions"}`` (without the
+    ``[bot]`` suffix). REST-normalized fixtures may provide
+    ``{"login": "github-actions[bot]"}`` (optionally with ``__typename == "Bot"``).
+    Non-Bot actors, other bots, and missing/null authors are rejected.
+    """
+    if not isinstance(author, Mapping):
+        return False
+    raw_login = author.get("login")
+    if not isinstance(raw_login, str):
+        return False
+    login = raw_login.strip().lower()
+    typename = author.get("__typename")
+    if typename == "Bot" and login == _REVIEW_PUBLISHER_GRAPHQL_LOGIN:
+        return True
+    return login == REVIEW_PUBLISHER and typename in (None, "", "Bot")
+
+
 def _is_marked_thread(thread: dict[str, Any]) -> bool:
     comments = ((thread.get("comments") or {}).get("nodes")) or []
     if not comments:
         return False
-    first_body = str((comments[0] or {}).get("body") or "")
+    first = comments[0]
+    if not isinstance(first, dict) or not _is_review_publisher(first.get("author")):
+        return False
+    first_body = str(first.get("body") or "")
     return USER_REVIEW_MARKER in first_body
 
 
@@ -334,7 +371,16 @@ def _is_submitted_marked_review(review: dict[str, Any]) -> bool:
     state = str(review.get("state") or "").strip().upper()
     if state == "PENDING":
         return False
+    if not _is_review_publisher(review.get("author")):
+        return False
     body = str(review.get("body") or "")
+    return USER_REVIEW_MARKER in body
+
+
+def _is_marked_comment(comment: dict[str, Any]) -> bool:
+    if not _is_review_publisher(comment.get("author")):
+        return False
+    body = str(comment.get("body") or "")
     return USER_REVIEW_MARKER in body
 
 
@@ -380,9 +426,7 @@ def pr_review_date(
 
     comments = ((pr_node.get("comments") or {}).get("nodes")) or []
     for comment in comments:
-        if not isinstance(comment, dict):
-            continue
-        if USER_REVIEW_MARKER not in str(comment.get("body") or ""):
+        if not isinstance(comment, dict) or not _is_marked_comment(comment):
             continue
         dt = _parse_iso(comment.get("createdAt"))
         if dt is not None and (count_from is None or dt >= count_from):
@@ -413,11 +457,7 @@ def _is_reviewed_pr(
     if any(_is_marked_thread(thread) for thread in threads if isinstance(thread, dict)):
         return True
     comments = ((pr_node.get("comments") or {}).get("nodes")) or []
-    return any(
-        USER_REVIEW_MARKER in str((comment or {}).get("body") or "")
-        for comment in comments
-        if isinstance(comment, dict)
-    )
+    return any(_is_marked_comment(comment) for comment in comments if isinstance(comment, dict))
 
 
 def _is_machine_reply(body: str) -> bool:

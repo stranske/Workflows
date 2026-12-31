@@ -2,11 +2,31 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import subprocess
+import sys
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from tools import discover_model_catalog as discovery
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+_CATALOG_TOOL = REPO_ROOT / "tools" / "discover_model_catalog.py"
+
+
+def test_issue_6791_deliberate_break_unused_s310_noqa_fails_ruf100() -> None:
+    """Acceptance deliberate-break (#6791): unused S310 noqa on urlopen fails RUF100."""
+    result = subprocess.run(
+        [sys.executable, "-m", "ruff", "check", "--select", "RUF100", str(_CATALOG_TOOL)],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "noqa: S310" not in _CATALOG_TOOL.read_text(encoding="utf-8")
 
 
 def test_request_json_uses_http_only_client(monkeypatch):
