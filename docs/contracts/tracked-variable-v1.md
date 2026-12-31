@@ -76,9 +76,9 @@ may omit `step`), and leaves `as_reported_value`, `as_reported_unit`,
 
 | Field | Type / Format | Meaning |
 | --- | --- | --- |
-| `value` | `number` | Canonical numeric value in the dictionary term's `canonical_unit` (e.g. `0.0175` for `1.75%` per year). String rates such as `"1.75%"` and booleans are rejected. |
+| `value` | `number` or JSON `null` | Canonical numeric value in the dictionary term's `canonical_unit` (e.g. `0.0175` for `1.75%` per year), or explicit JSON `null` for a missing fact per interoperability rule A13 (requires a qualifying `status`). String rates such as `"1.75%"` and booleans are rejected. |
 | `unit` | `string` (non-empty) | Must equal the term's `canonical_unit` in [`terms.json`](https://github.com/stranske/Workflows/blob/main/docs/contracts/dictionary/terms.json) (e.g. `"ratio_per_year"`). Validators check the unit label and do **not** guess or rescale magnitudes. |
-| `as_reported_value` | `number` | Numeric value as printed in the source document (e.g. `1.75`). |
+| `as_reported_value` | `number` or JSON `null` | Numeric value as printed in the source document (e.g. `1.75`), or JSON `null` only when `value` is JSON `null`; omit the field when the source did not report a figure. |
 | `as_reported_unit` | `string` (non-empty) | Unit label as printed in the source document (e.g. `"percent_per_year"`). |
 | `as_of` | `string` (`YYYY-MM-DD`) | Valid ISO calendar statement date for point-in-time terms (calendar-checked; invalid dates such as `"2024-02-30"` fail). Refused on `window_value` facts. |
 | `period_end` | `string` (`YYYY-MM-DD`) | Period end date for `period_value` terms (same calendar checks as `as_of`). Refused on `window_value` facts. |
