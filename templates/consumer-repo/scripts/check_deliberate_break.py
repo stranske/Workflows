@@ -226,7 +226,7 @@ def _extract_fallback_test_name(named_line: str) -> str | None:
     if named_test_id:
         token = named_test_id.group(1).strip()
         if "::" in token:
-            file_part, _, name_part = token.partition("::")
+            file_part, name_part = token.rsplit("::", 1)
             if file_part.endswith(".py"):
                 return name_part
         if token.startswith("test_"):
@@ -351,6 +351,8 @@ def _fallback_marker(section: str, markdown: str = "") -> DeliberateBreakSpec | 
         return None
 
     break_file = _infer_break_file(break_line, named_line, markdown)
+    test_file: str | None = None
+    test_name: str | None = None
     node = _parse_pytest_node_from_named_line(named_line)
     if node:
         test_file, test_name = node
@@ -368,11 +370,11 @@ def _fallback_marker(section: str, markdown: str = "") -> DeliberateBreakSpec | 
                 test_file, test_name = node_id
             else:
                 test_file_match = re.search(r"`([^`]*(?:test|tests)[^`]*\.py)`", named_line)
-                fallback_name = _extract_fallback_test_name(named_line)
-                if not test_file_match or fallback_name is None:
+                test_name = _extract_fallback_test_name(named_line)
+                if test_file_match:
+                    test_file = test_file_match.group(1)
+                if not test_file or test_name is None:
                     return None
-                test_file = test_file_match.group(1)
-                test_name = fallback_name
     if not break_file:
         return None
     test_id = f"{test_file}::{test_name}"
