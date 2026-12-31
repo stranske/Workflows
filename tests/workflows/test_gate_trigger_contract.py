@@ -329,8 +329,11 @@ def test_base_metadata_is_shell_data(workflow_path: str, tmp_path: Path) -> None
             # recorder must do the same so pipefail cannot report a fake SIGPIPE.
             command_recorders = (
                 'git() { printf "%s\\n" "$@"; };\n'
-                'python() { if [[ "${1:-}" == scripts/check_deliberate_break.py && '
-                '"${*: -1}" == /dev/stdin ]]; then cat >/dev/null; fi; printf "%s\\n" "$@"; };\n'
+                "python() {\n"
+                '  if [[ "${1:-}" == - ]]; then cat >/dev/null; return 0; fi;\n'
+                '  if [[ "${1:-}" == scripts/check_deliberate_break.py ]]; then cat >/dev/null; fi;\n'
+                '  printf "%s\\n" "$@";\n'
+                "};\n"
             )
             replay_env = {
                 **os.environ,
