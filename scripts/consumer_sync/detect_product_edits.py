@@ -677,6 +677,23 @@ def build_upstream_issue_index(open_issues: Iterable[dict]) -> dict[str, dict]:
     return indexed
 
 
+def open_upstream_program_sources(repo: str) -> list[str]:
+    """Manifest source paths with open upstream issues that Maint 68 may replace."""
+    try:
+        issues = list_open_upstream_issues(repo)
+    except subprocess.CalledProcessError as exc:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            detail = (exc.stderr or exc.stdout or str(exc)).strip()
+            print(
+                f"::warning::Could not list open upstream issues for source-delta holds"
+                f"{f': {detail}' if detail else ''}",
+                file=sys.stderr,
+            )
+        return []
+    index = build_upstream_issue_index(issues)
+    return sorted(source for source in index if is_program_sync_path(source))
+
+
 class UpstreamIssueLookup:
     """Lazy upstream-issue listing with an injectable backend (tests use ``entries``)."""
 

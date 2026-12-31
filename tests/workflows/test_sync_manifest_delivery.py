@@ -363,6 +363,14 @@ def test_sync_fanout_is_canary_gated_and_promotion_is_plan_bound() -> None:
         "needs.prepare.outputs.cadence_allowed != 'false' }}"
     )
     assert "scope_consumer_sync_plan.py" in source
+    assert prepare["permissions"] == {"contents": "read", "issues": "read"}
+    manifest_step = next(
+        step
+        for step in prepare["steps"]
+        if step.get("name") == "Select full or exact source-delta plan"
+    )
+    assert manifest_step["env"]["GH_TOKEN"] == "${{ secrets.GITHUB_TOKEN }}"
+    assert "upstream_held_sources" in source
     assert "Validate immutable source reachability" in source
     assert 'git merge-base --is-ancestor "$SOURCE_COMMIT" "$GITHUB_SHA"' in source
     assert "Consumer-sync plan ID: $PLAN_ID" in source

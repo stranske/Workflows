@@ -219,6 +219,9 @@ jobs:
     name: Prepare sync from manifest
     if: inputs.native_scope_run_id == ''
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
     timeout-minutes: ${{ inputs.no_impact_preview && 8 || 360 }}
     outputs:
       refresh_allowed: ${{ steps.refresh.outputs.allowed }}
@@ -453,7 +456,9 @@ jobs:
           PLAN_SCOPE: ${{ steps.scope_request.outputs.plan_scope }}
           SCOPE_BASE_SHA: ${{ steps.scope_request.outputs.scope_base_sha }}
           SOURCE_COMMIT: ${{ steps.scope_request.outputs.source_commit }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          # upstream_held_sources: open product-edit holds may extend source-delta paths.
           python scripts/scope_consumer_sync_plan.py \
             --plan manifest.full.json \
             --mode "$PLAN_SCOPE" \

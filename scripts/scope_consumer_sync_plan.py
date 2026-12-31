@@ -61,6 +61,29 @@ def _validate_plan(plan: Any) -> dict[str, Any]:
     return plan
 
 
+def extend_changed_paths_for_upstream_holds(
+    plan: dict[str, Any],
+    changed_paths: list[str],
+    upstream_sources: list[str],
+) -> tuple[list[str], list[str]]:
+    """Union git delta paths with plan resolved sources for open upstream program holds."""
+    if not upstream_sources:
+        return changed_paths, []
+    held = {source.strip() for source in upstream_sources if source.strip()}
+    extra: list[str] = []
+    for entry in plan.get("entries") or []:
+        manifest_source = str(entry.get("source") or "").strip()
+        if manifest_source not in held:
+            continue
+        resolved = str(entry.get("resolved_source") or "").strip()
+        if resolved:
+            extra.append(resolved)
+    if not extra:
+        return changed_paths, []
+    merged = sorted({*changed_paths, *extra})
+    return merged, sorted(set(extra))
+
+
 def _entry_matches_path(entry: dict[str, Any], changed_path: str) -> bool:
     source = str(entry.get("resolved_source") or "").strip()
     if not source:
@@ -439,10 +462,27 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         plan = json.loads(args.plan.read_text(encoding="utf-8"))
+        upstream_held_sources: list[str] = []
+        upstream_held_resolved_paths: list[str] = []
         if args.mode == "source-delta":
             base_sha, source_commit, changed_paths = changed_paths_for_range(
                 args.repo_root.resolve(), args.base_ref, args.head_ref
             )
+            repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+            if repo:
+                try:
+                    from scripts.consumer_sync.detect_product_edits import (
+                        open_upstream_program_sources,
+                    )
+                except ModuleNotFoundError:
+                    from consumer_sync.detect_product_edits import open_upstream_program_sources
+
+                upstream_held_sources = open_upstream_program_sources(repo)
+                changed_paths, upstream_held_resolved_paths = (
+                    extend_changed_paths_for_upstream_holds(
+                        plan, changed_paths, upstream_held_sources
+                    )
+                )
         else:
             base_sha = ""
             source_commit = _commit(args.repo_root.resolve(), args.head_ref)
@@ -455,6 +495,9 @@ def main(argv: list[str] | None = None) -> int:
             source_commit=source_commit,
             repo_root=args.repo_root.resolve(),
         )
+        if upstream_held_sources:
+            evidence["upstream_held_sources"] = upstream_held_sources
+            evidence["upstream_held_resolved_paths"] = upstream_held_resolved_paths
     except (OSError, json.JSONDecodeError, subprocess.CalledProcessError, PlanScopeError) as exc:
         print(f"::error::{exc}", file=sys.stderr)
         return 1
