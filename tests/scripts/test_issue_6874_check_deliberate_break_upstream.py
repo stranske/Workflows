@@ -1,5 +1,7 @@
 """Regression guards for issue #6874 (PAEM / trip-planner deliberate-break upstream sync)."""
 
+import runpy
+import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -19,3 +21,41 @@ def test_issue_6874_paem_ignore_extras_branch_present_in_source() -> None:
     assert "pa_core/config.py" in text
     assert "ignore\\s+extras" in text
     assert _MAIN_SCRIPT.parent.name == "scripts"
+
+
+def _deliberate_break_helpers() -> dict[str, object]:
+    return runpy.run_path(str(_MAIN_SCRIPT))
+
+
+def test_issue_6874_named_test_id_parses_node_suffix_and_bare_test_name() -> None:
+    """Upstream ``named test:`` prose must resolve through the named_test_id branch."""
+    extract = _deliberate_break_helpers()["_extract_fallback_test_name"]
+    assert extract("Named test: `tests/unit/test_api.py::test_create`.") == "test_create"
+    assert extract("Named test: `test_only`.") == "test_only"
+    assert (
+        extract("Named test: `test_edge[left::right]` in `tests/test_app.py`.")
+        == "test_edge[left::right]"
+    )
+
+
+def test_issue_6874_named_node_regex_pairs_file_and_function() -> None:
+    """``named test: `path.py::test_*` `` must populate both test_file and test_name."""
+    parse = _deliberate_break_helpers()["parse_deliberate_break_spec"]
+    body = (
+        "## Acceptance Criteria\n"
+        "- [ ] Named test: `tests/foo/test_bar.py::test_only`.\n"
+        "- [ ] Deliberate-break: revert `src/widget.py`.\n"
+    )
+    spec = parse(body)
+    assert spec is not None
+    assert spec.test_file == "tests/foo/test_bar.py"
+    assert spec.test_id == "tests/foo/test_bar.py::test_only"
+    assert spec.command == (
+        sys.executable,
+        "-m",
+        "pytest",
+        "tests/foo/test_bar.py::test_only",
+        "-o",
+        "addopts=",
+        "-v",
+    )
