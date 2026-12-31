@@ -720,6 +720,25 @@ def test_infer_break_file_ignore_extras_selects_pa_core_config() -> None:
     )
 
 
+def test_infer_break_file_explicit_revert_wins_over_ignore_extras_heuristic() -> None:
+    markdown = (
+        "## Scope\n"
+        "Mutation target: `pa_core/config.py:42` in acceptance prose.\n"
+        "Also discuss `pa_core/validator.py`.\n"
+    )
+    break_line = (
+        "- [ ] Deliberate-break: revert `pa_core/validator.py` to ignore extras in pydantic model_config."
+    )
+    assert (
+        _infer_break_file(
+            break_line=break_line,
+            named_line="- [ ] Named test: `tests/pa_core/test_validator.py::test_rejects_unknown`",
+            markdown=markdown,
+        )
+        == "pa_core/validator.py"
+    )
+
+
 def test_acceptance_criteria_strips_auto_status_summary_suffix() -> None:
     """Runtime AC parsing must drop prose after the auto-status summary end marker."""
 

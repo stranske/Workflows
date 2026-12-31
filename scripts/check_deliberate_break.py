@@ -347,10 +347,6 @@ def _fallback_marker(section: str, markdown: str = "") -> DeliberateBreakSpec | 
 def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | None:
     """Pick a revert target from acceptance wording, skipping label-like backticks."""
 
-    if re.search(r"ignore\s+extras", break_line, re.IGNORECASE):
-        for match in re.finditer(r"`(pa_core/config\.py)(?::\d+)?`", markdown, re.IGNORECASE):
-            return match.group(1)
-
     test_dir_names = frozenset({"test", "tests", "__tests__"})
     test_file_suffixes = (
         "_test.py",
@@ -413,6 +409,10 @@ def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | 
     break_paths = _candidate_paths(break_line)
     if break_paths:
         return break_paths[0]
+
+    if re.search(r"ignore\s+extras", break_line, re.IGNORECASE):
+        for match in re.finditer(r"`(pa_core/config\.py)(?::\d+)?`", markdown, re.IGNORECASE):
+            return match.group(1)
 
     if re.search(r"\bcontract\b", break_line, re.IGNORECASE):
         for path in _candidate_paths(named_line):
