@@ -300,6 +300,40 @@ def test_names_only_failed_repositories() -> None:
         assert "Trigger:** `schedule` on `main` (2159239)" in body
 
 
+def test_log_slice_ignores_continue_on_error_nonzero_exit_before_real_failure() -> None:
+    """Do not quote an earlier tolerate-failure step when a later step failed the job."""
+    # Mirrors maint-68: Reconcile product-edit upstream issues (continue-on-error: true).
+    job = {
+        "id": 1,
+        "name": "sync (consumer repo updates)",
+        "conclusion": "failure",
+        "steps": [
+            {"name": "Reconcile product-edit upstream issues", "conclusion": "success"},
+            {"name": "Stage pending upstream issue upserts for cache", "conclusion": "success"},
+            {"name": "Fail when sync repositories did not all succeed", "conclusion": "failure"},
+        ],
+    }
+    log = (
+        "upstream reconciliation noise\n"
+        "##[error]detect_product_edits upstream-issues failed\n"
+        "Process completed with exit code 1.\n"
+        "staging cache ok\n"
+        "Process completed with exit code 0.\n"
+        "reading sync report\n"
+        "##[error]::Sync failed for these repositories:\n"
+        "##[error]::missing sync result: stranske/Example\n"
+        "Process completed with exit code 1.\n"
+    )
+    slice_text = mod.log_text_for_failed_step(log, job)
+    assert "missing sync result: stranske/Example" in slice_text
+    assert "detect_product_edits upstream-issues failed" not in slice_text
+
+    desc = mod.describe_sync_failure(fetch_jobs=lambda: [job], fetch_log=lambda _job_id: log)
+    assert "Fail when sync repositories did not all succeed" in desc.failure_details_markdown
+    assert "missing sync result: stranske/Example" in desc.failure_details_markdown
+    assert "detect_product_edits upstream-issues failed" not in desc.failure_details_markdown
+
+
 def test_error_excerpt_matches_named_failed_step_not_later_always_step() -> None:
     """Quote the first failed step's error when a later always() step also fails (Workflows#6896)."""
     jobs = [

@@ -435,20 +435,37 @@ def _failure_segment_indices(segments: Sequence[str]) -> list[int]:
     return indices
 
 
+def _segment_has_step_failure(segment: str) -> bool:
+    """Return whether ``segment`` ends with a non-zero exit or contains an error excerpt."""
+    for raw_line in segment.splitlines():
+        clean = _clean_log_line(raw_line).strip()
+        if not _EXIT_CODE_RE.search(clean):
+            continue
+        return not bool(_EXIT_CODE_ZERO_RE.search(clean))
+    return bool(extract_error_excerpt(segment))
+
+
 def log_text_for_failed_step(log_text: str, job: Mapping[str, Any]) -> str:
     """Return the job log slice for the first failed step named in ``job``."""
-    if _failed_step_index(job) is None:
+    failed_idx = _failed_step_index(job)
+    if failed_idx is None:
         return log_text
     segments = _split_log_into_step_segments(log_text)
     if not segments:
         return log_text
-    failure_indices = _failure_segment_indices(segments)
-    if failure_indices:
-        return segments[failure_indices[0]]
     if len(segments) == 1:
         return segments[0]
-    failed_idx = _failed_step_index(job)
-    assert failed_idx is not None
+    if failed_idx < len(segments) and _segment_has_step_failure(segments[failed_idx]):
+        return segments[failed_idx]
+    failure_indices = _failure_segment_indices(segments)
+    if failure_indices:
+        at_or_after = [idx for idx in failure_indices if idx >= failed_idx]
+        if at_or_after:
+            return segments[at_or_after[0]]
+        at_or_before = [idx for idx in failure_indices if idx <= failed_idx]
+        if at_or_before:
+            return segments[at_or_before[-1]]
+        return segments[failure_indices[-1]]
     if failed_idx < len(segments):
         return segments[failed_idx]
     return segments[-1]
@@ -641,9 +658,7 @@ def describe_sync_failure(
             continue
 
         step_log = log_text_for_failed_step(log_text, job)
-        excerpt = tuple(
-            extract_error_excerpt(step_log, max_following_lines=max_following_lines)
-        )
+        excerpt = tuple(extract_error_excerpt(step_log, max_following_lines=max_following_lines))
         details.append(
             FailedJobDetail(
                 job_name=job_name,
