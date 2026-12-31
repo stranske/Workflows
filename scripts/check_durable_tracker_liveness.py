@@ -1176,11 +1176,23 @@ def _scan_dead_schedules(
         for wf_file, wf_runs in sorted(by_workflow.items()):
             require_step = _execution_liveness_require_step(repo, wf_file)
             if require_step:
-                wf_runs = [
-                    run
-                    for run in wf_runs
-                    if not _scheduled_run_executed_required_step(repo, run, require_step, token)
-                ]
+                filtered_runs: list[dict[str, Any]] = []
+                step_lookup_failed = False
+                for run in wf_runs:
+                    try:
+                        executed = _scheduled_run_executed_required_step(
+                            repo, run, require_step, token
+                        )
+                    except Exception as exc:
+                        not_read.append({"repo": repo, "workflow": wf_file, "error": str(exc)})
+                        step_lookup_failed = True
+                        break
+                    if executed:
+                        continue
+                    filtered_runs.append(run)
+                if step_lookup_failed:
+                    continue
+                wf_runs = filtered_runs
             wf_runs_desc = sorted(
                 wf_runs,
                 key=lambda item: _parse_iso(str(item["created_at"])),

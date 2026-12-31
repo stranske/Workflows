@@ -1933,6 +1933,63 @@ def test_find_dead_schedules_health_68_drift_failure_is_not_dead(monkeypatch) ->
     assert result["dead"] == []
 
 
+def test_find_dead_schedules_required_step_jobs_error_marks_workflow_not_read(
+    monkeypatch,
+) -> None:
+    """Jobs API errors during require_step filtering must not abort the fleet scan."""
+    api = _SavedFleetApi()
+    repo_h68 = "stranske/Workflows"
+    repo_other = "stranske/Manager-Database"
+    wf_h68 = "health-68-consumer-sync-drift.yml"
+    drift_runs = [
+        _sched_run(529, wf_h68, _iso_ago(days=n), conclusion="failure", repo=repo_h68)
+        for n in range(1, 4)
+    ]
+    api.add_repo(
+        repo_h68,
+        failed_runs=drift_runs,
+    )
+    api.add_workflow(repo_h68, wf_h68, last_good=[])
+    for run in drift_runs:
+        api.jobs[(repo_h68, int(run["id"]))] = RuntimeError("GitHub API error 403: Forbidden")
+
+    api.add_repo(
+        repo_other,
+        failed_runs=[
+            _sched_run(803, "nightly.yml", _iso_ago(days=1), repo=repo_other),
+            _sched_run(802, "nightly.yml", _iso_ago(days=2), repo=repo_other),
+            _sched_run(801, "nightly.yml", _iso_ago(days=3), repo=repo_other),
+        ],
+    )
+    api.add_workflow(
+        repo_other,
+        "nightly.yml",
+        last_good=[
+            _sched_run(
+                800,
+                "nightly.yml",
+                _iso_ago(days=20),
+                conclusion="success",
+                repo=repo_other,
+            )
+        ],
+    )
+    api.install(monkeypatch)
+
+    result = check_durable_tracker_liveness.find_dead_schedules(
+        repos=[repo_h68, repo_other],
+        token="test-token",
+        now=_NOW,
+    )
+
+    assert (repo_other, "nightly.yml") in {(d["repo"], d["workflow"]) for d in result["dead"]}
+    assert not any(d["workflow"] == wf_h68 for d in result["dead"])
+    assert len(result["not_read"]) == 1
+    assert result["not_read"][0]["repo"] == repo_h68
+    assert result["not_read"][0]["workflow"] == wf_h68
+    assert "403" in result["not_read"][0]["error"]
+
+
 def test_find_dead_schedules_daily_with_timeout_failures_flagged_dead(monkeypatch) -> None:
     """Alternating failure, timed_out, and job-timeout cancelled runs count as daily failures."""
     api = _SavedFleetApi()
