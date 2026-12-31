@@ -37,6 +37,21 @@ MANUAL_MARKER_LINE = (
 MARKER = f"<!-- {MANUAL_MARKER_LINE} -->"
 
 
+def _expect_marker_hint(spec, result: dict) -> None:
+    """Non-PASS verify_spec results must include a copy-paste deliberate-break marker line."""
+
+    assert result["verdict"] != VERDICT_PASS
+    hint = result["marker_hint"]
+    assert hint.startswith("deliberate-break:")
+    parsed = parse_deliberate_break_spec(hint)
+    assert parsed is not None
+    assert (parsed.test_id, parsed.test_file, parsed.break_file) == (
+        spec.test_id,
+        spec.test_file,
+        spec.break_file,
+    )
+
+
 def _run(repo: Path, *args: str) -> None:
     subprocess.run(args, cwd=repo, check=True, text=True, capture_output=True)
 
@@ -535,6 +550,7 @@ def test_hollow_new_test_with_new_unused_break_file_is_hollow(tmp_path, monkeypa
 
     assert result["verdict"] == VERDICT_HOLLOW
     assert result["reason"] == "test-passed-on-base-with-candidate-test"
+    _expect_marker_hint(spec, result)
 
 
 @pytest.mark.parametrize(
@@ -575,6 +591,7 @@ def test_base_existence_check_failure_is_structured_broken(
 
     assert result["verdict"] == VERDICT_BROKEN
     assert result["reason"] == reason
+    _expect_marker_hint(spec, result)
 
 
 def test_git_path_exists_uses_cat_file_without_reading_blob(tmp_path) -> None:
@@ -1086,6 +1103,7 @@ def test_assertion_tamper_is_flagged(tmp_path, monkeypatch) -> None:
 
     assert result["verdict"] == VERDICT_BROKEN
     assert result["reason"] == "test-assertion-tamper"
+    _expect_marker_hint(spec, result)
 
 
 def test_tamper_git_failure_is_broken(tmp_path, monkeypatch) -> None:
@@ -2989,6 +3007,7 @@ def test_verify_spec_keeps_head_test_failed_for_a_real_failure(tmp_path, monkeyp
     result = verify_spec(spec, base=base, enforce_tamper=False)
 
     assert result["reason"] == "head-test-failed"
+    _expect_marker_hint(spec, result)
 
 
 def test_a_missing_module_raised_inside_a_test_body_is_a_real_failure() -> None:
