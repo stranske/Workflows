@@ -72,26 +72,17 @@ async function maybeWaitForFormatterFirst(context) {
   let ffHit = false;
   let ffHead = headSha;
 
-  const pollOnce = async () => {
-    let cur = '';
-    try {
-      const lp = await withRetry((client) =>
-        client.rest.pulls.get({ owner, repo, pull_number: prNumber }));
-      cur = String(lp.data?.head?.sha || '');
-    } catch (e) {
-      core.warning(`Formatter-first head check failed: ${e.message}`);
+  const hasGateForHead = async (sha) => {
+    if (!sha || sha === headSha) {
       return false;
     }
-    if (!cur || cur === headSha) {
-      return false;
-    }
-    ffHead = cur;
+    ffHead = sha;
     try {
       const gr = await paginateWithRetry(github.rest.actions.listWorkflowRuns, {
         owner,
         repo,
         workflow_id: gateWorkflowId,
-        head_sha: cur,
+        head_sha: sha,
         per_page: 20,
       });
       if (Array.isArray(gr) && gr.length > 0) {
@@ -103,7 +94,30 @@ async function maybeWaitForFormatterFirst(context) {
     return false;
   };
 
-  while (Date.now() - ffStarted < ffMaxWaitMs) {
+  const pollOnce = async () => {
+    let cur = '';
+    try {
+      const lp = await withRetry((client) =>
+        client.rest.pulls.get({ owner, repo, pull_number: prNumber }));
+      cur = String(lp.data?.head?.sha || '');
+    } catch (e) {
+      core.warning(`Formatter-first head check failed: ${e.message}`);
+      return false;
+    }
+    return hasGateForHead(cur);
+  };
+
+  const finishHit = async () => {
+    const waitedMs = Date.now() - ffStarted;
+    const line =
+      `formatter_first: waited ${waitedMs}ms; head moved ${headSha} -> ${ffHead}; ` +
+      'Gate exists for new head; agent not started.';
+    core.info(line);
+    await appendSummary(line);
+    return { waited_ms: waitedMs, hit: true, new_head: ffHead };
+  };
+
+  while (true) {
     if (await pollOnce()) {
       ffHit = true;
       break;
@@ -115,15 +129,11 @@ async function maybeWaitForFormatterFirst(context) {
     await new Promise((r) => setTimeout(r, Math.min(ffPollMs, remaining)));
   }
 
-  const ffWaitedMs = Date.now() - ffStarted;
   if (ffHit) {
-    const line =
-      `formatter_first: waited ${ffWaitedMs}ms; head moved ${headSha} -> ${ffHead}; ` +
-      'Gate exists for new head; agent not started.';
-    core.info(line);
-    await appendSummary(line);
-    return { waited_ms: ffWaitedMs, hit: true, new_head: ffHead };
+    return finishHit();
   }
+
+  const ffWaitedMs = Date.now() - ffStarted;
 
   try {
     const fresh = await withRetry((client) =>
@@ -133,6 +143,10 @@ async function maybeWaitForFormatterFirst(context) {
       : [];
     if (!fresh.data || fresh.data.state !== 'open' || fresh.data.draft) {
       return { waited_ms: ffWaitedMs, hit: false, eligibility_stop: 'pr_not_open_after_wait' };
+    }
+    const freshHead = String(fresh.data?.head?.sha || '');
+    if (await hasGateForHead(freshHead)) {
+      return finishHit();
     }
     const configMatch = String(fresh.data.body || '').match(/autofix\s*:\s*(true|false)/i);
     if (configMatch?.[1].toLowerCase() === 'false') {

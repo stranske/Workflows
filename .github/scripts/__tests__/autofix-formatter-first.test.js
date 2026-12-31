@@ -35,7 +35,10 @@ async function runLane(lane, scenario) {
       pulls: { get: named('pulls.get', async () => {
         pullCalls += 1;
         if (scenario.failPullsAfter != null && pullCalls > scenario.failPullsAfter) throw new Error('api down');
-        const sha = scenario.moveAtPoll > 0 && pullCalls > scenario.moveAtPoll ? newHead : headSha;
+        const elapsedNow = scenario.getElapsedMs ? scenario.getElapsedMs() : 0;
+        const movedByTime = scenario.moveAtMs != null && elapsedNow >= scenario.moveAtMs;
+        const movedByPoll = scenario.moveAtPoll > 0 && pullCalls > scenario.moveAtPoll;
+        const sha = movedByTime || movedByPoll ? newHead : headSha;
         const lbls = scenario.noAgentLabel ? [] : [{ name: 'agent:codex' }];
         if (scenario.pausedAfterFirst && pullCalls > 1) lbls.push({ name: 'agents:paused' });
         const body = scenario.disabledAfterFirst && pullCalls > 1 ? 'autofix: false' : '';
@@ -47,7 +50,10 @@ async function runLane(lane, scenario) {
       calls.push(`paginate:${method.apiName}`);
       if (method.apiName === 'listJobs' || method.apiName === 'listJobsAttempt') return scenario.jobs;
       if (method.apiName === 'listRuns') {
-        if (params && params.head_sha === newHead) return scenario.gateForNewHead ? [{ id: 99, head_sha: newHead }] : [];
+        if (params && params.head_sha === newHead) {
+          const gateReady = scenario.gateAtMs == null || (scenario.getElapsedMs ? scenario.getElapsedMs() >= scenario.gateAtMs : true);
+          return scenario.gateForNewHead && gateReady ? [{ id: 99, head_sha: newHead }] : [];
+        }
         return [run];
       }
       return [];
@@ -73,7 +79,15 @@ async function runLane(lane, scenario) {
     summary: { addRaw: (s) => { summaryLines.push(s); return { addEOL: () => ({ write: async () => {} }) }; } } };
   const summaryFile = scenario.useSummaryFile ? path.join(require('node:os').tmpdir(), `ff-summary-${lane.name}-${Date.now()}.md`) : '';
   if (summaryFile) fs.writeFileSync(summaryFile, '');
-  const fakeProcess = { env: { MANUAL_GATE_RUN_ID: '77', FORMATTER_FIRST_MAX_WAIT_MS: '120', FORMATTER_FIRST_POLL_MS: '20', ...(summaryFile ? { GITHUB_STEP_SUMMARY: summaryFile } : {}) } };
+  const fakeProcess = {
+    env: {
+      MANUAL_GATE_RUN_ID: '77',
+      ...(scenario.useDefaultTimings
+        ? {}
+        : { FORMATTER_FIRST_MAX_WAIT_MS: '120', FORMATTER_FIRST_POLL_MS: '20' }),
+      ...(summaryFile ? { GITHUB_STEP_SUMMARY: summaryFile } : {}),
+    },
+  };
   const context = { repo: { owner: 'octo', repo: 'repo' }, payload: { workflow_run: run }, actor: 'someone', eventName: 'workflow_run' };
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
   const execute = new AsyncFunction('require', 'github', 'context', 'core', 'process', stepScript(lane.file, lane.step));
@@ -143,5 +157,35 @@ for (const lane of LANES) {
     const r = await runLane(lane, { jobs, moveAtPoll: 1, gateForNewHead: true });
     assert.equal(r.outputs.should_run, 'true');
     assert.ok(r.elapsed < 100, `expected no wait, got ${r.elapsed}ms`);
+  });
+  test(`${lane.name}: formatter pushes and Gate appears at 285s -> formatter_first, no escalation, no dispatch`, async () => {
+    let nowMs = 0;
+    const realDateNow = Date.now;
+    const realSetTimeout = globalThis.setTimeout;
+    Date.now = () => nowMs;
+    globalThis.setTimeout = (callback, ms = 0, ...args) => {
+      nowMs += Math.max(0, Number(ms) || 0);
+      queueMicrotask(() => callback(...args));
+      return 0;
+    };
+    try {
+      const r = await runLane(lane, {
+        jobs: LINT,
+        noAgentLabel: true,
+        useDefaultTimings: true,
+        getElapsedMs: () => nowMs,
+        moveAtMs: 285000,
+        gateAtMs: 285000,
+        gateForNewHead: true,
+      });
+      assert.equal(r.outputs.__failed, undefined);
+      assert.equal(r.outputs.should_run, 'false');
+      assert.equal(r.outputs.stop_reason, 'formatter_first');
+      assert.equal(r.outputs.formatter_first_waited_ms, '300000');
+      assert.equal(r.calls.filter((c) => c === 'addLabels').length, 0);
+    } finally {
+      Date.now = realDateNow;
+      globalThis.setTimeout = realSetTimeout;
+    }
   });
 }
