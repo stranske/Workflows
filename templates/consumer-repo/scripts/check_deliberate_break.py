@@ -411,7 +411,11 @@ def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | 
         return break_paths[0]
 
     if re.search(r"ignore\s+extras", break_line, re.IGNORECASE):
-        for match in re.finditer(r"`(pa_core/config\.py)(?::\d+)?`", markdown, re.IGNORECASE):
+        for match in re.finditer(
+            r"mutation\s+target[^`\n]{0,120}`(pa_core/config\.py)(?::\d+)?`",
+            markdown,
+            re.IGNORECASE,
+        ):
             return match.group(1)
 
     if re.search(r"\bcontract\b", break_line, re.IGNORECASE):
