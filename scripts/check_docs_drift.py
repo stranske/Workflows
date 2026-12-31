@@ -94,8 +94,7 @@ def _mentioned_workflow_filenames(text: str, root_workflows: set[str] | None = N
         elif not _is_bare_workflow_reference(text, match, root_workflows):
             continue
         filename = PurePosixPath(token).name
-        if filename.startswith("."):
-            filename = filename[1:]
+        filename = filename.removeprefix(".")
         if filename.endswith(WORKFLOW_SUFFIXES) and filename not in WORKFLOW_SUFFIXES:
             filenames.add(filename)
     return filenames
