@@ -79,6 +79,43 @@ def _github_token() -> str:
     return subprocess.check_output(["gh", "auth", "token"], text=True).strip()
 
 
+def _execution_liveness_entries() -> list[dict[str, Any]]:
+    """Return configured execution-liveness rows (may be empty)."""
+    data = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
+    execution_only = data.get("execution_liveness") or []
+    if not isinstance(execution_only, list):
+        raise ValueError(f"{CONFIG_PATH} execution_liveness must be a list when present")
+    return execution_only
+
+
+def _execution_liveness_require_step(repo: str, workflow_file: str) -> str | None:
+    """Return the required step name when dead-schedule should probe step execution."""
+    wf_file = _normalize_workflow_file(workflow_file)
+    for entry in _execution_liveness_entries():
+        if str(entry.get("workflow") or "") != wf_file:
+            continue
+        entry_repo = str(entry.get("repo") or "stranske/Workflows")
+        if entry_repo != repo:
+            continue
+        require_step = entry.get("require_step")
+        return str(require_step) if require_step else None
+    return None
+
+
+def _scheduled_run_executed_required_step(
+    repo: str,
+    run: dict[str, Any],
+    require_step: str,
+    token: str,
+) -> bool:
+    """True when ``require_step`` ran to a conclusion other than ``skipped``."""
+    run_id = run.get("id")
+    if run_id is None:
+        return False
+    conclusion = run_step_conclusion(repo, run_id, require_step, token)
+    return conclusion is not None and conclusion != "skipped"
+
+
 def _load_config() -> list[dict[str, Any]]:
     """Every monitored workflow: durable trackers first, then execution-only entries.
 
@@ -947,8 +984,25 @@ def _fetch_last_good_scheduled_run(
     repo: str,
     workflow_file: str,
     token: str,
+    *,
+    require_step: str | None = None,
 ) -> dict[str, Any] | None:
-    """Return the newest successful scheduled run for ``workflow_file``, or None."""
+    """Return the newest successful scheduled run for ``workflow_file``, or None.
+
+    When ``require_step`` is set (Health 68 and other execution-liveness workflows),
+    the newest scheduled run where that step actually ran counts as "good" even if the
+    job failed with an operational drift signal.
+    """
+    if require_step:
+        executed = _latest_executable_run(
+            repo,
+            workflow_file,
+            token,
+            allowed_events=frozenset({"schedule"}),
+            require_step=require_step,
+        )
+        return executed
+
     path = (
         f"repos/{repo}/actions/workflows/{workflow_file}/runs"
         "?event=schedule&status=success&per_page=1"
@@ -1120,6 +1174,13 @@ def _scan_dead_schedules(
                 workflow_names[wf_file] = str(run["name"])
 
         for wf_file, wf_runs in sorted(by_workflow.items()):
+            require_step = _execution_liveness_require_step(repo, wf_file)
+            if require_step:
+                wf_runs = [
+                    run
+                    for run in wf_runs
+                    if not _scheduled_run_executed_required_step(repo, run, require_step, token)
+                ]
             wf_runs_desc = sorted(
                 wf_runs,
                 key=lambda item: _parse_iso(str(item["created_at"])),
@@ -1145,7 +1206,9 @@ def _scan_dead_schedules(
                 continue
 
             try:
-                last_good = _fetch_last_good_scheduled_run(repo, wf_file, token)
+                last_good = _fetch_last_good_scheduled_run(
+                    repo, wf_file, token, require_step=require_step
+                )
             except Exception as exc:
                 not_read.append({"repo": repo, "workflow": wf_file, "error": str(exc)})
                 continue
@@ -1578,8 +1641,9 @@ def manage_dead_schedules(
             if not read_failed and close_reason is None:
                 if cache_key not in last_good_cache:
                     try:
+                        require_step = _execution_liveness_require_step(repo, wf_file)
                         last_good_cache[cache_key] = _fetch_last_good_scheduled_run(
-                            repo, wf_file, auth
+                            repo, wf_file, auth, require_step=require_step
                         )
                     except Exception as exc:
                         not_read.append({"repo": repo, "workflow": wf_file, "error": str(exc)})

@@ -1464,6 +1464,9 @@ class _SavedFleetApi:
         self.workflows: dict[tuple[str, str], dict[str, object] | Exception] = {}
         self.files: dict[tuple[str, str], bool | Exception] = {}
         self.last_good: dict[tuple[str, str], list[dict[str, object]] | Exception] = {}
+        self.workflow_scheduled_runs: dict[tuple[str, str], list[dict[str, object]] | Exception] = (
+            {}
+        )
         self.jobs: dict[tuple[str, int], dict[str, object] | Exception] = {}
         self.logs: dict[tuple[str, int], str | Exception] = {}
         self.issues: dict[str, list[dict[str, object]] | Exception] = {}
@@ -1504,6 +1507,14 @@ class _SavedFleetApi:
         }
         self.files[(repo, workflow_file)] = exists
         self.last_good[(repo, workflow_file)] = list(last_good or [])
+
+    def add_workflow_scheduled_runs(
+        self,
+        repo: str,
+        workflow_file: str,
+        runs: list[dict[str, object]],
+    ) -> None:
+        self.workflow_scheduled_runs[(repo, workflow_file)] = list(runs)
 
     def gh_api(self, path: str, _token: str | None = None) -> dict[str, object]:
         self.get_paths.append(path)
@@ -1572,6 +1583,20 @@ class _SavedFleetApi:
         if good_match:
             key = (good_match.group(1), good_match.group(2))
             answer = self.last_good.get(key, [])
+            if isinstance(answer, Exception):
+                raise answer
+            return {"workflow_runs": answer}
+
+        sched_wf_match = re.fullmatch(
+            r"repos/([^/]+/[^/]+)/actions/workflows/([^/?]+)/runs\?per_page=100&event=schedule(?:&page=(\d+))?",
+            path,
+        )
+        if sched_wf_match:
+            key = (sched_wf_match.group(1), sched_wf_match.group(2))
+            page = int(sched_wf_match.group(3) or "1")
+            if page > 1:
+                return {"workflow_runs": []}
+            answer = self.workflow_scheduled_runs.get(key, [])
             if isinstance(answer, Exception):
                 raise answer
             return {"workflow_runs": answer}
@@ -1856,6 +1881,56 @@ def test_find_dead_schedules_daily_after_three_days_and_weekly_not(monkeypatch) 
     assert [
         (d["repo"], d["workflow"], d["daily"], d["threshold_days"]) for d in result["dead"]
     ] == [(repo_daily, "nightly.yml", True, 3)]
+
+
+def test_find_dead_schedules_health_68_drift_failure_is_not_dead(monkeypatch) -> None:
+    """Health 68 may fail the job when drift blocks; that is not a dead schedule (#6800)."""
+    api = _SavedFleetApi()
+    repo = "stranske/Workflows"
+    wf = "health-68-consumer-sync-drift.yml"
+    compare_step = "Compare consumer repos to templates"
+    drift_runs = [
+        _sched_run(529, wf, _iso_ago(days=n), conclusion="failure", repo=repo) for n in range(1, 6)
+    ]
+    api.add_repo(repo, failed_runs=drift_runs)
+    api.add_workflow(
+        repo,
+        wf,
+        last_good=[
+            _sched_run(
+                517,
+                wf,
+                _iso_ago(days=6),
+                conclusion="success",
+                repo=repo,
+            )
+        ],
+    )
+    api.add_workflow_scheduled_runs(repo, wf, drift_runs)
+    for run in drift_runs:
+        run_id = int(run["id"])
+        api.jobs[(repo, run_id)] = {
+            "jobs": [
+                {
+                    "id": 8000 + run_id,
+                    "name": "Validate consumer repo drift",
+                    "conclusion": "failure",
+                    "steps": [
+                        {"name": "Checkout Workflows repo", "conclusion": "success"},
+                        {"name": compare_step, "conclusion": "failure"},
+                    ],
+                }
+            ]
+        }
+    api.install(monkeypatch)
+
+    result = check_durable_tracker_liveness.find_dead_schedules(
+        repos=[repo],
+        token="test-token",
+        now=_NOW,
+    )
+
+    assert result["dead"] == []
 
 
 def test_find_dead_schedules_daily_with_timeout_failures_flagged_dead(monkeypatch) -> None:

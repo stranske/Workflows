@@ -123,6 +123,9 @@ jobs:
           python3 scripts/consumer_sync/check_consumer_sync_drift.py \
             --write-deliveries artifacts/maint-68-deliveries.json
 
+      # Scheduled job conclusion may be failure when drift blocks past the coverage lease.
+      # Health 71 dead-schedule detection keys off execution_liveness require_step so a
+      # completed compare is operational even when this step exits 1 (see #6800).
       - name: Compare consumer repos to templates
         id: compare
         env:
