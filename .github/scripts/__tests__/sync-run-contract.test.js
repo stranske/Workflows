@@ -1,5 +1,8 @@
 'use strict';
 
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
@@ -11,6 +14,8 @@ const {
   buildSyncRunReport,
   classifyRepositoryOutcomes,
   findMissingResults,
+  loadSyncResultArtifactsFromDir,
+  PENDING_UPSTREAM_ISSUE_UPSERTS,
   summarizeResults,
 } = require('../consumer_sync/sync_run_contract');
 
@@ -181,6 +186,31 @@ test('mergeCampaignNoChangeEvidence dedupes overlapping canary and delivery rows
   const ready = merged.results.find((row) => row.repo === 'stranske/Ready');
   assert.equal(ready.evidence_source, 'no-change-canary');
   assert.equal(ready.head_sha, 'c'.repeat(40));
+});
+
+test('loadSyncResultArtifactsFromDir skips the pending upstream upsert queue file', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'consumer-sync-results-'));
+  fs.writeFileSync(
+    path.join(dir, PENDING_UPSTREAM_ISSUE_UPSERTS),
+    '[]\n',
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(dir, 'stranske-Ready.json'),
+    `${JSON.stringify({ repo: 'stranske/Ready', status: 'no_changes' })}\n`,
+    'utf8',
+  );
+
+  const results = loadSyncResultArtifactsFromDir(dir, { fs, path });
+  assert.equal(results.length, 1);
+  assert.equal(results[0].repo, 'stranske/Ready');
+
+  const report = buildSyncRunReport({
+    results,
+    targetRepos: ['stranske/Ready'],
+    resultsExpected: true,
+  });
+  assert.equal(report.summary.error, 0);
 });
 
 test('summarizeResults counts known statuses and buckets unknown as error', () => {
