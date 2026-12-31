@@ -464,12 +464,9 @@ def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | 
         for path in mutation_targets:
             if path != "pa_core/config.py":
                 return path
-        for match in re.finditer(
-            r"`(pa_core/config\.py)(?::\d+)?`",
-            markdown,
-            re.IGNORECASE,
-        ):
-            return match.group(1)
+        for path in mutation_targets:
+            if path == "pa_core/config.py":
+                return path
 
     if re.search(r"\bcontract\b", break_line, re.IGNORECASE):
         for path in _candidate_paths(named_line):
