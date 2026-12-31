@@ -237,7 +237,11 @@ def test_gate_commit_status_overwrites_pending_placeholder_context(workflow_path
 
 
 def test_orchestrator_sync_receives_agents_gate_pending_workflow() -> None:
-    """Maint-68 delivers agents-gate-pending to Orchestrator for post-sync PR heads (#6573)."""
+    """The sync configuration on this branch includes the file for Orchestrator (#6573).
+
+    This reads configuration only. That a real pull request shows the pending status can be
+    seen after the sync has run, not here.
+    """
     from scripts.consumer_sync.check_consumer_sync_drift import manifest_skip_reason
     from scripts.list_registered_consumer_repos import extract_repos
     from scripts.sync_manifest_compiler import compile_manifest
@@ -399,6 +403,13 @@ def test_a_newer_verdict_is_not_left_behind_an_older_one() -> None:
     )
     assert [write["state"] for write in writes] == ["pending", "success", "failure"]
     assert writes[-1]["description"] == "second run"
+
+
+def test_every_verdict_that_arrives_during_a_repair_is_followed() -> None:
+    """There is no last round that could leave an older verdict on top."""
+    reports = {n: _verdict("failure" if n % 2 else "success", f"run {n}") for n in range(6)}
+    writes = _run_pending_script("a" * 40, [], gate_reports_before_write=reports)
+    assert [write["description"] for write in writes[1:]] == [f"run {n}" for n in range(6)]
 
 
 def test_foreign_contexts_and_foreign_pending_states_are_left_alone() -> None:

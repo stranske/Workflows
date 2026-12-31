@@ -28,6 +28,7 @@ jobs:
   pending:
     name: Placeholder Gate status
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       statuses: write
     steps:
@@ -38,7 +39,6 @@ jobs:
             const GATE_CONTEXT = 'Gate / gate';
             const PENDING_DESCRIPTION = 'Gate has not reported yet';
             const TERMINAL_STATES = new Set(['success', 'failure', 'error']);
-            const MAX_RESTORES = 3;
             const owner = context.repo.owner;
             const repo = context.repo.repo;
             const sha = context.payload.pull_request?.head?.sha;
@@ -84,17 +84,18 @@ jobs:
             // hides its verdict. Put the newest verdict of the Gate back. A rerun of this workflow
             // starts here too, so an interrupted repair can be finished. After each repair read
             // again: a verdict that arrived meanwhile must not stay hidden behind an older one.
+            // No verdict is put back twice, so every further round needs a new one and this ends.
             const restored = new Set();
             let repairedFrom = null;
-            for (let attempt = 0; attempt < MAX_RESTORES; attempt += 1) {
+            for (;;) {
               const latest = statuses[0];
               const verdict = statuses.find(
                 (status) => TERMINAL_STATES.has(status.state) && !restored.has(status.id),
               );
               const hiddenByPlaceholder =
                 latest?.state === 'pending' && latest.description === PENDING_DESCRIPTION;
-              const hiddenByRepair = restored.has(latest?.id) && verdict?.id !== repairedFrom;
-              if (!verdict || !(hiddenByPlaceholder || hiddenByRepair)) return;
+              if (!verdict || verdict.id === repairedFrom) return;
+              if (!hiddenByPlaceholder && !restored.has(latest.id)) return;
               core.info(`Restoring ${GATE_CONTEXT} (${verdict.state}) on ${sha}.`);
               const repair = await write({
                 state: verdict.state,
