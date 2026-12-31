@@ -1695,7 +1695,7 @@ _EXTEND_ONLY_FIELDS = (
     "live_check",
     "strongest_objection",
 )
-_EXTEND_COPY_TEXT_FIELDS = ("title", "required_change", "gap")
+_EXTEND_COPY_TEXT_FIELDS = ("title", "required_change")
 _EXTEND_COPY_LIST_FIELDS = ("tasks", "acceptance_criteria")
 _EXTEND_SUBSTRING_MIN_CHARS = 15
 
@@ -1848,7 +1848,7 @@ def _resolution_without_extend_merge(
     )
     if (
         _normalize_extend_text(proposal.get("scope")) == "extend"
-        or _has_nonempty_extend_field(proposal)
+        or (bool(extend_candidates) and _has_nonempty_extend_field(proposal))
         or copies_extend
         or _proposal_references_extend(proposal, round1_index)
     ):

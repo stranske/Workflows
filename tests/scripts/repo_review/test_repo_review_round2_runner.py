@@ -2697,3 +2697,123 @@ def test_legitimate_fix_merge_preserved_when_extend_proposal_present(tmp_path: P
     assert payload["converged_candidates"][0]["required_change"] == (
         "Consolidate both regular repair checks into one regression test."
     )
+
+
+def test_shared_gap_text_does_not_strip_unrelated_fix_merge(tmp_path: Path) -> None:
+    """#6756: a shared gap string alone must not downgrade an unrelated fix-to-fix merge."""
+    repo = "stranske/Example"
+    output_dir = tmp_path / "review"
+    extend_gap = _candidate()["gap"]
+    extend = _monthly_extend_candidate()
+    fix = {
+        **_candidate("Regular repair"),
+        "scope": "fix",
+        "gap": "Missing configuration is not rejected.",
+    }
+    codex_path = runner.round1_findings_path(output_dir, "codex", repo)
+    codex_path.parent.mkdir(parents=True, exist_ok=True)
+    codex_path.write_text(
+        json.dumps(
+            {
+                "agent": "codex",
+                "repo": repo,
+                "design_summary": "x" * 120,
+                "readiness_summary": "y" * 120,
+                "candidates": [fix],
+                "extend_proposal": extend,
+            }
+        ),
+        encoding="utf-8",
+    )
+    claude_path = runner.round1_findings_path(output_dir, "claude", repo)
+    _write_round1_findings(
+        claude_path,
+        agent="claude",
+        repo=repo,
+        candidates=[{**_candidate("Regular repair follow-up"), "scope": "fix"}],
+    )
+    round1_paths = {"codex": codex_path, "claude": claude_path}
+    fix_key = runner.CandidateKey("codex", 1)
+    merged_title = "Combined regular repair with shared gap framing"
+    merged_required_change = "Consolidate both repair gaps without adopting the monthly extension."
+    merge_proposal = {
+        "title": merged_title,
+        "required_change": merged_required_change,
+        "gap": extend_gap,
+    }
+    resolution = runner.CandidateResolution(
+        key=fix_key,
+        status="converged-merge",
+        merge_proposal=merge_proposal,
+    )
+    payload = runner.synthesize_converged(
+        repo=repo,
+        output_dir=output_dir,
+        round1_paths=round1_paths,
+        turn_outputs=[],
+        turns_completed=1,
+        final_resolutions={fix_key: resolution},
+        meta_proposal=None,
+        meta_status="absent",
+        deadlocked_reason_max_turns_exhausted=False,
+    )
+    converged = payload["converged_candidates"][0]
+    assert converged["title"] == merged_title
+    assert converged["required_change"] == merged_required_change
+    assert converged["gap"] == extend_gap
+
+
+def test_extend_only_fields_preserved_without_extend_candidate(tmp_path: Path) -> None:
+    """#6756: extend-only metadata on a fix merge must not strip when no extend candidate exists."""
+    repo = "stranske/Example"
+    output_dir = tmp_path / "review"
+    fix = {**_candidate("Regular repair"), "scope": "fix"}
+    codex_path = runner.round1_findings_path(output_dir, "codex", repo)
+    codex_path.parent.mkdir(parents=True, exist_ok=True)
+    codex_path.write_text(
+        json.dumps(
+            {
+                "agent": "codex",
+                "repo": repo,
+                "design_summary": "x" * 120,
+                "readiness_summary": "y" * 120,
+                "candidates": [fix],
+            }
+        ),
+        encoding="utf-8",
+    )
+    claude_path = runner.round1_findings_path(output_dir, "claude", repo)
+    _write_round1_findings(
+        claude_path,
+        agent="claude",
+        repo=repo,
+        candidates=[{**_candidate("Regular repair follow-up"), "scope": "fix"}],
+    )
+    round1_paths = {"codex": codex_path, "claude": claude_path}
+    fix_key = runner.CandidateKey("codex", 1)
+    merged_title = "Combined regular repair with objection field"
+    merged_required_change = "Preserve the merged repair even when strongest_objection is present."
+    merge_proposal = {
+        "title": merged_title,
+        "required_change": merged_required_change,
+        "strongest_objection": "Adds visible surface area before operators ask for it.",
+    }
+    resolution = runner.CandidateResolution(
+        key=fix_key,
+        status="converged-merge",
+        merge_proposal=merge_proposal,
+    )
+    payload = runner.synthesize_converged(
+        repo=repo,
+        output_dir=output_dir,
+        round1_paths=round1_paths,
+        turn_outputs=[],
+        turns_completed=1,
+        final_resolutions={fix_key: resolution},
+        meta_proposal=None,
+        meta_status="absent",
+        deadlocked_reason_max_turns_exhausted=False,
+    )
+    converged = payload["converged_candidates"][0]
+    assert converged["title"] == merged_title
+    assert converged["required_change"] == merged_required_change
