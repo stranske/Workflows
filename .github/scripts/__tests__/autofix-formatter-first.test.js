@@ -115,11 +115,14 @@ for (const lane of LANES) {
     assert.equal(r.outputs.stop_reason, 'formatter_first');
     assert.match(r.summary, /formatter_first: waited \d+ms/);
   });
-  test(`${lane.name}: layout only, head moves, no Gate -> agent starts`, async () => {
+  test(`${lane.name}: layout only, head moves, no Gate -> stale evaluation stops, no agent, no label`, async () => {
     const r = await runLane(lane, { jobs: LINT_RUFF, moveAtPoll: 1, gateForNewHead: false });
-    assert.equal(r.outputs.should_run, 'true');
-    assert.match(r.summary, /formatter_first: waited \d+ms; no formatter hit; continuing\./);
+    assert.equal(r.outputs.__failed, undefined);
+    assert.equal(r.outputs.should_run, 'false');
+    assert.equal(r.outputs.stop_reason, 'head_changed_after_wait');
+    assert.match(r.summary, /formatter_first: waited \d+ms; head moved a{40} -> b{40}; no Gate found/);
     assert.match(r.outputs.formatter_first_waited_ms, /^\d+$/);
+    assert.equal(r.calls.filter((c) => c === 'addLabels').length, 0);
   });
   test(`${lane.name}: layout only, head stays -> agent starts after wait`, async () => {
     const r = await runLane(lane, { jobs: LINT, moveAtPoll: 0, gateForNewHead: false });

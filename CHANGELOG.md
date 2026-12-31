@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.70.14](https://github.com/stranske/Workflows/compare/v1.70.13...v1.70.14) (2026-12-31)
+
+
+### Bug Fixes
+
+* **sync:** deliver root model_selection_policy.json with exact template sync ([#6773](https://github.com/stranske/Workflows/issues/6773)) ([da73df7](https://github.com/stranske/Workflows/commit/da73df7612b38c4a750a9358af8bd760d7fd0538))
+
+## [1.70.13](https://github.com/stranske/Workflows/compare/v1.70.12...v1.70.13) (2026-12-31)
+
+
+### Bug Fixes
+
+* **health-86:** route Maint 52 failure alerts to pytest regression targets ([#6772](https://github.com/stranske/Workflows/issues/6772)) ([e4f11f5](https://github.com/stranske/Workflows/commit/e4f11f509cd1999ce4d9284b694d281b3e16bd1d))
+
 ## [1.70.12](https://github.com/stranske/Workflows/compare/v1.70.11...v1.70.12) (2026-12-31)
 
 

@@ -425,3 +425,37 @@ test('composed bodies include agent-format sections', () => {
   }
   assert.match(body, /maint-71-merge-sync-prs\.yml/);
 });
+
+function sampleFailuresOldestFirst() {
+  return [
+    run({ id: 1, created_at: '2026-12-01T00:00:00Z' }),
+    run({ id: 2, created_at: '2026-12-01T01:00:00Z' }),
+    run({ id: 3, created_at: '2026-12-01T02:00:00Z' }),
+  ];
+}
+
+test('Merge Sync PRs alert bodies target Node regression tests', () => {
+  const workflowName = 'Merge Sync PRs';
+  const body = composeIssueBody({
+    config: WATCHED_WORKFLOWS[workflowName],
+    workflowName,
+    failuresOldestFirst: sampleFailuresOldestFirst(),
+  });
+  assert.match(body, /\.github\/scripts\/__tests__\//);
+  assert.match(body, /node --test/);
+  assert.doesNotMatch(body, /pytest/);
+});
+
+test('Maint 52 Sync Dev Versions alert bodies target Python pytest suite', () => {
+  const workflowName = 'Maint 52 Sync Dev Versions';
+  const body = composeIssueBody({
+    config: WATCHED_WORKFLOWS[workflowName],
+    workflowName,
+    failuresOldestFirst: sampleFailuresOldestFirst(),
+  });
+  assert.match(body, /tests\/scripts\//);
+  assert.match(body, /pytest/);
+  assert.match(body, /test_sync_dev_dependencies\.py/);
+  assert.doesNotMatch(body, /\.github\/scripts\/__tests__\//);
+  assert.doesNotMatch(body, /node --test/);
+});

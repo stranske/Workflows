@@ -148,6 +148,15 @@ async function maybeWaitForFormatterFirst(context) {
     if (await hasGateForHead(freshHead)) {
       return finishHit();
     }
+    // Failed jobs and appendix describe headSha; the worker checks out the live branch.
+    if (freshHead !== headSha) {
+      const line =
+        `formatter_first: waited ${ffWaitedMs}ms; head moved ${headSha} -> ${freshHead || 'unknown'}; ` +
+        'no Gate found for new head; agent not started.';
+      core.info(line);
+      await appendSummary(line);
+      return { waited_ms: ffWaitedMs, hit: false, eligibility_stop: 'head_changed_after_wait' };
+    }
     const configMatch = String(fresh.data.body || '').match(/autofix\s*:\s*(true|false)/i);
     if (configMatch?.[1].toLowerCase() === 'false') {
       return { waited_ms: ffWaitedMs, hit: false, eligibility_stop: 'autofix_disabled' };
