@@ -726,9 +726,7 @@ def test_infer_break_file_explicit_revert_wins_over_ignore_extras_heuristic() ->
         "Mutation target: `pa_core/config.py:42` in acceptance prose.\n"
         "Also discuss `pa_core/validator.py`.\n"
     )
-    break_line = (
-        "- [ ] Deliberate-break: revert `pa_core/validator.py` to ignore extras in pydantic model_config."
-    )
+    break_line = "- [ ] Deliberate-break: revert `pa_core/validator.py` to ignore extras in pydantic model_config."
     assert (
         _infer_break_file(
             break_line=break_line,
