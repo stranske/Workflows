@@ -4,6 +4,7 @@ import json
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest.mock import mock_open
 
 import pytest
 from scripts import state_fingerprint
@@ -766,6 +767,22 @@ def test_write_github_output_appends_lines_to_target_file(
     assert output_path.read_text(encoding="utf-8") == (
         "existing=1\nshould_run=true\nreason=fingerprint-changed\n"
     )
+
+
+def test_write_github_output_passes_all_lines_to_writelines_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    open_output = mock_open()
+    monkeypatch.setenv("GITHUB_OUTPUT", "github_output.txt")
+    monkeypatch.setattr(state_fingerprint, "open", open_output, raising=False)
+
+    state_fingerprint._write_github_output({"should_run": "true", "prior_hash": ""})
+
+    open_output.assert_called_once_with("github_output.txt", "a", encoding="utf-8")
+    handle = open_output.return_value
+    handle.writelines.assert_called_once()
+    assert list(handle.writelines.call_args.args[0]) == ["should_run=true\n", "prior_hash=\n"]
+    handle.write.assert_not_called()
 
 
 @pytest.mark.parametrize("output_path", [None, ""], ids=["unset", "empty"])
