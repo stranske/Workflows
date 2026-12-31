@@ -38,7 +38,6 @@ jobs:
           script: |
             const GATE_CONTEXT = 'Gate / gate';
             const PENDING_DESCRIPTION = 'Gate has not reported yet';
-            const TERMINAL_STATES = new Set(['success', 'failure', 'error']);
             const owner = context.repo.owner;
             const repo = context.repo.repo;
             const sha = context.payload.pull_request?.head?.sha;
@@ -80,22 +79,23 @@ jobs:
 
             // The Gate can report between the read and the write above, and the placeholder then
             // hides its verdict. GitHub has no conditional write for statuses, so this cannot be
-            // prevented, only repaired: put the newest verdict back, then read again. The copy names
+            // prevented, only repaired: put the newest verdict back, then read again. A verdict is any
+            // status of the Gate itself, also `pending` after a cancelled run. The copy names
             // the verdict it was made from. So a verdict that arrived meanwhile is noticed, also by a
             // rerun after the job was stopped halfway. No verdict is put back twice, so this ends.
             const COPY_MARK = / \(restored from status (\d+)\)$/;
             const copiedFrom = (status) => status.description?.match(COPY_MARK)?.[1];
+            const isPlaceholder = (status) =>
+              status.state === 'pending' && status.description === PENDING_DESCRIPTION;
             let lastCopied = null;
             for (;;) {
               const latest = statuses[0];
               const verdict = statuses.find(
-                (status) => TERMINAL_STATES.has(status.state) && !copiedFrom(status),
+                (status) => !isPlaceholder(status) && !copiedFrom(status),
               );
               if (!verdict || String(verdict.id) === lastCopied) return;
               const origin = copiedFrom(latest);
-              const hidden = origin
-                ? origin !== String(verdict.id)
-                : latest.state === 'pending' && latest.description === PENDING_DESCRIPTION;
+              const hidden = origin ? origin !== String(verdict.id) : isPlaceholder(latest);
               if (!hidden) return;
               core.info(`Restoring ${GATE_CONTEXT} (${verdict.state}) on ${sha}.`);
               const mark = ` (restored from status ${verdict.id})`;

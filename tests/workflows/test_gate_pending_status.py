@@ -460,6 +460,16 @@ def test_a_rerun_finds_a_newer_verdict_behind_an_interrupted_repair() -> None:
     assert _run_pending_script("b" * 40, [at(1, first), at(2, second), at(3, first)]) == []
 
 
+def test_a_gate_that_waits_for_a_rerun_is_not_covered_by_an_older_success() -> None:
+    """The Gate itself reports pending after a cancelled run; that is its newest word."""
+    waiting = _verdict("pending", "Required jobs were cancelled; awaiting a rerun")
+    writes = _run_pending_script(
+        "d" * 40, [], gate_reports_before_write={0: _verdict("success", "first run"), 1: waiting}
+    )
+    assert [write["state"] for write in writes] == ["pending", "success", "pending"]
+    assert writes[-1]["description"].startswith(waiting["description"])
+
+
 def test_a_long_description_keeps_its_mark_within_the_limit_of_github() -> None:
     writes = _run_pending_script(
         "c" * 40, [], gate_reports_before_write={0: _verdict("failure", "x" * 140)}
