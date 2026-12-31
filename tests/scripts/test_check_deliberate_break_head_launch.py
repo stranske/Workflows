@@ -3,7 +3,6 @@
 import errno
 import json
 import runpy
-import shlex
 from pathlib import Path
 
 import pytest
@@ -70,8 +69,7 @@ def test_unavailable_head_command_is_reported_without_base_or_repair(
         "reason": "command-unavailable",
         "command": list(command),
         "detail": str(error),
-        "marker_hint": "deliberate-break: test=head-proof test-file=proof.txt break-file=app.py "
-        f"command={shlex.quote(shlex.join(command))}",
+        "marker_hint": helper["_format_marker_hint"](spec),
     }
     assert json.loads(json.dumps(result)) == result
     assert proof.read_bytes() == b"candidate proof\r\n"

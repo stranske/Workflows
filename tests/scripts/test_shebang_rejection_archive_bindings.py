@@ -4,6 +4,8 @@ import io
 import json
 import runpy
 import shutil
+import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -184,6 +186,26 @@ def test_delivered_archives_and_current_bindings_match_the_note():
     )
     for value in counts.values():
         assert str(value) in note
+
+
+def test_verifier_cli_requires_explicit_note_refresh(tmp_path):
+    evidence = tmp_path / EVIDENCE.relative_to(ROOT)
+    shutil.copytree(EVIDENCE, evidence)
+    note = evidence / NOTE.name
+    original = note.read_text(encoding="utf-8")
+    stale = original + "Stale note.\n"
+    note.write_text(stale, encoding="utf-8")
+    command = [sys.executable, str(evidence / VERIFIER.name)]
+
+    result = subprocess.run(command, capture_output=True, text=True)
+
+    assert result.returncode == 1
+    assert "current-acceptance.md does not match the verified report" in result.stderr
+    assert note.read_text(encoding="utf-8") == stale
+
+    subprocess.run([*command, "--write-note"], check=True, capture_output=True, text=True)
+    assert note.read_text(encoding="utf-8") == original
+    subprocess.run(command, check=True, capture_output=True, text=True)
 
 
 def test_comment_only_change_does_not_break_the_archive(tmp_path):
