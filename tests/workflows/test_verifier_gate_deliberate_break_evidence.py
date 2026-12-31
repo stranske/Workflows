@@ -26,13 +26,35 @@ process.stdout.write(JSON.stringify(
 ));
 """
 
+_ACCEPTANCE_WITH_DELIBERATE_BREAK_CRITERION = [
+    "## Acceptance Criteria\n"
+    "- [ ] Deliberate-break → revert: `pytest tests/foo.py::test_bar` fails under break.\n"
+    "<!-- deliberate-break: test=tests/foo.py::test_bar "
+    "test-file=tests/foo.py break-file=src/x.py -->\n"
+]
 
-def _collector_bindings(acceptance_sections: list[str]) -> list[dict]:
+_EXPECTED_GATE_DELIBERATE_BREAK_BINDINGS = [
+    {
+        "artifact_family": "gate-deliberate-break",
+        "artifact_name": "gate-deliberate-break",
+        "artifact_filename": "gate-deliberate-break.json",
+        "workflow_path": ".github/workflows/pr-00-gate.yml",
+        "job_id": "test-quality",
+        "required": True,
+    }
+]
+
+
+def _collector_bindings(
+    acceptance_sections: list[str],
+    *,
+    context_js: Path = CONTEXT_JS,
+) -> list[dict]:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node required")
     completed = subprocess.run(
-        [node, "-e", _NODE, str(CONTEXT_JS)],
+        [node, "-e", _NODE, str(context_js)],
         input=json.dumps(acceptance_sections),
         capture_output=True,
         text=True,
@@ -43,23 +65,33 @@ def _collector_bindings(acceptance_sections: list[str]) -> list[dict]:
 
 
 def test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present() -> None:
-    acceptance = [
-        "## Acceptance Criteria\n"
-        "- [ ] Deliberate-break → revert: `pytest tests/foo.py::test_bar` fails under break.\n"
-        "<!-- deliberate-break: test=tests/foo.py::test_bar "
-        "test-file=tests/foo.py break-file=src/x.py -->\n"
-    ]
-    bindings = _collector_bindings(acceptance)
-    assert bindings == [
-        {
-            "artifact_family": "gate-deliberate-break",
-            "artifact_name": "gate-deliberate-break",
-            "artifact_filename": "gate-deliberate-break.json",
-            "workflow_path": ".github/workflows/pr-00-gate.yml",
-            "job_id": "test-quality",
-            "required": True,
-        }
-    ]
+    bindings = _collector_bindings(_ACCEPTANCE_WITH_DELIBERATE_BREAK_CRITERION)
+    assert bindings == _EXPECTED_GATE_DELIBERATE_BREAK_BINDINGS
+
+
+def test_deliberate_break_skipping_gate_deliberate_break_bindings_fails_named_test(
+    tmp_path: Path,
+) -> None:
+    """Acceptance for #6868: skipping Gate deliberate-break registration must fail binding checks."""
+    stub_js = tmp_path / "stub_agents_verifier_context.js"
+    stub_js.write_text(
+        "function resolveGateDeliberateBreakBindings() { return []; }\n"
+        "function buildGateContextSourceObligations(acceptanceCriteriaTexts) {\n"
+        "  return resolveGateDeliberateBreakBindings(acceptanceCriteriaTexts);\n"
+        "}\n"
+        "module.exports = { buildGateContextSourceObligations };\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError):
+        assert (
+            _collector_bindings(_ACCEPTANCE_WITH_DELIBERATE_BREAK_CRITERION, context_js=stub_js)
+            == _EXPECTED_GATE_DELIBERATE_BREAK_BINDINGS
+        )
+
+    assert (
+        _collector_bindings(_ACCEPTANCE_WITH_DELIBERATE_BREAK_CRITERION)
+        == _EXPECTED_GATE_DELIBERATE_BREAK_BINDINGS
+    )
 
 
 def _binding_failure_case(case: dict) -> str | None:
