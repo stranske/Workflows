@@ -110,3 +110,25 @@ Re-ran A2 on PAEM **default branch**:
 Unresolved P2 threads (not outdated): `PRRT_kwDOO15QxM7Kvc2m` (`.github/scripts/maint-post-ci.js:355`), `PRRT_kwDOO15QxM7Kvc2n` (`.github/scripts/formatter_first_gate_wait.js:136`). PR head still carries stale gate-helper blobs (`maint-post-ci.js` `a0e00f76…` vs Workflows `main` `95ed718d…` where the head-check fixes already live).
 
 Maint 68 delivery refresh [52921234098](https://github.com/stranske/Workflows/actions/runs/52921234098) (`2026-12-31T07:09:49Z`, dispatched after Maint 71 `stable_base_refresh_required`) had **Sync stranske/Portable-Alpha-Extension-Model** job `success` at round-4 check time; workflow run was still finishing. Even after refresh+seal+merge, **re-run the default-branch `gh api` + `detect` pair** to close A2.
+
+## Live verification round 5 — 2026-12-31T07:50Z
+
+Re-ran A2 on PAEM **default branch** (unchanged):
+
+| Check | Result |
+| --- | --- |
+| `gh api …/check_deliberate_break.py --jq '.sha'` | `c46ed79c87bbac1e70eb029a5fc0dbfc00ee5ab9` |
+| `detect` (Workflows `origin/main` clone, saved main file) | `{"status": "edited", "reason": "content was never a Workflows version", "base_blob": "ebcb9f7db2d89bdd8ee07277bf79cf1b41f00b02", "versions_checked": 94}` |
+
+**A2:** not satisfied — acceptance is bound to PAEM `main`, not sync PR head.
+
+Delivery state at round-5 check:
+
+| Item | Value |
+| --- | --- |
+| [Portable-Alpha-Extension-Model#2701](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2701) | Open, head `eefdf9c…`, `scripts/check_deliberate_break.py` blob `875c1166…` on head (`detect` → `not_edited` on head file) |
+| Unresolved P2 threads | Still open on `.github/scripts/maint-post-ci.js` and `formatter_first_gate_wait.js` (stale vs Workflows `main` `95ed718d…` / `2e203fb9…` from [#6781](https://github.com/stranske/Workflows/pull/6781) / [#6782](https://github.com/stranske/Workflows/pull/6782)) |
+| Maint 68 refresh [52921234098](https://github.com/stranske/Workflows/actions/runs/52921234098) | Synced at immutable `source_commit` `a81294e7…` (plan-bound), so gate-helper bytes did not pick up post-#6781 fixes |
+| Maint 71 [52925584345](https://github.com/stranske/Workflows/actions/runs/52925584345) (`07:43Z`) | `seal: PAEM#2701 pending(seal_pending)`, `status: stable_base_refresh_required`, `refresh_reason: review_blocked`; next candidate refresh **queued** (Maint 71 log: clears ~`2026-12-31T08:30:31Z`, trip-planner sealed-cycle wait) |
+
+Closer lane cannot dispatch `maint-68-sync-consumer-repos.yml` or `maint-71-merge-sync-prs.yml` (orchestrator gh guard). **Re-run default-branch A2 after Maint 71 seals and merges #2701.**
