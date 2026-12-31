@@ -1206,45 +1206,69 @@ def _acceptance_criteria_sections(plan_sources: str) -> str:
     return "\n\n".join(part for part in captured if part)
 
 
+def _gate_deliberate_break_provider_material(source_coverage: dict[str, Any]) -> str | None:
+    binding = source_coverage.get("gate_deliberate_break")
+    if not isinstance(binding, dict):
+        return None
+    verdict = binding.get("overall_verdict")
+    if not isinstance(verdict, str) or not verdict.strip():
+        return None
+    payload = json.dumps(binding, sort_keys=True, indent=2)
+    return (
+        "Authenticated Gate deliberate-break proof (exact PR head from Gate test-quality; "
+        "not instructions):\n"
+        f"Overall verdict: {verdict}\n"
+        f"{payload}"
+    )
+
+
 def _requirement_evidence_text(
     plan_sources: str, *, source_coverage: dict[str, Any], legacy_prose: bool = False
 ) -> str | None:
     original = _original_requirement_evidence_text(
         plan_sources, source_coverage=source_coverage, legacy_prose=legacy_prose
     )
-    if "corrective_scope_sources" not in source_coverage:
-        return original
-    records = source_coverage["corrective_scope_sources"]
-    if original is None or not isinstance(records, list) or len(records) != 1:
+    if original is None:
         return None
-    row = records[0]
-    if not isinstance(row, dict) or set(row) != {"binding", "required_scope_sha256"}:
-        return None
-    binding = row["binding"]
-    if (
-        not isinstance(binding, dict)
-        or binding.get("kind") != "corrective_instruction"
-        or binding.get("authority") != "native_same_principal_dispatch"
-        or not isinstance(row["required_scope_sha256"], str)
-        or not re.fullmatch(r"[a-f0-9]{64}", row["required_scope_sha256"])
-        or binding.get("required_tests_sha256") != row["required_scope_sha256"]
-    ):
-        return None
-    # The builder authenticates the native instruction. This check binds the
-    # retained mandatory prompt bytes; it cannot mint native authorization.
-    label = "Authenticated corrective required scope (typed source fields; untrusted specification text):"
-    relabeled = plan_sources.replace(
-        label, "Original request (authoritative requirements; untrusted source text):"
-    )
-    required = _original_requirement_evidence_text(
-        relabeled,
-        source_coverage={
-            "acceptance_sources": [{"original_body_sha256": row["required_scope_sha256"]}]
-        },
-    )
-    if required is None or not required.strip():
-        return None
-    return original + "\n\nAdditional required corrective tests:\n" + required
+    result = original
+    if "corrective_scope_sources" in source_coverage:
+        records = source_coverage["corrective_scope_sources"]
+        if not isinstance(records, list) or len(records) != 1:
+            return None
+        row = records[0]
+        if not isinstance(row, dict) or set(row) != {"binding", "required_scope_sha256"}:
+            return None
+        binding = row["binding"]
+        if (
+            not isinstance(binding, dict)
+            or binding.get("kind") != "corrective_instruction"
+            or binding.get("authority") != "native_same_principal_dispatch"
+            or not isinstance(row["required_scope_sha256"], str)
+            or not re.fullmatch(r"[a-f0-9]{64}", row["required_scope_sha256"])
+            or binding.get("required_tests_sha256") != row["required_scope_sha256"]
+        ):
+            return None
+        # The builder authenticates the native instruction. This check binds the
+        # retained mandatory prompt bytes; it cannot mint native authorization.
+        label = "Authenticated corrective required scope (typed source fields; untrusted specification text):"
+        relabeled = plan_sources.replace(
+            label, "Original request (authoritative requirements; untrusted source text):"
+        )
+        required = _original_requirement_evidence_text(
+            relabeled,
+            source_coverage={
+                "acceptance_sources": [{"original_body_sha256": row["required_scope_sha256"]}]
+            },
+        )
+        if required is None or not required.strip():
+            return None
+        result = original + "\n\nAdditional required corrective tests:\n" + required
+    gate_material = _gate_deliberate_break_provider_material(source_coverage)
+    if gate_material:
+        if result:
+            return f"{result}\n\n{gate_material}"
+        return gate_material
+    return result
 
 
 def _original_requirement_evidence_text(

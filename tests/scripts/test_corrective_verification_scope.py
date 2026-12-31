@@ -94,6 +94,17 @@ def test_missing_or_changed_mandatory_test_scope_cannot_gain_pass(mutation):
     assert pr_verifier._requirement_evidence_text(plan, source_coverage=inventory) is None
 
 
+def test_gate_deliberate_break_proof_does_not_mask_failed_original_provenance():
+    _, plan, inventory = context_fixture()
+    inventory["corrective_scope_sources"] = []
+    inventory["acceptance_sources"][-1]["original_body_sha256"] = "0" * 64
+    inventory["gate_deliberate_break"] = {
+        "schema": "gate-deliberate-break/v1",
+        "overall_verdict": "PASS",
+    }
+    assert pr_verifier._requirement_evidence_text(plan, source_coverage=inventory) is None
+
+
 def test_actual_native_counter_holds_complete_prompt_before_model_invoke(monkeypatch):
     context, _, _ = context_fixture()
     client = with_capacity(mock.MagicMock())

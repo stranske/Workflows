@@ -30,12 +30,15 @@ def test_deliberate_break_receives_body_without_echoing_it(
     (scripts / "check_deliberate_break.py").write_text(
         "import sys\n"
         "from pathlib import Path\n"
-        "Path('received').write_bytes(Path(sys.argv[-1]).read_bytes())\n",
+        "argv = sys.argv\n"
+        "body_arg = argv[argv.index('--pr-body-file') + 1]\n"
+        "Path('received').write_bytes(Path(body_arg).read_bytes())\n",
         encoding="utf-8",
     )
     python = tmp_path / "python"
     python.symlink_to(sys.executable)
     body = '## Acceptance criteria\nDiscuss GATE_PR_JSON: {"_links" and café.\n\n'
+    pr = {"number": 6871, "body": body, "head": {"sha": "a" * 40}}
     result = subprocess.run(
         ["bash", "-e", "-c", step["run"]],
         cwd=tmp_path,
@@ -43,7 +46,9 @@ def test_deliberate_break_receives_body_without_echoing_it(
             **os.environ,
             "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
             "GATE_BASE_REF": "main",
-            "GATE_PR_JSON": json.dumps({"body": body}),
+            "GATE_PR_JSON": json.dumps(pr),
+            "GATE_PR_NUMBER": str(pr["number"]),
+            "GATE_HEAD_SHA": pr["head"]["sha"],
         },
         capture_output=True,
         text=True,
