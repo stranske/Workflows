@@ -355,11 +355,12 @@ def _script_without_absent_status_guard() -> str:
     return broken
 
 
-def _assert_terminal_gate_status_left_alone(*, script_override: str | None = None) -> None:
-    for existing_state in ("success", "failure"):
-        prior = [{"context": "Gate / gate", "state": existing_state, "description": "prior"}]
-        writes = _run_pending_script("b" * 40, prior, script_override=script_override)
-        assert writes == []
+def _writes_over_verdicts(script_override: str | None = None) -> list[list[dict[str, Any]]]:
+    """What the script writes when the Gate has already reported success, then failure."""
+    return [
+        _run_pending_script("b" * 40, [_verdict(state, "prior")], script_override=script_override)
+        for state in ("success", "failure")
+    ]
 
 
 def test_a_head_without_a_gate_run_shows_a_pending_gate() -> None:
@@ -370,15 +371,15 @@ def test_a_head_without_a_gate_run_shows_a_pending_gate() -> None:
     assert writes[0]["description"] == "Gate has not reported yet"
     assert writes[0]["sha"] == "a" * 40
 
-    _assert_terminal_gate_status_left_alone()
+    assert _writes_over_verdicts() == [[], []]
 
 
 def test_deliberate_break_without_absent_status_guard_fails_named_gate() -> None:
-    """#6573: removing the absent-status guard makes the named acceptance test fail."""
+    """#6573: without the guard, the assertion of the named acceptance test no longer holds."""
+    broken = _writes_over_verdicts(_script_without_absent_status_guard())
+    assert [writes[0]["state"] for writes in broken] == ["pending", "pending"]
     with pytest.raises(AssertionError):
-        _assert_terminal_gate_status_left_alone(
-            script_override=_script_without_absent_status_guard()
-        )
+        assert broken == [[], []]
 
 
 def test_gate_and_pending_status_use_one_context() -> None:
