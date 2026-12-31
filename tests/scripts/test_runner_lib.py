@@ -10,6 +10,7 @@ import subprocess
 import types
 from pathlib import Path
 from typing import Any
+from unittest.mock import mock_open
 from urllib.error import HTTPError, URLError
 
 import pytest
@@ -1870,6 +1871,38 @@ def test_should_dispatch_uses_specific_retry_reason_for_error_status() -> None:
 
     assert decision.should_dispatch is True
     assert decision.reason == "retry-error"
+
+
+def test_should_dispatch_retry_reason_unknown_when_status_missing() -> None:
+    storage = MemoryRunnerStorage()
+    storage.records[(42, "codex")] = {
+        "provider": "codex",
+        "pr_number": 42,
+        "head_sha": "aaa",
+    }
+
+    decision = should_dispatch(42, "aaa", "codex", storage=storage)
+
+    assert decision.should_dispatch is True
+    assert decision.reason == "retry-unknown"
+
+
+def test_write_github_output_uses_writelines_for_all_pairs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    open_output = mock_open()
+    monkeypatch.setenv("GITHUB_OUTPUT", "github_output.txt")
+    monkeypatch.setattr(runner_core, "open", open_output, raising=False)
+
+    runner_core._write_github_output({"should_run": "true", "pct": "100%"})
+
+    handle = open_output.return_value
+    handle.writelines.assert_called_once()
+    assert list(handle.writelines.call_args.args[0]) == [
+        "should_run=true\n",
+        "pct=100%25\n",
+    ]
+    handle.write.assert_not_called()
 
 
 def test_record_completion_is_idempotent_for_same_key() -> None:
