@@ -42,6 +42,7 @@ def _publish_scenario(
     same_repo=False,
     replay=False,
     bound_state: str | None = None,
+    hidden_by_placeholder=False,
     summary_name="summary",
     base_ref="main",
     status_read_drift=None,
@@ -91,6 +92,17 @@ def _publish_scenario(
         ),
         "statusReadDrift": status_read_drift,
     }
+    if hidden_by_placeholder:
+        # Newest first, as GitHub lists them. The placeholder names no run.
+        scenario["statuses"].insert(
+            0,
+            {
+                "context": "Gate / gate",
+                "state": "pending",
+                "description": "Gate has not reported yet",
+                "target_url": None,
+            },
+        )
     source = f"""
 const helper = require({json.dumps(str(HELPER))});
 const scenario = {json.dumps(scenario)};
@@ -324,6 +336,14 @@ def test_same_repo_leaves_bound_status_alone_when_state_differs_from_final_verdi
         outcome = _publish_scenario(same_repo=True, bound_state=differing_state)
         assert outcome["result"]["state"] == "success", outcome
         assert outcome["writes"] == [], outcome
+
+
+def test_a_verdict_hidden_by_the_pending_placeholder_is_published_again():
+    """This is what clears the placeholder of agents-gate-pending.yml (#6573)."""
+    outcome = _publish_scenario(same_repo=True, replay=True, hidden_by_placeholder=True)
+    assert [(write["state"], write["target_url"]) for write in outcome["writes"]] == [
+        ("success", "https://example.test/runs/9")
+    ], outcome
 
 
 def test_publish_bound_commit_status_revalidates_after_rate_limit_wait():

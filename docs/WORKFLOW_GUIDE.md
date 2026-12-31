@@ -586,6 +586,7 @@ These are the existing filenames or display names that differ from the numbered 
 | Scope | Filename | Why retain this identity |
 | --- | --- | --- |
 | Consumer | `agents-81-gate-followups.yml` | Completion listeners select the published Actions name. |
+| Consumer | `agents-gate-pending.yml` | Posts pending `Gate / gate` on the PR head when Gate has not reported yet so branch protection and bots see a wait state. |
 | Consumer | `agents-80-pr-event-hub.yml`, `agents-issue-intake.yml`, `agents-pr-health.yml`, `agents-user-review.yml`, `backplane-conformance.yml`, `cross-repo-smoke.yml`, `interop-self-check.yml`, `list-llm-models.yml`, `maint-76-claude-code-review.yml` | Installed wrappers and operator entry points keep their receiver filenames and Actions names. |
 | Consumer, Integration | `ci.yml` | Completion listeners select the published Actions name. |
 | Integration | `notify-workflows.yml` | Installed wrappers and operator entry points keep their receiver filenames and Actions names. |
