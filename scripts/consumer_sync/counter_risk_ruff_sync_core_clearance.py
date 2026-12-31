@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Verify sync-core clearance for Counter_Risk#1309 lint-ruff (#5816 / #5852).
+"""Verify sync-core clearance for Counter_Risk#1309 lint-ruff.
 
-Replaces ``issue_5816_cr1309_sync_core_clearance.py`` (removed during #6053 consolidation).
+Issue #6836: require post-regeneration sync-core round, not lint-only clearance.
+Replaces the consolidated per-PR gate script for CR1309 sync-core clearance.
 Named-gate success on a regenerated head is necessary but not sufficient: clearance also
-requires the first completed sync-core classification round after regeneration, matching
-Workflows#5852 acceptance.
+requires the first completed sync-core classification round after regeneration (5852
+acceptance).
 
 CLI::
 
