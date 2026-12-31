@@ -182,7 +182,7 @@ def test_enforce_mode_does_not_rewrite_matching_fingerprint(
         pytest.param("old", "true", "fingerprint-changed", id="changed-fingerprint"),
     ],
 )
-def test_compare_command_writes_github_outputs(
+def test_compare_command_appends_github_outputs(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     prior_head: str | None,
@@ -197,6 +197,7 @@ def test_compare_command_writes_github_outputs(
         prior_hash = state_fingerprint.compute_fingerprint("wf", {"head_sha": prior_head})
         storage.value = state_fingerprint._build_marker("wf", prior_hash)
     output_path = tmp_path / "github_output.txt"
+    output_path.write_text("existing=1\n", encoding="utf-8")
     monkeypatch.setenv("GITHUB_OUTPUT", str(output_path))
     monkeypatch.setattr(state_fingerprint, "_storage_from_name", lambda _name, _workflow: storage)
 
@@ -206,6 +207,7 @@ def test_compare_command_writes_github_outputs(
 
     assert exit_code == 0
     assert output_path.read_text(encoding="utf-8").splitlines(keepends=True) == [
+        "existing=1\n",
         f"should_run={should_run}\n",
         f"reason={reason}\n",
         f"current_hash={fingerprint}\n",
