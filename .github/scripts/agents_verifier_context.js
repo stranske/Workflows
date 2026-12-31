@@ -1619,6 +1619,9 @@ async function fetchVerifierEvidence({
 
   const artifacts = { status: 'absent', complete: true, records: [], reason: '' };
   const typedEvidenceTexts = (evidenceTexts || []).filter(text => String(text || '') !== String(pullRequestBody || ''));
+  // Typed acceptance sections can include trailing status tables parsed into the
+  // section body. Those rows are navigation, not explicit evidence selection.
+  const typedEvidenceLines = typedEvidenceTexts.flatMap(positiveEvidenceLines);
   const proseReferenceTexts = [pullRequestBody, ...referenceTexts, ...commentBodies];
   const proseClassificationComplete = proseReferenceTexts.every(text =>
     String(text || '').split('\n').every(line => line.length <= EVIDENCE_CLAUSE_MAX_LEN));
@@ -1692,7 +1695,7 @@ async function fetchVerifierEvidence({
     .flatMap(positiveEvidenceLines);
   const materialSelectors = require('./verifier_gzip_assets').validatedSelectors(process.env.VERIFICATION_MATERIAL);
   const artifactSelectors = materialSelectors.filter(row => row.kind === 'artifact_member');
-  const prEvidenceLines = [...typedEvidenceTexts, ...labelledEvidenceLines];
+  const prEvidenceLines = [...typedEvidenceLines, ...labelledEvidenceLines];
   const citedArtifactIds = new Set();
   for (const text of prEvidenceLines) {
     for (const match of String(text || '').matchAll(/\/artifacts\/(\d+)(?!\d)/g)) {
