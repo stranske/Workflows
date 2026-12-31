@@ -32,6 +32,7 @@ def test_issue_6874_named_test_id_parses_node_suffix_and_bare_test_name() -> Non
     extract = _deliberate_break_helpers()["_extract_fallback_test_name"]
     assert extract("Named test: `tests/unit/test_api.py::test_create`.") == "test_create"
     assert extract("Named test: `test_only`.") == "test_only"
+    assert extract("Named test: `custom.py::test_edge[case]`.") == "test_edge[case]"
     assert (
         extract("Named test: `test_edge[left::right]` in `tests/test_app.py`.")
         == "test_edge[left::right]"
