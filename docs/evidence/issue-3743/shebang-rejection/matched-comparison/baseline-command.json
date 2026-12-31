@@ -5,7 +5,7 @@
     "coverage",
     "run",
     "--rcfile=docs/evidence/issue-3743/shebang-rejection/coverage.ini",
-    "--data-file=/var/folders/qm/w0dtc0j132gd6ymf1hxtd2p00000gp/T/shebang-matched-comparison-sc7bs0i1/baseline.coverage",
+    "--data-file=/var/folders/qm/w0dtc0j132gd6ymf1hxtd2p00000gp/T/shebang-matched-comparison-0yw603l3/baseline.coverage",
     "-m",
     "pytest",
     "tests/scripts/test_check_deliberate_break.py",
@@ -29,7 +29,7 @@
   ],
   "cwd": "/private/tmp/claude-502/s/033192429362/scratchpad/wf",
   "exit": 0,
-  "duration_seconds": 220.981,
+  "duration_seconds": 202.684,
   "env_overrides": {
     "PYTEST_ADDOPTS": null,
     "COVERAGE_FILE": null

@@ -44,7 +44,6 @@ REGISTERED = [
     "stranske/Travel-Plan-Permission",
     "stranske/trip-planner",
     "stranske/Manager-Database",
-    "stranske/Portable-Alpha-Extension-Model",
     "stranske/Ready",
     "stranske/Deliverable-Render",
     "stranske/Manager-Mosaic",
@@ -257,7 +256,6 @@ def test_promotion_targets_only_non_canary_repos() -> None:
 
     assert result["selected_repos"] == [
         "stranske/Manager-Database",
-        "stranske/Portable-Alpha-Extension-Model",
         "stranske/Ready",
         "stranske/Deliverable-Render",
         "stranske/Manager-Mosaic",
