@@ -1914,7 +1914,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pr-body-file")
     parser.add_argument("--pr-body-env", default="PR_BODY")
     parser.add_argument("--no-tamper-check", action="store_true")
-    parser.add_argument("--artifact-out", type=Path, help="Write gate-deliberate-break/v1 JSON for the verifier")
+    parser.add_argument(
+        "--artifact-out", type=Path, help="Write gate-deliberate-break/v1 JSON for the verifier"
+    )
     parser.add_argument("--pull-number", type=int)
     parser.add_argument("--head-sha")
     args = parser.parse_args(argv)
@@ -1963,9 +1965,7 @@ def main(argv: list[str] | None = None) -> int:
             if raw_pull and str(raw_pull).isdigit():
                 pull_number = int(raw_pull)
         head_sha = args.head_sha or os.environ.get("GATE_HEAD_SHA") or args.head
-        payload = build_gate_artifact_document(
-            result, pull_number=pull_number, head_sha=head_sha
-        )
+        payload = build_gate_artifact_document(result, pull_number=pull_number, head_sha=head_sha)
         args.artifact_out.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
     print(json.dumps(result, sort_keys=True))
     return 0 if passed else 1
