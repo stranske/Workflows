@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.70.21](https://github.com/stranske/Workflows/compare/v1.70.20...v1.70.21) (2026-12-31)
+
+
+### Bug Fixes
+
+* **sync:** align resolve_mypy_pin with trip-planner ([#6878](https://github.com/stranske/Workflows/issues/6878)) ([#6886](https://github.com/stranske/Workflows/issues/6886)) ([d8b77b2](https://github.com/stranske/Workflows/commit/d8b77b2933251510610f2364159caaee9561d457))
+
 ## [1.70.20](https://github.com/stranske/Workflows/compare/v1.70.19...v1.70.20) (2026-12-31)
 
 
