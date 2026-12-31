@@ -10,18 +10,18 @@
   "commands": {
     "baseline": {
       "exit": 0,
-      "duration_seconds": 173.464
+      "duration_seconds": 177.281
     },
     "candidate": {
       "exit": 0,
-      "duration_seconds": 170.954
+      "duration_seconds": 187.444
     }
   },
   "comparison": {
-    "baseline_nodes": 385,
-    "candidate_nodes": 393,
-    "baseline_pass": 385,
-    "candidate_pass": 393,
+    "baseline_nodes": 386,
+    "candidate_nodes": 394,
+    "baseline_pass": 386,
+    "candidate_pass": 394,
     "added_nodes": [
       [
         "tests.scripts.test_check_deliberate_break_shebang_rejection",
@@ -834,6 +834,11 @@
         [
           "tests.scripts.test_check_deliberate_break",
           "test_incomplete_key_value_marker_still_raises",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_infer_break_file_explicit_revert_wins_over_ignore_extras_heuristic",
           "passed"
         ],
         [
@@ -2765,6 +2770,11 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break",
+          "test_infer_break_file_explicit_revert_wins_over_ignore_extras_heuristic",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
           "test_infer_break_file_ignore_extras_selects_pa_core_config",
           "passed"
         ],
@@ -4116,8 +4126,8 @@
       "bytes": 68012
     },
     "tests/scripts/test_check_deliberate_break.py": {
-      "sha256": "a72da4b67fb36d6427e25428302f9222ba598a965912ab8645c66c761e63bbe5",
-      "bytes": 128358
+      "sha256": "a711a2869332a6c7b959cd900c736c6aa9c6e1bc336b8b63636c4b1eaf360273",
+      "bytes": 128985
     },
     "tests/scripts/test_check_deliberate_break_archive.py": {
       "sha256": "b6387a191078d8d33d4efefecc8ec7256ddf4901e7901187f764a7f0f983b5db",
@@ -4237,9 +4247,9 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "82ec09e4cbd888f7a46bcb423e232a6e1baa338d1d98bf13c2301ea06d69bbb2",
-    "bytes": 69962,
+    "sha256": "942a3d8e64543d3295666c7971e41158cf0d65db00d9e29e4acd90a89b7b5099",
+    "bytes": 70116,
     "verified_manifest_members": 19,
-    "manifest_sha256": "0c075284fbfa7bf6d6ace3abd608d152d27eb004ef06096c4aa33dc52ec39030"
+    "manifest_sha256": "367f470b6a37eec2b9d73ab33eae84bbae76eb5dee7e161cc757b0e926f76dda"
   }
 }
