@@ -76,3 +76,20 @@ Supplemental (sync PR head `refs/pull/2701/head`, not part of A2 wording):
 Maint 71 run [52915507591](https://github.com/stranske/Workflows/actions/runs/52915507591) (2026-12-31T06:24:16Z) reports `seal: stranske/Portable-Alpha-Extension-Model#2701 pending(seal_pending)` with `review_state: blocked` — two unresolved P2 inline threads from `chatgpt-codex-connector[bot]` on synced `.github/scripts/maint-post-ci.js` and `formatter_first_gate_wait.js`. Closer cannot dispatch `maint-71-merge-sync-prs.yml` from this lane (orchestrator gh guard).
 
 **Re-verify A2 after** Maint 71 seals and merges #2701, then re-run the default-branch `gh api` + `detect` commands on PAEM `main`.
+
+## Live verification round 3 — 2026-12-31T06:52Z
+
+Re-ran A2 on PAEM **default branch** (still unchanged):
+
+| Check | Result |
+| --- | --- |
+| `gh api …/check_deliberate_break.py --jq '.sha'` | `c46ed79c87bbac1e70eb029a5fc0dbfc00ee5ab9` |
+| `detect` (Workflows `origin/main`, saved main file) | `{"status": "edited", "reason": "content was never a Workflows version", "base_blob": "ebcb9f7db2d89bdd8ee07277bf79cf1b41f00b02", "versions_checked": 94}` |
+
+**A2:** not satisfied — delivery to PAEM `main` is still blocked on sync-core.
+
+[Portable-Alpha-Extension-Model#2701](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2701) remains **open** (`sync:delivery-staging`, head `f45aea27…`). Gate failures are expected pre-seal (`delivery_not_sealed:staging` on `classify changed paths` / `generated delivery seal`).
+
+Maint 71 run [52917618781](https://github.com/stranske/Workflows/actions/runs/52917618781) (`2026-12-31T06:41:13Z`, `success`) did **not** merge PAEM: annotations include `stable_base_refresh_required` for PAEM, canary promotion held, and `1 consumer sync PR(s) have failing checks`.
+
+Seal still blocked from run [52915507591](https://github.com/stranske/Workflows/actions/runs/52915507591): two unresolved P2 inline threads on synced `maint-post-ci.js` and `formatter_first_gate_wait.js`. Closer lane still cannot dispatch `maint-71-merge-sync-prs.yml` (orchestrator gh guard).
