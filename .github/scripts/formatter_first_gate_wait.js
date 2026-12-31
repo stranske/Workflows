@@ -14,7 +14,7 @@ function failedJobNamesFromGateJobs(jobs, isFailure) {
 function isFormatterOnlyFailedJobs(failedJobNames) {
   const ffIsSummary = (n) => {
     const v = String(n || '').trim().toLowerCase();
-    return v === 'summary' || v.endsWith('/ summary');
+    return /^(?:.*\/ )?(?:gate-)?summary$/.test(v);
   };
   const ffIsLint = (n) => {
     const v = String(n || '').trim().toLowerCase();

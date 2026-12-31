@@ -7,6 +7,7 @@ const path = require('path');
 const {
   discoverWorkflowRuns,
   collectBlockerData,
+  collectBlockerFacts,
   prepareGateBlockerPublish,
   upsertGateBlockerComment,
   propagateGateCommitStatus,
@@ -1696,4 +1697,38 @@ test('Publish summary warns and completes when the comment write is rejected', a
   assert.equal(writes.length, 1, 'the comment write must have been attempted');
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /Could not refresh the Gate summary comment: comment write rejected/);
+});
+
+test('blocker facts name a closing PR only when GitHub records it as the closer', async () => {
+  const facts = async (closer, state = 'closed') => {
+    const calls = [];
+    const github = {
+      paginate: async () => [],
+      rest: {
+        pulls: { listFiles() {} },
+        issues: { get: async () => ({ data: { state } }) },
+      },
+      graphql: async (_query, variables) => {
+        calls.push(variables);
+        if (closer instanceof Error) throw closer;
+        return { repository: { issue: { timelineItems: { nodes: [{ closer }] } } } };
+      },
+    };
+    const core = { warning() {} };
+    const pull = { number: 7, body: 'Closes #5', head: { ref: 'x' } };
+    const result = await collectBlockerFacts({ github, owner: 'o', repo: 'r', pull, core });
+    return { issue: result.source_issue, calls };
+  };
+  const closedBy = (name, merged = true) => ({ number: 6, merged, repository: { nameWithOwner: name } });
+
+  const closed = await facts(closedBy('o/r'));
+  assert.equal(closed.issue.closed_by_pr, 6);
+  assert.deepEqual(closed.calls, [{ owner: 'o', repo: 'r', number: 5 }]);
+  // Closed by hand (no closer), by another repository, by an unmerged PR, or unreadable: no claim.
+  for (const closer of [null, {}, closedBy('o/other'), closedBy('o/r', false), new Error('x')]) {
+    const { issue } = await facts(closer);
+    assert.equal(issue.state, 'closed');
+    assert.equal('closed_by_pr' in issue, false);
+  }
+  assert.equal((await facts(closedBy('o/r'), 'open')).calls.length, 0);
 });

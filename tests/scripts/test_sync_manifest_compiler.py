@@ -810,6 +810,24 @@ def test_real_manifest_compiles_every_declared_copy_entry() -> None:
         ),
         ("src/manager_mosaic/schemas/evidence-object-v1.schema.json", ("stranske/Manager-Mosaic",)),
     }
+    tracked_variable_entries = [
+        entry
+        for entry in plan["entries"]
+        if entry["source"] == "docs/contracts/schemas/tracked-variable-v1.schema.json"
+    ]
+    assert ("docs/contracts/schemas/tracked-variable-v1.schema.json", ()) in {
+        (entry["target"], tuple(entry["include_repos"])) for entry in tracked_variable_entries
+    }
+    assert {
+        (entry["target"], tuple(entry["include_repos"]))
+        for entry in tracked_variable_entries
+        if entry["include_repos"]
+    } == {
+        (
+            "pa_core/contract_schemas/tracked-variable-v1.schema.json",
+            ("stranske/Portable-Alpha-Extension-Model",),
+        ),
+    }
     removals = {entry["target"] for entry in plan["removals"]}
     assert removals == {entry["target"] for entry in declared["removals"]}
     retired_autopilot_targets = {

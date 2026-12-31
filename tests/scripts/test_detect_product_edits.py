@@ -259,6 +259,30 @@ def test_unchanged_copy_is_updated_and_unknown_is_reported(tmp_path: Path) -> No
     assert shallow_target.read_text(encoding="utf-8") == V2
 
 
+@pytest.mark.parametrize("name", ["agents-guard.yml", "pr-46-dependency-repair-contract.yml"])
+def test_copy_of_a_removed_variant_is_replaced_not_kept(tmp_path: Path, name: str) -> None:
+    """#6559: 15 receivers hold the variant that #6659 removed; it is no product edit."""
+    source = f"templates/consumer-repo/.github/workflows/{name}"
+    current = V1.replace("Artifacts ship", "Pinned artifacts ship")
+    repo = _workflows_repo(tmp_path, source, versions=(V2, current))
+    variant = repo / f"templates/consumer-repo/overrides/pr46-legacy/{name}"
+    variant.parent.mkdir(parents=True)
+    legacy = current.replace("fact_key and entity_ref", "an older pin")
+    variant.write_text(legacy, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "variant")
+    _git(repo, "rm", "-q", str(variant.relative_to(repo)))
+    _git(repo, "commit", "-q", "-m", "remove variant")
+
+    product = _product_copy(tmp_path, legacy)
+    result = dpe.reconcile(repo, source, repo / source, product)
+    assert (result.action, result.detection) == (dpe.ACTION_COPIED, dpe.NOT_EDITED)
+    assert product.read_text(encoding="utf-8") == current
+
+    product.write_text(legacy + "\nA real product line.\n", encoding="utf-8")
+    assert dpe.detect(repo, source, product).status == dpe.EDITED
+
+
 def test_todo_only_difference_is_not_an_edit(tmp_path: Path) -> None:
     repo = _workflows_repo(tmp_path)
     target = _product_copy(tmp_path, V1 + "\nTODO: fill in delivery owners\n")
@@ -654,6 +678,52 @@ def _issue_for_conflict(source: str, consumer: str, diff: str, *, number: int = 
         ],
     )
     return {"number": number, "title": dpe.ISSUE_TITLE_PREFIX + source, "body": body}
+
+
+def test_open_upstream_program_sources_returns_program_paths_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    held_body = dpe.render_issue_body(
+        "scripts/check_deliberate_break.py",
+        [
+            {
+                "repo": "stranske/Portable-Alpha-Extension-Model",
+                "target": "scripts/check_deliberate_break.py",
+                "action": dpe.ACTION_KEPT,
+            }
+        ],
+    )
+    doc_body = dpe.render_issue_body(
+        "docs/contracts/example.md",
+        [
+            {
+                "repo": "stranske/Example",
+                "target": "docs/contracts/example.md",
+                "action": dpe.ACTION_KEPT,
+            }
+        ],
+    )
+
+    def fake_list(_repo: str) -> list[dict]:
+        return [
+            {
+                "number": 1,
+                "title": dpe.ISSUE_TITLE_PREFIX + "scripts/check_deliberate_break.py",
+                "body": held_body,
+                "labels": [],
+            },
+            {
+                "number": 2,
+                "title": dpe.ISSUE_TITLE_PREFIX + "docs/contracts/example.md",
+                "body": doc_body,
+                "labels": [],
+            },
+        ]
+
+    monkeypatch.setattr(dpe, "list_open_upstream_issues", fake_list)
+    assert dpe.open_upstream_program_sources("stranske/Workflows") == [
+        "scripts/check_deliberate_break.py"
+    ]
 
 
 def test_maint_68_replaces_recorded_deliberate_break_conflict(
