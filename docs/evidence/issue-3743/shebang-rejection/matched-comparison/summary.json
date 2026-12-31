@@ -1,7 +1,7 @@
 {
   "role": "Current matched comparison for the input bytes in input-bindings.json. summary.json, proof.tar.gz, path-lookup/, and replay-validation/ are historical receipts for earlier bytes. They are not this comparison.",
   "check_date": "2026-12-31",
-  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6863__closer",
+  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6861__closer",
   "interpreter": {
     "path": "/opt/anaconda3/bin/python3",
     "version": "3.12.2 | packaged by conda-forge | (main, Feb 16 2024, 20:54:21) [Clang 16.0.6 ]",
@@ -10,11 +10,11 @@
   "commands": {
     "baseline": {
       "exit": 0,
-      "duration_seconds": 222.662
+      "duration_seconds": 272.091
     },
     "candidate": {
       "exit": 0,
-      "duration_seconds": 219.833
+      "duration_seconds": 303.117
     }
   },
   "comparison": {
@@ -71,26 +71,26 @@
     "universes_identical": true,
     "universes": {
       "scripts/check_deliberate_break.py": {
-        "baseline_statements": 1022,
-        "candidate_statements": 1022,
-        "baseline_branches": 506,
-        "candidate_branches": 506,
-        "statement_universe": 1022,
-        "candidate_statement_universe": 1022,
-        "branch_universe": 506,
-        "candidate_branch_universe": 506,
+        "baseline_statements": 1021,
+        "candidate_statements": 1021,
+        "baseline_branches": 504,
+        "candidate_branches": 504,
+        "statement_universe": 1021,
+        "candidate_statement_universe": 1021,
+        "branch_universe": 504,
+        "candidate_branch_universe": 504,
         "statements_identical": true,
         "branches_identical": true
       },
       "templates/consumer-repo/scripts/check_deliberate_break.py": {
-        "baseline_statements": 1022,
-        "candidate_statements": 1022,
-        "baseline_branches": 506,
-        "candidate_branches": 506,
-        "statement_universe": 1022,
-        "candidate_statement_universe": 1022,
-        "branch_universe": 506,
-        "candidate_branch_universe": 506,
+        "baseline_statements": 1021,
+        "candidate_statements": 1021,
+        "baseline_branches": 504,
+        "candidate_branches": 504,
+        "statement_universe": 1021,
+        "candidate_statement_universe": 1021,
+        "branch_universe": 504,
+        "candidate_branch_universe": 504,
         "statements_identical": true,
         "branches_identical": true
       }
@@ -104,75 +104,75 @@
         "removed_lines": [],
         "added_branches": [
           [
-            1003,
-            1010
+            1006,
+            1013
           ]
         ],
         "removed_branches": []
       },
       "templates/consumer-repo/scripts/check_deliberate_break.py": {
         "added_lines": [
-          943,
-          944,
           946,
+          947,
           949,
-          950,
-          956,
-          1002,
-          1003
+          952,
+          953,
+          959,
+          1005,
+          1006
         ],
         "removed_lines": [],
         "added_branches": [
           [
-            945,
-            946
+            948,
+            949
           ],
           [
-            955,
-            956
+            958,
+            959
           ],
           [
-            1001,
-            1002
+            1004,
+            1005
           ],
           [
-            1003,
-            1010
+            1006,
+            1013
           ]
         ],
         "removed_branches": []
       }
     },
     "baseline_totals": {
-      "covered_lines": 1623,
-      "num_statements": 2044,
-      "percent_covered": 76.34162303664921,
+      "covered_lines": 1621,
+      "num_statements": 2042,
+      "percent_covered": 76.36065573770492,
       "percent_covered_display": "76",
       "missing_lines": 421,
       "excluded_lines": 0,
-      "percent_statements_covered": 79.40313111545989,
+      "percent_statements_covered": 79.38295788442703,
       "percent_statements_covered_display": "79",
-      "num_branches": 1012,
-      "num_partial_branches": 120,
-      "covered_branches": 710,
-      "missing_branches": 302,
-      "percent_branches_covered": 70.15810276679842,
+      "num_branches": 1008,
+      "num_partial_branches": 118,
+      "covered_branches": 708,
+      "missing_branches": 300,
+      "percent_branches_covered": 70.23809523809524,
       "percent_branches_covered_display": "70"
     },
     "candidate_totals": {
-      "covered_lines": 1631,
-      "num_statements": 2044,
-      "percent_covered": 76.76701570680628,
+      "covered_lines": 1629,
+      "num_statements": 2042,
+      "percent_covered": 76.78688524590164,
       "percent_covered_display": "77",
       "missing_lines": 413,
       "excluded_lines": 0,
-      "percent_statements_covered": 79.79452054794521,
+      "percent_statements_covered": 79.77473065621939,
       "percent_statements_covered_display": "80",
-      "num_branches": 1012,
-      "num_partial_branches": 117,
-      "covered_branches": 715,
-      "missing_branches": 297,
-      "percent_branches_covered": 70.65217391304348,
+      "num_branches": 1008,
+      "num_partial_branches": 115,
+      "covered_branches": 713,
+      "missing_branches": 295,
+      "percent_branches_covered": 70.73412698412699,
       "percent_branches_covered_display": "71"
     },
     "expected_added_nodes": [
@@ -4288,12 +4288,12 @@
   },
   "input_sha256": {
     "scripts/check_deliberate_break.py": {
-      "sha256": "539cb4d5173d4ef6f0dc3105ad5ce7ac1d6998ac23b87fe35e3bf335b3dce40c",
-      "bytes": 72505
+      "sha256": "b7d88326530462ce0b91a6ca78ee55c16f43719a7112abc85c93eb45606f046f",
+      "bytes": 72571
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "539cb4d5173d4ef6f0dc3105ad5ce7ac1d6998ac23b87fe35e3bf335b3dce40c",
-      "bytes": 72505
+      "sha256": "b7d88326530462ce0b91a6ca78ee55c16f43719a7112abc85c93eb45606f046f",
+      "bytes": 72571
     },
     "tests/scripts/test_check_deliberate_break.py": {
       "sha256": "fa5babedf90b27d8ae7692eaabf2b9bc00cc676df36e8677b3da5b0f9894795e",
@@ -4399,12 +4399,12 @@
       "bytes": 2652
     },
     "scripts/check_deliberate_break.py": {
-      "sha256": "539cb4d5173d4ef6f0dc3105ad5ce7ac1d6998ac23b87fe35e3bf335b3dce40c",
-      "bytes": 72505
+      "sha256": "b7d88326530462ce0b91a6ca78ee55c16f43719a7112abc85c93eb45606f046f",
+      "bytes": 72571
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "539cb4d5173d4ef6f0dc3105ad5ce7ac1d6998ac23b87fe35e3bf335b3dce40c",
-      "bytes": 72505
+      "sha256": "b7d88326530462ce0b91a6ca78ee55c16f43719a7112abc85c93eb45606f046f",
+      "bytes": 72571
     },
     "tests/scripts/test_check_deliberate_break_shebang_rejection.py": {
       "sha256": "e1a4ad6a51b8a29075e63a1ba67c3a294cd438a07abf27595d26d7f40e1ab89a",
@@ -4417,9 +4417,9 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "d3126f36151f1e0c6be205cb3ba77df47e91dbd8afd7c9f08e14b1dc669a0470",
-    "bytes": 75598,
+    "sha256": "7443489098256e632a9c0493d724a736e3b91d0a6227412c78212cd22541bc02",
+    "bytes": 75756,
     "verified_manifest_members": 19,
-    "manifest_sha256": "ff0a52067be529dcce46463bb64dbdead0c4934b61884fb1440e1866a997ef0a"
+    "manifest_sha256": "7bbb06c2bed19a43ade7d2b8ae770c7fecadf7408e2df8f61fc41e56c49661c3"
   }
 }
