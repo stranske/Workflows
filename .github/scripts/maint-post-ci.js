@@ -26,7 +26,7 @@ async function resolveRecoveryHead(github, { owner, repo }, run, pr, core) {
 }
 
 const { extractIssueNumberFromPull } = require('./source_context.js');
-const { upsertAnchoredComment } = require('./comment-dedupe.js');
+const { upsertAnchoredComment, extractAnchoredMetadata } = require('./comment-dedupe.js');
 
 const BLOCKER_FAILED_CONCLUSIONS = new Set([
   'failure', 'cancelled', 'timed_out', 'action_required', 'startup_failure',
@@ -326,6 +326,24 @@ async function prepareGateBlockerPublish({ github: rawGithub, context, core }) {
   }
 }
 
+async function gateBlockerHeadIsCurrent({ github, owner, repo, pr, headSha, core }) {
+  const sha = String(headSha || '').trim();
+  if (!sha) {
+    return false;
+  }
+  try {
+    const { data: livePr } = await github.rest.pulls.get({ owner, repo, pull_number: pr });
+    if (livePr?.head?.sha !== sha) {
+      core.notice('Gate blocker action belongs to a superseded PR head; skipping comment update.');
+      return false;
+    }
+    return true;
+  } catch (error) {
+    core.warning(`Could not confirm the current PR head; skipping gate blocker comment: ${error.message}`);
+    return false;
+  }
+}
+
 async function upsertGateBlockerComment({ github: rawGithub, context, core, prNumber, headSha, body }) {
   const pr = Number(prNumber || 0);
   const sha = String(headSha || '').trim();
@@ -336,6 +354,7 @@ async function upsertGateBlockerComment({ github: rawGithub, context, core, prNu
   }
 
   const marker = `<!-- gate-blocker: pr=${pr} head=${sha.slice(0, 12)} -->`;
+  const targetAnchor = { pr: String(pr), head: sha.slice(0, 12) };
   if (!text || !text.includes('## Why this pull request is not merged')) {
     const { owner, repo } = context.repo;
     let github = rawGithub;
@@ -344,21 +363,44 @@ async function upsertGateBlockerComment({ github: rawGithub, context, core, prNu
     } catch (error) {
       core.warning(`Failed to wrap GitHub client: ${error.message}`);
     }
+    if (!await gateBlockerHeadIsCurrent({ github, owner, repo, pr, headSha: sha, core })) {
+      return;
+    }
     const comments = await github.paginate(github.rest.issues.listComments, {
       owner,
       repo,
       issue_number: pr,
       per_page: 100,
     });
-    const existing = comments.find(comment => GATE_BLOCKER_ANCHOR.test(comment?.body || ''));
-    if (existing?.id) {
+    const prKey = String(pr);
+    const gateBlockers = comments.filter(comment => {
+      const info = extractAnchoredMetadata(comment?.body, GATE_BLOCKER_ANCHOR);
+      return info && info.pr === prKey;
+    });
+    for (const comment of gateBlockers) {
+      if (!comment?.id) {
+        continue;
+      }
       await github.rest.issues.deleteComment({
         owner,
         repo,
-        comment_id: existing.id,
+        comment_id: comment.id,
       });
+    }
+    if (gateBlockers.length) {
       core.notice('Removed gate blocker comment because Gate is green.');
     }
+    return;
+  }
+
+  const { owner, repo } = context.repo;
+  let github = rawGithub;
+  try {
+    github = await ensureRateLimitWrapped({ github: rawGithub, core, env: process.env });
+  } catch (error) {
+    core.warning(`Failed to wrap GitHub client: ${error.message}`);
+  }
+  if (!await gateBlockerHeadIsCurrent({ github, owner, repo, pr, headSha: sha, core })) {
     return;
   }
 
