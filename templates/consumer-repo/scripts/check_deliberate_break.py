@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import importlib.util
 import json
 import os
 import re
@@ -1957,7 +1958,15 @@ def main(argv: list[str] | None = None) -> int:
         print(marker_hint, file=sys.stderr)
     _write_github_output(verdict=str(result["verdict"]))
     if args.artifact_out is not None and result.get("verdict") != VERDICT_SKIPPED:
-        from scripts.verifier.gate_deliberate_break_evidence import build_gate_artifact_document
+        helper_path = (
+            Path(__file__).resolve().parent / "verifier" / "gate_deliberate_break_evidence.py"
+        )
+        spec = importlib.util.spec_from_file_location("gate_deliberate_break_evidence", helper_path)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"unable to load gate deliberate-break helper from {helper_path}")
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
+        build_gate_artifact_document = helper.build_gate_artifact_document
 
         pull_number = args.pull_number
         if pull_number is None:

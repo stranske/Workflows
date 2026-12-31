@@ -988,6 +988,26 @@ function checkCoverageSqlite(value, tempDir, ordinal, execFile) {
 // timeout or a maxBuffer overflow relies on that handler finishing. A
 // timed-out read fails closed as extraction_byte_or_read (never a byte bound).
 const ARTIFACT_UNZIP_TIMEOUT_MS = 15000;
+function readArtifactZipMemberText(archiveBuffer, memberName, execFile = execFileSync, unzipTimeoutMs = ARTIFACT_UNZIP_TIMEOUT_MS) {
+  if (!Number.isInteger(unzipTimeoutMs) || unzipTimeoutMs <= 0) {
+    throw new RangeError('unzipTimeoutMs must be a positive integer');
+  }
+  const unzipBound = { timeout: unzipTimeoutMs, killSignal: 'SIGKILL' };
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'verifier-zip-member-'));
+  const archivePath = path.join(tempDir, 'artifact.zip');
+  try {
+    fs.writeFileSync(archivePath, archiveBuffer);
+    const rawValue = Buffer.from(execFile('unzip', ['-p', archivePath, memberName], {
+      maxBuffer: 4 * 1024 * 1024,
+      ...unzipBound,
+    }));
+    if (rawValue.includes(0)) throw new Error('NUL byte in text artifact member');
+    const value = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(rawValue);
+    return value.startsWith('\ufeff') ? `\ufeff${value.slice(1).trim()}` : value.trim();
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
 function extractArtifactArchiveText({ archiveBuffer, maxEntries, maxChars, maxBytes = maxChars * 4, captureDirectory, selectedMembers, execFile = execFileSync, unzipTimeoutMs = ARTIFACT_UNZIP_TIMEOUT_MS }) {
   // Zero would disable the bound; non-integers make execFileSync throw.
   if (!Number.isInteger(unzipTimeoutMs) || unzipTimeoutMs <= 0) {
@@ -2285,9 +2305,10 @@ async function fetchVerifierEvidence({
           failArtifact('extraction_incomplete', `artifact ${artifact.id}`, activeArtifactRequired && !extracted?.selectedCaptureComplete);
         }
         if (!extracted?.rawCaptureComplete && (extracted?.truncated || !extracted?.text)) artifactIncomplete = true;
-        if (gateDeliberateBreakArtifact && extracted?.text) {
+        if (gateDeliberateBreakArtifact) {
+          const gateMemberName = gateDeliberateBreakBindings[0]?.artifact_filename || 'gate-deliberate-break.json';
           try {
-            const parsed = JSON.parse(extracted.text);
+            const parsed = JSON.parse(readArtifactZipMemberText(archiveBuffer, gateMemberName));
             if (parsed?.schema === 'gate-deliberate-break/v1') {
               gateDeliberateBreakEvidence = {
                 binding: gateDeliberateBreakBindings[0],
@@ -3072,6 +3093,7 @@ async function buildVerifierContext({
     dispatchContext:context,
     pullRequest:pull,
     referenceTexts: closingIssues.map((issue) => issue.body || ''),
+    evidenceTexts: acceptanceCriteriaTexts,
     sourceIssues: closingIssues,
     referenceSourcesComplete: closingIssueDiscovery.status === 'included',
     associatedCommitShas: [pull.head?.sha, pull.merge_commit_sha],
