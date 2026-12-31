@@ -208,6 +208,31 @@ function normalizeSelectionOptions(options = {}) {
   };
 }
 
+function positiveTimestampGapsMs(sortedDescTimestamps = []) {
+  const gaps = [];
+  for (let index = 1; index < sortedDescTimestamps.length; index += 1) {
+    const gap =
+      sortedDescTimestamps[index - 1] - sortedDescTimestamps[index];
+    if (gap > 0) {
+      gaps.push(gap);
+    }
+  }
+  return gaps;
+}
+
+function medianPositiveTimestampGapMs(sortedDescTimestamps = []) {
+  const gaps = positiveTimestampGapsMs(sortedDescTimestamps);
+  if (gaps.length === 0) {
+    return 0;
+  }
+  gaps.sort((left, right) => left - right);
+  const mid = Math.floor(gaps.length / 2);
+  if (gaps.length % 2 === 1) {
+    return gaps[mid];
+  }
+  return Math.floor((gaps[mid - 1] + gaps[mid]) / 2);
+}
+
 function computeWindowLastPage({
   firstPageArtifacts = [],
   totalCount,
@@ -224,17 +249,33 @@ function computeWindowLastPage({
   if (timestamps.length === 0) {
     return totalPages;
   }
-  const newestMs = Math.max(...timestamps);
-  const oldestMs = Math.min(...timestamps);
-  if (oldestMs < selectionWindowMs) {
-    return 1;
-  }
   if (firstPageArtifacts.length < perPage || totalPages === 1) {
     return 1;
   }
+  const newestMs = Math.max(...timestamps);
+  const oldestMs = Math.min(...timestamps);
+  const sortedDesc = [...timestamps].sort((left, right) => right - left);
   const pageSpanMs = Math.max(newestMs - oldestMs, 1);
-  const windowDepthMs = Math.max(newestMs - selectionWindowMs, pageSpanMs);
-  const estimatedPages = Math.ceil(windowDepthMs / pageSpanMs);
+  const typicalGapMs = medianPositiveTimestampGapMs(sortedDesc);
+  const denseSpanMs =
+    typicalGapMs > 0
+      ? Math.max(typicalGapMs * Math.max(sortedDesc.length - 1, 1), 1)
+      : pageSpanMs;
+  const spanForEstimate = Math.min(pageSpanMs, denseSpanMs);
+  const windowDepthMs = Math.max(newestMs - selectionWindowMs, spanForEstimate);
+  const needsDepthEstimate =
+    oldestMs > selectionWindowMs ||
+    (oldestMs < selectionWindowMs && firstPageArtifacts.length >= perPage);
+  if (!needsDepthEstimate) {
+    return 1;
+  }
+  let estimatedPages = Math.ceil(windowDepthMs / spanForEstimate);
+  if (oldestMs > selectionWindowMs) {
+    estimatedPages = Math.max(
+      estimatedPages,
+      1 + Math.ceil((oldestMs - selectionWindowMs) / spanForEstimate)
+    );
+  }
   return Math.min(totalPages, Math.max(1, estimatedPages));
 }
 
