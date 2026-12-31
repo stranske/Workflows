@@ -1535,4 +1535,4 @@ def test_run_reports_pending_candidates_after_turn(
         for label in ("codex", "claude")
     }
     _run_with_turn_results(tmp_path, monkeypatch, succeeded=True, turn_outputs=turn_outputs)
-    assert "after turn 1," in capsys.readouterr().out
+    assert "after turn 1, 2 pending, meta_status=absent" in capsys.readouterr().out
