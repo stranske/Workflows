@@ -177,3 +177,26 @@ Delivery state at round-7 check:
 | Maint 71 [52934886130](https://github.com/stranske/Workflows/actions/runs/52934886130) (`08:53Z`) | Dispatched Maint 68 refresh for `review_blocked` / `stable_base_refresh_required`; PAEM remained `pending(seal_pending)` |
 
 Closer lane cannot satisfy A2 without merge of #2701 to PAEM `main` and a passing re-run of default-branch `gh api` + `detect`.
+
+## Live verification round 8 — 2026-12-31T09:32Z
+
+Re-ran T1–T3 / A2 on PAEM **default branch** (local worktree `orch/issue-6764`, Workflows checkout at branch HEAD):
+
+| Check | Result |
+| --- | --- |
+| T1 retained row (PAEM, after cutoff) | `52911805173` `success` `2026-12-31T05:54:11Z` (list includes newer PAEM successes e.g. `52938309571` `2026-12-31T09:18:11Z`) |
+| `gh api …/check_deliberate_break.py --jq '.sha'` | `c46ed79c87bbac1e70eb029a5fc0dbfc00ee5ab9` |
+| `detect` (saved main file) | `{"status": "edited", "reason": "content was never a Workflows version", "base_blob": "ebcb9f7db2d89bdd8ee07277bf79cf1b41f00b02", "versions_checked": 95}` |
+
+**A2:** not satisfied — PAEM `main` blob and detect unchanged from rounds 2–7.
+
+Delivery state at round-8 check:
+
+| Item | Value |
+| --- | --- |
+| [Portable-Alpha-Extension-Model#2701](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2701) | Open, `MERGEABLE`, head `4feb1be8…`; Gate failing (`Path classification failed`, `generated delivery seal`, `classify changed paths`, `gate-summary`) |
+| Unresolved P2 threads | Still 2 open on synced gate-helper scripts |
+| Maint 68 [52938309571](https://github.com/stranske/Workflows/actions/runs/52938309571) (`09:18Z`) | `success`, PAEM in candidates; existing #2701 left open |
+| Maint 71 [52939018090](https://github.com/stranske/Workflows/actions/runs/52939018090) (`09:23Z`) | `success`; #2701 not merged to `main` in this round |
+
+Closer lane still cannot satisfy A2 without merge of #2701 and a passing default-branch `gh api` + `detect` re-run.
