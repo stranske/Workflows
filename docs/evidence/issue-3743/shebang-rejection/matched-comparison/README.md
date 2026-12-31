@@ -2,17 +2,17 @@
 
 Current matched comparison for the input bytes in input-bindings.json. summary.json, proof.tar.gz, path-lookup/, and replay-validation/ are historical receipts for earlier bytes. They are not this comparison.
 
-Check date: 2026-12-30
-cwd: `/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6676__closer`
-Interpreter: `/opt/anaconda3/bin/python` (3.12.2 | packaged by conda-forge | (main, Feb 16 2024, 20:54:21) [Clang 16.0.6 ])
+Check date: 2026-12-31
+cwd: `/home/runner/work/Workflows/Workflows`
+Interpreter: `/opt/hostedtoolcache/Python/3.14.11/x64/bin/python` (3.14.11 (main, Dec  9 2026, 00:29:10) [GCC 15.2.0])
 
 Selection: the twelve modules in replay-validation `baseline-command.json`,
 with only `tests/scripts/test_check_deliberate_break_shebang_rejection.py`
 added for the candidate. Both phases use `coverage.ini`, `-q -o addopts=`,
 and `-m not slow`.
 
-Baseline nodes: 385 (385 passed)
-Candidate nodes: 393 (393 passed)
+Baseline nodes: 401 (401 passed)
+Candidate nodes: 409 (409 passed)
 Added passing nodes: 8
 Removed nodes: 0
 Changed old outcomes: 0
