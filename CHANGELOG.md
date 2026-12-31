@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.70.15](https://github.com/stranske/Workflows/compare/v1.70.14...v1.70.15) (2026-12-31)
+
+
+### Bug Fixes
+
+* **autofix:** stop when the head changes during the formatter wait ([#6782](https://github.com/stranske/Workflows/issues/6782)) ([e096db6](https://github.com/stranske/Workflows/commit/e096db69468cd823e01b179f4eccf36cc303389e)), refs [#6778](https://github.com/stranske/Workflows/issues/6778)
+
 ## [1.70.14](https://github.com/stranske/Workflows/compare/v1.70.13...v1.70.14) (2026-12-31)
 
 
