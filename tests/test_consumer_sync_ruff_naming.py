@@ -233,6 +233,10 @@ def handoff_comment_still_cites_red_cr1309_job(body: str) -> bool:
 
 MANIFEST_PATH = REPO_ROOT / ".github" / "sync-manifest.yml"
 
+# Stable public exception synced from tools/llm_registry.py (trip-planner product).
+# Consumer repos ignore N818 on this file instead of an inline noqa in the source.
+N818_STABLE_PUBLIC_EXCEPTION_TARGETS: frozenset[str] = frozenset({"tools/llm_registry.py"})
+
 # Paths that failed `python ci / lint-ruff` on stranske/Doc-Lineage#240
 # (run 48218525195, job 148015936311) with Ruff N816 / N806 diagnostics.
 DOC_LINEAGE_RUFF_NAMING_PATHS: tuple[str, ...] = (
@@ -266,6 +270,11 @@ src = ["src", "tests"]
 select = ["E", "F", "I", "N", "W", "UP", "B", "C4", "SIM"]
 ignore = ["E501"]
 
+[tool.ruff.lint.per-file-ignores]
+"scripts/**/*.py" = ["N806", "N816"]
+"tools/**/*.py" = ["N806", "N816"]
+"tools/llm_registry.py" = ["N818"]
+
 [tool.ruff.lint.isort]
 known-first-party = ["counter_risk", "tools"]
 """
@@ -280,17 +289,28 @@ src = ["src", "tests"]
 select = ["E", "F", "I", "N", "W", "UP", "B", "C4", "SIM"]
 ignore = ["E501"]
 
+[tool.ruff.lint.per-file-ignores]
+"scripts/**/*.py" = ["N806", "N816"]
+"tools/**/*.py" = ["N806", "N816"]
+"tools/llm_registry.py" = ["N818"]
+
 [tool.ruff.lint.isort]
 known-first-party = ["doc_lineage", "tools"]
 """
 
 
 def _ruff_check(
-    paths: list[Path], *, select: str | None = None, cwd: Path | None = None
+    paths: list[Path],
+    *,
+    select: str | None = None,
+    ignore: str | None = None,
+    cwd: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     cmd = [sys.executable, "-m", "ruff", "check"]
     if select is not None:
         cmd.extend(["--isolated", "--select", select])
+    if ignore is not None:
+        cmd.extend(["--ignore", ignore])
     cmd.extend(str(path) for path in paths)
     return subprocess.run(
         cmd,
@@ -348,8 +368,20 @@ def test_synced_python_sources_pass_consumer_ruff_pep8_naming(
     missing = sorted(set(DOC_LINEAGE_RUFF_NAMING_PATHS) - relative)
     assert not missing, f"Reported Doc-Lineage paths missing from sync-manifest sources: {missing}"
 
-    result = _ruff_check(synced_python_sources, select="N")
+    strict_sources: list[Path] = []
+    stable_public_exception_sources: list[Path] = []
+    for path in synced_python_sources:
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        if rel in N818_STABLE_PUBLIC_EXCEPTION_TARGETS:
+            stable_public_exception_sources.append(path)
+        else:
+            strict_sources.append(path)
+
+    result = _ruff_check(strict_sources, select="N")
     assert result.returncode == 0, result.stdout + result.stderr
+    if stable_public_exception_sources:
+        allowed = _ruff_check(stable_public_exception_sources, select="N", ignore="N818")
+        assert allowed.returncode == 0, allowed.stdout + allowed.stderr
 
 
 def test_doc_lineage_reported_paths_pass_consumer_ruff_config(tmp_path: Path) -> None:
