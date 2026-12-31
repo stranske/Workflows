@@ -452,8 +452,20 @@ def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | 
         return break_paths[0]
 
     if re.search(r"ignore\s+extras", break_line, re.IGNORECASE):
+        mutation_targets: list[str] = []
         for match in re.finditer(
-            r"mutation\s+target[^`\n]{0,120}`(pa_core/config\.py)(?::\d+)?`",
+            r"mutation\s+target[^`\n]{0,120}`([^`]+)`",
+            markdown,
+            re.IGNORECASE,
+        ):
+            path = match.group(1).strip().split(":", 1)[0]
+            if path:
+                mutation_targets.append(path)
+        for path in mutation_targets:
+            if path != "pa_core/config.py":
+                return path
+        for match in re.finditer(
+            r"`(pa_core/config\.py)(?::\d+)?`",
             markdown,
             re.IGNORECASE,
         ):
