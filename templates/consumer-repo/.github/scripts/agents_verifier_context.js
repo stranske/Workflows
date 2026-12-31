@@ -1625,7 +1625,12 @@ async function fetchVerifierEvidence({
   for (const text of typedEvidenceTexts) {
     const positive = positiveEvidenceLines(text);
     if (positive.length) typedEvidenceLines.push(...positive);
-    else if (extractReferencedRunIds([text]).length) typedEvidenceLines.push(String(text));
+    else {
+      const bareRunLines = String(text || '').split('\n').filter((line) =>
+        !/^\s*\|[^\n]+\|[^|\n]+\|\s*\[View run\]\([^\n)]+\)\s*\|\s*$/i.test(line)
+        && extractReferencedRunIds([line]).length);
+      if (bareRunLines.length) typedEvidenceLines.push(...bareRunLines);
+    }
   }
   const proseReferenceTexts = [pullRequestBody, ...referenceTexts, ...commentBodies];
   const proseClassificationComplete = proseReferenceTexts.every(text =>
