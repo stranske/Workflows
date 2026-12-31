@@ -155,3 +155,25 @@ Delivery state at round-6 check:
 | Maint 71 [52930244972](https://github.com/stranske/Workflows/actions/runs/52930244972) (`08:19Z`) | `refresh: queued` (clears `2026-12-31T08:30:31Z`); PAEM `stable_base_refresh_required`; `1 consumer sync PR(s) have failing checks`; no merge of #2701 |
 
 Closer lane still cannot close A2 without sync-core sealing/merging #2701 and re-running default-branch `gh api` + `detect`.
+
+## Live verification round 7 — 2026-12-31T09:05Z
+
+Re-ran T1–T3 / A2 on PAEM **default branch** after Maint 68 refresh [52935269573](https://github.com/stranske/Workflows/actions/runs/52935269573) (`2026-12-31T08:56:27Z`, `success`, PAEM in candidates; log: existing sync PR #2701 left open):
+
+| Check | Result |
+| --- | --- |
+| T1 retained row (PAEM, after cutoff) | `52911805173` `success` `2026-12-31T05:54:11Z` (newer list head `52935269573` also `success` with PAEM) |
+| `gh api …/check_deliberate_break.py --jq '.sha'` | `c46ed79c87bbac1e70eb029a5fc0dbfc00ee5ab9` |
+| `detect` (Workflows branch checkout, saved main file) | `{"status": "edited", "reason": "content was never a Workflows version", "base_blob": "ebcb9f7db2d89bdd8ee07277bf79cf1b41f00b02", "versions_checked": 95}` |
+
+**A2:** not satisfied — PAEM `main` unchanged; deliverable still gated on [Portable-Alpha-Extension-Model#2701](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2701) seal/merge.
+
+Delivery state at round-7 check:
+
+| Item | Value |
+| --- | --- |
+| [Portable-Alpha-Extension-Model#2701](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2701) | Open, head `4feb1be8…` (unchanged after Maint 68 52935269573); Gate failing (`delivery_not_sealed:staging`, seal/classify/gate-summary) |
+| Unresolved P2 threads | Still 2 open (`PRRT_kwDOO15QxM7Kvc2m`, `PRRT_kwDOO15QxM7Kvc2n`) on synced gate-helper scripts; PR-head bytes still differ from Workflows `origin/main` for `maint-post-ci.js` / `formatter_first_gate_wait.js` |
+| Maint 71 [52934886130](https://github.com/stranske/Workflows/actions/runs/52934886130) (`08:53Z`) | Dispatched Maint 68 refresh for `review_blocked` / `stable_base_refresh_required`; PAEM remained `pending(seal_pending)` |
+
+Closer lane cannot satisfy A2 without merge of #2701 to PAEM `main` and a passing re-run of default-branch `gh api` + `detect`.
