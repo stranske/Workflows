@@ -537,6 +537,11 @@ def validate_fact_sets(
                         "as_reported_value must be null or omitted when value is null",
                         f"{fact_prefix}as_reported_value",
                     )
+                elif value is not None and as_reported_value is None:
+                    report.fail(
+                        "as_reported_value must be a finite number or omitted when value is present",
+                        f"{fact_prefix}as_reported_value",
+                    )
 
             term_kind = term.get("kind") if isinstance(term, dict) else None
             is_period_value = term_kind == "period_value"

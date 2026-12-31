@@ -464,6 +464,9 @@ def test_tracked_variable_typed_fields_validate() -> None:
     }
     assert list(validator.iter_errors(null_numeric_reported))
 
+    numeric_null_reported = {**typed, "as_reported_value": None}
+    assert list(validator.iter_errors(numeric_null_reported))
+
     bad_basis = {**typed, "text_basis": "scanned"}
     basis_errors = list(validator.iter_errors(bad_basis))
     assert any(

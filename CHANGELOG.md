@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.70.12](https://github.com/stranske/Workflows/compare/v1.70.11...v1.70.12) (2026-12-31)
+
+
+### Bug Fixes
+
+* **gate:** migrate [#6719](https://github.com/stranske/Workflows/issues/6719) acceptance out of issue-numbered script ([#6729](https://github.com/stranske/Workflows/issues/6729)) ([#6733](https://github.com/stranske/Workflows/issues/6733)) ([dff8361](https://github.com/stranske/Workflows/commit/dff83611d069b8104d1c0a9c0c24eeab50e7c1dd))
+
+## [1.70.11](https://github.com/stranske/Workflows/compare/v1.70.10...v1.70.11) (2026-12-31)
+
+
+### Bug Fixes
+
+* **contracts:** reject null as_reported_value when value is numeric ([#6761](https://github.com/stranske/Workflows/issues/6761)) ([1c9c0e1](https://github.com/stranske/Workflows/commit/1c9c0e1122c818f1ddc904f0dad5ca883a27d986))
+
 ## [1.70.10](https://github.com/stranske/Workflows/compare/v1.70.9...v1.70.10) (2026-12-30)
 
 
