@@ -123,9 +123,8 @@ jobs:
           python3 scripts/consumer_sync/check_consumer_sync_drift.py \
             --write-deliveries artifacts/maint-68-deliveries.json
 
-      # Scheduled job conclusion may be failure when drift blocks past the coverage lease.
-      # Health 71 dead-schedule detection keys off execution_liveness require_step so a
-      # completed compare is operational even when this step exits 1 (see #6800).
+      # Health 71 reads the success of "Record completed comparison" (below) to treat a
+      # finished drift comparison as operational even when this step exits 1 (#6800).
       - name: Compare consumer repos to templates
         id: compare
         env:
@@ -144,6 +143,10 @@ jobs:
             --repos "$repos_input" \
             --summary "$GITHUB_STEP_SUMMARY" \
             --report-json "$CONSUMER_SYNC_DRIFT_REPORT_JSON"
+
+      - name: Record completed comparison
+        if: ${{ !cancelled() && steps.compare.outputs.comparison_complete == 'true' }}
+        run: echo 'comparison completed'
 
       - name: Save the uncovered clock
         if: >-

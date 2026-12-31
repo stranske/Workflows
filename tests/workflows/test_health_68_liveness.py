@@ -25,6 +25,7 @@ def test_consumer_drift_detector_has_a_schedule() -> None:
 
 
 COMPARE_STEP = "Compare consumer repos to templates"
+COMPLETED_STEP = "Record completed comparison"
 
 
 def _job_if_selected(condition: str, context: dict[str, str]) -> bool:
@@ -252,6 +253,21 @@ def test_liveness_config_names_the_compare_step() -> None:
         if item["workflow"] == "health-68-consumer-sync-drift.yml"
     )
     assert entry["require_step"] == COMPARE_STEP
+    assert entry["completed_step"] == COMPLETED_STEP
+
+
+def test_liveness_config_completed_step_matches_workflow() -> None:
+    data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    step_names = [str(step.get("name") or "") for step in data["jobs"]["check-drift"]["steps"]]
+    assert COMPLETED_STEP in step_names
+
+    config = yaml.safe_load(Path("config/durable_tracker_liveness.yml").read_text(encoding="utf-8"))
+    entry = next(
+        item
+        for item in config["execution_liveness"]
+        if item["workflow"] == "health-68-consumer-sync-drift.yml"
+    )
+    assert entry["completed_step"] == COMPLETED_STEP
 
 
 def test_check_drift_publishes_whether_it_compared() -> None:

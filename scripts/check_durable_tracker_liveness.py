@@ -102,6 +102,20 @@ def _execution_liveness_require_step(repo: str, workflow_file: str) -> str | Non
     return None
 
 
+def _execution_liveness_completed_step(repo: str, workflow_file: str) -> str | None:
+    """Return the comparison-complete marker step for dead-schedule assessment."""
+    wf_file = _normalize_workflow_file(workflow_file)
+    for entry in _execution_liveness_entries():
+        if str(entry.get("workflow") or "") != wf_file:
+            continue
+        entry_repo = str(entry.get("repo") or "stranske/Workflows")
+        if entry_repo != repo:
+            continue
+        completed_step = entry.get("completed_step")
+        return str(completed_step) if completed_step else None
+    return None
+
+
 def _scheduled_run_executed_required_step(
     repo: str,
     run: dict[str, Any],
@@ -114,6 +128,22 @@ def _scheduled_run_executed_required_step(
         return False
     conclusion = run_step_conclusion(repo, run_id, require_step, token)
     return conclusion is not None and conclusion != "skipped"
+
+
+def _scheduled_run_is_good_for_dead_schedule(
+    repo: str,
+    run: dict[str, Any],
+    completed_step: str,
+    token: str,
+) -> bool:
+    """True when a scheduled run completed its comparison or succeeded outright."""
+    if str(run.get("conclusion") or "") == "success":
+        return True
+    run_id = run.get("id")
+    if run_id is None:
+        return False
+    marker = run_step_conclusion(repo, run_id, completed_step, token)
+    return marker == "success"
 
 
 def _load_config() -> list[dict[str, Any]]:
@@ -202,6 +232,7 @@ def _latest_executable_run(
     token: str,
     allowed_events: frozenset[str] | None = None,
     require_step: str | None = None,
+    completed_step: str | None = None,
     branch: str | None = None,
 ) -> dict[str, Any] | None:
     """Newest run of ``workflow_file`` that actually executed, or None.
@@ -245,7 +276,8 @@ def _latest_executable_run(
         )
 
     candidates: list[dict[str, Any]] = []
-    if require_step is None:
+    step_probe_name = completed_step if completed_step is not None else require_step
+    if step_probe_name is None:
         for event in events:
             page = 1
             while True:
@@ -291,6 +323,14 @@ def _latest_executable_run(
                 progressed = True
                 run = state["pending"].pop(0)
                 remaining_step_probes -= 1
+                if completed_step is not None:
+                    qualified = _scheduled_run_is_good_for_dead_schedule(
+                        repo, run, completed_step, token
+                    )
+                    if qualified:
+                        candidates.append(dict(run))
+                        state["complete"] = True
+                    continue
                 conclusion = run_step_conclusion(repo, run.get("id"), require_step, token)
                 if conclusion is not None and conclusion != "skipped":
                     candidate = dict(run)
@@ -985,21 +1025,20 @@ def _fetch_last_good_scheduled_run(
     workflow_file: str,
     token: str,
     *,
-    require_step: str | None = None,
+    completed_step: str | None = None,
 ) -> dict[str, Any] | None:
     """Return the newest successful scheduled run for ``workflow_file``, or None.
 
-    When ``require_step`` is set (Health 68 and other execution-liveness workflows),
-    the newest scheduled run where that step actually ran counts as "good" even if the
-    job failed with an operational drift signal.
+    When ``completed_step`` is set (Health 68 dead-schedule probing), the newest
+    scheduled run that succeeded or reached that marker step counts as "good".
     """
-    if require_step:
+    if completed_step:
         executed = _latest_executable_run(
             repo,
             workflow_file,
             token,
             allowed_events=frozenset({"schedule"}),
-            require_step=require_step,
+            completed_step=completed_step,
         )
         return executed
 
@@ -1174,20 +1213,20 @@ def _scan_dead_schedules(
                 workflow_names[wf_file] = str(run["name"])
 
         for wf_file, wf_runs in sorted(by_workflow.items()):
-            require_step = _execution_liveness_require_step(repo, wf_file)
-            if require_step:
+            completed_step = _execution_liveness_completed_step(repo, wf_file)
+            if completed_step:
                 filtered_runs: list[dict[str, Any]] = []
                 step_lookup_failed = False
                 for run in wf_runs:
                     try:
-                        executed = _scheduled_run_executed_required_step(
-                            repo, run, require_step, token
+                        operational = _scheduled_run_is_good_for_dead_schedule(
+                            repo, run, completed_step, token
                         )
                     except Exception as exc:
                         not_read.append({"repo": repo, "workflow": wf_file, "error": str(exc)})
                         step_lookup_failed = True
                         break
-                    if executed:
+                    if operational:
                         continue
                     filtered_runs.append(run)
                 if step_lookup_failed:
@@ -1219,7 +1258,7 @@ def _scan_dead_schedules(
 
             try:
                 last_good = _fetch_last_good_scheduled_run(
-                    repo, wf_file, token, require_step=require_step
+                    repo, wf_file, token, completed_step=completed_step
                 )
             except Exception as exc:
                 not_read.append({"repo": repo, "workflow": wf_file, "error": str(exc)})
@@ -1653,9 +1692,9 @@ def manage_dead_schedules(
             if not read_failed and close_reason is None:
                 if cache_key not in last_good_cache:
                     try:
-                        require_step = _execution_liveness_require_step(repo, wf_file)
+                        completed_step = _execution_liveness_completed_step(repo, wf_file)
                         last_good_cache[cache_key] = _fetch_last_good_scheduled_run(
-                            repo, wf_file, auth, require_step=require_step
+                            repo, wf_file, auth, completed_step=completed_step
                         )
                     except Exception as exc:
                         not_read.append({"repo": repo, "workflow": wf_file, "error": str(exc)})
@@ -1669,8 +1708,12 @@ def manage_dead_schedules(
                         > _parse_iso(str(issue["created_at"]))
                     ):
                         run_url = last_good.get("html_url") or last_good["created_at"]
+                        if str(last_good.get("conclusion") or "") == "success":
+                            recovery = "succeeded"
+                        else:
+                            recovery = "completed its comparison (drift reported)"
                         close_reason = (
-                            "first good scheduled run succeeded after this issue was opened: "
+                            f"first good scheduled run {recovery} after this issue was opened: "
                             f"{run_url} ({last_good['created_at']})"
                         )
 

@@ -54,6 +54,7 @@ def test_remote_tree_transport_failure_preserves_unknown(error_type, failed_stag
 
 def test_manual_repo_selection_preserves_valid_fleet_canaries(tmp_path, monkeypatch) -> None:
     configured = Path("config/consumer_sync_canaries.json")
+    github_output = tmp_path / "github-output.txt"
     args = SimpleNamespace(
         repos="stranske/trip-planner",
         manifest=".github/sync-manifest.yml",
@@ -65,11 +66,15 @@ def test_manual_repo_selection_preserves_valid_fleet_canaries(tmp_path, monkeypa
     monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
     monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [])
     monkeypatch.setattr(check_consumer_sync_drift, "select_read_token", read_token)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(github_output))
 
     assert check_consumer_sync_drift.main() == 1
     assert read_token.call_args.kwargs["repos"] == ["stranske/trip-planner"]
     report = json.loads(Path(args.report_json).read_text(encoding="utf-8"))
     assert report["errors"] == ["No GitHub token available for cross-repo reads"]
+    assert not github_output.exists() or "comparison_complete=true" not in github_output.read_text(
+        encoding="utf-8"
+    )
 
 
 def test_canary_config_validates_authority_before_scoping(tmp_path) -> None:
@@ -142,11 +147,14 @@ def test_main_caches_failed_blob_reads_by_repo_and_sha(tmp_path, monkeypatch) ->
         ),
     )
     monkeypatch.setattr(check_consumer_sync_drift, "remote_blob_text", read_blob)
+    github_output = tmp_path / "github-output.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(github_output))
 
     assert check_consumer_sync_drift.main() == 1
     assert Counter(call.args for call in read_blob.call_args_list) == Counter(
         {(session, repo, "unreadable-sha"): 1 for repo in repos}
     )
+    assert "comparison_complete=true" in github_output.read_text(encoding="utf-8")
     report = json.loads(report_path.read_text())
     expected_drift = [f"{repo}: {entry.target}" for repo in repos for entry in entries]
     expected_gate = [f"gate triggers: {repo} unknown (Gate unreadable)" for repo in repos]
