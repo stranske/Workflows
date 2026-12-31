@@ -196,6 +196,19 @@ MANIFEST_ERROR_LOG_TAIL = """\
 2026-12-27T17:58:48.5285986Z Cleaning up orphan processes
 """
 
+CLONE_RATE_LIMIT_THEN_UPLOAD_503_LOG = """\
+2026-12-27T20:47:24.6605683Z ##[group]Run repo_full="$TARGET_REPOSITORY"
+2026-12-27T20:47:24.6615000Z ##[endgroup]
+2026-12-27T20:47:28.6388342Z GraphQL: API rate limit already exceeded for user ID 23046322.
+2026-12-27T20:47:28.6422734Z ##[error]Process completed with exit code 1.
+2026-12-27T20:47:28.6507591Z ##[group]Run mkdir -p artifacts/consumer-sync-results
+2026-12-27T20:47:28.6995095Z ##[endgroup]
+2026-12-27T20:47:28.7000000Z ##[group]Run actions/upload-artifact@v7
+2026-12-27T20:47:28.7100000Z ##[endgroup]
+2026-12-27T20:47:29.2902266Z Error: Failed to upload artifact: HTTP 503 Service Unavailable
+2026-12-27T20:47:29.9327760Z ##[error]Process completed with exit code 1.
+"""
+
 API_422_LOG_TAIL = """\
 2026-12-12T05:04:54.9114647Z M\tscripts/api_client.py
 2026-12-12T05:04:54.9114972Z M\tscripts/validate_run_contract.py
@@ -285,6 +298,44 @@ def test_names_only_failed_repositories() -> None:
         assert "stranske/Orchestrator" not in body
         assert "stranske/Template" not in body
         assert "Trigger:** `schedule` on `main` (2159239)" in body
+
+
+def test_error_excerpt_matches_named_failed_step_not_later_always_step() -> None:
+    """Quote the first failed step's error when a later always() step also fails (Workflows#6896)."""
+    jobs = [
+        {
+            "id": 161320103153,
+            "name": "Sync stranske/Orchestrator",
+            "conclusion": "failure",
+            "steps": [
+                {"name": "Clone consumer repo", "conclusion": "failure"},
+                {"name": "Upload sync result artifact", "conclusion": "failure"},
+            ],
+        }
+    ]
+    desc = mod.describe_sync_failure(
+        fetch_jobs=lambda: jobs,
+        fetch_log=lambda _job_id: CLONE_RATE_LIMIT_THEN_UPLOAD_503_LOG,
+    )
+    assert "Clone consumer repo" in desc.failure_details_markdown
+    assert (
+        "GraphQL: API rate limit already exceeded for user ID 23046322."
+        in desc.failure_details_markdown
+    )
+    assert "HTTP 503" not in desc.failure_details_markdown
+
+
+def test_maint68_upload_artifact_always_is_intentional_not_alarm_defect() -> None:
+    """Upload sync result artifact runs under always() by design; excerpt scoping is the fix."""
+    doc = yaml.safe_load(MAINT_68_PATH.read_text(encoding="utf-8"))
+    upload_steps = [
+        step
+        for job in doc.get("jobs", {}).values()
+        for step in job.get("steps", [])
+        if step.get("name") == "Upload sync result artifact"
+    ]
+    assert upload_steps, "expected Upload sync result artifact step in maint-68"
+    assert all(step.get("if") == "always()" for step in upload_steps)
 
 
 def test_error_line_names_the_cause() -> None:

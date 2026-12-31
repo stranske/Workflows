@@ -386,6 +386,74 @@ def _is_secondary_error_line(line: str) -> bool:
     return bool(_ERROR_LINE_RE.search(stripped))
 
 
+def _split_log_into_step_segments(log_text: str) -> list[str]:
+    """Split a job log into per-step chunks at ``Process completed with exit code`` lines."""
+    segments: list[list[str]] = []
+    current: list[str] = []
+    for raw_line in log_text.splitlines():
+        current.append(raw_line)
+        clean = _clean_log_line(raw_line)
+        if _EXIT_CODE_RE.search(clean.strip()):
+            segments.append(current)
+            current = []
+    if current:
+        segments.append(current)
+    return ["\n".join(segment) for segment in segments if segment]
+
+
+def _failed_step_index(job: Mapping[str, Any]) -> int | None:
+    """Return the index of the first failed step among executed (non-skipped) steps."""
+    steps = job.get("steps")
+    if not isinstance(steps, Sequence) or isinstance(steps, (str, bytes)):
+        return None
+    executed = [
+        step
+        for step in steps
+        if isinstance(step, Mapping) and step.get("conclusion") not in {None, "skipped"}
+    ]
+    for idx, step in enumerate(executed):
+        if step.get("conclusion") in _FAILED_CONCLUSIONS:
+            return idx
+    return None
+
+
+_EXIT_CODE_ZERO_RE = re.compile(r"process completed with exit code 0\b", re.IGNORECASE)
+
+
+def _failure_segment_indices(segments: Sequence[str]) -> list[int]:
+    """Return segment indexes that end with a non-zero step exit."""
+    indices: list[int] = []
+    for idx, segment in enumerate(segments):
+        for raw_line in segment.splitlines():
+            clean = _clean_log_line(raw_line).strip()
+            if not _EXIT_CODE_RE.search(clean):
+                continue
+            if _EXIT_CODE_ZERO_RE.search(clean):
+                break
+            indices.append(idx)
+            break
+    return indices
+
+
+def log_text_for_failed_step(log_text: str, job: Mapping[str, Any]) -> str:
+    """Return the job log slice for the first failed step named in ``job``."""
+    if _failed_step_index(job) is None:
+        return log_text
+    segments = _split_log_into_step_segments(log_text)
+    if not segments:
+        return log_text
+    failure_indices = _failure_segment_indices(segments)
+    if failure_indices:
+        return segments[failure_indices[0]]
+    if len(segments) == 1:
+        return segments[0]
+    failed_idx = _failed_step_index(job)
+    assert failed_idx is not None
+    if failed_idx < len(segments):
+        return segments[failed_idx]
+    return segments[-1]
+
+
 def extract_error_excerpt(
     log_text: str,
     *,
@@ -572,7 +640,10 @@ def describe_sync_failure(
             )
             continue
 
-        excerpt = tuple(extract_error_excerpt(log_text, max_following_lines=max_following_lines))
+        step_log = log_text_for_failed_step(log_text, job)
+        excerpt = tuple(
+            extract_error_excerpt(step_log, max_following_lines=max_following_lines)
+        )
         details.append(
             FailedJobDetail(
                 job_name=job_name,
