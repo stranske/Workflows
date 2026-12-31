@@ -52,3 +52,27 @@ Output (Workflows checkout at `origin/main`):
 - `detect` on main file is `"status": "edited"`, not `not_edited`.
 
 Maint 68 run **52911805173** opened [Portable-Alpha-Extension-Model#2701](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2701) with product-edit replace recorded on [Workflows#6775](https://github.com/stranske/Workflows/issues/6775). PR head blob is `875c1166b814449637f4851a73dd27eb3e88992b`; detect on that head file returns `"status": "not_edited"`. Delivery to **main** is pending Maint 71 seal/merge (PR in `sync:delivery-staging`, Gate: `delivery_not_sealed:staging`).
+
+## Live verification round 2 — 2026-12-31T06:32Z
+
+Re-ran A2 commands on PAEM **default branch** (unchanged):
+
+| Check | Result |
+| --- | --- |
+| `gh api …/check_deliberate_break.py --jq '.sha'` | `c46ed79c87bbac1e70eb029a5fc0dbfc00ee5ab9` (still the pre-sync deliberate-break blob) |
+| `detect` on saved main file | `{"status": "edited", "reason": "content was never a Workflows version", "versions_checked": 94}` |
+
+Supplemental (sync PR head `refs/pull/2701/head`, not part of A2 wording):
+
+| Check | Result |
+| --- | --- |
+| PR head blob | `875c1166b814449637f4851a73dd27eb3e88992b` |
+| `detect` on PR head file | `{"status": "not_edited", "reason": "matches a Workflows version (python semantics)", "versions_checked": 1}` |
+
+### A2 blocker (sync-core)
+
+[Portable-Alpha-Extension-Model#2701](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2701) remains **open** on `sync/workflows-candidate` (`sync:delivery-staging`). Gate failure on head `f45aea27…` is expected pre-seal (`delivery_not_sealed:staging`).
+
+Maint 71 run [52915507591](https://github.com/stranske/Workflows/actions/runs/52915507591) (2026-12-31T06:24:16Z) reports `seal: stranske/Portable-Alpha-Extension-Model#2701 pending(seal_pending)` with `review_state: blocked` — two unresolved P2 inline threads from `chatgpt-codex-connector[bot]` on synced `.github/scripts/maint-post-ci.js` and `formatter_first_gate_wait.js`. Closer cannot dispatch `maint-71-merge-sync-prs.yml` from this lane (orchestrator gh guard).
+
+**Re-verify A2 after** Maint 71 seals and merges #2701, then re-run the default-branch `gh api` + `detect` commands on PAEM `main`.
