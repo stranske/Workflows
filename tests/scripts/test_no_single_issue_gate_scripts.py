@@ -25,9 +25,6 @@ _ALLOWED_LEGACY_ISSUE_NAMED_SCRIPTS: dict[str, str] = {
     "scripts/issue_6358_acceptance.py": (
         "Canonical keepalive acceptance for open #6358 until monthly extend --extend-pick gates ship."
     ),
-    "scripts/issue_6573_acceptance.py": (
-        "Canonical keepalive acceptance for open #6573 until gate-pending pytest gates ship."
-    ),
     "scripts/issue_6642_acceptance.py": (
         "Canonical keepalive acceptance for open #6642 until streak regression gates ship."
     ),

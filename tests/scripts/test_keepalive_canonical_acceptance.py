@@ -53,22 +53,6 @@ def test_patch_unknown_issue_number_is_noop() -> None:
     assert patch_issue_body_for_extractable_gates(999999, body) == body
 
 
-def test_patch_pr_6573_legacy_acceptance_yields_pytest_gates() -> None:
-    from scripts.issue_6573_acceptance import PR_ACCEPTANCE_CRITERIA_SECTION
-
-    legacy = """### Acceptance Criteria
-The PR is complete when ALL of these are satisfied:
-
-- [ ] Named test: `test_a_head_without_a_gate_run_shows_a_pending_gate` in `tests/workflows/test_gate_pending_status.py`.
-- [ ] Deliberate-break, then revert: remove the check for an existing status; the named test fails; revert.
-"""
-    patched = patch_pr_body_for_extractable_gates(6573, legacy)
-    commands = extract_commands(patched)
-    assert len(commands) == 4
-    assert commands == extract_commands(PR_ACCEPTANCE_CRITERIA_SECTION)
-    assert "deliberate-break:" in patched
-
-
 def test_patch_pr_6642_legacy_acceptance_yields_gate_commands() -> None:
     legacy = """### Tasks
 - [x] Test the streak increment on Gate waits with no agent run at `.github/scripts/keepalive_loop.js:5046`.
