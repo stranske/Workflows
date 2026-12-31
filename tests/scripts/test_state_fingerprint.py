@@ -755,18 +755,28 @@ def test_storage_from_name_rejects_unknown_backend() -> None:
         state_fingerprint._storage_from_name("bogus", "wf")
 
 
+@pytest.mark.parametrize(
+    ("outputs", "appended"),
+    [
+        pytest.param(
+            {"should_run": "true", "reason": "état=modifié"},
+            "should_run=true\nreason=état=modifié\n",
+            id="utf8-values",
+        ),
+        pytest.param({}, "", id="empty-outputs"),
+    ],
+)
 def test_write_github_output_appends_lines_to_target_file(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, outputs: dict[str, str], appended: str
 ) -> None:
     output_path = tmp_path / "github_output.txt"
-    output_path.write_text("existing=1\n", encoding="utf-8")
+    existing = "existing=1\n"
+    output_path.write_text(existing, encoding="utf-8")
     monkeypatch.setenv("GITHUB_OUTPUT", str(output_path))
 
-    state_fingerprint._write_github_output({"should_run": "true", "reason": "fingerprint-changed"})
+    state_fingerprint._write_github_output(outputs)
 
-    assert output_path.read_text(encoding="utf-8") == (
-        "existing=1\nshould_run=true\nreason=fingerprint-changed\n"
-    )
+    assert output_path.read_text(encoding="utf-8") == existing + appended
 
 
 def test_write_github_output_passes_all_lines_to_writelines_once(
