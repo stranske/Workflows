@@ -310,10 +310,10 @@ def test_retained_matched_comparison_meets_the_acceptance_contract():
     module = load_compare()
     summary = module["validate_retained"](ROOT)
     comparison = summary["comparison"]
-    assert comparison["baseline_nodes"] == 401
-    assert comparison["candidate_nodes"] == 409
-    assert comparison["baseline_pass"] == 401
-    assert comparison["candidate_pass"] == 409
+    assert comparison["baseline_nodes"] == 403
+    assert comparison["candidate_nodes"] == 411
+    assert comparison["baseline_pass"] == 403
+    assert comparison["candidate_pass"] == 411
     assert len(comparison["added_nodes"]) == 8
     assert comparison["added_outcomes"] == ["passed"] * 8
     assert comparison["removed_nodes"] == []
@@ -349,7 +349,10 @@ def test_retained_coverage_matches_current_helper_statements(phase):
     module = load_compare()
     report = EVIDENCE / "matched-comparison" / f"{phase}.json"
     recorded = module["file_views"](json.loads(report.read_text(encoding="utf-8")))
-    coverage = Coverage(config_file=str(ROOT / module["COVERAGE_INI"]))
+    coverage = Coverage(
+        config_file=str(ROOT / module["COVERAGE_INI"]),
+        data_file=None,
+    )
     for helper in module["HELPERS"]:
         _, statements, excluded, _, _ = coverage.analysis2(str(ROOT / helper))
         assert recorded[helper]["statements"] == set(statements) | set(excluded), helper

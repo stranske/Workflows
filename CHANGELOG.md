@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.70.16](https://github.com/stranske/Workflows/compare/v1.70.15...v1.70.16) (2026-12-31)
+
+
+### Bug Fixes
+
+* **contracts:** reject impossible tracked-variable calendar dates ([#6797](https://github.com/stranske/Workflows/issues/6797)) ([0e18ef4](https://github.com/stranske/Workflows/commit/0e18ef440387c9a37619a86b862df2292bb05e6e)), refs [#6769](https://github.com/stranske/Workflows/issues/6769)
+* **gate-blocker:** verify PR head before deleting blocker comment ([#6781](https://github.com/stranske/Workflows/issues/6781)) ([f84fe65](https://github.com/stranske/Workflows/commit/f84fe65ac1e6cf7de0c8d852e23a1f7b6b4e298d))
+* **health-71:** Health 68 drift failures are not dead schedules ([#6800](https://github.com/stranske/Workflows/issues/6800)) ([#6823](https://github.com/stranske/Workflows/issues/6823)) ([4d9a1c5](https://github.com/stranske/Workflows/commit/4d9a1c5d3e6e515617f9016351daa5d70d2d8907))
+* **health-85:** finish scheduled runs when backfill halts mid-fleet ([#6822](https://github.com/stranske/Workflows/issues/6822)) ([06b8104](https://github.com/stranske/Workflows/commit/06b8104b70d13473228d314ca239462d79adaf21))
+* **langchain:** align verdict_extract output write with trip-planner ([#6809](https://github.com/stranske/Workflows/issues/6809)) ([ec1f731](https://github.com/stranske/Workflows/commit/ec1f731448394582fb01d5b06bea7bc15ed1beaf))
+* **ledger_validate:** drop unused noqa suppressions for maint-68 sync ([#6812](https://github.com/stranske/Workflows/issues/6812)) ([58d6a1f](https://github.com/stranske/Workflows/commit/58d6a1f5678ad7f7a825dcccacbab0bcd957ab42))
+* **maint52:** reject co-resolves as task-2 pair log evidence ([#6811](https://github.com/stranske/Workflows/issues/6811)) ([#6824](https://github.com/stranske/Workflows/issues/6824)) ([843173c](https://github.com/stranske/Workflows/commit/843173c7e1fff4401c079d768ef0b30cf854ac16))
+* **sync:** align check_docs_drift removeprefix with trip-planner ([#6785](https://github.com/stranske/Workflows/issues/6785)) ([#6813](https://github.com/stranske/Workflows/issues/6813)) ([4b3fb5c](https://github.com/stranske/Workflows/commit/4b3fb5c36072083791447aa8747b7962aa8bfe5d))
+* **sync:** align decode_raw_input BOM strip with trip-planner ([#6805](https://github.com/stranske/Workflows/issues/6805)) ([e5bb200](https://github.com/stranske/Workflows/commit/e5bb2004024fb54442a7f3b50225c99dccda2624))
+* **sync:** align NativeCapacityUnavailable declaration with trip-planner ([#6820](https://github.com/stranske/Workflows/issues/6820)) ([c729791](https://github.com/stranske/Workflows/commit/c729791568446101fe75fe672fb17717f08d94f6))
+* **sync:** drop stale ARG002 noqa on EmbeddingProvider.supports_model ([#6818](https://github.com/stranske/Workflows/issues/6818)) ([2282715](https://github.com/stranske/Workflows/commit/2282715d4e405b335d0c9484dc0d67988465c4e7))
+* **sync:** reconcile discover_model_catalog noqa with trip-planner ([#6817](https://github.com/stranske/Workflows/issues/6817)) ([d091e84](https://github.com/stranske/Workflows/commit/d091e849a885c0fabc846520cb56b80ce1339c32))
+* **tools:** drop redundant abstractmethod pass stubs in LLMProvider ([#6819](https://github.com/stranske/Workflows/issues/6819)) ([bd51c8d](https://github.com/stranske/Workflows/commit/bd51c8dfcee2abef53bf0635f512509a2f4b5ec5))
+
 ## [1.70.15](https://github.com/stranske/Workflows/compare/v1.70.14...v1.70.15) (2026-12-31)
 
 

@@ -1602,9 +1602,27 @@ def test_throttled_publication_waits_and_still_publishes(tmp_path, monkeypatch):
     assert slept == [7.0]
 
 
+def test_hard_failure_exit_treats_backfill_halt_as_recoverable():
+    row = {"error": budget.BACKFILL_WALL_CLOCK_ERROR}
+    errors = [f"{REPO}: measurement unavailable"]
+    assert budget._hard_failure_exit(errors, {REPO: row}) == 0
+    assert (
+        budget._hard_failure_exit(errors + [f"{REPO}: issue reconciliation failed"], {REPO: row})
+        == 1
+    )
+    assert (
+        budget._hard_failure_exit(
+            errors,
+            {REPO: {"error": "GitHub API error 403: rate limit exceeded"}},
+        )
+        == 1
+    )
+
+
 def test_wall_clock_budget_halts_backfill_publishes_summaries_and_resumes(tmp_path, monkeypatch):
     """Hitting the wall-clock budget halts job reads, publishes checkpoints, and resumes warm."""
     assert 0 < budget.BACKFILL_WALL_CLOCK_BUDGET_SECONDS < 60 * 60
+    assert budget.PUBLISH_HEADROOM_SECONDS > 0
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(budget, "is_owner_excluded", lambda repo: repo == budget.SOURCE_REPO)
     monkeypatch.setattr(budget, "reconcile", lambda *_args, **_kwargs: None)
@@ -1702,7 +1720,7 @@ def test_wall_clock_budget_halts_backfill_publishes_summaries_and_resumes(tmp_pa
         state["job_reads"] = []
         return budget.run(api, [repo_a, repo_b, repo_c], NOW)
 
-    assert invoke("cold-halted") == 1
+    assert invoke("cold-halted") == 0
     assert state["job_reads"] == [(repo_a, 1), (repo_a, 2), (repo_b, 10), (repo_b, 11)]
     assert state["run_reads"] == [repo_a, repo_a, repo_b, repo_b]
     # Incremental per-repo checkpoint published repo_a while preserving repo_c's prior row.

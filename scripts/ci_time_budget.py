@@ -61,9 +61,11 @@ CHECKPOINT_WAIT_SECONDS = 60.0
 CHECKPOINT_QUOTA_RESERVE = 250
 # Wall-clock seconds one invocation may spend on Actions backfill reads before
 # halting so checkpoint publishing, issue reconciliation, cache retention, and
-# artifact upload finish well below the workflow's 60-minute timeout.
+# artifact upload finish well below the hosted job timeout (see health-85 workflow).
 BACKFILL_WALL_CLOCK_BUDGET_SECONDS = 35 * 60.0
 BACKFILL_WALL_CLOCK_ERROR = "Backfill wall-clock budget exhausted"
+# Reserved wall-clock after backfill for publish, reconcile, cache save, and artifacts.
+PUBLISH_HEADROOM_SECONDS = 25 * 60.0
 # Minimum elapsed seconds between incremental per-repo checkpoint publishes
 # during a multi-repo backfill so progress survives runner interruption without
 # creating a commit per repository on fast warm runs.
@@ -80,6 +82,25 @@ class MeasurementStopped(RuntimeError):
 
 def _backfill_budget_exhausted(deadline: float | None) -> bool:
     return deadline is not None and time.monotonic() >= deadline
+
+
+def _recoverable_measurement_row(row: dict) -> bool:
+    return row.get("error") == BACKFILL_WALL_CLOCK_ERROR
+
+
+def _hard_failure_exit(errors: list[str], report: dict) -> int:
+    """Non-zero only when reconciliation fails or measurement cannot resume next run."""
+    for error in errors:
+        if error.endswith(": issue reconciliation failed"):
+            return 1
+        suffix = ": measurement unavailable"
+        if error.endswith(suffix):
+            repo = error[: -len(suffix)]
+            if not _recoverable_measurement_row(report.get(repo, {})):
+                return 1
+            continue
+        return 1
+    return 0
 
 
 def _configure_line_buffered_output() -> None:
@@ -1139,6 +1160,10 @@ def run(api: GitHub, repos: list[str], now: datetime) -> int:
                 report[repo] = observation(previous_row, None, now, repo=repo)
                 report[repo]["error"] = str(exc)
                 errors.append(f"{repo}: measurement unavailable")
+            print(
+                f"{repo}: pass status={report[repo]['status']} "
+                f"summaries={len(report[repo].get('run_summaries') or {})}"
+            )
             if set(report[repo].get("run_summaries") or {}) - set(previous_summaries):
                 pending_checkpoint_summaries = True
             has_more_repos = index + 1 < len(target_repos)
@@ -1196,7 +1221,7 @@ def run(api: GitHub, repos: list[str], now: datetime) -> int:
     publish(report, api=api, sha=sha)
     for error in errors:
         print(f"ERROR: {error}")
-    return int(bool(errors))
+    return _hard_failure_exit(errors, report)
 
 
 def main() -> int:

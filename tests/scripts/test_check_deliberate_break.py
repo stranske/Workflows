@@ -825,7 +825,11 @@ def test_consumer_template_infer_break_file_prefers_workflow_path() -> None:
 
 
 def test_infer_break_file_ignore_extras_selects_pa_core_config() -> None:
-    markdown = "## Scope\nMutation target: `pa_core/config.py:42` in acceptance prose.\n"
+    markdown = (
+        "## Scope\n"
+        "Mutation target: `pa_core/config.py:42` in acceptance prose.\n"
+        "Also touch `.github/workflows/check.yml` for unrelated CI wiring.\n"
+    )
     break_line = "- [ ] Deliberate-break: ignore extras in pydantic model_config."
     assert (
         _infer_break_file(
@@ -834,6 +838,40 @@ def test_infer_break_file_ignore_extras_selects_pa_core_config() -> None:
             markdown=markdown,
         )
         == "pa_core/config.py"
+    )
+
+
+def test_infer_break_file_ignore_extras_does_not_select_unrelated_pa_core_config() -> None:
+    markdown = (
+        "## Scope\n"
+        "Mutation target: `.github/workflows/check.yml` for workflow inputs.\n"
+        "Context only: `pa_core/config.py` is unrelated to this break.\n"
+    )
+    break_line = "- [ ] Deliberate-break: ignore extras in workflow inputs."
+    assert (
+        _infer_break_file(
+            break_line=break_line,
+            named_line="- [ ] Named test: `tests/workflows/test_check.py::test_inputs`",
+            markdown=markdown,
+        )
+        == ".github/workflows/check.yml"
+    )
+
+
+def test_infer_break_file_explicit_revert_wins_over_ignore_extras_heuristic() -> None:
+    markdown = (
+        "## Scope\n"
+        "Mutation target: `pa_core/config.py:42` in acceptance prose.\n"
+        "Also discuss `pa_core/validator.py`.\n"
+    )
+    break_line = "- [ ] Deliberate-break: revert `pa_core/validator.py` to ignore extras in pydantic model_config."
+    assert (
+        _infer_break_file(
+            break_line=break_line,
+            named_line="- [ ] Named test: `tests/pa_core/test_validator.py::test_rejects_unknown`",
+            markdown=markdown,
+        )
+        == "pa_core/validator.py"
     )
 
 

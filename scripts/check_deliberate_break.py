@@ -108,8 +108,7 @@ def _write_github_output(**fields: str) -> None:
     if not output_path:
         return
     with Path(output_path).open("a", encoding="utf-8") as handle:
-        for key, value in fields.items():
-            handle.write(f"{key}={value}\n")
+        handle.writelines(f"{key}={value}\n" for key, value in fields.items())
 
 
 _AUTO_STATUS_SUMMARY_END = "<!-- auto-status-summary:end -->"
@@ -451,6 +450,14 @@ def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | 
     break_paths = _candidate_paths(break_line)
     if break_paths:
         return break_paths[0]
+
+    if re.search(r"ignore\s+extras", break_line, re.IGNORECASE):
+        for match in re.finditer(
+            r"mutation\s+target[^`\n]{0,120}`(pa_core/config\.py)(?::\d+)?`",
+            markdown,
+            re.IGNORECASE,
+        ):
+            return match.group(1)
 
     if re.search(r"\bcontract\b", break_line, re.IGNORECASE):
         for path in _candidate_paths(named_line):
@@ -1499,7 +1506,7 @@ def _changed_assertions(
     head: str,
     test_file: str,
     cwd: Path,
-    pr_body: str | None = None,  # noqa: ARG001
+    pr_body: str | None = None,
     *,
     deliberate_test_name: str | None = None,
 ) -> list[str]:
