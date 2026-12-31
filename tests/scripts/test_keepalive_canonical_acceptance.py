@@ -95,3 +95,21 @@ def test_patch_issue_6672_upgrades_node_only_gate_to_pytest_deliberate_break() -
     patched = patch_issue_body_for_extractable_gates(6672, legacy)
     commands = extract_commands(patched)
     assert commands == [Command(0, DELIBERATE_BREAK_GATE)]
+
+
+def test_patch_pr_6573_reconciles_pytest_acceptance_when_gates_pass() -> None:
+    from scripts import issue_6573_acceptance
+
+    legacy = """### Acceptance Criteria
+The PR is complete when ALL of these are satisfied:
+
+- [ ] `python -m pytest tests/workflows/test_gate_pending_status.py::test_a_head_without_a_gate_run_shows_a_pending_gate` passes. The test runs the script of the workflow against a fake GitHub client: no status on the head gives one `pending` with the context `Gate / gate`; an existing `success` or `failure` is left alone.
+- [ ] `python -m pytest tests/workflows/test_gate_pending_status.py::test_deliberate_break_without_absent_status_guard_fails_named_gate` passes. It removes the check for an existing status and expects the first test to fail.
+- [ ] `python -m pytest tests/workflows/test_gate_pending_status.py::test_gate_and_pending_status_use_one_context` passes: the context in the new workflow equals the one in the Gate template.
+- [ ] After the sync, a new pull request in Orchestrator shows `Gate / gate` as pending before its Gate has started. This needs a real pull request and cannot be shown before the merge.
+"""
+    assert issue_6573_acceptance.all_documented_gates_pass().passed
+    patched = patch_pr_body_for_extractable_gates(6573, legacy)
+    acceptance = patched.split("### Acceptance Criteria", 1)[1]
+    assert acceptance.count("- [x]") == 3
+    assert "- [ ] After the sync" in acceptance
