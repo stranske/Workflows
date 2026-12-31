@@ -165,11 +165,19 @@ def test_enforce_mode_does_not_rewrite_matching_fingerprint(
     assert storage.writes == []
 
 
-def test_compare_command_writes_first_run_github_outputs(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(
+    ("has_prior", "should_run", "reason"),
+    [(False, "true", "no-prior-fingerprint"), (True, "false", "fingerprint-match")],
+    ids=["first-run", "matching-fingerprint"],
+)
+def test_compare_command_writes_github_outputs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, has_prior: bool, should_run: str, reason: str
 ) -> None:
     inputs = {"head_sha": "abc"}
-    storage = MemoryStorage()
+    fingerprint = state_fingerprint.compute_fingerprint("wf", inputs)
+    prior_hash = fingerprint if has_prior else ""
+    marker = state_fingerprint._build_marker("wf", prior_hash) if has_prior else None
+    storage = MemoryStorage(marker)
     output_path = tmp_path / "github_output.txt"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output_path))
     monkeypatch.setattr(state_fingerprint, "_storage_from_name", lambda _name, _workflow: storage)
@@ -179,10 +187,12 @@ def test_compare_command_writes_first_run_github_outputs(
     )
 
     assert exit_code == 0
-    fingerprint = state_fingerprint.compute_fingerprint("wf", inputs)
-    assert output_path.read_text(encoding="utf-8") == (
-        f"should_run=true\nreason=no-prior-fingerprint\ncurrent_hash={fingerprint}\nprior_hash=\n"
-    )
+    assert output_path.read_text(encoding="utf-8").splitlines(keepends=True) == [
+        f"should_run={should_run}\n",
+        f"reason={reason}\n",
+        f"current_hash={fingerprint}\n",
+        f"prior_hash={prior_hash}\n",
+    ]
 
 
 def test_store_command_persists_current_hash(
