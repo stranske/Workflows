@@ -931,6 +931,8 @@ test('buildPreamble does not close active campaign issues', () => {
 test('buildPreamble does not emit Closes #6318 until runner workflow A3 and A4 are complete', () => {
   const blocked = buildPreamble({
     issueNumber: 6318,
+    owner: 'stranske',
+    repo: 'Workflows',
     summary: 'Hosted runner evidence tracking',
   });
 
@@ -939,11 +941,25 @@ test('buildPreamble does not emit Closes #6318 until runner workflow A3 and A4 a
 
   const allowed = buildPreamble({
     issueNumber: 6318,
+    owner: 'stranske',
+    repo: 'Workflows',
     summary: 'Hosted runner evidence tracking',
     runnerWorkflowClosureAllowed: true,
   });
 
   assert.match(allowed, /Closes #6318/);
+});
+
+test('buildPreamble closes unrelated consumer issue #6318 without Workflows runner tracking', () => {
+  const result = buildPreamble({
+    issueNumber: 6318,
+    owner: 'stranske',
+    repo: 'Counter_Risk',
+    summary: 'Unrelated consumer issue',
+  });
+
+  assert.match(result, /Closes #6318/);
+  assert.doesNotMatch(result, /Refs #6318/);
 });
 
 test('buildSourceContextRepairCommentBody explains non-issue source options', () => {

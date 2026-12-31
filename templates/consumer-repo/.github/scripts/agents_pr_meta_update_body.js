@@ -1155,9 +1155,18 @@ function isGoalDriftIssue(issue = {}) {
 
 // Workflows #6318 — keep open until hosted-runner A3/A4 evidence is complete.
 const RUNNER_WORKFLOW_TRACKING_ISSUE = 6318;
+const RUNNER_WORKFLOW_TRACKING_REPO = 'stranske/Workflows';
 
-function fetchRunnerWorkflowPreambleClosureAllowed(issueNumber, core) {
+function isRunnerWorkflowTrackingIssue(issueNumber, owner, repo) {
   if (issueNumber !== RUNNER_WORKFLOW_TRACKING_ISSUE) {
+    return false;
+  }
+  const full = `${String(owner || '').trim()}/${String(repo || '').trim()}`;
+  return full.toLowerCase() === RUNNER_WORKFLOW_TRACKING_REPO.toLowerCase();
+}
+
+function fetchRunnerWorkflowPreambleClosureAllowed(issueNumber, owner, repo, core) {
+  if (!isRunnerWorkflowTrackingIssue(issueNumber, owner, repo)) {
     return undefined;
   }
   const python = process.env.PYTHON || 'python3';
@@ -1365,7 +1374,7 @@ function buildPreamble(sections) {
     } else if (isGoalDriftIssue(sections.sourceIssue)) {
       lines.push(`Refs #${sections.issueNumber}`, '');
     } else if (
-      sections.issueNumber === RUNNER_WORKFLOW_TRACKING_ISSUE
+      isRunnerWorkflowTrackingIssue(sections.issueNumber, sections.owner, sections.repo)
       && sections.runnerWorkflowClosureAllowed !== true
     ) {
       lines.push(`Refs #${sections.issueNumber}`, '');
@@ -1864,6 +1873,8 @@ async function run({github: rawGithub, context, core, inputs}) {
 
   const runnerWorkflowClosureAllowed = fetchRunnerWorkflowPreambleClosureAllowed(
     issueNumber,
+    owner,
+    repo,
     core,
   );
   const preamble = buildPreamble({
@@ -1871,6 +1882,8 @@ async function run({github: rawGithub, context, core, inputs}) {
     testing,
     ci,
     issueNumber,
+    owner,
+    repo,
     sourceIssue: issueResponse.data,
     via: extractIssueSourceFromPull(pr).via,
     runnerWorkflowClosureAllowed,
@@ -2004,7 +2017,9 @@ module.exports = {
   buildContextBlock,
   buildPreamble,
   fetchRunnerWorkflowPreambleClosureAllowed,
+  isRunnerWorkflowTrackingIssue,
   RUNNER_WORKFLOW_TRACKING_ISSUE,
+  RUNNER_WORKFLOW_TRACKING_REPO,
   buildSourceContextRepairCommentBody,
   buildSourceContextResolvedCommentBody,
   prLabelNames,
