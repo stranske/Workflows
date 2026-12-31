@@ -136,9 +136,7 @@ def _scheduled_run_is_good_for_dead_schedule(
     completed_step: str,
     token: str,
 ) -> bool:
-    """True when a scheduled run completed its comparison or succeeded outright."""
-    if str(run.get("conclusion") or "") == "success":
-        return True
+    """True when a scheduled run's comparison-complete marker step succeeded."""
     run_id = run.get("id")
     if run_id is None:
         return False
@@ -1030,7 +1028,7 @@ def _fetch_last_good_scheduled_run(
     """Return the newest successful scheduled run for ``workflow_file``, or None.
 
     When ``completed_step`` is set (Health 68 dead-schedule probing), the newest
-    scheduled run that succeeded or reached that marker step counts as "good".
+    scheduled run whose comparison-complete marker step succeeded counts as "good".
     """
     if completed_step:
         executed = _latest_executable_run(
