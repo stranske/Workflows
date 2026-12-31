@@ -1227,6 +1227,83 @@ test('upsertGateBlockerComment removes anchored comment when Gate is green', asy
   assert.match(notices.join('\n'), /Removed gate blocker comment because Gate is green/);
 });
 
+test('upsertGateBlockerComment clears a previous-head blocker when current head Gate is green', async () => {
+  const deleted = [];
+  const notices = [];
+  const core = {
+    ...createCore(),
+    notice: message => notices.push(message),
+  };
+  const olderHead = 'a'.repeat(40);
+  const currentHead = 'b'.repeat(40);
+  const github = {
+    paginate: async () => [{
+      id: 61,
+      body: `<!-- gate-blocker: pr=5 head=${olderHead.slice(0, 12)} -->\n## Why this pull request is not merged`,
+    }],
+    rest: {
+      issues: {
+        listComments: async () => ({ data: [] }),
+        deleteComment: async ({ comment_id }) => {
+          deleted.push(comment_id);
+        },
+      },
+      pulls: {
+        get: async () => ({ data: { head: { sha: currentHead } } }),
+      },
+    },
+  };
+  await upsertGateBlockerComment({
+    github,
+    context: { repo: { owner: 'octo', repo: 'demo' } },
+    core,
+    prNumber: 5,
+    headSha: currentHead,
+    body: '',
+  });
+  assert.deepEqual(deleted, [61]);
+  assert.match(notices.join('\n'), /Removed gate blocker comment because Gate is green/);
+});
+
+test('upsertGateBlockerComment clears stale and current-head blockers without marker-only deletion', async () => {
+  const deleted = [];
+  const headSha = 'def4567890ab'.padEnd(40, 'c');
+  const staleHead = 'abc123def456'.padEnd(40, 'd');
+  const core = createCore();
+  const github = {
+    paginate: async () => [
+      {
+        id: 10,
+        body: `<!-- gate-blocker: pr=5 head=${staleHead.slice(0, 12)} -->\nstale blocker`,
+      },
+      {
+        id: 11,
+        body: `<!-- gate-blocker: pr=5 head=${headSha.slice(0, 12)} -->\nstale blocker`,
+      },
+    ],
+    rest: {
+      issues: {
+        listComments: async () => ({ data: [] }),
+        deleteComment: async ({ comment_id }) => {
+          deleted.push(comment_id);
+        },
+      },
+      pulls: {
+        get: async () => ({ data: { head: { sha: headSha } } }),
+      },
+    },
+  };
+  await upsertGateBlockerComment({
+    github,
+    context: { repo: { owner: 'octo', repo: 'demo' } },
+    core,
+    prNumber: 5,
+    headSha,
+    body: '',
+  });
+  assert.deepEqual(deleted, [10, 11]);
+});
+
 test('upsertGateBlockerComment keeps a newer head blocker when an older Gate success finishes late', async () => {
   const deleted = [];
   const notices = [];

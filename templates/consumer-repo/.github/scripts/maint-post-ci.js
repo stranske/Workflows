@@ -26,7 +26,7 @@ async function resolveRecoveryHead(github, { owner, repo }, run, pr, core) {
 }
 
 const { extractIssueNumberFromPull } = require('./source_context.js');
-const { upsertAnchoredComment, findAnchoredComment } = require('./comment-dedupe.js');
+const { upsertAnchoredComment, extractAnchoredMetadata } = require('./comment-dedupe.js');
 
 const BLOCKER_FAILED_CONCLUSIONS = new Set([
   'failure', 'cancelled', 'timed_out', 'action_required', 'startup_failure',
@@ -372,17 +372,22 @@ async function upsertGateBlockerComment({ github: rawGithub, context, core, prNu
       issue_number: pr,
       per_page: 100,
     });
-    const existing = findAnchoredComment(comments, {
-      anchorPattern: GATE_BLOCKER_ANCHOR,
-      fallbackMarker: '',
-      targetAnchor,
+    const prKey = String(pr);
+    const gateBlockers = comments.filter(comment => {
+      const info = extractAnchoredMetadata(comment?.body, GATE_BLOCKER_ANCHOR);
+      return info && info.pr === prKey;
     });
-    if (existing?.id) {
+    for (const comment of gateBlockers) {
+      if (!comment?.id) {
+        continue;
+      }
       await github.rest.issues.deleteComment({
         owner,
         repo,
-        comment_id: existing.id,
+        comment_id: comment.id,
       });
+    }
+    if (gateBlockers.length) {
       core.notice('Removed gate blocker comment because Gate is green.');
     }
     return;
