@@ -95,8 +95,7 @@ def _write_github_output(**fields: str) -> None:
     if not output_path:
         return
     with Path(output_path).open("a", encoding="utf-8") as handle:
-        for key, value in fields.items():
-            handle.write(f"{key}={value}\n")
+        handle.writelines(f"{key}={value}\n" for key, value in fields.items())
 
 
 _AUTO_STATUS_SUMMARY_END = "<!-- auto-status-summary:end -->"
@@ -347,6 +346,10 @@ def _fallback_marker(section: str, markdown: str = "") -> DeliberateBreakSpec | 
 
 def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | None:
     """Pick a revert target from acceptance wording, skipping label-like backticks."""
+
+    if re.search(r"ignore\s+extras", break_line, re.IGNORECASE):
+        for match in re.finditer(r"`(pa_core/config\.py)(?::\d+)?`", markdown, re.IGNORECASE):
+            return match.group(1)
 
     test_dir_names = frozenset({"test", "tests", "__tests__"})
     test_file_suffixes = (
@@ -1442,7 +1445,7 @@ def _changed_assertions(
     head: str,
     test_file: str,
     cwd: Path,
-    pr_body: str | None = None,  # noqa: ARG001
+    pr_body: str | None = None,
     *,
     deliberate_test_name: str | None = None,
 ) -> list[str]:
