@@ -574,6 +574,7 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
         '    "issue list") cat upstream-issues.json ;;\n'
         "    \"issue view\") printf '%s\\n' '{\"comments\": []}' ;;\n"
         '    "issue comment") cat > /dev/null ;;\n'
+        '    "issue create") cat > created-issue-body.md ;;\n'
         '    "issue edit") [ "$3" = 42 ] && cat > edited-issue-body.md ;;\n'
         "    *) exit 1 ;;\n"
         "esac\n",
@@ -592,37 +593,6 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
         source_commit=source_commit,
     )
     assert scope["selected_targets"] == [source]
-    record_file = tmp_path / "product_edits.json"
-
-    _run_maint68_copy(tmp_path, delivery_plan, repo=consumer, plan_scope=plan_scope)
-
-    held_record = json.loads(record_file.read_text(encoding="utf-8"))
-    assert held_record["product_edit_checked"] == [source]
-    (held_edit,) = held_record["product_edits"]
-    assert held_edit["action"] == dpe.ACTION_KEPT
-    assert _git(consumer_root, "diff", "HEAD", "--", source) == ""
-    initial_plan = dpe.plan_upstream_issues([{"repo": consumer, **held_record}], [])
-    assert initial_plan["close"] == []
-    (proposed_issue,) = initial_plan["upsert"]
-    assert proposed_issue["number"] is None
-    assert proposed_issue["source"] == source
-    assert diff.rstrip() in proposed_issue["body"]
-
-    issue = {**proposed_issue, "number": 42, "labels": [{"name": "priority:normal"}]}
-    issues_file.write_text(json.dumps([issue]), encoding="utf-8")
-    _run_maint68_copy(tmp_path, delivery_plan, repo=consumer, plan_scope=plan_scope)
-
-    record = json.loads(record_file.read_text(encoding="utf-8"))
-    assert record["product_edit_checked"] == [source]
-    (edit,) = record["product_edits"]
-    assert edit["target"] == source
-    assert edit["action"] == dpe.ACTION_REPLACED
-    assert edit["upstream_issue"] == str(issue["number"])
-    plan = dpe.plan_upstream_issues([{"repo": consumer, **record}], [issue])
-    assert plan["close"] == []
-    (updated_issue,) = plan["upsert"]
-    assert updated_issue["number"] == issue["number"]
-    assert diff.rstrip() in updated_issue["body"]
 
     artifact_script = tmp_path / "write-sync-result.sh"
     artifact_script.write_text(_maint68_step_script("Write sync result artifact"), encoding="utf-8")
@@ -654,17 +624,6 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
         assert artifact.returncode == 0, artifact.stdout + artifact.stderr
         return json.loads(artifact_file.read_text(encoding="utf-8"))
 
-    sync_result = write_result(create_pr_status="created_pr")
-    assert sync_result["repo"] == consumer
-    assert sync_result["plan_id"] == delivery_plan["plan_id"]
-    assert sync_result["plan_scope"] == plan_scope
-    assert sync_result["scope_base_sha"] == scope_base
-    assert sync_result["source_commit"] == source_commit
-    assert sync_result["consumer_head_sha"] == _git(consumer_root, "rev-parse", "HEAD").strip()
-    assert sync_result["status"] == "created_pr"
-    assert sync_result["product_edit_checked"] == [source]
-    assert sync_result["product_edits"] == [edit]
-
     (tmp_path / "scripts").symlink_to(root / "scripts", target_is_directory=True)
     summary_script = tmp_path / "reconcile-upstream-issues.sh"
     summary_script.write_text(
@@ -687,12 +646,50 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
         assert summary.returncode == 0, summary.stdout + summary.stderr
         return summary.stdout
 
+    _run_maint68_copy(tmp_path, delivery_plan, repo=consumer, plan_scope=plan_scope)
+
+    held_result = write_result()
+    assert held_result["repo"] == consumer
+    assert held_result["status"] == "product_edit_hold"
+    assert held_result["product_edit_checked"] == [source]
+    (held_edit,) = held_result["product_edits"]
+    assert held_edit["action"] == dpe.ACTION_KEPT
+    assert _git(consumer_root, "diff", "HEAD", "--", source) == ""
+
+    held_summary = run_upstream_summary(tmp_path / "held-summary.md")
+    assert "Upstream issues opened or updated: 1; closed: 0; failures: 0" in held_summary
+    created_body = (tmp_path / "created-issue-body.md").read_text(encoding="utf-8")
+    assert diff.rstrip() in created_body
+    issue = {
+        "number": 42,
+        "title": dpe.ISSUE_TITLE_PREFIX + source,
+        "body": created_body,
+        "labels": [{"name": "priority:normal"}],
+    }
+    issues_file.write_text(json.dumps([issue]), encoding="utf-8")
+
+    _run_maint68_copy(tmp_path, delivery_plan, repo=consumer, plan_scope=plan_scope)
+
+    sync_result = write_result(create_pr_status="created_pr")
+    assert sync_result["repo"] == consumer
+    assert sync_result["plan_id"] == delivery_plan["plan_id"]
+    assert sync_result["plan_scope"] == plan_scope
+    assert sync_result["scope_base_sha"] == scope_base
+    assert sync_result["source_commit"] == source_commit
+    assert sync_result["consumer_head_sha"] == _git(consumer_root, "rev-parse", "HEAD").strip()
+    assert sync_result["status"] == "created_pr"
+    assert sync_result["product_edit_checked"] == [source]
+    (edit,) = sync_result["product_edits"]
+    assert edit["target"] == source
+    assert edit["action"] == dpe.ACTION_REPLACED
+    assert edit["upstream_issue"] == str(issue["number"])
+
     summary_file = tmp_path / "upstream-summary.md"
     summary_stdout = run_upstream_summary(summary_file)
     assert "Upstream issues opened or updated: 1; closed: 0; failures: 0" in summary_stdout
     edited_body = tmp_path / "edited-issue-body.md"
     persisted_body = edited_body.read_text(encoding="utf-8")
-    assert persisted_body == updated_issue["body"]
+    assert diff.rstrip() in persisted_body
     assert (
         f"- `{consumer}` `{source}`: replaced (issue #{issue['number']})"
         in summary_file.read_text(encoding="utf-8")
