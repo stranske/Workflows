@@ -339,6 +339,29 @@ def test_live_fleet_gate_workflows_publish_report_gate_commit_status() -> None:
     assert not missing, f"fleet Gate workflows without {GATE_STATUS_STEP!r}: {missing}"
 
 
+def _script_without_absent_status_guard() -> str:
+    """Break the workflow step by always posting pending, even when Gate / gate exists."""
+    script = _extract_step_script(PENDING_WORKFLOW, STEP_NAME)
+    old = """if (statuses.length === 0) {
+  await write({ state: 'pending', description: PENDING_DESCRIPTION });
+  statuses = await gateStatuses();
+}"""
+    new = """{
+  await write({ state: 'pending', description: PENDING_DESCRIPTION });
+  statuses = await gateStatuses();
+}"""
+    broken = script.replace(old, new)
+    assert broken != script, "agents-gate-pending absent-status guard block changed shape"
+    return broken
+
+
+def _assert_terminal_gate_status_left_alone(*, script_override: str | None = None) -> None:
+    for existing_state in ("success", "failure"):
+        prior = [{"context": "Gate / gate", "state": existing_state, "description": "prior"}]
+        writes = _run_pending_script("b" * 40, prior, script_override=script_override)
+        assert writes == []
+
+
 def test_a_head_without_a_gate_run_shows_a_pending_gate() -> None:
     writes = _run_pending_script("a" * 40, [])
     assert len(writes) == 1
@@ -347,10 +370,15 @@ def test_a_head_without_a_gate_run_shows_a_pending_gate() -> None:
     assert writes[0]["description"] == "Gate has not reported yet"
     assert writes[0]["sha"] == "a" * 40
 
-    for existing_state in ("success", "failure"):
-        prior = [{"context": "Gate / gate", "state": existing_state, "description": "prior"}]
-        writes = _run_pending_script("b" * 40, prior)
-        assert writes == []
+    _assert_terminal_gate_status_left_alone()
+
+
+def test_deliberate_break_without_absent_status_guard_fails_named_gate() -> None:
+    """#6573: removing the absent-status guard makes the named acceptance test fail."""
+    with pytest.raises(AssertionError):
+        _assert_terminal_gate_status_left_alone(
+            script_override=_script_without_absent_status_guard()
+        )
 
 
 def test_gate_and_pending_status_use_one_context() -> None:
