@@ -53,3 +53,4 @@ execution_liveness:
     issue: 3249
     max_age_hours: 48
     require_step: Compare consumer repos to templates
+    completed_step: Record completed comparison
