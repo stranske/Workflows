@@ -208,3 +208,11 @@ def test_keepalive_detection_rejects_manual_repeat_without_markers() -> None:
     calls = data.get("calls", {})
     updates = calls.get("commentsUpdated", [])
     assert updates == []
+
+
+def test_update_body_job_checks_out_complete_history_for_runner_workflow_readiness() -> None:
+    repo = Path(__file__).resolve().parents[2]
+    workflow = yaml.safe_load((repo / ".github/workflows/agents-pr-meta-v4.yml").read_text())
+    checkout = workflow["jobs"]["update_body"]["steps"][0]
+    assert checkout.get("uses", "").startswith("actions/checkout@")
+    assert checkout.get("with", {}).get("fetch-depth") == 0

@@ -130,7 +130,17 @@ def test_pair_job_log_deferred_and_advanced_inspection() -> None:
 
     co_resolves = "dev-pin pairing: stranske/Travel-Plan-Permission@abc (TPP_PINNED_REF) co-resolves; blocking=0"
     assert acceptance.classify_pair_job_log(co_resolves) == "co_resolves"
-    assert acceptance.pair_job_log_meets_inspection(co_resolves)
+    assert not acceptance.pair_job_log_meets_inspection(co_resolves)
+
+
+def test_pair_job_log_co_resolves_is_not_task2_inspection_evidence() -> None:
+    """Workflows#6811 / #6231: co-resolution verifies existing pin+snapshot, not advance or defer."""
+    log_text = (
+        "dev-pin pairing: stranske/Travel-Plan-Permission@f0112688eb34 "
+        "(TPP_PINNED_REF) co-resolves; blocking=0"
+    )
+    assert acceptance.classify_pair_job_log(log_text) == "co_resolves"
+    assert not acceptance.pair_job_log_meets_inspection(log_text)
 
 
 def test_pr_body_live_wave_gate_unchecks_false_ac1() -> None:

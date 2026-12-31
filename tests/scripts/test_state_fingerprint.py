@@ -4,6 +4,7 @@ import json
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest.mock import mock_open
 
 import pytest
 from scripts import state_fingerprint
@@ -106,11 +107,13 @@ def test_missing_marker_is_first_run_behavior() -> None:
 
 
 def test_warning_mode_bypasses_skip_and_logs_delta(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     current = {"head_sha": "abc"}
     prior = state_fingerprint.compute_fingerprint("wf", current)
     storage = MemoryStorage(state_fingerprint._build_marker("wf", prior))
+    output_path = tmp_path / "github_output.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output_path))
 
     monkeypatch.setattr(state_fingerprint, "_storage_from_name", lambda _name, _workflow: storage)
 
@@ -134,12 +137,19 @@ def test_warning_mode_bypasses_skip_and_logs_delta(
     outputs = json.loads(captured.out)
     assert outputs["should_run"] == "true"
     assert outputs["reason"] == "warning-mode:fingerprint-match"
+    assert output_path.read_text(encoding="utf-8").splitlines(keepends=True) == [
+        "should_run=true\n",
+        "reason=warning-mode:fingerprint-match\n",
+        f"current_hash={prior}\n",
+        f"prior_hash={prior}\n",
+    ]
     assert storage.writes == []
 
 
 def test_enforce_mode_does_not_rewrite_matching_fingerprint(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     current = {"head_sha": "abc"}
     prior = state_fingerprint.compute_fingerprint("wf", current)
     storage = MemoryStorage(state_fingerprint._build_marker("wf", prior))
@@ -165,11 +175,55 @@ def test_enforce_mode_does_not_rewrite_matching_fingerprint(
     assert storage.writes == []
 
 
+@pytest.mark.parametrize(
+    ("prior_head", "should_run", "reason"),
+    [
+        pytest.param(None, "true", "no-prior-fingerprint", id="first-run"),
+        pytest.param("abc", "false", "fingerprint-match", id="matching-fingerprint"),
+        pytest.param("old", "true", "fingerprint-changed", id="changed-fingerprint"),
+    ],
+)
+def test_compare_command_appends_github_outputs(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    prior_head: str | None,
+    should_run: str,
+    reason: str,
+) -> None:
+    inputs = {"head_sha": "abc"}
+    fingerprint = state_fingerprint.compute_fingerprint("wf", inputs)
+    storage = MemoryStorage()
+    prior_hash = ""
+    if prior_head is not None:
+        prior_hash = state_fingerprint.compute_fingerprint("wf", {"head_sha": prior_head})
+        storage.value = state_fingerprint._build_marker("wf", prior_hash)
+    output_path = tmp_path / "github_output.txt"
+    output_path.write_text("existing=1\n", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output_path))
+    monkeypatch.setattr(state_fingerprint, "_storage_from_name", lambda _name, _workflow: storage)
+
+    exit_code = state_fingerprint.main(
+        ["compare", "--workflow", "wf", "--inputs", json.dumps(inputs)]
+    )
+
+    assert exit_code == 0
+    assert output_path.read_text(encoding="utf-8").splitlines(keepends=True) == [
+        "existing=1\n",
+        f"should_run={should_run}\n",
+        f"reason={reason}\n",
+        f"current_hash={fingerprint}\n",
+        f"prior_hash={prior_hash}\n",
+    ]
+
+
 def test_store_command_persists_current_hash(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     storage = MemoryStorage()
     fingerprint = "d" * 64
+    output_path = tmp_path / "github_output.txt"
+    output_path.write_text("existing=1\n", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output_path))
 
     monkeypatch.setattr(state_fingerprint, "_storage_from_name", lambda _name, _workflow: storage)
 
@@ -189,6 +243,9 @@ def test_store_command_persists_current_hash(
     assert exit_code == 0
     assert outputs["stored"] == "true"
     assert storage.writes == [fingerprint]
+    assert (
+        output_path.read_text(encoding="utf-8") == f"existing=1\nstored=true\nhash={fingerprint}\n"
+    )
 
 
 def test_pr_comment_marker_includes_visible_guidance() -> None:
@@ -698,25 +755,60 @@ def test_storage_from_name_rejects_unknown_backend() -> None:
         state_fingerprint._storage_from_name("bogus", "wf")
 
 
+@pytest.mark.parametrize(
+    ("outputs", "appended"),
+    [
+        pytest.param(
+            {"should_run": "true", "reason": "état=modifié"},
+            "should_run=true\nreason=état=modifié\n",
+            id="utf8-values",
+        ),
+        pytest.param({}, "", id="empty-outputs"),
+    ],
+)
 def test_write_github_output_appends_lines_to_target_file(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, outputs: dict[str, str], appended: str
 ) -> None:
     output_path = tmp_path / "github_output.txt"
-    output_path.write_text("existing=1\n", encoding="utf-8")
+    existing = "existing=1\n"
+    output_path.write_text(existing, encoding="utf-8")
     monkeypatch.setenv("GITHUB_OUTPUT", str(output_path))
 
-    state_fingerprint._write_github_output({"should_run": "true", "reason": "fingerprint-changed"})
+    state_fingerprint._write_github_output(outputs)
 
-    assert output_path.read_text(encoding="utf-8") == (
-        "existing=1\nshould_run=true\nreason=fingerprint-changed\n"
-    )
+    assert output_path.read_text(encoding="utf-8") == existing + appended
 
 
-def test_write_github_output_is_a_noop_without_env_var(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+def test_write_github_output_passes_all_lines_to_writelines_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    open_output = mock_open()
+    monkeypatch.setenv("GITHUB_OUTPUT", "github_output.txt")
+    monkeypatch.setattr(state_fingerprint, "open", open_output, raising=False)
 
-    # Must not raise even though there is nowhere to write.
+    state_fingerprint._write_github_output({"should_run": "true", "prior_hash": ""})
+
+    open_output.assert_called_once_with("github_output.txt", "a", encoding="utf-8")
+    handle = open_output.return_value
+    handle.writelines.assert_called_once()
+    assert list(handle.writelines.call_args.args[0]) == ["should_run=true\n", "prior_hash=\n"]
+    handle.write.assert_not_called()
+
+
+@pytest.mark.parametrize("output_path", [None, ""], ids=["unset", "empty"])
+def test_write_github_output_is_a_noop_without_output_path(
+    monkeypatch: pytest.MonkeyPatch, output_path: str | None
+) -> None:
+    open_output = mock_open()
+    monkeypatch.setattr(state_fingerprint, "open", open_output, raising=False)
+    if output_path is None:
+        monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    else:
+        monkeypatch.setenv("GITHUB_OUTPUT", output_path)
+
     state_fingerprint._write_github_output({"key": "value"})
+
+    open_output.assert_not_called()
 
 
 def test_variable_name_falls_back_to_workflow_placeholder_when_slug_empties() -> None:

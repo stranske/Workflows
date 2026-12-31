@@ -1,4 +1,4 @@
-"""Summarize issue #6301 coverage targets from a Python 3.14 Gate coverage.json."""
+"""Summarize stranske/Workflows#6301 coverage targets from a Python 3.14 Gate coverage.json."""
 
 from __future__ import annotations
 
@@ -28,34 +28,7 @@ ISSUE_6301_TARGET_PATHS: tuple[str, ...] = (
 # First parent of squash merge 43a3db3 (#6327) on main — pre-PR baseline for coverage.
 MERGE_PARENT_6327 = "cb2fb37f8f903393372d8c0da979982a3d8e336f"
 PR_HEAD_6327 = "ea901f84074f7cdcd459baefea3e2cea662d3a0a"
-# ``origin/main`` revision when hosted-equivalent Gate inventories were recorded (issue #6719).
-ORIGIN_MAIN_6719_MEASURED = "edfac6e18b2e1803c39f598155f25598ffb6c6fb"
 ISSUE_6301_REQUIRED_REDUCTION = 93
-
-# Authoritative missing_lines / missing_branches per target from python3.14 Gate (python-ci) runs
-# on 2026-12-30 — merge parent cb2fb37f8, PR #6327 head ea901f84, and origin/main edfac6e18.
-RECORDED_MERGE_PARENT_6327_COUNTS: dict[str, tuple[int, int]] = {
-    "scripts/consumer_sync/check_consumer_sync_drift.py": (30, 9),
-    "tools/coverage_guard.py": (0, 0),
-    "tools/evaluate_model_benchmark.py": (0, 0),
-    "scripts/check_docs_drift.py": (1, 2),
-    "tools/langchain_client.py": (3, 2),
-    "tools/post_ci_summary.py": (1, 2),
-    "tools/check_model_registry_freshness.py": (1, 1),
-}
-RECORDED_ORIGIN_MAIN_COUNTS: dict[str, tuple[int, int]] = {
-    "scripts/consumer_sync/check_consumer_sync_drift.py": (143, 114),
-    "tools/coverage_guard.py": (0, 0),
-    "tools/evaluate_model_benchmark.py": (0, 0),
-    "scripts/check_docs_drift.py": (0, 0),
-    "tools/langchain_client.py": (0, 0),
-    "tools/post_ci_summary.py": (29, 19),
-    "tools/check_model_registry_freshness.py": (0, 0),
-}
-RECORDED_PR6327_HEAD_COUNTS: dict[str, tuple[int, int]] = dict.fromkeys(
-    ISSUE_6301_TARGET_PATHS, (0, 0)
-)
-RECORDED_PR6327_HEAD_COUNTS["tools/post_ci_summary.py"] = (1, 2)
 
 # Mirrors ``python-ci`` in ``.github/workflows/pr-00-gate.yml`` (coverage job only).
 GATE_PYTEST_MARKERS = "not quarantine and not slow and not requires_network"
@@ -67,7 +40,12 @@ GATE_PYTEST_ARGS = (
     "--ignore=tests/scripts/pr_verifier/test_pr_verifier_delivery_destinations.py",
     "--ignore=tests/scripts/pr_verifier/test_pr_verifier_prompt_coverage.py",
     "--ignore=tests/scripts/pr_verifier/test_pr_verifier_body_overall_integration.py",
+    # Appended by reusable-10-ci-python.yml from ``pytest-workers``; the later flags win.
+    "-n",
+    "4",
+    "--dist=loadgroup",
 )
+GATE_COVERAGE_PYTHON = "3.14"
 
 
 @dataclass(frozen=True)
@@ -90,17 +68,6 @@ class TargetSummary:
         return sum(row.missing_units for row in self.targets)
 
 
-def coverage_payload_from_recorded(counts: dict[str, tuple[int, int]]) -> dict:
-    """Build a minimal coverage.json-shaped payload from recorded per-target counts."""
-    files: dict[str, dict] = {}
-    for path in ISSUE_6301_TARGET_PATHS:
-        lines, branches = counts.get(path, (0, 0))
-        files[path] = {
-            "summary": {"missing_lines": lines, "missing_branches": branches},
-        }
-    return {"files": files}
-
-
 def summarize_coverage(data: dict) -> TargetSummary:
     """Return per-target missing statement and branch counts from a coverage payload."""
     files = data.get("files")
@@ -116,7 +83,7 @@ def summarize_coverage(data: dict) -> TargetSummary:
             raise ValueError(f"coverage file record for {path} missing summary")
         missing_lines = summary.get("missing_lines")
         missing_branches = summary.get("missing_branches")
-        if not isinstance(missing_lines, int) or not isinstance(missing_branches, int):
+        if any(type(count) is not int or count < 0 for count in (missing_lines, missing_branches)):
             raise ValueError(f"coverage summary for {path} has invalid missing counters")
         rows.append(
             TargetCounts(
@@ -193,6 +160,20 @@ def gate_pytest_argv(
     ]
 
 
+def require_gate_python(python: str) -> None:
+    """Refuse an interpreter other than the one whose Gate coverage is compared."""
+    version = subprocess.run(
+        [python, "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    if version != GATE_COVERAGE_PYTHON:
+        raise ValueError(
+            f"{python} is Python {version}; the comparison needs {GATE_COVERAGE_PYTHON}"
+        )
+
+
 def run_gate_coverage(
     repository: Path,
     *,
@@ -202,6 +183,7 @@ def run_gate_coverage(
 ) -> Path:
     """Run the Gate python-ci pytest invocation and return the coverage.json path."""
     interpreter = python or sys.executable
+    require_gate_python(interpreter)
     marker_expr = markers or gate_markers_for_repository(repository)
     command = gate_pytest_argv(interpreter, markers=marker_expr)
     run_env = os.environ.copy()

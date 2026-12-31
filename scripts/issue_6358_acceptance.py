@@ -7,9 +7,7 @@ import re
 ISSUE_NUMBER = 6358
 REPO = "stranske/Workflows"
 
-# Nested gate runs load under xdist CI; disable unraisableexception so Python 3.14
-# tmp_path teardown cannot flip an otherwise-green child run to exit 1 (see #6358).
-_ISSUE_6358_GATE_ADDOPTS = '-m "not slow" -o addopts= -p no:unraisableexception'
+_ISSUE_6358_GATE_ADDOPTS = '-m "not slow"'
 
 MONTHLY_EXTEND_GATE = (
     "pytest tests/scripts/repo_review/test_repo_review_round2_runner.py::"

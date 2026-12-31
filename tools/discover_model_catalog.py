@@ -68,7 +68,7 @@ def _request_json(url: str, headers: dict[str, str]) -> Any:
     if url.split(_PAGE_TOKEN, 1)[0] not in CATALOG_URLS:
         raise ValueError(f"unsupported catalog URL: {url}")
     request = Request(url, headers=headers)
-    with urlopen(request, timeout=30) as response:  # noqa: S310 - validated static catalog URL
+    with urlopen(request, timeout=30) as response:
         return json.load(response)
 
 

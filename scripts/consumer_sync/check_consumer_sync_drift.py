@@ -3251,6 +3251,10 @@ def main() -> int:
     write_report_json(args.report_json, report)
     write_uncovered_clock(getattr(args, "uncovered_clock", ""), report)
     write_summary_markdown(args.summary, report)
+    github_output = os.environ.get("GITHUB_OUTPUT")
+    if github_output and not report.get("errors"):
+        with open(github_output, "a", encoding="utf-8") as handle:
+            handle.write("comparison_complete=true\n")
     print(gate_line(report))
     remediation = report.get("sync_remediation", {})
     watch = remediation.get("canary_delivery_watch", {}) if isinstance(remediation, dict) else {}

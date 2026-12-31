@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 from scripts import gate_coverage_target_summary as gate_targets
 
 
@@ -111,43 +113,93 @@ def test_summarize_rejects_missing_target() -> None:
         gate_targets.summarize_coverage(payload)
 
 
-def test_authoritative_recorded_inventories_cover_seven_targets() -> None:
-    """Issue #6719 acceptance: record statement and branch gaps for every #6301 target."""
-    assert set(gate_targets.RECORDED_MERGE_PARENT_6327_COUNTS) == set(
-        gate_targets.ISSUE_6301_TARGET_PATHS
-    )
-    assert set(gate_targets.RECORDED_ORIGIN_MAIN_COUNTS) == set(
-        gate_targets.ISSUE_6301_TARGET_PATHS
-    )
-    parent = gate_targets.summarize_coverage(
-        gate_targets.coverage_payload_from_recorded(gate_targets.RECORDED_MERGE_PARENT_6327_COUNTS)
-    )
-    main_head = gate_targets.summarize_coverage(
-        gate_targets.coverage_payload_from_recorded(gate_targets.RECORDED_ORIGIN_MAIN_COUNTS)
-    )
-    for row in parent.targets:
-        expected = gate_targets.RECORDED_MERGE_PARENT_6327_COUNTS[row.path]
-        assert (row.missing_lines, row.missing_branches) == expected
-    for row in main_head.targets:
-        expected = gate_targets.RECORDED_ORIGIN_MAIN_COUNTS[row.path]
-        assert (row.missing_lines, row.missing_branches) == expected
+@pytest.mark.parametrize("counter", [True, -1, "3", None])
+def test_summarize_rejects_values_that_are_no_count(counter: object) -> None:
+    payload = _coverage_payload({})
+    summary = payload["files"]["tools/coverage_guard.py"]["summary"]
+    for key in ("missing_lines", "missing_branches"):
+        broken = {**summary, key: counter}
+        payload["files"]["tools/coverage_guard.py"]["summary"] = broken
+        with pytest.raises(ValueError, match="invalid missing counters"):
+            gate_targets.summarize_coverage(payload)
+
+
+def test_gate_argv_ends_with_the_flags_of_the_hosted_run() -> None:
+    root = Path(__file__).resolve().parents[2]
+    gate = yaml.safe_load((root / ".github/workflows/pr-00-gate.yml").read_text(encoding="utf-8"))
+    workers = gate["jobs"]["python-ci"]["with"]["pytest-workers"]
+    assert gate_targets.gate_pytest_argv("python")[-3:] == ["-n", workers, "--dist=loadgroup"]
+
+
+def _fake_run(monkeypatch: pytest.MonkeyPatch, version: str, returncode: int, report: str | None):
+    """Stand in for the interpreter and the suite; record what was started."""
+    started: list[list[str]] = []
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        started.append(command)
+        if "-c" in command:
+            return subprocess.CompletedProcess(command, 0, stdout=f"{version}\n")
+        if report is not None:
+            (Path(str(kwargs["cwd"])) / "coverage.json").write_text(report, encoding="utf-8")
+        return subprocess.CompletedProcess(command, returncode)
+
+    monkeypatch.setattr(gate_targets.subprocess, "run", run)
+    return started
+
+
+def test_measurement_refuses_another_python_before_the_suite_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = _fake_run(monkeypatch, "3.13", 0, "{}")
+    with pytest.raises(ValueError, match="is Python 3.13; the comparison needs 3.14"):
+        gate_targets.run_gate_coverage(tmp_path, python="py", markers="not slow")
+    assert len(started) == 1
+
+
+def test_measurement_returns_the_report_or_says_why_there_is_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_run(monkeypatch, "3.14", 0, None)
+    with pytest.raises(FileNotFoundError, match="did not produce"):
+        gate_targets.run_gate_coverage(tmp_path, python="py", markers="not slow")
+    _fake_run(monkeypatch, "3.14", 1, "{}")
+    with pytest.raises(subprocess.CalledProcessError):
+        gate_targets.run_gate_coverage(tmp_path, python="py", markers="not slow")
+    _fake_run(monkeypatch, "3.14", 0, "{}")
+    report = gate_targets.run_gate_coverage(tmp_path, python="py", markers="not slow")
+    assert report == tmp_path / "coverage.json"
 
 
 def test_recorded_python314_gate_parent_baseline_totals() -> None:
     """Hosted-equivalent Gate runs on 2026-12-30 (python3.14, python-ci selection)."""
-    parent = gate_targets.summarize_coverage(
-        gate_targets.coverage_payload_from_recorded(gate_targets.RECORDED_MERGE_PARENT_6327_COUNTS)
-    )
+    parent_counts = {
+        "scripts/consumer_sync/check_consumer_sync_drift.py": (30, 9),
+        "tools/coverage_guard.py": (0, 0),
+        "tools/evaluate_model_benchmark.py": (0, 0),
+        "scripts/check_docs_drift.py": (1, 2),
+        "tools/langchain_client.py": (3, 2),
+        "tools/post_ci_summary.py": (1, 2),
+        "tools/check_model_registry_freshness.py": (1, 1),
+    }
+    parent = gate_targets.summarize_coverage(_coverage_payload(parent_counts))
     assert parent.missing_units == 52
 
 
 def test_recorded_pr6327_head_matches_advisory_panel_reduction() -> None:
     """PR #6327 head ea901f84 vs merge parent cb2fb37f8 — matches runs 52111104153/52113061255."""
     parent = gate_targets.summarize_coverage(
-        gate_targets.coverage_payload_from_recorded(gate_targets.RECORDED_MERGE_PARENT_6327_COUNTS)
+        _coverage_payload(
+            {
+                "scripts/consumer_sync/check_consumer_sync_drift.py": (30, 9),
+                "scripts/check_docs_drift.py": (1, 2),
+                "tools/langchain_client.py": (3, 2),
+                "tools/post_ci_summary.py": (1, 2),
+                "tools/check_model_registry_freshness.py": (1, 1),
+            }
+        )
     )
     pr_head = gate_targets.summarize_coverage(
-        gate_targets.coverage_payload_from_recorded(gate_targets.RECORDED_PR6327_HEAD_COUNTS)
+        _coverage_payload({"tools/post_ci_summary.py": (1, 2)})
     )
     report = gate_targets.compare_summaries(parent, pr_head)
     assert report["baseline_missing_units"] == 52
@@ -158,20 +210,41 @@ def test_recorded_pr6327_head_matches_advisory_panel_reduction() -> None:
 
 def test_recorded_origin_main_python314_gate_target_counts() -> None:
     """Hosted-equivalent Gate on origin/main (edfac6e18) measured 2026-12-30."""
-    main = gate_targets.summarize_coverage(
-        gate_targets.coverage_payload_from_recorded(gate_targets.RECORDED_ORIGIN_MAIN_COUNTS)
-    )
+    main_counts = {
+        "scripts/consumer_sync/check_consumer_sync_drift.py": (143, 114),
+        "tools/coverage_guard.py": (0, 0),
+        "tools/evaluate_model_benchmark.py": (0, 0),
+        "scripts/check_docs_drift.py": (0, 0),
+        "tools/langchain_client.py": (0, 0),
+        "tools/post_ci_summary.py": (29, 19),
+        "tools/check_model_registry_freshness.py": (0, 0),
+    }
+    main = gate_targets.summarize_coverage(_coverage_payload(main_counts))
     assert main.missing_units == 305
 
 
 def test_recorded_main_vs_merge_parent_reduction_reproduces_shortfall() -> None:
     """Merge parent cb2fb37f8 vs origin/main edfac6e18 — same Gate suite, seven targets."""
-    parent = gate_targets.summarize_coverage(
-        gate_targets.coverage_payload_from_recorded(gate_targets.RECORDED_MERGE_PARENT_6327_COUNTS)
-    )
-    main_head = gate_targets.summarize_coverage(
-        gate_targets.coverage_payload_from_recorded(gate_targets.RECORDED_ORIGIN_MAIN_COUNTS)
-    )
+    parent_counts = {
+        "scripts/consumer_sync/check_consumer_sync_drift.py": (30, 9),
+        "tools/coverage_guard.py": (0, 0),
+        "tools/evaluate_model_benchmark.py": (0, 0),
+        "scripts/check_docs_drift.py": (1, 2),
+        "tools/langchain_client.py": (3, 2),
+        "tools/post_ci_summary.py": (1, 2),
+        "tools/check_model_registry_freshness.py": (1, 1),
+    }
+    main_counts = {
+        "scripts/consumer_sync/check_consumer_sync_drift.py": (143, 114),
+        "tools/coverage_guard.py": (0, 0),
+        "tools/evaluate_model_benchmark.py": (0, 0),
+        "scripts/check_docs_drift.py": (0, 0),
+        "tools/langchain_client.py": (0, 0),
+        "tools/post_ci_summary.py": (29, 19),
+        "tools/check_model_registry_freshness.py": (0, 0),
+    }
+    parent = gate_targets.summarize_coverage(_coverage_payload(parent_counts))
+    main_head = gate_targets.summarize_coverage(_coverage_payload(main_counts))
     report = gate_targets.compare_summaries(parent, main_head)
     assert report["baseline_missing_units"] == 52
     assert report["final_missing_units"] == 305

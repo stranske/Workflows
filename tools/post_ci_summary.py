@@ -761,17 +761,7 @@ def _collect_required_segments(
 
         require_all = group.get("require_all", False)
         state = _combine_states(matched_states, require_all=require_all) if matched_states else None
-        canonical_name: str | None = None
-        if matched_names:
-            seen: set[str] = set()
-            for candidate in matched_names:
-                lowered = candidate.casefold()
-                if lowered in seen:
-                    continue
-                seen.add(lowered)
-                canonical_name = candidate
-                break
-        display_label = label if require_all else canonical_name or label
+        display_label = matched_names[0] if matched_names and not require_all else label
         segments.append(f"{display_label}: {_badge(state)} {_display_state(state)}")
 
     return segments

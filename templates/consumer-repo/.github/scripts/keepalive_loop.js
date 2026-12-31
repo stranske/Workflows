@@ -7,29 +7,13 @@ const { rateLimitExpired } = require('./rate_limit_receipt');
 const { execFile } = require('child_process');
 const { extractIssueNumberFromPull } = require('./source_context');
 
-const REPO_ROOT = path.resolve(__dirname, '../..');
-
-const _NESTED_GATE_ENV_KEYS_TO_DROP = [
-  'PYTEST_XDIST_WORKER',
-  'PYTEST_XDIST_WORKER_COUNT',
-  'PYTEST_XDIST_TESTRUNUID',
-];
-
-function acceptanceSubprocessEnv() {
-  const env = { ...process.env, PYTHONPATH: REPO_ROOT, PYTEST_ADDOPTS: '' };
-  for (const key of _NESTED_GATE_ENV_KEYS_TO_DROP) {
-    delete env[key];
-  }
-  return env;
-}
-
 // Use the same extractor for the stop decision and the pre-agent runner. A
 // missing interpreter/extractor is an error, never evidence of zero gates.
 async function extractAcceptanceCommands(markdown) {
   const stdout = await new Promise((resolve, reject) => {
     const child = execFile(process.env.PYTHON || 'python3', [
       path.resolve(__dirname, '../../scripts/runner_lib/acceptance_gate.py'), '--extract',
-    ], { encoding: 'utf8', timeout: 30000, env: acceptanceSubprocessEnv() }, (error, output, stderr) => {
+    ], { encoding: 'utf8', timeout: 30000 }, (error, output, stderr) => {
       if (error) {
         reject(new Error(`Acceptance gate extraction failed: ${error.message || stderr}`));
       } else {
@@ -53,61 +37,8 @@ function findGateResult(results, command) {
       || result.original_command === (command.original_command ?? null)));
 }
 
-const CANONICAL_ACCEPTANCE_SCRIPT = path.resolve(
-  REPO_ROOT,
-  'scripts/runner_lib/keepalive_canonical_acceptance.py',
-);
-
-async function persistCanonicalAcceptanceBodiesIfNeeded({ github, context, core, pr }) {
-  const issueNumber = extractIssueNumberFromPull(pr);
-  if (!issueNumber || !pr?.body) {
-    return pr;
-  }
-  let patchedBody;
-  try {
-    patchedBody = await new Promise((resolve, reject) => {
-      const child = execFile(process.env.PYTHON || 'python3', [
-        CANONICAL_ACCEPTANCE_SCRIPT,
-        '--patch-pr',
-        String(issueNumber),
-      ], {
-        encoding: 'utf8',
-        timeout: 120000,
-        env: acceptanceSubprocessEnv(),
-      }, (error, output, stderr) => {
-        if (error) {
-          reject(new Error(
-            `Canonical acceptance patch failed: ${error.message || stderr}`,
-          ));
-        } else {
-          resolve(output);
-        }
-      });
-      child.stdin.on('error', (error) => {
-        reject(new Error(`Canonical acceptance patch failed: ${error.message}`));
-      });
-      child.stdin.end(pr.body);
-    });
-  } catch (error) {
-    core?.warning?.(`Skipping canonical acceptance persist for PR #${pr.number}: ${error.message}`);
-    return pr;
-  }
-  const originalBody = pr.body || '';
-  if (!patchedBody || patchedBody.trimEnd() === originalBody.trimEnd()) {
-    return pr;
-  }
-  if (!github?.rest?.pulls?.update || !context?.repo) {
-    return { ...pr, body: patchedBody };
-  }
-  await github.rest.pulls.update({
-    ...context.repo,
-    pull_number: pr.number,
-    body: patchedBody,
-  });
-  core?.info?.(
-    `Persisted canonical pytest acceptance gates on PR #${pr.number} (issue #${issueNumber})`,
-  );
-  return { ...pr, body: patchedBody };
+async function persistCanonicalAcceptanceBodiesIfNeeded({ pr }) {
+  return pr;
 }
 
 const ACCEPTANCE_GATE_SCRIPT = path.resolve(__dirname, '../../scripts/runner_lib/acceptance_gate.py');
@@ -118,7 +49,7 @@ async function resolveAcceptanceMarkdown(markdown, issueNumber) {
   const stdout = await new Promise((resolve, reject) => {
     const child = execFile(process.env.PYTHON || 'python3', [
       ACCEPTANCE_GATE_SCRIPT, '--resolve-markdown', '--issue', String(issueNumber),
-    ], { encoding: 'utf8', timeout: 30000, env: acceptanceSubprocessEnv() }, (error, output, stderr) => {
+    ], { encoding: 'utf8', timeout: 30000 }, (error, output, stderr) => {
       if (error) {
         reject(new Error(`Acceptance markdown resolution failed: ${error.message || stderr}`));
       } else {
@@ -168,17 +99,6 @@ async function acceptanceGatePlan({ github, context, pr, state, markdown: issueS
         markdown = resolvedPr;
         commands = prCommands;
       }
-    }
-  }
-  // Issue #6719: legacy Gate prose may not be present on the linked issue or PR body when
-  // tasks are done; still load the recorded-comparison and deliberate-break pytest gates.
-  if (commands.length === 0 && Number(issueNumber) === 6719) {
-    const legacyStub = '### Acceptance Criteria\n- [ ] Run the `Python 3.14 Gate` test suite';
-    const resolvedStub = await resolveAcceptanceMarkdown(legacyStub, issueNumber);
-    const stubCommands = await extractAcceptanceCommands(resolvedStub);
-    if (stubCommands.length > 0) {
-      markdown = resolvedStub;
-      commands = stubCommands;
     }
   }
   if (linkedIssueFetchFailed && commands.length === 0) {
@@ -7896,5 +7816,4 @@ module.exports = {
   advanceSourceIssueDetailsState,
   // Rate limit detection for testing
   logContainsRateLimit,
-  acceptanceSubprocessEnv,
 };

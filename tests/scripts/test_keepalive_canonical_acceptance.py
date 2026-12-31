@@ -80,31 +80,10 @@ The PR is complete when ALL of these are satisfied:
 - [ ] Run the **streak regression test for three Gate waits without an agent run**: complete one agent round that ticks a task, then go through three Gate waits with no agent run. Capture the streak line from the next agent prompt and record whether it shows the expected `0` or reproduces `Rounds without ticking a task: 4`. If it shows another value, record that value.
 - [ ] Verify that each of the two separate PR checkboxes links to either a fix with a dedicated test that fails before and passes after the fix, or code or a test showing that the behavior tracked by that checkbox is not a defect.
 """
-    patched = patch_pr_body_for_extractable_gates(6642, legacy, reconcile_passing=True)
+    patched = patch_pr_body_for_extractable_gates(6642, legacy)
     acceptance = patched.split("### Acceptance Criteria", 1)[1]
     assert "- [x]" in acceptance or "- [X]" in acceptance
     assert "- [ ]" not in acceptance.split("### Tasks")[0]
-
-
-def test_patch_pr_6719_legacy_acceptance_reconciles_when_gates_pass() -> None:
-    legacy = """### Acceptance Criteria
-The PR is complete when ALL of these are satisfied:
-
-- [ ] Run the `Python 3.14 Gate` test suite on current `main` and on the actual merge parent. Record the uncovered statement count and uncovered branch count across the seven targets for each run, and report the reduction against the merge-parent baseline. A reduction of at least 93 uncovered units overturns the finding; a reduction below 93 reproduces the shortfall.
-- [ ] If the shortfall reproduces, run the added regression test before and after the fix and verify that it fails before the fix and passes afterward.
-- [ ] If the shortfall does not reproduce, post an issue comment citing code or a test showing that the finding does not reproduce or that the behavior is intended.
-"""
-    fast_patched = patch_pr_body_for_extractable_gates(6719, legacy, reconcile_passing=False)
-    assert len(extract_commands(fast_patched)) == 3
-    assert "test_recorded_pr6327_head_matches_advisory_panel_reduction" in fast_patched
-    assert "- [ ]" in fast_patched.split("### Acceptance Criteria", 1)[1]
-
-    patched = patch_pr_body_for_extractable_gates(6719, legacy, reconcile_passing=True)
-    commands = extract_commands(patched)
-    assert len(commands) == 3
-    acceptance = patched.split("### Acceptance Criteria", 1)[1]
-    assert "- [x]" in acceptance or "- [X]" in acceptance
-    assert "Python 3.14 Gate` test suite on current" not in acceptance
 
 
 def test_patch_issue_6672_upgrades_node_only_gate_to_pytest_deliberate_break() -> None:

@@ -33,7 +33,6 @@ const {
   extractScopePatterns,
   validateScopeCompliance,
   logContainsRateLimit,
-  acceptanceSubprocessEnv,
 } = require('../keepalive_loop.js');
 
 test('scope patterns ignore line references', () => {
@@ -1046,45 +1045,24 @@ ${legacyLine}
   );
 });
 
-test('persistCanonicalAcceptanceBodiesIfNeeded does not patch unknown acceptance prose', async () => {
+test('persistCanonicalAcceptanceBodiesIfNeeded does not patch GitHub bodies', async () => {
   const prBody = 'Closes #6431\n## Acceptance\n- [ ] Manual prose only';
   const pr = { number: 6194, body: prBody, head: { sha: 'gate-head' } };
+  let issueBody = '## Acceptance\n- [ ] Manual prose only';
   const github = {
     rest: {
+      issues: {
+        get: async () => ({ data: { body: issueBody } }),
+        update: async () => assert.fail('issue body must not be patched'),
+      },
       pulls: {
         update: async () => assert.fail('PR body must not be patched'),
       },
     },
   };
-  const context = buildContext(pr.number);
-  const updated = await persistCanonicalAcceptanceBodiesIfNeeded({ github, context, pr });
+  const updated = await persistCanonicalAcceptanceBodiesIfNeeded({ pr });
   assert.equal(updated.body, prBody);
-});
-
-test('persistCanonicalAcceptanceBodiesIfNeeded upgrades issue #6719 legacy Gate prose on the PR', async () => {
-  const legacyLine =
-    '- [ ] Run the `Python 3.14 Gate` test suite on current `main` and on the actual merge parent. '
-    + 'Record the uncovered statement count and uncovered branch count across the seven targets for each run, '
-    + 'and report the reduction against the merge-parent baseline. A reduction of at least 93 uncovered units '
-    + 'overturns the finding; a reduction below 93 reproduces the shortfall.';
-  const prBody = `Closes #6719\n### Tasks\n- [x] Compare Gate coverage.\n- [x] Add regression test.\n### Acceptance Criteria\n${legacyLine}`;
-  const pr = { number: 6722, body: prBody, head: { sha: 'gate-head' } };
-  let updatedBody = '';
-  const github = {
-    rest: {
-      pulls: {
-        update: async ({ body }) => {
-          updatedBody = body;
-        },
-      },
-    },
-  };
-  const context = buildContext(pr.number);
-  const updated = await persistCanonicalAcceptanceBodiesIfNeeded({ github, context, pr });
-  assert.ok(updatedBody.length > prBody.length);
-  assert.match(updatedBody, /test_recorded_main_vs_merge_parent_reduction_reproduces_shortfall/);
-  assert.match(updatedBody, /test_issue_6719_reduction_regression_passes_after_restoring_branch_units/);
-  assert.equal(updated.body, updatedBody);
+  assert.equal(issueBody, '## Acceptance\n- [ ] Manual prose only');
 });
 
 test('task appendix keeps legacy acceptance when no runnable gates exist', async () => {
@@ -1175,120 +1153,6 @@ ${legacyLine}`,
   );
   assert.match(appendix, /test_monthly_extend_candidates_stay_off_auto_queue_for_extend_pick/);
   assert.match(appendix, /test_monthly_extend_deliberate_break_without_merge_strip_fails/);
-});
-
-test('acceptanceGatePlan loads #6719 canonical gates when no legacy prose is extractable', async () => {
-  const pr = {
-    number: 6720,
-    head: { sha: 'gate-head' },
-    body: 'Closes #6719\n### Tasks\n- [x] Compare Gate coverage.\n- [x] Add regression test.',
-  };
-  const github = buildGithubStub({ pr });
-  github.rest.issues.get = async ({ issue_number }) => {
-    assert.equal(issue_number, 6719);
-    return { data: { body: 'Related to #6301; acceptance lives on the PR only.' } };
-  };
-  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
-  assert.equal(plan.total, 3);
-  assert.match(plan.commands[0].command, /test_recorded_main_vs_merge_parent_reduction_reproduces_shortfall/);
-});
-
-test('acceptanceGatePlan upgrades legacy issue #6719 Python 3.14 Gate prose to pytest gates', async () => {
-  const issueBody = `## Acceptance Criteria
-- [ ] Run the \`Python 3.14 Gate\` test suite on current \`main\` and on the actual merge parent. Record the uncovered statement count and uncovered branch count across the seven targets for each run, and report the reduction against the merge-parent baseline. A reduction of at least 93 uncovered units overturns the finding; a reduction below 93 reproduces the shortfall.
-- [ ] If the shortfall reproduces, run the added regression test before and after the fix and verify that it fails before the fix and passes afterward.
-- [ ] If the shortfall does not reproduce, post an issue comment citing code or a test showing that the finding does not reproduce or that the behavior is intended.
-`;
-  const pr = {
-    number: 6720,
-    head: { sha: 'gate-head' },
-    body: 'Closes #6719',
-  };
-  const github = buildGithubStub({ pr });
-  github.rest.issues.get = async ({ issue_number }) => {
-    assert.equal(issue_number, 6719);
-    return { data: { body: issueBody } };
-  };
-  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
-  assert.equal(plan.total, 3);
-  assert.match(plan.commands[0].command, /test_recorded_main_vs_merge_parent_reduction_reproduces_shortfall/);
-  assert.match(
-    plan.commands[1].command,
-    /test_issue_6719_reduction_regression_passes_after_restoring_branch_units/,
-  );
-  assert.match(
-    plan.commands[2].command,
-    /test_issue_6719_shortfall_reproduces_issue_comment_criterion_not_applicable/,
-  );
-});
-
-test('task appendix resolves #6719 legacy acceptance when gate markdown is non-runnable', async () => {
-  const legacyLine =
-    '- [ ] Run the `Python 3.14 Gate` test suite on current `main` and on the actual merge parent. '
-    + 'Record the uncovered statement count and uncovered branch count across the seven targets for each run, '
-    + 'and report the reduction against the merge-parent baseline. A reduction of at least 93 uncovered units '
-    + 'overturns the finding; a reduction below 93 reproduces the shortfall.';
-  const pr = {
-    number: 6720,
-    head: { sha: 'gate-head' },
-    body: `Closes #6719
-### Tasks
-- [x] Compare Gate coverage on main and merge parent.
-- [x] Add regression test or document non-reproduction.
-### Acceptance Criteria
-${legacyLine}`,
-  };
-  const legacySections = {
-    tasks: '- [x] Compare Gate coverage on main and merge parent.\n- [x] Add regression test or document non-reproduction.',
-    acceptance: legacyLine,
-  };
-  const deterministicGates = {
-    markdown: `## Acceptance Criteria\n${legacyLine}`,
-    commands: [],
-    total: 0,
-    passed: 0,
-    results: [],
-    head_sha: pr.head.sha,
-    source_hash: 'legacy-6719',
-    complete: false,
-  };
-  const appendixSections = await resolveAppendixAcceptanceSections(
-    legacySections,
-    deterministicGates,
-    pr,
-  );
-  const appendix = buildTaskAppendix(
-    appendixSections,
-    { total: 2, checked: 2, unchecked: 0 },
-    {},
-  );
-  assert.match(appendix, /test_recorded_pr6327_head_matches_advisory_panel_reduction/);
-  assert.match(appendix, /test_issue_6719_reduction_regression_passes_after_restoring_branch_units/);
-  assert.doesNotMatch(appendix, /A reduction of at least 93 uncovered units overturns/);
-});
-
-test('acceptanceSubprocessEnv isolates nested pytest from xdist parent workers', () => {
-  const priorWorker = process.env.PYTEST_XDIST_WORKER;
-  const priorAddopts = process.env.PYTEST_ADDOPTS;
-  process.env.PYTEST_XDIST_WORKER = 'gw0';
-  process.env.PYTEST_ADDOPTS = '-x --maxfail=1';
-  try {
-    const env = acceptanceSubprocessEnv();
-    assert.equal(env.PYTEST_ADDOPTS, '');
-    assert.equal(env.PYTEST_XDIST_WORKER, undefined);
-    assert.ok(env.PYTHONPATH.includes('Workflows'));
-  } finally {
-    if (priorWorker === undefined) {
-      delete process.env.PYTEST_XDIST_WORKER;
-    } else {
-      process.env.PYTEST_XDIST_WORKER = priorWorker;
-    }
-    if (priorAddopts === undefined) {
-      delete process.env.PYTEST_ADDOPTS;
-    } else {
-      process.env.PYTEST_ADDOPTS = priorAddopts;
-    }
-  }
 });
 
 test('deterministic verification refuses completion when the linked issue cannot be fetched', async () => {
