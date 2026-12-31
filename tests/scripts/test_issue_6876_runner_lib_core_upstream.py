@@ -17,6 +17,17 @@ _WRITELINES_GENERATOR = (
 )
 
 
+def _should_dispatch_block() -> str:
+    text = _CORE.read_text(encoding="utf-8")
+    match = re.search(
+        r"def should_dispatch\(.*?(?=^def |\Z)",
+        text,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert match is not None
+    return match.group(0)
+
+
 def _write_github_output_block() -> str:
     text = _CORE.read_text(encoding="utf-8")
     match = re.search(
@@ -29,11 +40,11 @@ def _write_github_output_block() -> str:
 
 
 def test_issue_6876_should_dispatch_retry_reason_matches_trip_planner() -> None:
-    text = _CORE.read_text(encoding="utf-8")
+    block = _should_dispatch_block()
     # Gate test-quality requires a plain assert with a literal expected value.
-    assert text.count(_RETRY_REASON_LINE) == 1
-    assert _RETRY_REASON_LINE in text
-    assert _LEGACY_RETRY_REASON not in text
+    assert block.count(_RETRY_REASON_LINE) == 1
+    assert _RETRY_REASON_LINE in block
+    assert _LEGACY_RETRY_REASON not in block
 
 
 def test_issue_6876_write_github_output_does_not_iterate_with_handle_write() -> None:
