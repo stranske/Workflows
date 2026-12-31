@@ -11,6 +11,10 @@ _CORE = REPO / "scripts/runner_lib/core.py"
 _RETRY_REASON_LINE = "reason = f\"retry-{prior.get('status') or 'unknown'!s}\""
 _LEGACY_RETRY_REASON = "reason = f\"retry-{str(prior.get('status') or 'unknown')}\""
 _WRITE_GITHUB_OUTPUT = 'handle.write(f"{key}={_github_output_value(value)}\\n")'
+_LEGACY_FOR_LOOP = "for key, value in outputs.items():"
+_WRITELINES_GENERATOR = (
+    '            f"{key}={_github_output_value(value)}\\n" for key, value in outputs.items()'
+)
 
 
 def _write_github_output_block() -> str:
@@ -37,5 +41,6 @@ def test_issue_6876_write_github_output_does_not_iterate_with_handle_write() -> 
     # Gate test-quality requires a plain assert with a literal expected value.
     assert block.count("handle.writelines(") == 1
     assert "handle.writelines(" in block
-    assert "for key, value in outputs.items():" not in block
+    assert _LEGACY_FOR_LOOP not in block
     assert _WRITE_GITHUB_OUTPUT not in block
+    assert _WRITELINES_GENERATOR in block

@@ -1887,6 +1887,25 @@ def test_should_dispatch_retry_reason_unknown_when_status_missing() -> None:
     assert decision.reason == "retry-unknown"
 
 
+def test_should_dispatch_retry_reason_uses_str_conversion_for_status() -> None:
+    class _Status:
+        def __str__(self) -> str:
+            return "merged"
+
+    storage = MemoryRunnerStorage()
+    storage.records[(42, "codex")] = {
+        "provider": "codex",
+        "pr_number": 42,
+        "head_sha": "aaa",
+        "status": _Status(),
+    }
+
+    decision = should_dispatch(42, "aaa", "codex", storage=storage)
+
+    assert decision.should_dispatch is True
+    assert decision.reason == "retry-merged"
+
+
 def test_write_github_output_uses_writelines_for_all_pairs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
