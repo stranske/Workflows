@@ -6,17 +6,21 @@ const REOPEN_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const RUN_PAGE_SIZE = 100;
 const MAX_RUN_PAGES = 5;
 
-/** @type {Record<string, { workflowFile: string, marker: string, repairScript: string }>} */
+/** @type {Record<string, { workflowFile: string, marker: string, repairScript: string, regressionTestDir: string, acceptanceTestCommand: string }>} */
 const WATCHED_WORKFLOWS = {
   'Merge Sync PRs': {
     workflowFile: 'maint-71-merge-sync-prs.yml',
     marker: '<!-- repeated-failure-alert:maint-71-merge-sync-prs.yml -->',
     repairScript: '.github/scripts/consumer_sync/maint71_merge_sync_prs.js',
+    regressionTestDir: '.github/scripts/__tests__/',
+    acceptanceTestCommand: 'node --test .github/scripts/__tests__/*.test.js',
   },
   'Maint 52 Sync Dev Versions': {
     workflowFile: 'maint-52-sync-dev-versions.yml',
     marker: '<!-- repeated-failure-alert:maint-52-sync-dev-versions.yml -->',
     repairScript: 'scripts/sync_dev_dependencies.py',
+    regressionTestDir: 'tests/scripts/',
+    acceptanceTestCommand: 'python -m pytest tests/scripts/test_sync_dev_dependencies.py',
   },
 };
 
@@ -98,11 +102,11 @@ function composeIssueBody({ config, workflowName, failuresOldestFirst }) {
     '',
     `- [ ] Read the log of the first and the newest run of \`.github/workflows/${config.workflowFile}\` and name the failing step and message.`,
     `- [ ] Repair the cause in the script that step runs, for example \`${config.repairScript}\`.`,
-    '- [ ] Add a regression test under `.github/scripts/__tests__/` that fails with the input of the failed run.',
+    `- [ ] Add a regression test under \`${config.regressionTestDir}\` that fails with the input of the failed run.`,
     '',
     '## Acceptance Criteria',
     '',
-    '- `node --test .github/scripts/__tests__/*.test.js` passes, and the new test fails when the repair is taken out.',
+    `- \`${config.acceptanceTestCommand}\` passes, and the new test fails when the repair is taken out.`,
     `- The next completed run of \`${workflowName}\` on \`main\` ends in success.`,
     '',
     '## Non-Goals',
