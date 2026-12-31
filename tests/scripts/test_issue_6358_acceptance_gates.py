@@ -96,8 +96,7 @@ def test_issue_6358_legacy_acceptance_yields_no_deterministic_gates() -> None:
 def test_the_inner_pytest_keeps_its_temp_files_to_itself(tmp_path: Path) -> None:
     inner = tmp_path / "test_where.py"
     inner.write_text(
-        "def test_where(tmp_path):\n    assert tmp_path.parts[:%d] == %r\n"
-        % (len(tmp_path.parts), tmp_path.parts),
+        f"def test_where(tmp_path):\n    assert tmp_path.is_relative_to({str(tmp_path)!r})\n",
         encoding="utf-8",
     )
     command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(inner)]
