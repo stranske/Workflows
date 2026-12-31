@@ -283,6 +283,25 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "value": {
+            "type": "number"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "as_reported_value": {
+            "type": "number"
+          }
+        }
+      }
     }
   ]
 }

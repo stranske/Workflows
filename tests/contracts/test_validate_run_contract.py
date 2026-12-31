@@ -529,8 +529,8 @@ def test_fact_set_validator_enforces_contract_and_dictionary(tmp_path: Path, cap
     numeric_null_reported = _valid_payload()
     numeric_null_reported["facts"][0]["as_reported_value"] = None
     numeric_null_reported_path = _write("numeric_null_reported.json", numeric_null_reported)
-    assert mod.main(["--fact-set", str(numeric_null_reported_path)]) == 0
-    capsys.readouterr()
+    assert mod.main(["--fact-set", str(numeric_null_reported_path)]) == 1
+    assert "as_reported_value" in capsys.readouterr().err
 
     null_omitted_reported = _valid_payload()
     null_omitted_reported["facts"] = [
