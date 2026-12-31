@@ -7,6 +7,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -24,15 +25,9 @@ _UNITS_PROPERTY = re.compile(
 )
 
 
-def _require_pytest() -> None:
-    if shutil.which("python3") is None:
-        pytest.skip("python3 is required for gate coverage deliberate-break tests")
-
-
 def _run_regression(checkout: Path, phase: str) -> subprocess.CompletedProcess[str]:
-    _require_pytest()
     command = [
-        "python3",
+        sys.executable,
         "-m",
         "pytest",
         _REGRESSION_TEST,

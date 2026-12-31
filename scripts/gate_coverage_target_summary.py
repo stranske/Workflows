@@ -40,7 +40,12 @@ GATE_PYTEST_ARGS = (
     "--ignore=tests/scripts/pr_verifier/test_pr_verifier_delivery_destinations.py",
     "--ignore=tests/scripts/pr_verifier/test_pr_verifier_prompt_coverage.py",
     "--ignore=tests/scripts/pr_verifier/test_pr_verifier_body_overall_integration.py",
+    # Appended by reusable-10-ci-python.yml from ``pytest-workers``; the later flags win.
+    "-n",
+    "4",
+    "--dist=loadgroup",
 )
+GATE_COVERAGE_PYTHON = "3.14"
 
 
 @dataclass(frozen=True)
@@ -78,7 +83,7 @@ def summarize_coverage(data: dict) -> TargetSummary:
             raise ValueError(f"coverage file record for {path} missing summary")
         missing_lines = summary.get("missing_lines")
         missing_branches = summary.get("missing_branches")
-        if not isinstance(missing_lines, int) or not isinstance(missing_branches, int):
+        if any(type(count) is not int or count < 0 for count in (missing_lines, missing_branches)):
             raise ValueError(f"coverage summary for {path} has invalid missing counters")
         rows.append(
             TargetCounts(
@@ -155,6 +160,20 @@ def gate_pytest_argv(
     ]
 
 
+def require_gate_python(python: str) -> None:
+    """Refuse an interpreter other than the one whose Gate coverage is compared."""
+    version = subprocess.run(
+        [python, "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    if version != GATE_COVERAGE_PYTHON:
+        raise ValueError(
+            f"{python} is Python {version}; the comparison needs {GATE_COVERAGE_PYTHON}"
+        )
+
+
 def run_gate_coverage(
     repository: Path,
     *,
@@ -164,6 +183,7 @@ def run_gate_coverage(
 ) -> Path:
     """Run the Gate python-ci pytest invocation and return the coverage.json path."""
     interpreter = python or sys.executable
+    require_gate_python(interpreter)
     marker_expr = markers or gate_markers_for_repository(repository)
     command = gate_pytest_argv(interpreter, markers=marker_expr)
     run_env = os.environ.copy()
