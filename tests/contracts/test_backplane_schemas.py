@@ -464,6 +464,9 @@ def test_tracked_variable_typed_fields_validate() -> None:
     }
     assert list(validator.iter_errors(null_numeric_reported))
 
+    numeric_null_reported = {**typed, "as_reported_value": None}
+    assert list(validator.iter_errors(numeric_null_reported))
+
     bad_basis = {**typed, "text_basis": "scanned"}
     basis_errors = list(validator.iter_errors(bad_basis))
     assert any(
@@ -497,6 +500,16 @@ def test_tracked_variable_typed_fields_validate() -> None:
             list(err.absolute_path) == [field] and err.validator == validator_name
             for err in period_errors
         ), f"expected {field}={bad_value!r} to fail {validator_name}"
+
+
+@pytest.mark.parametrize("field", ["as_of", "period_end"])
+def test_tracked_variable_dates_are_calendar_checked(field: str) -> None:
+    validator = _validator("tracked-variable-v1.schema.json")
+    base = json.loads((FIXTURES / "valid_tracked_variable.json").read_text())
+    assert not list(validator.iter_errors({**base, field: "2024-02-29"}))
+    for impossible in ("2024-02-30", "2026-04-31"):
+        errors = list(validator.iter_errors({**base, field: impossible}))
+        assert [(list(e.absolute_path), e.validator) for e in errors] == [([field], "format")]
 
 
 def _mosaic_fixture(kind: str) -> dict:

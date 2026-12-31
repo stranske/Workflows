@@ -275,6 +275,7 @@ async function verifyGateBlockerApplicability({
 
   const liveHead = String(pull?.head?.sha || '').trim();
   if (!liveHead || liveHead.toLowerCase() !== sha.toLowerCase()) {
+    core.notice('Gate blocker action belongs to a superseded PR head; skipping comment update.');
     core.notice(
       `Gate blocker run head ${sha.slice(0, 12)} does not match live PR #${pr} head ${liveHead ? liveHead.slice(0, 12) : 'unknown'}; skipping gate blocker comment update.`,
     );
@@ -441,6 +442,24 @@ async function prepareGateBlockerPublish({ github: rawGithub, context, core }) {
   } else {
     core.setOutput('gate_state', '');
     core.setOutput('gate_description', '');
+  }
+}
+
+async function gateBlockerHeadIsCurrent({ github, owner, repo, pr, headSha, core }) {
+  const sha = String(headSha || '').trim();
+  if (!sha) {
+    return false;
+  }
+  try {
+    const { data: livePr } = await github.rest.pulls.get({ owner, repo, pull_number: pr });
+    if (livePr?.head?.sha !== sha) {
+      core.notice('Gate blocker action belongs to a superseded PR head; skipping comment update.');
+      return false;
+    }
+    return true;
+  } catch (error) {
+    core.warning(`Could not confirm the current PR head; skipping gate blocker comment: ${error.message}`);
+    return false;
   }
 }
 

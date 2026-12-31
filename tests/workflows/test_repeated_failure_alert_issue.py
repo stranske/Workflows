@@ -158,6 +158,17 @@ process.stdout.write(JSON.stringify({{ body: replaced, hasTick: replaced.include
     assert "Failures in a row:** 4" in payload["body"]
 
 
+def test_maint52_alert_issue_targets_python_pytest_suite(tmp_path: Path) -> None:
+    workflow_name = "Maint 52 Sync Dev Versions"
+    body = _compose_body(workflow_name)
+    assert "tests/scripts/" in body
+    assert "pytest" in body
+    assert "test_sync_dev_dependencies.py" in body
+    assert ".github/scripts/__tests__/" not in body
+    assert "node --test" not in body
+    _validate_issue_format(body, tmp_path)
+
+
 def test_github_token_refusal_node_case_passes() -> None:
     node_test = REPO / ".github/scripts/__tests__/repeated-failure-alert.test.js"
     env = {**os.environ}

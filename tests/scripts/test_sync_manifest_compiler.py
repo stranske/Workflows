@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import subprocess
 import sys
@@ -179,6 +180,23 @@ def test_model_policy_sync_documents_workflows_only_commands() -> None:
     policy = (root / policy_entry.resolved_source).read_text(encoding="utf-8")
     assert "Run MAINT-78 `capture`, `screen`, and `confirm` from the matching" in policy
     assert "are not installed in consumer checkouts" in policy
+
+
+def test_model_policy_config_syncs_root_source_exact() -> None:
+    root = Path(__file__).parents[2]
+    compiled = compile_manifest(root / ".github" / "sync-manifest.yml", repo_root=root)
+    llm_config = {entry.target: entry for entry in compiled.section("llm_config")}
+    policy_entry = llm_config["config/model_selection_policy.json"]
+    assert policy_entry.resolved_source == "config/model_selection_policy.json"
+    assert policy_entry.source_tree == "root"
+    assert policy_entry.template_sync == "exact"
+
+    root_path = root / "config/model_selection_policy.json"
+    template_path = root / "templates/consumer-repo/config/model_selection_policy.json"
+    root_digest = hashlib.sha256(root_path.read_bytes()).hexdigest()
+    template_digest = hashlib.sha256(template_path.read_bytes()).hexdigest()
+    assert root_digest == template_digest
+    assert policy_entry.content_sha256 == f"sha256:{root_digest}"
 
 
 def test_langchain_workflows_and_canonical_requirements_share_delivery_plan() -> None:

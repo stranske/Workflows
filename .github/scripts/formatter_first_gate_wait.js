@@ -134,6 +134,16 @@ async function maybeWaitForFormatterFirst(context) {
     if (!fresh.data || fresh.data.state !== 'open' || fresh.data.draft) {
       return { waited_ms: ffWaitedMs, hit: false, eligibility_stop: 'pr_not_open_after_wait' };
     }
+    // Failed jobs and appendix describe headSha; the worker checks out the live branch.
+    const freshHead = String(fresh.data.head?.sha || '');
+    if (freshHead !== headSha) {
+      const line =
+        `formatter_first: waited ${ffWaitedMs}ms; head moved ${headSha} -> ${freshHead || 'unknown'}; ` +
+        'no Gate found for new head; agent not started.';
+      core.info(line);
+      await appendSummary(line);
+      return { waited_ms: ffWaitedMs, hit: false, eligibility_stop: 'head_changed_after_wait' };
+    }
     const configMatch = String(fresh.data.body || '').match(/autofix\s*:\s*(true|false)/i);
     if (configMatch?.[1].toLowerCase() === 'false') {
       return { waited_ms: ffWaitedMs, hit: false, eligibility_stop: 'autofix_disabled' };
