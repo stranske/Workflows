@@ -523,7 +523,10 @@ jobs:
       actions: read
       checks: read
     steps:
+      # A4 runner-workflow readiness needs c036bc7..origin/main history (non-shallow).
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - name: Setup API client
         uses: ./.github/actions/setup-api-client
         with:
