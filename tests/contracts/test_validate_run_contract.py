@@ -219,6 +219,68 @@ def test_tracked_variable_cli_needs_no_participant_context(fixture, expected, ca
         assert "1 file(s) conform" in output.out
 
 
+@pytest.mark.parametrize("schema_has_format", [True, False], ids=["bundled", "without-format"])
+@pytest.mark.parametrize(
+    "field,value,accepted",
+    [
+        ("as_of", "2024-02-30", False),
+        ("as_of", "2026-04-31", False),
+        ("as_of", "2024-02-29", True),
+        ("period_end", "2024-02-30", False),
+        ("period_end", "2026-04-31", False),
+        ("period_end", "2024-02-29", True),
+    ],
+)
+def test_tracked_variable_rejects_impossible_calendar_dates(
+    field: str, value: str, accepted: bool, schema_has_format: bool, tmp_path: Path, capsys
+) -> None:
+    """Both entry points reject impossible dates, even against a schema copy
+    that predates the date format."""
+    mod = _import_validator()
+    schema_dir = tmp_path / "schemas"
+    schema_dir.mkdir()
+    for name in ("tracked-variable-v1.schema.json", "evidence-object-v1.schema.json"):
+        schema = json.loads((SCHEMA_DIR / name).read_text(encoding="utf-8"))
+        if not schema_has_format and name.startswith("tracked-variable"):
+            for date_field in ("as_of", "period_end"):
+                schema["properties"][date_field].pop("format", None)
+        (schema_dir / name).write_text(json.dumps(schema), encoding="utf-8")
+
+    record = json.loads((FIXTURES / "valid_tracked_variable.json").read_text(encoding="utf-8"))
+    record[field] = value
+    path = tmp_path / "tracked.json"
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+    exit_code = mod.main(["--tracked-variables", str(path), "--schema-dir", str(schema_dir)])
+    captured = capsys.readouterr()
+    assert exit_code == (0 if accepted else 1)
+    if not accepted:
+        assert field in captured.err
+        assert record["evidence"]["excerpt"] not in captured.err
+
+    report = mod.validate_envelope(
+        envelope=record,
+        schema_dir=schema_dir,
+        registry={
+            "participants": [
+                {
+                    "repo": "stranske/Tracked-Consumer",
+                    "role": "consumer",
+                    "status": "conformant",
+                    "ingests": ["tracked-variable/v1"],
+                }
+            ]
+        },
+        repo="stranske/Tracked-Consumer",
+        manifest=None,
+    )
+    assert report.role == "consumer"
+    assert not report.skipped
+    assert report.conformant is accepted, [v.message for v in report.violations]
+    if not accepted:
+        assert {v.path.lstrip("/") for v in report.violations} == {field}
+
+
 def test_fact_set_validator_enforces_contract_and_dictionary(tmp_path: Path, capsys) -> None:
     """Exercise --fact-set and validate_fact_sets on valid two-step facts and
     negative cases."""
