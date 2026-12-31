@@ -32,11 +32,28 @@ def test_issue_6874_named_test_id_parses_node_suffix_and_bare_test_name() -> Non
     extract = _deliberate_break_helpers()["_extract_fallback_test_name"]
     assert extract("Named test: `tests/unit/test_api.py::test_create`.") == "test_create"
     assert extract("Named test: `test_only`.") == "test_only"
+    # ``if token.startswith("test_"): return token`` (no ``.py`` node before ``::``).
+    assert extract("Named test: `test_deliberate_only`.") == "test_deliberate_only"
     assert extract("Named test: `custom.py::test_edge[case]`.") == "test_edge[case]"
     assert (
         extract("Named test: `test_edge[left::right]` in `tests/test_app.py`.")
         == "test_edge[left::right]"
     )
+
+
+def test_issue_6874_fallback_pairs_bare_test_name_with_test_file_backtick() -> None:
+    """Fallback marker must join a bare ``test_*`` token with a later test-file backtick."""
+    parse = _deliberate_break_helpers()["parse_deliberate_break_spec"]
+    body = (
+        "## Acceptance Criteria\n"
+        "- [ ] Named test: `test_only` with `tests/foo/test_bar.py`.\n"
+        "- [ ] Deliberate-break: revert `src/widget.py`.\n"
+    )
+    spec = parse(body)
+    assert spec is not None
+    assert spec.test_file == "tests/foo/test_bar.py"
+    assert spec.test_id == "tests/foo/test_bar.py::test_only"
+    assert spec.break_file == "src/widget.py"
 
 
 def test_issue_6874_named_node_regex_pairs_file_and_function() -> None:
