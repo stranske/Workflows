@@ -248,3 +248,37 @@ Re-ran T1–T3 / A2 on PAEM **default branch** (unchanged):
 | Recovery on `#2709` | [Portable-Alpha-Extension-Model@50d4b02](https://github.com/stranske/Portable-Alpha-Extension-Model/commit/50d4b027d6976270cfa0aa5c6c663d5a86b29a84): gate helpers from Workflows `main`; resolved P2 thread `PRRT_kwDOO15QxM7Kz1yC`; Gate still pre-seal `delivery_not_sealed:staging` on head |
 
 **Next for sync-core:** Maint 71 seal + merge [Portable-Alpha-Extension-Model#2709](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2709) at `50d4b02…` (or later refresh head), then re-run default-branch `gh api` + `detect` to close A2. Closer cannot dispatch Maint 68/71.
+
+## Live verification round 11 — 2026-12-31T10:50Z
+
+Re-ran T1–T3 / A2 on PAEM **default branch** (local worktree `orch/issue-6764`):
+
+| Check | Result |
+| --- | --- |
+| T1 retained row (PAEM, after cutoff) | `52944801893` `success` `2026-12-31T10:04:47Z` (also `52911805173` `2026-12-31T05:54:11Z`) |
+| `gh api …/check_deliberate_break.py --jq '.sha'` | `c46ed79c87bbac1e70eb029a5fc0dbfc00ee5ab9` |
+| `detect` (saved main file) | `{"status": "edited", "reason": "content was never a Workflows version", "base_blob": "ebcb9f7db2d89bdd8ee07277bf79cf1b41f00b02", "versions_checked": 95}` |
+
+**A2:** not satisfied — PAEM `main` unchanged.
+
+### Delivery chain (round 11)
+
+| Event | Detail |
+| --- | --- |
+| [Portable-Alpha-Extension-Model#2709](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2709) | Closed `10:25Z` (`desired_tree_mismatch` / `superseded`) after round-9/10 recovery commit `50d4b02…` moved head off Maint 68 `desired_tree_hash` `35622286…` |
+| Branch recovery | Reset `sync/workflows-candidate` → [d64367e](https://github.com/stranske/Portable-Alpha-Extension-Model/commit/d64367e8248707d892ad63e1887a4778c797c024); opened [Portable-Alpha-Extension-Model#2710](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2710) (same delivery record) |
+| Maint 71 rerun [52947500107](https://github.com/stranske/Workflows/actions/runs/52947500107) | `seal: stranske/Portable-Alpha-Extension-Model#2710 sealed` at `10:40Z` (`delivery_state` → `sealed`, `sealed_head_sha` `d64367e…`) |
+| PR head `check_deliberate_break.py` | blob `875c1166…` → `detect` → `"status": "not_edited"` (not A2’s default-branch target) |
+| Gate [52949469312](https://github.com/stranske/Portable-Alpha-Extension-Model/actions/runs/52949469312) on sealed head | `classify changed paths` / `generated delivery seal` **success** after seal; `gate-summary` **fail** — `Python CI / python 3.14` and `3.15` fail `tests/test_fact_set_index_returns.py::test_packaged_contract_schemas_match_docs` (synced `docs/contracts/schemas/tracked-variable-v1.schema.json` vs packaged `pa_core.contract_schemas` bytes on `main` unchanged) |
+| Review threads on `#2710` | Resolved `PRRT_kwDOO15QxM7K0VHm`, `PRRT_kwDOO15QxM7K0VHo`, `PRRT_kwDOO15QxM7K0VHr` (CodeRabbit on synced gate helpers) |
+
+**Assessment (round 11):** Closer recovered the stale-closed delivery and obtained Maint 71 seal on the correct tree, but merge to `main` (and thus A2) remains blocked on PAEM Gate `gate-summary` until the packaged-schema / docs sync mismatch is fixed without mutating the sealed head, or sync-core merges after a refreshed Maint 68 delivery. Do **not** push extra commits onto a sealed sync head (breaks `desired_tree_hash`).
+
+**Commands run (round 11):**
+
+```bash
+gh api repos/stranske/Portable-Alpha-Extension-Model/contents/scripts/check_deliberate_break.py --jq '.sha'
+/opt/anaconda3/bin/python3 scripts/consumer_sync/detect_product_edits.py detect --workflows . --source scripts/check_deliberate_break.py --target <saved_paem_main_file>
+gh run rerun 52947500107 -R stranske/Workflows
+gh run rerun 52949469312 -R stranske/Portable-Alpha-Extension-Model
+```
