@@ -68,7 +68,8 @@ def main() -> int:
     # Get the mypy-configured Python version from pyproject.toml
     mypy_version = get_mypy_python_version()
 
-    # Determine which version to output (mypy pin, else matrix, else primary default)
+    # Determine which version to output
+    # If mypy has a configured version, use it; otherwise use matrix version
     output_version = mypy_version or (matrix_version or "3.14")
 
     # Write to GITHUB_OUTPUT
