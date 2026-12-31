@@ -243,6 +243,29 @@ function buildGateContextSourceObligations(acceptanceCriteriaTexts) {
   return resolveGateDeliberateBreakBindings(acceptanceCriteriaTexts);
 }
 
+function normalizeGateWorkflowPath(value) {
+  const text = String(value || '').trim();
+  if (!text) return '';
+  return text.replace(/^\.github\/workflows\//, '').split('@')[0].toLowerCase();
+}
+
+function gateDeliberateBreakArtifactBindingFailure({
+  binding, runHeadSha, runWorkflowPath, pullNumber, pullHeadSha, payload,
+}) {
+  const expectedWorkflow = normalizeGateWorkflowPath(binding?.workflow_path);
+  const actualWorkflow = normalizeGateWorkflowPath(runWorkflowPath);
+  if (!expectedWorkflow || expectedWorkflow !== actualWorkflow) return 'workflow_path';
+  const head = String(runHeadSha || '').toLowerCase();
+  const prHead = String(pullHeadSha || '').toLowerCase();
+  if (!/^[0-9a-f]{40}$/.test(head) || head !== prHead) return 'run_head_sha';
+  if (!Number.isInteger(pullNumber) || pullNumber < 1) return 'pull_number';
+  if (Number(payload?.pull_number) !== pullNumber) return 'payload_pull_number';
+  const payloadHead = String(payload?.head_sha || '').toLowerCase();
+  if (!/^[0-9a-f]{40}$/.test(payloadHead) || payloadHead !== head) return 'payload_head_sha';
+  if (payload?.schema !== 'gate-deliberate-break/v1') return 'schema';
+  return null;
+}
+
 function resolveRequiredEvidenceChannels(acceptanceTexts, core) {
   const sections = (acceptanceTexts || []).filter(text => String(text || '').trim());
   if (!sections.length) return new Set(['comments', 'artifacts']);
@@ -2000,7 +2023,14 @@ async function fetchVerifierEvidence({
     && referenceInspectionComplete
     && commitShas.every(isValidSha)
   );
-  for (const commitSha of completeExplicitReferences ? [] : commitShas) {
+  const gateOnlyAssociatedDiscovery = completeExplicitReferences && gateDeliberateBreakBindings.length > 0;
+  const associatedDiscoveryCommitShas = gateOnlyAssociatedDiscovery
+    ? [pullRequest?.head?.sha].filter(isValidSha)
+    : (completeExplicitReferences ? [] : commitShas);
+  const associatedDiscoveryWorkflowQueries = gateOnlyAssociatedDiscovery
+    ? [{ workflow_id: 'pr-00-gate.yml', workflow_name: 'Gate' }]
+    : workflowQueries;
+  for (const commitSha of associatedDiscoveryCommitShas) {
     if (!isValidSha(commitSha)) {
       associatedRunDiscoveryComplete = false;
       artifactIncomplete = true;
@@ -2013,7 +2043,7 @@ async function fetchVerifierEvidence({
       // Production callers supply their CI workflow names. Query each name at
       // the exact PR SHA, rather than spending a repository-wide run budget on
       // unrelated automation. Legacy callers without names retain SHA discovery.
-      const workflowIds = [...new Set(workflowQueries.map(workflow =>
+      const workflowIds = [...new Set(associatedDiscoveryWorkflowQueries.map(workflow =>
         typeof workflow === 'string' ? workflow : workflow.workflow_id).filter(Boolean))];
       const listing = {items: [], failure: null, detail: ''};
       for (const workflowId of workflowIds.length ? workflowIds : [null]) {
@@ -2322,7 +2352,20 @@ async function fetchVerifierEvidence({
           const gateMemberName = gateDeliberateBreakBindings[0]?.artifact_filename || 'gate-deliberate-break.json';
           try {
             const parsed = JSON.parse(readArtifactZipMemberText(archiveBuffer, gateMemberName));
-            if (parsed?.schema === 'gate-deliberate-break/v1') {
+            const bindingFailure = gateDeliberateBreakArtifactBindingFailure({
+              binding: gateDeliberateBreakBindings[0],
+              runHeadSha: runHeads.get(runId),
+              runWorkflowPath: runPaths.get(runId),
+              pullNumber,
+              pullHeadSha: pullRequest?.head?.sha,
+              payload: parsed,
+            });
+            if (bindingFailure) {
+              artifactIncomplete = true;
+              capture.reason = `gate_deliberate_break_${bindingFailure}`;
+              failArtifact('provenance', `artifact ${artifact.id} gate-deliberate-break ${bindingFailure} binding failed`);
+              diagnostics.counters.provenance_failures += 1;
+            } else {
               gateDeliberateBreakEvidence = {
                 binding: gateDeliberateBreakBindings[0],
                 run_id: runId,
@@ -3620,6 +3663,7 @@ module.exports = {
   GATE_DELIBERATE_BREAK_CONTEXT_SOURCES,
   resolveGateDeliberateBreakBindings,
   buildGateContextSourceObligations,
+  gateDeliberateBreakArtifactBindingFailure,
   resolveRequiredEvidenceChannels,
   fetchRequiredConversationComments,
   fetchPullRequestFilesDiff,

@@ -18,6 +18,14 @@ const acceptance=JSON.parse(require('fs').readFileSync(0,'utf8'));
 process.stdout.write(JSON.stringify(buildGateContextSourceObligations(acceptance)));
 """
 
+_NODE_BINDING = """
+const {gateDeliberateBreakArtifactBindingFailure}=require(process.argv[1]);
+const payload=JSON.parse(require('fs').readFileSync(0,'utf8'));
+process.stdout.write(JSON.stringify(
+  gateDeliberateBreakArtifactBindingFailure(payload) || null
+));
+"""
+
 
 def _collector_bindings(acceptance_sections: list[str]) -> list[dict]:
     node = shutil.which("node")
@@ -52,6 +60,84 @@ def test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present() ->
             "required": True,
         }
     ]
+
+
+def _binding_failure_case(case: dict) -> str | None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node required")
+    completed = subprocess.run(
+        [node, "-e", _NODE_BINDING, str(CONTEXT_JS)],
+        input=json.dumps(case),
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        check=True,
+    )
+    return json.loads(completed.stdout)
+
+
+def test_gate_deliberate_break_artifact_rejects_mismatched_pr_and_head() -> None:
+    head = "a" * 40
+    binding = {
+        "workflow_path": ".github/workflows/pr-00-gate.yml",
+        "artifact_filename": "gate-deliberate-break.json",
+    }
+    payload = {
+        "schema": "gate-deliberate-break/v1",
+        "pull_number": 999,
+        "head_sha": head,
+        "overall_verdict": "PASS",
+    }
+    assert (
+        _binding_failure_case(
+            {
+                "binding": binding,
+                "runHeadSha": head,
+                "runWorkflowPath": ".github/workflows/pr-00-gate.yml",
+                "pullNumber": 1,
+                "pullHeadSha": head,
+                "payload": payload,
+            }
+        )
+        == "payload_pull_number"
+    )
+    payload["pull_number"] = 1
+    payload["head_sha"] = "b" * 40
+    assert (
+        _binding_failure_case(
+            {
+                "binding": binding,
+                "runHeadSha": head,
+                "runWorkflowPath": ".github/workflows/pr-00-gate.yml",
+                "pullNumber": 1,
+                "pullHeadSha": head,
+                "payload": payload,
+            }
+        )
+        == "payload_head_sha"
+    )
+
+
+def test_gate_deliberate_break_artifact_accepts_exact_head_bindings() -> None:
+    head = "c" * 40
+    assert (
+        _binding_failure_case(
+            {
+                "binding": {"workflow_path": ".github/workflows/pr-00-gate.yml"},
+                "runHeadSha": head,
+                "runWorkflowPath": ".github/workflows/pr-00-gate.yml",
+                "pullNumber": 42,
+                "pullHeadSha": head,
+                "payload": {
+                    "schema": "gate-deliberate-break/v1",
+                    "pull_number": 42,
+                    "head_sha": head,
+                },
+            }
+        )
+        is None
+    )
 
 
 def test_gate_deliberate_break_bindings_absent_without_deliberate_break_criterion() -> None:
