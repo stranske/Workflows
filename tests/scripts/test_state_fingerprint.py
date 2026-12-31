@@ -799,12 +799,16 @@ def test_write_github_output_passes_all_lines_to_writelines_once(
 def test_write_github_output_is_a_noop_without_output_path(
     monkeypatch: pytest.MonkeyPatch, output_path: str | None
 ) -> None:
+    open_output = mock_open()
+    monkeypatch.setattr(state_fingerprint, "open", open_output, raising=False)
     if output_path is None:
         monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     else:
         monkeypatch.setenv("GITHUB_OUTPUT", output_path)
 
     state_fingerprint._write_github_output({"key": "value"})
+
+    open_output.assert_not_called()
 
 
 def test_variable_name_falls_back_to_workflow_placeholder_when_slug_empties() -> None:
