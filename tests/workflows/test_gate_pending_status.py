@@ -379,7 +379,7 @@ def test_a_verdict_hidden_by_the_placeholder_is_put_back() -> None:
         "c" * 40, [], gate_reports_before_write={0: _verdict("success", "Gate passed")}
     )
     assert [write["state"] for write in writes] == ["pending", "success"]
-    assert writes[1]["description"] == "Gate passed"
+    assert writes[1]["description"] == "Gate passed (restored from status 1)"
     assert writes[1]["target_url"] == "https://example.com/success"
 
 
@@ -402,14 +402,42 @@ def test_a_newer_verdict_is_not_left_behind_an_older_one() -> None:
         },
     )
     assert [write["state"] for write in writes] == ["pending", "success", "failure"]
-    assert writes[-1]["description"] == "second run"
+    assert writes[-1]["description"].startswith("second run")
 
 
 def test_every_verdict_that_arrives_during_a_repair_is_followed() -> None:
     """There is no last round that could leave an older verdict on top."""
     reports = {n: _verdict("failure" if n % 2 else "success", f"run {n}") for n in range(6)}
     writes = _run_pending_script("a" * 40, [], gate_reports_before_write=reports)
-    assert [write["description"] for write in writes[1:]] == [f"run {n}" for n in range(6)]
+    assert [write["description"].split(" (")[0] for write in writes[1:]] == [
+        f"run {n}" for n in range(6)
+    ]
+
+
+def test_a_rerun_finds_a_newer_verdict_behind_an_interrupted_repair() -> None:
+    """The first run put the older success back over a new failure and was stopped there."""
+
+    def at(second: int, status: dict[str, Any]) -> dict[str, Any]:
+        return {**status, "created_at": f"2026-01-01T00:00:0{second}Z"}
+
+    first, second = _verdict("success", "first run"), _verdict("failure", "second run")
+    copy = _verdict("success", "first run (restored from status 1)")
+    interrupted = [at(1, first), at(2, PLACEHOLDER), at(3, second), at(4, copy)]
+    writes = _run_pending_script("b" * 40, interrupted)
+    assert [write["state"] for write in writes] == ["failure"]
+
+    finished = _verdict("failure", "second run (restored from status 3)")
+    assert _run_pending_script("b" * 40, [*interrupted, at(5, finished)]) == []
+    # A later Gate run that agrees with an older one is a verdict of its own.
+    assert _run_pending_script("b" * 40, [at(1, first), at(2, second), at(3, first)]) == []
+
+
+def test_a_long_description_keeps_its_mark_within_the_limit_of_github() -> None:
+    writes = _run_pending_script(
+        "c" * 40, [], gate_reports_before_write={0: _verdict("failure", "x" * 140)}
+    )
+    assert len(writes[1]["description"]) == 140
+    assert writes[1]["description"].endswith("x (restored from status 1)")
 
 
 def test_foreign_contexts_and_foreign_pending_states_are_left_alone() -> None:

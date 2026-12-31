@@ -63,16 +63,14 @@ jobs:
                     new Date(b.created_at) - new Date(a.created_at) || (b.id || 0) - (a.id || 0),
                 );
             };
-            const write = async (fields) =>
-              (
-                await github.rest.repos.createCommitStatus({
-                  owner,
-                  repo,
-                  sha,
-                  context: GATE_CONTEXT,
-                  ...fields,
-                })
-              ).data;
+            const write = (fields) =>
+              github.rest.repos.createCommitStatus({
+                owner,
+                repo,
+                sha,
+                context: GATE_CONTEXT,
+                ...fields,
+              });
 
             let statuses = await gateStatuses();
             if (statuses.length === 0) {
@@ -81,28 +79,31 @@ jobs:
             }
 
             // The Gate can report between the read and the write above, and the placeholder then
-            // hides its verdict. Put the newest verdict of the Gate back. A rerun of this workflow
-            // starts here too, so an interrupted repair can be finished. After each repair read
-            // again: a verdict that arrived meanwhile must not stay hidden behind an older one.
-            // No verdict is put back twice, so every further round needs a new one and this ends.
-            const restored = new Set();
-            let repairedFrom = null;
+            // hides its verdict. GitHub has no conditional write for statuses, so this cannot be
+            // prevented, only repaired: put the newest verdict back, then read again. The copy names
+            // the verdict it was made from. So a verdict that arrived meanwhile is noticed, also by a
+            // rerun after the job was stopped halfway. No verdict is put back twice, so this ends.
+            const COPY_MARK = / \(restored from status (\d+)\)$/;
+            const copiedFrom = (status) => status.description?.match(COPY_MARK)?.[1];
+            let lastCopied = null;
             for (;;) {
               const latest = statuses[0];
               const verdict = statuses.find(
-                (status) => TERMINAL_STATES.has(status.state) && !restored.has(status.id),
+                (status) => TERMINAL_STATES.has(status.state) && !copiedFrom(status),
               );
-              const hiddenByPlaceholder =
-                latest?.state === 'pending' && latest.description === PENDING_DESCRIPTION;
-              if (!verdict || verdict.id === repairedFrom) return;
-              if (!hiddenByPlaceholder && !restored.has(latest.id)) return;
+              if (!verdict || String(verdict.id) === lastCopied) return;
+              const origin = copiedFrom(latest);
+              const hidden = origin
+                ? origin !== String(verdict.id)
+                : latest.state === 'pending' && latest.description === PENDING_DESCRIPTION;
+              if (!hidden) return;
               core.info(`Restoring ${GATE_CONTEXT} (${verdict.state}) on ${sha}.`);
-              const repair = await write({
+              const mark = ` (restored from status ${verdict.id})`;
+              await write({
                 state: verdict.state,
-                description: verdict.description || 'Gate status update',
+                description: `${verdict.description || 'Gate status update'}`.slice(0, 140 - mark.length) + mark,
                 target_url: verdict.target_url,
               });
-              repairedFrom = verdict.id;
-              restored.add(repair.id);
+              lastCopied = String(verdict.id);
               statuses = await gateStatuses();
             }
