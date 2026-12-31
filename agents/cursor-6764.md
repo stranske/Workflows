@@ -313,3 +313,22 @@ gh api repos/stranske/Portable-Alpha-Extension-Model/contents/scripts/check_deli
 /opt/anaconda3/bin/python3 scripts/consumer_sync/detect_product_edits.py detect --workflows . --source scripts/check_deliberate_break.py --target <saved_paem_main_file>
 gh run rerun 52944801893 -R stranske/Workflows
 ```
+
+## Live verification round 13 — 2026-12-31T12:15Z
+
+Re-ran A2 on PAEM **default branch** (anonymous API; Workflows checkout `orch/issue-6764`):
+
+| Check | Result |
+| --- | --- |
+| `gh api …/check_deliberate_break.py --jq '.sha'` | `c46ed79c87bbac1e70eb029a5fc0dbfc00ee5ab9` |
+| `detect` (saved main file) | `{"status": "edited", "reason": "content was never a Workflows version", "base_blob": "ebcb9f7db2d89bdd8ee07277bf79cf1b41f00b02", "versions_checked": 96}` |
+
+**A2:** not satisfied — PAEM `main` unchanged.
+
+### Workflows change (round 13)
+
+Sync manifest now mirrors `docs/contracts/schemas/tracked-variable-v1.schema.json` to `pa_core/contract_schemas/tracked-variable-v1.schema.json` for `stranske/Portable-Alpha-Extension-Model` only (same `include_repos` pattern as Manager-Mosaic packaged evidence). This should keep future Maint 68 deliveries from opening sealed sync PRs that fail `test_packaged_contract_schemas_match_docs`.
+
+[Portable-Alpha-Extension-Model#2710](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2710) remains **open** at `b7c0e6ce…` (`mergeable: true`); PR-head `check_deliberate_break.py` blob `875c1166…` → `detect` → `"status": "not_edited"`. Gate still reports pre-seal `classify changed paths` / `generated delivery seal` failures on that head until Maint 71 seals after a trusted Maint 68 refresh on merged Workflows `main`.
+
+**Sync-core:** merge this manifest fix to Workflows `main`, dispatch trusted Maint 68 (PAEM), seal and merge the resulting sync PR (or refresh `#2710` lineage), then re-run default-branch `gh api` + `detect` to close A2.
