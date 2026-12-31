@@ -40,7 +40,6 @@ Breaking changes are called out with a **BREAKING** marker and scheduled accordi
 ### Bug Fixes
 
 * **contracts:** reject null as_reported_value when value is numeric ([#6761](https://github.com/stranske/Workflows/issues/6761)) ([1c9c0e1](https://github.com/stranske/Workflows/commit/1c9c0e1122c818f1ddc904f0dad5ca883a27d986))
-
 ## [1.70.10](https://github.com/stranske/Workflows/compare/v1.70.9...v1.70.10) (2026-12-30)
 
 

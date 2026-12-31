@@ -34,6 +34,7 @@ VERDICT_HOLLOW = "FAIL_HOLLOW"
 VERDICT_BROKEN = "FAIL_BROKEN"
 VERDICT_SKIPPED = "SKIPPED"
 
+MARKER_HINT_TEMPLATE = "deliberate-break: test=... test-file=... break-file=..."
 MARKER_RE = re.compile(
     r"(?:<!--\s*)?deliberate-break:\s*(?P<body>.*?)(?:\s*-->)?$",
     re.IGNORECASE,
@@ -83,6 +84,18 @@ def _json_result(verdict: str, **fields: object) -> dict[str, object]:
     return {"verdict": verdict, **fields}
 
 
+def _format_marker_hint(spec: DeliberateBreakSpec) -> str:
+    """Return a copy-paste explicit deliberate-break marker line for PR descriptions."""
+
+    marker = (
+        f"deliberate-break: test={shlex.quote(spec.test_id)} "
+        f"test-file={shlex.quote(spec.test_file)} break-file={shlex.quote(spec.break_file)}"
+    )
+    if list(spec.command) != list(_pytest_command(spec.test_id)):
+        marker += f" command={shlex.quote(shlex.join(spec.command))}"
+    return marker if marker.isprintable() else MARKER_HINT_TEMPLATE
+
+
 def _subprocess_output_text(value: str | bytes | None) -> str | None:
     """Normalize captured subprocess output for JSON result payloads."""
     if isinstance(value, bytes):
@@ -117,6 +130,26 @@ def _acceptance_criteria(markdown: str) -> str:
     return markdown
 
 
+def _is_placeholder_marker_field(value: str) -> bool:
+    """Return whether a marker field is the documentation ellipsis, not a real path."""
+
+    text = value.strip()
+    if not text.startswith("..."):
+        return False
+    suffix = text[3:].strip("`'\"").strip()
+    return suffix in {"", ".", "`."}
+
+
+def _is_documentation_marker_template(
+    test_id: str | None, test_file: str | None, break_file: str | None
+) -> bool:
+    """Ignore copy-paste placeholder lines like deliberate-break: test=... test-file=...."""
+
+    if not test_id or not test_file or not break_file:
+        return False
+    return all(_is_placeholder_marker_field(field) for field in (test_id, test_file, break_file))
+
+
 def _parse_key_values(text: str) -> dict[str, str]:
     values: dict[str, str] = {}
     try:
@@ -145,6 +178,8 @@ def _explicit_marker(section: str) -> DeliberateBreakSpec | None:
         test_file = values.get("test-file") or values.get("file")
         break_file = values.get("break-file") or values.get("revert-file")
         command_text = values.get("command")
+        if _is_documentation_marker_template(test_id, test_file, break_file):
+            continue
         if not test_id or not test_file or not break_file:
             # Checklist prose like "Deliberate-break: revert the X branch" matches
             # MARKER_RE but is not a key=value marker; skip and keep searching.
@@ -381,6 +416,10 @@ def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | 
         stem, sep, ext = name.rpartition(".")
         return bool(sep and stem and ext)
 
+    def _is_repo_relative_path(path: str) -> bool:
+        candidate = PurePosixPath(path.replace("\\", "/"))
+        return not candidate.is_absolute() and ".." not in candidate.parts
+
     def _candidate_paths(text: str) -> list[str]:
         paths: list[str] = []
         for path in re.findall(r"`([^`]+)`", text):
@@ -392,6 +431,8 @@ def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | 
             if re.search(r"\s", normalized):
                 continue
             path_only = normalized.split(":", 1)[0]
+            if not _is_repo_relative_path(path_only):
+                continue
             if "/" in path_only or path_only.endswith((".py", ".yml", ".yaml", ".js")):
                 paths.append(path_only)
         return paths
@@ -421,9 +462,9 @@ def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | 
     )
     if text_mutation:
         implementation_paths = [
-            str(path)
+            path
             for path in re.findall(r"`(src/[^`:]+\.py)(?::[^`]+)?`", markdown)
-            if "/" in path and not path.endswith("test_")
+            if _is_repo_relative_path(path)
         ]
         metric_paths = [path for path in implementation_paths if "metric_facts" in path]
         if metric_paths:
@@ -485,8 +526,8 @@ def parse_deliberate_break_spec(markdown: str) -> DeliberateBreakSpec | None:
 
 def _pytest_command(test_id: str) -> tuple[str, ...]:
     # This is a named-test proof, not a whole-suite coverage or plugin invocation.
-    # Keep repository configuration (including pythonpath), but clear addopts.
-    return (sys.executable, "-m", "pytest", test_id, "-o", "addopts=", "-q")
+    # Clear addopts and enable verbose reporting so skipped cases carry a node ID.
+    return (sys.executable, "-m", "pytest", test_id, "-o", "addopts=", "-v")
 
 
 def _supported_pyyaml_version(installed_version: str | None) -> bool:
@@ -1040,9 +1081,9 @@ _COLLECTION_ERROR_RE = re.compile(
 
 
 _TEST_RESULT_RE = re.compile(r"""(?mx)
-    ^(?:(?P<summary_status>PASSED|FAILED)\s+(?P<summary_tail>.+)
+    ^(?:(?P<summary_status>PASSED|FAILED|SKIPPED)\s+(?P<summary_tail>.+)
       |(?P<verbose_node>.+)\s+
-       (?P<verbose_status>PASSED|FAILED)(?:\s+\[\s*\d+%\])?\s*)$
+       (?P<verbose_status>PASSED|FAILED|SKIPPED)(?:\ \(.*\))?(?:\s+\[\s*\d+%\])?\s*)$
     """)
 
 
@@ -1096,6 +1137,22 @@ def _pytest_results_from_output(*streams: str | None) -> list[tuple[str, str]]:
         if node is not None and "::" in node:
             results.append((status, node))
     return results
+
+
+def _pytest_test_was_skipped(run: subprocess.CompletedProcess[str], selected: str) -> bool:
+    results = _pytest_results_from_output(run.stdout, run.stderr)
+    if results:
+        return any(
+            status == "SKIPPED" and _pytest_node_id_matches_selected(selected, node)
+            for status, node in results
+        )
+    # Quiet commands can omit node IDs and, with -qq, the final summary.
+    output = (run.stdout or "").strip()
+    summary = output.rpartition("\n")[2].strip("= ")
+    return run.returncode == 0 and bool(
+        re.fullmatch(r"\d+ skipped(?:, \d+ (?:deselected|warnings?))* in \d+(?:\.\d+)?s", summary)
+        or re.fullmatch(r"s+\s+\[100%\]", output)
+    )
 
 
 def _pytest_reported_no_collectors_for_selected(
@@ -1533,6 +1590,23 @@ def verify_spec(
     enforce_tamper: bool = True,
     pr_body: str | None = None,
 ) -> dict[str, object]:
+    result = _verify_spec(
+        spec, base=base, head=head, cwd=cwd, enforce_tamper=enforce_tamper, pr_body=pr_body
+    )
+    if result["verdict"] != VERDICT_PASS:
+        result["marker_hint"] = _format_marker_hint(spec)
+    return result
+
+
+def _verify_spec(
+    spec: DeliberateBreakSpec,
+    *,
+    base: str,
+    head: str,
+    cwd: Path | None,
+    enforce_tamper: bool,
+    pr_body: str | None,
+) -> dict[str, object]:
     repo = cwd or Path.cwd()
     test_path = repo / spec.test_file
     if not test_path.is_file():
@@ -1605,6 +1679,16 @@ def verify_spec(
             detail=str(wrapped.error),
         )
 
+    is_pytest = _is_pytest_command(spec.command)
+    if is_pytest and _pytest_test_was_skipped(head_run, spec.test_id):
+        return _json_result(
+            VERDICT_BROKEN,
+            reason="test-skipped-on-this-runner",
+            phase="head",
+            test_id=spec.test_id,
+            stdout=head_run.stdout,
+            stderr=head_run.stderr,
+        )
     if head_run.returncode != 0:
         # "The test could not be collected" and "the test ran and failed" are different facts,
         # and reporting them under one reason made the gate unactionable: Deliverable-Render #20
@@ -1615,7 +1699,7 @@ def verify_spec(
             _missing_module_from_pytest_output(
                 head_run.stdout, head_run.stderr, executed_test_id=spec.test_id
             )
-            if _is_pytest_command(spec.command)
+            if is_pytest
             else None
         )
         if missing is not None:
@@ -1710,6 +1794,15 @@ def verify_spec(
             detail=str(exc),
         )
 
+    if is_pytest and _pytest_test_was_skipped(base_run, spec.test_id):
+        return _json_result(
+            VERDICT_BROKEN,
+            reason="test-skipped-on-this-runner",
+            phase="base",
+            test_id=spec.test_id,
+            base_stdout=base_run.stdout,
+            base_stderr=base_run.stderr,
+        )
     if base_run.returncode == 0:
         return _json_result(
             VERDICT_HOLLOW,
@@ -1728,7 +1821,7 @@ def verify_spec(
         _missing_module_from_pytest_output(
             base_run.stdout, base_run.stderr, executed_test_id=spec.test_id
         )
-        if _is_pytest_command(spec.command)
+        if is_pytest
         else None
     )
     new_head_pass_fields = {
@@ -1771,7 +1864,7 @@ def verify_spec(
         status == "FAILED" and _pytest_node_id_matches_selected(spec.test_id, node)
         for status, node in _pytest_results_from_output(base_output)
     )
-    if _is_pytest_command(spec.command) and (base_run.returncode != 1 or unexecuted_collection):
+    if is_pytest and (base_run.returncode != 1 or unexecuted_collection):
         return _json_result(
             VERDICT_BROKEN,
             reason="base-test-did-not-run",
@@ -1803,30 +1896,43 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-tamper-check", action="store_true")
     args = parser.parse_args(argv)
 
-    body = ""
-    if args.pr_body_file:
-        body = Path(args.pr_body_file).read_text(encoding="utf-8")
+    try:
+        if args.pr_body_file:
+            body = Path(args.pr_body_file).read_text(encoding="utf-8")
+        else:
+            body = os.environ.get(args.pr_body_env, "")
+        spec = parse_deliberate_break_spec(body)
+    except (OSError, UnicodeError) as exc:
+        result = _json_result(VERDICT_BROKEN, reason="pr-body-unreadable", detail=str(exc))
+    except ValueError:
+        result = _json_result(VERDICT_BROKEN, reason="invalid-marker")
     else:
-        body = os.environ.get(args.pr_body_env, "")
+        if spec is None:
+            _write_github_output(has_marker="false", verdict=VERDICT_SKIPPED)
+            print(json.dumps(_json_result(VERDICT_SKIPPED, reason="no deliberate-break marker")))
+            print("skipped: no deliberate-break marker")
+            return 0
 
-    spec = parse_deliberate_break_spec(body)
-    if spec is None:
-        _write_github_output(has_marker="false", verdict=VERDICT_SKIPPED)
-        print(json.dumps(_json_result(VERDICT_SKIPPED, reason="no deliberate-break marker")))
-        print("skipped: no deliberate-break marker")
-        return 0
-
-    _write_github_output(has_marker="true")
-    result = verify_spec(
-        spec,
-        base=args.base,
-        head=args.head,
-        enforce_tamper=not args.no_tamper_check,
-        pr_body=body,
-    )
+        _write_github_output(has_marker="true")
+        result = verify_spec(
+            spec,
+            base=args.base,
+            head=args.head,
+            enforce_tamper=not args.no_tamper_check,
+            pr_body=body,
+        )
+    passed = result["verdict"] == VERDICT_PASS
+    if not passed:
+        marker_hint = result.setdefault("marker_hint", MARKER_HINT_TEMPLATE)
+        print(
+            "Add or update the explicit marker in the PR description with the intended "
+            "test and source file.",
+            file=sys.stderr,
+        )
+        print(marker_hint, file=sys.stderr)
     _write_github_output(verdict=str(result["verdict"]))
     print(json.dumps(result, sort_keys=True))
-    return 0 if result["verdict"] == VERDICT_PASS else 1
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":
