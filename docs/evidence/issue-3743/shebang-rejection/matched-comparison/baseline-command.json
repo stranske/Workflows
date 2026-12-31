@@ -5,7 +5,7 @@
     "coverage",
     "run",
     "--rcfile=docs/evidence/issue-3743/shebang-rejection/coverage.ini",
-    "--data-file=/Users/teacher/.codex/orchestrator/agent-runtime/claude/tmp/shebang-matched-comparison-y4bupheo/baseline.coverage",
+    "--data-file=/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-matched-comparison-vn5fygf3/baseline.coverage",
     "-m",
     "pytest",
     "tests/scripts/test_check_deliberate_break.py",
@@ -25,11 +25,11 @@
     "addopts=",
     "-m",
     "not slow",
-    "--junitxml=/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6747__closer/docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline.xml"
+    "--junitxml=/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6804__closer/docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline.xml"
   ],
-  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6747__closer",
+  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6804__closer",
   "exit": 0,
-  "duration_seconds": 212.228,
+  "duration_seconds": 221.21,
   "env_overrides": {
     "PYTEST_ADDOPTS": null,
     "COVERAGE_FILE": null

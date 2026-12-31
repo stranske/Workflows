@@ -4,6 +4,7 @@ import datetime as dt
 import json
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,18 +30,20 @@ def test_issue_6791_deliberate_break_unused_s310_noqa_fails_ruf100() -> None:
 
 
 def test_request_json_uses_http_only_client(monkeypatch):
+    response = SimpleNamespace(read=lambda: b'{"data": []}')
     calls = []
-
-    def fake_get(url, *, headers=None, timeout=None):
-        calls.append((url, headers, timeout))
-        return SimpleNamespace(json=lambda: {"data": []}, raise_for_status=lambda: None)
-
-    monkeypatch.setattr(discovery.requests, "get", fake_get)
+    monkeypatch.setattr(
+        discovery,
+        "urlopen",
+        lambda request, **kwargs: calls.append((request, kwargs)) or nullcontext(response),
+    )
 
     assert discovery._request_json("https://api.openai.com/v1/models", {"X-Test": "yes"}) == {
         "data": []
     }
-    assert calls[0] == ("https://api.openai.com/v1/models", {"X-Test": "yes"}, 30)
+    assert calls[0][0].full_url == "https://api.openai.com/v1/models"
+    assert calls[0][0].headers["X-test"] == "yes"
+    assert calls[0][1] == {"timeout": 30}
 
 
 def test_github_models_is_retired():

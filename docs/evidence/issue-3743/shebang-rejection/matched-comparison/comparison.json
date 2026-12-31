@@ -1,8 +1,8 @@
 {
-  "baseline_nodes": 401,
-  "candidate_nodes": 409,
-  "baseline_pass": 401,
-  "candidate_pass": 409,
+  "baseline_nodes": 403,
+  "candidate_nodes": 411,
+  "baseline_pass": 403,
+  "candidate_pass": 411,
   "added_nodes": [
     [
       "tests.scripts.test_check_deliberate_break_shebang_rejection",
@@ -52,26 +52,26 @@
   "universes_identical": true,
   "universes": {
     "scripts/check_deliberate_break.py": {
-      "baseline_statements": 1011,
-      "candidate_statements": 1011,
-      "baseline_branches": 494,
-      "candidate_branches": 494,
-      "statement_universe": 1011,
-      "candidate_statement_universe": 1011,
-      "branch_universe": 494,
-      "candidate_branch_universe": 494,
+      "baseline_statements": 1013,
+      "candidate_statements": 1013,
+      "baseline_branches": 496,
+      "candidate_branches": 496,
+      "statement_universe": 1013,
+      "candidate_statement_universe": 1013,
+      "branch_universe": 496,
+      "candidate_branch_universe": 496,
       "statements_identical": true,
       "branches_identical": true
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "baseline_statements": 1011,
-      "candidate_statements": 1011,
-      "baseline_branches": 494,
-      "candidate_branches": 494,
-      "statement_universe": 1011,
-      "candidate_statement_universe": 1011,
-      "branch_universe": 494,
-      "candidate_branch_universe": 494,
+      "baseline_statements": 1013,
+      "candidate_statements": 1013,
+      "baseline_branches": 496,
+      "candidate_branches": 496,
+      "statement_universe": 1013,
+      "candidate_statement_universe": 1013,
+      "branch_universe": 496,
+      "candidate_branch_universe": 496,
       "statements_identical": true,
       "branches_identical": true
     }
@@ -85,76 +85,76 @@
       "removed_lines": [],
       "added_branches": [
         [
-          987,
-          994
+          994,
+          1001
         ]
       ],
       "removed_branches": []
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
       "added_lines": [
-        927,
-        928,
-        930,
-        933,
         934,
+        935,
+        937,
         940,
-        986,
-        987
+        941,
+        947,
+        993,
+        994
       ],
       "removed_lines": [],
       "added_branches": [
         [
-          929,
-          930
+          936,
+          937
         ],
         [
-          939,
-          940
+          946,
+          947
         ],
         [
-          985,
-          986
+          992,
+          993
         ],
         [
-          987,
-          994
+          994,
+          1001
         ]
       ],
       "removed_branches": []
     }
   },
   "baseline_totals": {
-    "covered_lines": 1601,
-    "num_statements": 2022,
-    "percent_covered": 76.14617940199335,
+    "covered_lines": 1606,
+    "num_statements": 2026,
+    "percent_covered": 76.27567925778662,
     "percent_covered_display": "76",
-    "missing_lines": 421,
+    "missing_lines": 420,
     "excluded_lines": 0,
-    "percent_statements_covered": 79.17903066271019,
+    "percent_statements_covered": 79.2694965449161,
     "percent_statements_covered_display": "79",
-    "num_branches": 988,
-    "num_partial_branches": 113,
-    "covered_branches": 691,
-    "missing_branches": 297,
-    "percent_branches_covered": 69.93927125506073,
+    "num_branches": 992,
+    "num_partial_branches": 114,
+    "covered_branches": 696,
+    "missing_branches": 296,
+    "percent_branches_covered": 70.16129032258064,
     "percent_branches_covered_display": "70"
   },
   "candidate_totals": {
-    "covered_lines": 1609,
-    "num_statements": 2022,
-    "percent_covered": 76.578073089701,
+    "covered_lines": 1614,
+    "num_statements": 2026,
+    "percent_covered": 76.70642809807819,
     "percent_covered_display": "77",
-    "missing_lines": 413,
+    "missing_lines": 412,
     "excluded_lines": 0,
-    "percent_statements_covered": 79.57467853610287,
+    "percent_statements_covered": 79.66436327739387,
     "percent_statements_covered_display": "80",
-    "num_branches": 988,
-    "num_partial_branches": 110,
-    "covered_branches": 696,
-    "missing_branches": 292,
-    "percent_branches_covered": 70.44534412955466,
-    "percent_branches_covered_display": "70"
+    "num_branches": 992,
+    "num_partial_branches": 111,
+    "covered_branches": 701,
+    "missing_branches": 291,
+    "percent_branches_covered": 70.66532258064517,
+    "percent_branches_covered_display": "71"
   },
   "expected_added_nodes": [
     [
@@ -835,6 +835,16 @@
       [
         "tests.scripts.test_check_deliberate_break",
         "test_incomplete_key_value_marker_still_raises",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_infer_break_file_explicit_revert_wins_over_ignore_extras_heuristic",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_infer_break_file_ignore_extras_does_not_select_unrelated_pa_core_config",
         "passed"
       ],
       [
@@ -2842,6 +2852,16 @@
       [
         "tests.scripts.test_check_deliberate_break",
         "test_incomplete_key_value_marker_still_raises",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_infer_break_file_explicit_revert_wins_over_ignore_extras_heuristic",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_infer_break_file_ignore_extras_does_not_select_unrelated_pa_core_config",
         "passed"
       ],
       [
