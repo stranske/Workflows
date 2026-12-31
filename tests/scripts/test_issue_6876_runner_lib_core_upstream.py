@@ -26,12 +26,16 @@ def _write_github_output_block() -> str:
 
 def test_issue_6876_should_dispatch_retry_reason_matches_trip_planner() -> None:
     text = _CORE.read_text(encoding="utf-8")
+    # Gate test-quality requires a plain assert with a literal expected value.
+    assert text.count(_RETRY_REASON_LINE) == 1
     assert _RETRY_REASON_LINE in text
     assert _LEGACY_RETRY_REASON not in text
 
 
 def test_issue_6876_write_github_output_does_not_iterate_with_handle_write() -> None:
     block = _write_github_output_block()
+    # Gate test-quality requires a plain assert with a literal expected value.
+    assert block.count("handle.writelines(") == 1
     assert "handle.writelines(" in block
     assert "for key, value in outputs.items():" not in block
     assert _WRITE_GITHUB_OUTPUT not in block
