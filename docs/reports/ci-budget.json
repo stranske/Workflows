@@ -65990,6 +65990,7 @@
     "daily_observations": {},
     "distance": 0,
     "drainable_in": 6,
+    "issue_numbers": [],
     "longest_job": {
       "minutes": 1.0333333333333334,
       "name": "python ci / python 3.14",
