@@ -1194,23 +1194,16 @@ test('upsertGateBlockerComment removes anchored comment when Gate is green', asy
     ...createCore(),
     notice: message => notices.push(message),
   };
-  const headSha = 'abc123def4567890abcdef1234567890ab';
   const github = {
-    paginate: async () => [{
-      id: 55,
-      body: `<!-- gate-blocker: pr=5 head=${headSha.slice(0, 12)} -->\nstale`,
-    }],
+    paginate: async () => [{ id: 55, body: '<!-- gate-blocker: pr=5 head=abc --> stale' }],
     rest: {
+      pulls: {
+        get: async () => ({ data: { number: 5, head: { sha: 'abc123' } } }),
+      },
       issues: {
         listComments: async () => ({ data: [] }),
         deleteComment: async ({ comment_id }) => {
           deleted.push(comment_id);
-        },
-      },
-      pulls: {
-        get: async ({ pull_number }) => {
-          assert.equal(pull_number, 5);
-          return { data: { head: { sha: headSha } } };
         },
       },
     },
@@ -1220,11 +1213,66 @@ test('upsertGateBlockerComment removes anchored comment when Gate is green', asy
     context: { repo: { owner: 'octo', repo: 'demo' } },
     core,
     prNumber: 5,
-    headSha,
+    headSha: 'abc123',
     body: '',
   });
   assert.deepEqual(deleted, [55]);
   assert.match(notices.join('\n'), /Removed gate blocker comment because Gate is green/);
+});
+
+test('upsertGateBlockerComment preserves newer failing commit blocker when delayed older green Gate completes', async () => {
+  const oldHead = 'a'.repeat(40);
+  const newHead = 'b'.repeat(40);
+  const deleted = [];
+  const notices = [];
+  const core = {
+    ...createCore(),
+    notice: message => notices.push(message),
+  };
+  const github = {
+    paginate: async () => [
+      {
+        id: 88,
+        body: `<!-- gate-blocker: pr=5 head=${newHead.slice(0, 12)} -->\n## Why this pull request is not merged\n- Python CI failed`,
+      },
+    ],
+    rest: {
+      pulls: {
+        get: async ({ pull_number }) => {
+          assert.equal(pull_number, 5);
+          return { data: { number: 5, head: { sha: newHead } } };
+        },
+      },
+      issues: {
+        listComments: async () => ({ data: [] }),
+        deleteComment: async ({ comment_id }) => {
+          deleted.push(comment_id);
+        },
+      },
+    },
+  };
+  await upsertGateBlockerComment({
+    github,
+    context: {
+      repo: { owner: 'octo', repo: 'demo' },
+      payload: {
+        workflow_run: {
+          id: 100,
+          run_attempt: 1,
+          workflow_id: 44,
+          conclusion: 'success',
+          head_sha: oldHead,
+          pull_requests: [{ number: 5, head: { sha: oldHead } }],
+        },
+      },
+    },
+    core,
+    prNumber: 5,
+    headSha: oldHead,
+    body: '',
+  });
+  assert.deepEqual(deleted, []);
+  assert.match(notices.join('\n'), /does not match live PR #5 head/);
 });
 
 test('upsertGateBlockerComment clears a previous-head blocker when current head Gate is green', async () => {
@@ -1341,6 +1389,230 @@ test('upsertGateBlockerComment keeps a newer head blocker when an older Gate suc
   assert.match(notices.join('\n'), /superseded PR head/);
 });
 
+test('prepareGateBlockerPublish and upsertGateBlockerComment skip delayed older green Gate in workflow replay', async () => {
+  const oldHead = 'a'.repeat(40);
+  const newHead = 'b'.repeat(40);
+  const deleted = [];
+  const core = createCore();
+  const workflowRun = {
+    id: 100,
+    run_attempt: 1,
+    workflow_id: 44,
+    status: 'completed',
+    conclusion: 'success',
+    head_sha: oldHead,
+    head_branch: 'feat/demo',
+    html_url: 'https://example.test/runs/100',
+    pull_requests: [{ number: 5, head: { sha: oldHead } }],
+  };
+  const context = {
+    eventName: 'workflow_run',
+    repo: { owner: 'octo', repo: 'demo' },
+    payload: { workflow_run: workflowRun },
+  };
+  const github = {
+    paginate: async (method) => {
+      if (method === github.rest.issues.listComments) {
+        return [
+          {
+            id: 91,
+            body: `<!-- gate-blocker: pr=5 head=${newHead.slice(0, 12)} -->\n## Why this pull request is not merged\n- pytest failed`,
+          },
+        ];
+      }
+      if (method === github.rest.actions.listJobsForWorkflowRunAttempt) {
+        return [{ id: 1, name: 'Python CI', conclusion: 'success', status: 'completed' }];
+      }
+      return [];
+    },
+    rest: {
+      actions: {
+        listJobsForWorkflowRunAttempt: () => {},
+        getWorkflowRun: async () => ({ data: { id: 100, run_attempt: 1 } }),
+        listWorkflowRuns: async () => ({ data: { workflow_runs: [workflowRun] } }),
+      },
+      pulls: {
+        get: async () => ({ data: { number: 5, head: { sha: newHead, ref: 'feat/demo' }, body: '' } }),
+        listFiles: () => {},
+      },
+      repos: {
+        getCombinedStatusForRef: async () => ({ data: { statuses: [] } }),
+      },
+      checks: {
+        listForRef: () => {},
+      },
+      issues: {
+        listComments: () => {},
+        deleteComment: async ({ comment_id }) => {
+          deleted.push(comment_id);
+        },
+      },
+    },
+  };
+
+  await prepareGateBlockerPublish({ github, context, core });
+  assert.equal(core.outputs.head_sha, '');
+  assert.equal(core.outputs.pr_number, '');
+
+  // Even if upsertGateBlockerComment is called directly with the stale head, it must not delete.
+  await upsertGateBlockerComment({
+    github,
+    context,
+    core: createCore(),
+    prNumber: 5,
+    headSha: oldHead,
+    body: '',
+  });
+  assert.deepEqual(deleted, []);
+});
+
+test('upsertGateBlockerComment deletes only matching PR blocker when live head recovers green', async () => {
+  const oldHead = 'a'.repeat(40);
+  const newHead = 'b'.repeat(40);
+  const deleted = [];
+  const github = {
+    paginate: async () => [
+      { id: 10, body: '<!-- gate-blocker: pr=99 head=cccccccccccc -->\nquoted from another PR' },
+      { id: 55, body: `<!-- gate-blocker: pr=5 head=${oldHead.slice(0, 12)} -->\n## Why this pull request is not merged` },
+    ],
+    rest: {
+      pulls: {
+        get: async () => ({ data: { number: 5, head: { sha: newHead } } }),
+      },
+      issues: {
+        listComments: async () => ({ data: [] }),
+        deleteComment: async ({ comment_id }) => {
+          deleted.push(comment_id);
+        },
+      },
+    },
+  };
+  await upsertGateBlockerComment({
+    github,
+    context: { repo: { owner: 'octo', repo: 'demo' }, payload: {} },
+    core: createCore(),
+    prNumber: 5,
+    headSha: newHead,
+    body: '',
+  });
+  assert.deepEqual(deleted, [55]);
+});
+
+test('upsertGateBlockerComment skips delete when a newer Gate run supersedes the same head', async () => {
+  const sameHead = 'a'.repeat(40);
+  const deleted = [];
+  const github = {
+    paginate: async () => [
+      { id: 55, body: `<!-- gate-blocker: pr=5 head=${sameHead.slice(0, 12)} -->\n## Why this pull request is not merged` },
+    ],
+    rest: {
+      pulls: {
+        get: async () => ({ data: { number: 5, head: { sha: sameHead, ref: 'feat/demo' } } }),
+      },
+      actions: {
+        getWorkflowRun: async () => ({ data: { id: 100, run_attempt: 1 } }),
+        listWorkflowRuns: async () => ({
+          data: {
+            workflow_runs: [
+              { id: 101, run_attempt: 1, head_sha: sameHead, pull_requests: [{ number: 5, head: { sha: sameHead } }] },
+              { id: 100, run_attempt: 1, head_sha: sameHead, pull_requests: [{ number: 5, head: { sha: sameHead } }] },
+            ],
+          },
+        }),
+      },
+      issues: {
+        listComments: async () => ({ data: [] }),
+        deleteComment: async ({ comment_id }) => {
+          deleted.push(comment_id);
+        },
+      },
+    },
+  };
+  await upsertGateBlockerComment({
+    github,
+    context: {
+      repo: { owner: 'octo', repo: 'demo' },
+      payload: {
+        workflow_run: {
+          id: 100,
+          run_attempt: 1,
+          workflow_id: 44,
+          head_sha: sameHead,
+          head_branch: 'feat/demo',
+        },
+      },
+    },
+    core: createCore(),
+    prNumber: 5,
+    headSha: sameHead,
+    body: '',
+  });
+  assert.deepEqual(deleted, []);
+});
+
+test('upsertGateBlockerComment skips stale failing update and fails closed when PR lookup errors', async () => {
+  const oldHead = 'a'.repeat(40);
+  const newHead = 'b'.repeat(40);
+  const updates = [];
+  const deleted = [];
+  const warnings = [];
+  const core = {
+    ...createCore(),
+    warning: message => warnings.push(message),
+  };
+  const staleGithub = {
+    paginate: async () => [
+      { id: 77, body: `<!-- gate-blocker: pr=5 head=${newHead.slice(0, 12)} -->\n## Why this pull request is not merged` },
+    ],
+    rest: {
+      pulls: {
+        get: async () => ({ data: { number: 5, head: { sha: newHead } } }),
+      },
+      issues: {
+        listComments: async () => ({ data: [] }),
+        updateComment: async input => updates.push(input),
+        createComment: async input => updates.push(input),
+      },
+    },
+  };
+  await upsertGateBlockerComment({
+    github: staleGithub,
+    context: { repo: { owner: 'octo', repo: 'demo' }, payload: {} },
+    core,
+    prNumber: 5,
+    headSha: oldHead,
+    body: '## Why this pull request is not merged\n- stale failure',
+  });
+  assert.deepEqual(updates, []);
+
+  const failingLookupGithub = {
+    paginate: async () => [
+      { id: 77, body: `<!-- gate-blocker: pr=5 head=${newHead.slice(0, 12)} -->\n## Why this pull request is not merged` },
+    ],
+    rest: {
+      pulls: {
+        get: async () => {
+          throw new Error('PR lookup unavailable');
+        },
+      },
+      issues: {
+        listComments: async () => ({ data: [] }),
+        deleteComment: async ({ comment_id }) => deleted.push(comment_id),
+      },
+    },
+  };
+  await upsertGateBlockerComment({
+    github: failingLookupGithub,
+    context: { repo: { owner: 'octo', repo: 'demo' }, payload: {} },
+    core,
+    prNumber: 5,
+    headSha: newHead,
+    body: '',
+  });
+  assert.deepEqual(deleted, []);
+  assert.match(warnings.join('\n'), /PR lookup unavailable/);
+});
+
 test('upsertGateBlockerComment updates anchored comment when blocker body present', async () => {
   const updates = [];
   const headSha = 'a'.repeat(40);
@@ -1353,6 +1625,9 @@ test('upsertGateBlockerComment updates anchored comment when blocker body presen
       },
     ],
     rest: {
+      pulls: {
+        get: async () => ({ data: { number: 5, head: { sha: headSha } } }),
+      },
       issues: {
         listComments: async () => ({ data: [] }),
         updateComment: async input => {
@@ -1360,12 +1635,6 @@ test('upsertGateBlockerComment updates anchored comment when blocker body presen
         },
         createComment: async () => {
           throw new Error('createComment should not run when updating');
-        },
-      },
-      pulls: {
-        get: async ({ pull_number }) => {
-          assert.equal(pull_number, 5);
-          return { data: { head: { sha: headSha } } };
         },
       },
     },
