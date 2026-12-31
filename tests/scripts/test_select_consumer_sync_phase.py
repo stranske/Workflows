@@ -49,6 +49,7 @@ REGISTERED = [
     "stranske/Manager-Mosaic",
     "stranske/Trend_Model_Project",
     "stranske/learning-management-system",
+    "stranske/Portable-Alpha-Extension-Model",
 ]
 CANARIES = [
     {"repo": "stranske/Travel-Plan-Permission", "capabilities": ["custom-gate"]},
@@ -108,11 +109,18 @@ def test_preview_paths_respect_scoped_packaged_schema_ownership() -> None:
     paths = {row["repo"]: set(row["affected_paths"]) for row in result["prospective_diffs"]}
     render_path = "src/deliverable_render/store/evidence-object-v1.schema.json"
     mosaic_path = "src/manager_mosaic/schemas/evidence-object-v1.schema.json"
+    portable_path = "pa_core/contract_schemas/tracked-variable-v1.schema.json"
 
     assert render_path in paths["stranske/Deliverable-Render"]
     assert mosaic_path not in paths["stranske/Deliverable-Render"]
     assert mosaic_path in paths["stranske/Manager-Mosaic"]
     assert render_path not in paths["stranske/Manager-Mosaic"]
+    assert portable_path in paths["stranske/Portable-Alpha-Extension-Model"]
+    assert all(
+        portable_path not in paths[repo]
+        for repo in REGISTERED
+        if repo != "stranske/Portable-Alpha-Extension-Model"
+    )
     assert all(
         render_path not in paths[repo] and mosaic_path not in paths[repo]
         for repo in REGISTERED
@@ -253,6 +261,7 @@ def test_promotion_targets_only_non_canary_repos() -> None:
         "stranske/Manager-Mosaic",
         "stranske/Trend_Model_Project",
         "stranske/learning-management-system",
+        "stranske/Portable-Alpha-Extension-Model",
     ]
 
 

@@ -80,8 +80,13 @@ class NativeCapacityFacts:
     provenance: str
 
 
-class NativeCapacityUnavailable(ValueError):
+class NativeCapacityUnavailableError(ValueError):
     """A registered model deliberately has no optional native-capacity contract."""
+
+
+# Public compatibility name. The class itself carries the Error suffix, so no receiving
+# repository needs a lint exemption (N818) on this delivered file.
+NativeCapacityUnavailable = NativeCapacityUnavailableError
 
 
 def native_capacity_facts_for(provider: str, model: str) -> NativeCapacityFacts:

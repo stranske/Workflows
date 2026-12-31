@@ -1191,6 +1191,13 @@ docs:
     target: docs/contracts/schemas/tracked-variable-v1.schema.json
     description: "Tracked-variable/v1 schema with embedded evidence and document/mirror provenance"
 
+  - source: docs/contracts/schemas/tracked-variable-v1.schema.json
+    source_tree: root
+    target: pa_core/contract_schemas/tracked-variable-v1.schema.json
+    include_repos:
+      - stranske/Portable-Alpha-Extension-Model
+    description: "PAEM packaged tracked-variable/v1 schema kept byte-aligned with docs/contracts for test_packaged_contract_schemas_match_docs"
+
   - source: docs/contracts/schemas/fact-set-v1.schema.json
     source_tree: root
     target: docs/contracts/schemas/fact-set-v1.schema.json
