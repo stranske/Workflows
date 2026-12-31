@@ -226,7 +226,7 @@ def _extract_fallback_test_name(named_line: str) -> str | None:
     if named_test_id:
         token = named_test_id.group(1).strip()
         if "::" in token:
-            file_part, _, name_part = token.partition("::")
+            file_part, name_part = token.rsplit("::", 1)
             if file_part.endswith(".py"):
                 return name_part
         if token.startswith("test_"):
