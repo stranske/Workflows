@@ -91,6 +91,8 @@ def _format_marker_hint(spec: DeliberateBreakSpec) -> str:
         f"deliberate-break: test={shlex.quote(spec.test_id)} "
         f"test-file={shlex.quote(spec.test_file)} break-file={shlex.quote(spec.break_file)}"
     )
+    if list(spec.command) != list(_pytest_command(spec.test_id)):
+        marker += f" command={shlex.quote(shlex.join(spec.command))}"
     return marker if marker.isprintable() else MARKER_HINT_TEMPLATE
 
 

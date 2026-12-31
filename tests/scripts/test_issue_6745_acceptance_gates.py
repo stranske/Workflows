@@ -7,9 +7,12 @@ stay green via the named ``-k`` selectors in the PR acceptance criteria.
 from __future__ import annotations
 
 import os
+import runpy
 import subprocess
 from pathlib import Path
 
+import pytest
+import scripts.check_deliberate_break as deliberate_break
 from scripts.runner_lib.acceptance_gate import Command, extract_commands
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -59,3 +62,35 @@ def test_issue_6745_break_file_outside_repository_gate_passes() -> None:
         env=gate_env,
     )
     assert completed.returncode == 0, BREAK_FILE_OUTSIDE_REPO_GATE
+
+
+@pytest.mark.parametrize(
+    "helper",
+    [
+        vars(deliberate_break),
+        runpy.run_path(
+            str(REPO_ROOT / "templates/consumer-repo/scripts/check_deliberate_break.py")
+        ),
+    ],
+    ids=["root", "template"],
+)
+@pytest.mark.parametrize(
+    "command_field",
+    [
+        'command="node --test tests/proof.test.js"',
+        "command=\"node --test 'tests/my proof.test.js' --name=it\\'s\"",
+        "",
+    ],
+    ids=["custom", "custom-with-quoting", "default-pytest"],
+)
+def test_failure_marker_hint_keeps_a_custom_command(helper, command_field) -> None:
+    spec = helper["parse_deliberate_break_spec"](
+        "deliberate-break: test=tests/proof.test.js test-file=tests/proof.test.js "
+        f"break-file=src/proof.js {command_field}"
+    )
+    assert spec is not None
+
+    hint = helper["_format_marker_hint"](spec)
+
+    assert helper["parse_deliberate_break_spec"](hint) == spec
+    assert (" command=" in hint) is bool(command_field)

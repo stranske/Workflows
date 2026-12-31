@@ -1,11 +1,11 @@
 {
   "scripts/check_deliberate_break.py": {
-    "sha256": "d684c939b7c8edf3db1258943ec7c04d5a2c102fd4de31bc8c7c40b71d2e1e30",
-    "bytes": 71790
+    "sha256": "144dedbbe734d20f515fff16e62cb01ee240720ed7dcdddfa00336b9ec26a05e",
+    "bytes": 71926
   },
   "templates/consumer-repo/scripts/check_deliberate_break.py": {
-    "sha256": "d684c939b7c8edf3db1258943ec7c04d5a2c102fd4de31bc8c7c40b71d2e1e30",
-    "bytes": 71790
+    "sha256": "144dedbbe734d20f515fff16e62cb01ee240720ed7dcdddfa00336b9ec26a05e",
+    "bytes": 71926
   },
   "tests/scripts/test_check_deliberate_break.py": {
     "sha256": "bc248457e4ce74cd378f92a0fc111185bcd0268dfc3a08dd1464e67549b0de51",
@@ -20,12 +20,12 @@
     "bytes": 16462
   },
   "tests/scripts/test_check_deliberate_break_head_launch.py": {
-    "sha256": "ea63f6704604796a5c7c4e194fb2bca8c11bc8933a82aa75a8630adc7c9aa9f1",
-    "bytes": 3197
+    "sha256": "3bbebdb14325021fffa1065b8137ba64d640daca72873614a3250a52b2b18557",
+    "bytes": 3265
   },
   "tests/scripts/test_check_deliberate_break_launch_boundaries.py": {
-    "sha256": "a4c87f4d8ec148f74ccde079670109ea5cd093834a1fa668d95fa108dc2ecff7",
-    "bytes": 6517
+    "sha256": "9f219e71695091c53dbcdcc6b7fbea433c713245717033e4284769cd561aa4d2",
+    "bytes": 6695
   },
   "tests/scripts/test_check_deliberate_break_launcher_admission.py": {
     "sha256": "842b4f9427a14f406fdc075db55c91e66a3c51fe448324c44e16efe14d94ceca",
@@ -40,8 +40,8 @@
     "bytes": 2604
   },
   "tests/scripts/test_check_deliberate_break_repair_failures.py": {
-    "sha256": "95123f92687e838837db7a04cba489a7424227a68c8d1f7c95e8d6469aa84d69",
-    "bytes": 8905
+    "sha256": "308c3cdfc3b306e3ad58a3233f35ed633dc07f98454f81abede57bb3474021e2",
+    "bytes": 8977
   },
   "tests/scripts/test_check_deliberate_break_runtime_health.py": {
     "sha256": "f27013701bbc1be89258d5e17fa0b9074bebc8d1beed593ea364ca9c72e16fcf",
