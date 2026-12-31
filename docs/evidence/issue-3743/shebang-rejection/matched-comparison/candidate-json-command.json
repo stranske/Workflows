@@ -1,17 +1,17 @@
 {
   "argv": [
-    "/opt/anaconda3/bin/python3",
+    "/opt/hostedtoolcache/Python/3.14.11/x64/bin/python",
     "-m",
     "coverage",
     "json",
     "--rcfile=docs/evidence/issue-3743/shebang-rejection/coverage.ini",
-    "--data-file=/var/folders/qm/w0dtc0j132gd6ymf1hxtd2p00000gp/T/shebang-matched-comparison-0yw603l3/candidate.coverage",
+    "--data-file=/tmp/shebang-matched-comparison-a4i90gpj/candidate.coverage",
     "-o",
-    "/private/tmp/claude-502/s/033192429362/scratchpad/wf/docs/evidence/issue-3743/shebang-rejection/matched-comparison/candidate.json"
+    "/home/runner/work/Workflows/Workflows/docs/evidence/issue-3743/shebang-rejection/matched-comparison/candidate.json"
   ],
-  "cwd": "/private/tmp/claude-502/s/033192429362/scratchpad/wf",
+  "cwd": "/home/runner/work/Workflows/Workflows",
   "exit": 0,
-  "duration_seconds": 0.248,
+  "duration_seconds": 0.322,
   "env_overrides": {
     "PYTEST_ADDOPTS": null,
     "COVERAGE_FILE": null

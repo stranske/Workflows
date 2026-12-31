@@ -1,20 +1,20 @@
 {
   "role": "Current matched comparison for the input bytes in input-bindings.json. summary.json, proof.tar.gz, path-lookup/, and replay-validation/ are historical receipts for earlier bytes. They are not this comparison.",
   "check_date": "2026-12-31",
-  "cwd": "/private/tmp/claude-502/s/033192429362/scratchpad/wf",
+  "cwd": "/home/runner/work/Workflows/Workflows",
   "interpreter": {
-    "path": "/opt/anaconda3/bin/python3",
-    "version": "3.12.2 | packaged by conda-forge | (main, Feb 16 2024, 20:54:21) [Clang 16.0.6 ]",
-    "literal_anaconda_available": true
+    "path": "/opt/hostedtoolcache/Python/3.14.11/x64/bin/python",
+    "version": "3.14.11 (main, Dec  9 2026, 00:29:10) [GCC 15.2.0]",
+    "literal_anaconda_available": false
   },
   "commands": {
     "baseline": {
       "exit": 0,
-      "duration_seconds": 202.684
+      "duration_seconds": 166.473
     },
     "candidate": {
       "exit": 0,
-      "duration_seconds": 186.867
+      "duration_seconds": 168.516
     }
   },
   "comparison": {
@@ -146,33 +146,33 @@
     "baseline_totals": {
       "covered_lines": 1623,
       "num_statements": 2044,
-      "percent_covered": 76.37614678899082,
+      "percent_covered": 76.31061598951507,
       "percent_covered_display": "76",
       "missing_lines": 421,
       "excluded_lines": 0,
       "percent_statements_covered": 79.40313111545989,
       "percent_statements_covered_display": "79",
       "num_branches": 1008,
-      "num_partial_branches": 118,
-      "covered_branches": 708,
-      "missing_branches": 300,
-      "percent_branches_covered": 70.23809523809524,
+      "num_partial_branches": 120,
+      "covered_branches": 706,
+      "missing_branches": 302,
+      "percent_branches_covered": 70.03968253968254,
       "percent_branches_covered_display": "70"
     },
     "candidate_totals": {
       "covered_lines": 1631,
       "num_statements": 2044,
-      "percent_covered": 76.80209698558322,
+      "percent_covered": 76.73656618610747,
       "percent_covered_display": "77",
       "missing_lines": 413,
       "excluded_lines": 0,
       "percent_statements_covered": 79.79452054794521,
       "percent_statements_covered_display": "80",
       "num_branches": 1008,
-      "num_partial_branches": 115,
-      "covered_branches": 713,
-      "missing_branches": 295,
-      "percent_branches_covered": 70.73412698412699,
+      "num_partial_branches": 117,
+      "covered_branches": 711,
+      "missing_branches": 297,
+      "percent_branches_covered": 70.53571428571429,
       "percent_branches_covered_display": "71"
     },
     "expected_added_nodes": [
@@ -4288,12 +4288,12 @@
   },
   "input_sha256": {
     "scripts/check_deliberate_break.py": {
-      "sha256": "36a31cd3c8bb66a41e31a6f20fc7aa732b4017e1f5482a2cf99336912b5bc376",
-      "bytes": 72641
+      "sha256": "e226f9d31c835c7e0e44a2e86305e7fc9029037b29bdd0206acf26544b181efe",
+      "bytes": 72649
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "36a31cd3c8bb66a41e31a6f20fc7aa732b4017e1f5482a2cf99336912b5bc376",
-      "bytes": 72641
+      "sha256": "e226f9d31c835c7e0e44a2e86305e7fc9029037b29bdd0206acf26544b181efe",
+      "bytes": 72649
     },
     "tests/scripts/test_check_deliberate_break.py": {
       "sha256": "fa5babedf90b27d8ae7692eaabf2b9bc00cc676df36e8677b3da5b0f9894795e",
@@ -4399,12 +4399,12 @@
       "bytes": 2652
     },
     "scripts/check_deliberate_break.py": {
-      "sha256": "36a31cd3c8bb66a41e31a6f20fc7aa732b4017e1f5482a2cf99336912b5bc376",
-      "bytes": 72641
+      "sha256": "e226f9d31c835c7e0e44a2e86305e7fc9029037b29bdd0206acf26544b181efe",
+      "bytes": 72649
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "36a31cd3c8bb66a41e31a6f20fc7aa732b4017e1f5482a2cf99336912b5bc376",
-      "bytes": 72641
+      "sha256": "e226f9d31c835c7e0e44a2e86305e7fc9029037b29bdd0206acf26544b181efe",
+      "bytes": 72649
     },
     "tests/scripts/test_check_deliberate_break_shebang_rejection.py": {
       "sha256": "e1a4ad6a51b8a29075e63a1ba67c3a294cd438a07abf27595d26d7f40e1ab89a",
@@ -4417,9 +4417,9 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "b20b3a828b576ac7a83e3e7a7dd988b8e375010f3f8324a87d46026ea3ad12a5",
-    "bytes": 75316,
+    "sha256": "51b84adfc059fb2f1b0b69dfcaf87d696341ade918b0c940f5ab5e62f0253015",
+    "bytes": 75265,
     "verified_manifest_members": 19,
-    "manifest_sha256": "ee4238ae61fc3f501dc0fe7c466b553636f019728a67d7ca4b011a25ca81b751"
+    "manifest_sha256": "d8b92df8ffd82e6eb7d80f8290a1fab42b1362b77f3be200e23ce0aaf8adb48a"
   }
 }
