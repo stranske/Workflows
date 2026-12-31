@@ -1551,6 +1551,23 @@ test('buildVerifierContext includes bounded text from a referenced workflow arti
   removeVerifierDiffArtifacts(result);
 });
 
+test('fetchVerifierEvidence typed acceptance ignores negated bare run URL', async () => {
+  const headSha = 'a'.repeat(40);
+  const evidence = await fetchVerifierEvidence({
+    github: buildGithubStub({
+      getWorkflowRunError: new Error('negated run must not be cited'),
+    }),
+    owner: 'octo',
+    repo: 'workflows',
+    pullNumber: 1,
+    evidenceTexts: ['https://github.com/octo/workflows/actions/runs/999 is not evidence.'],
+    pullRequestBody: '',
+    associatedCommitShas: [headSha],
+    pullRequest: { head: { sha: headSha } },
+  });
+  assert.equal(evidence.referencedRunIds.includes(999), false);
+});
+
 test('buildVerifierContext rejects a comment-referenced artifact from a different commit', async () => {
   const { core, result } = await buildEvidenceContext({
     comments: [{

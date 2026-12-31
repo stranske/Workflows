@@ -202,7 +202,20 @@ function validateHistoricalManualArtifact(binding,artifact,archiveSha256) {
     && run.head_branch==='main' && run.head_sha===binding.wrapper_sha;
 }
 
-const WORKFLOWS_REPO_ROOT = path.resolve(__dirname, '..', '..');
+function resolveWorkflowsScriptsRoot(startDir) {
+  let dir = startDir;
+  for (let depth = 0; depth < 6; depth += 1) {
+    if (fs.existsSync(path.join(dir, 'scripts', 'verifier', 'gate_deliberate_break_evidence.py'))) {
+      return dir;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return path.resolve(startDir, '..', '..');
+}
+
+const WORKFLOWS_REPO_ROOT = resolveWorkflowsScriptsRoot(__dirname);
 const PR_HISTORICAL_FAILURE_CONCLUSIONS = new Set(
   ['failure', 'timed_out', 'cancelled', 'startup_failure', 'stale', 'action_required']);
 const GATE_DELIBERATE_BREAK_CONTEXT_SOURCES = Object.freeze([
@@ -214,6 +227,8 @@ const GATE_DELIBERATE_BREAK_CONTEXT_SOURCES = Object.freeze([
     job_id: 'test-quality',
   }),
 ]);
+
+const GATE_DELIBERATE_BREAK_BINDINGS_UNAVAILABLE = {__gateBindingsUnavailable: true};
 
 function resolveGateDeliberateBreakBindings(acceptanceTexts) {
   const sections = (acceptanceTexts || []).filter(text => String(text || '').trim());
@@ -235,12 +250,16 @@ function resolveGateDeliberateBreakBindings(acceptanceTexts) {
   } catch (error) {
     const message = `Verifier Gate deliberate-break binding classification unavailable: ${error?.message || error}`;
     console.warn(message);
-    return [];
+    return GATE_DELIBERATE_BREAK_BINDINGS_UNAVAILABLE;
   }
 }
 
 function buildGateContextSourceObligations(acceptanceCriteriaTexts) {
-  return resolveGateDeliberateBreakBindings(acceptanceCriteriaTexts);
+  const resolved = resolveGateDeliberateBreakBindings(acceptanceCriteriaTexts);
+  if (resolved?.__gateBindingsUnavailable) {
+    throw new Error('Gate deliberate-break binding classification unavailable');
+  }
+  return resolved;
 }
 
 function normalizeGateWorkflowPath(value) {
@@ -263,6 +282,8 @@ function gateDeliberateBreakArtifactBindingFailure({
   const payloadHead = String(payload?.head_sha || '').toLowerCase();
   if (!/^[0-9a-f]{40}$/.test(payloadHead) || payloadHead !== head) return 'payload_head_sha';
   if (payload?.schema !== 'gate-deliberate-break/v1') return 'schema';
+  const verdict = payload?.overall_verdict;
+  if (typeof verdict !== 'string' || !verdict.trim()) return 'payload_overall_verdict';
   return null;
 }
 
@@ -864,6 +885,25 @@ function positiveEvidenceLines(text) {
   return selected;
 }
 
+function negationFilteredReferenceLine(line) {
+  const selected = [];
+  let negativeScope = false;
+  for (const {clause, negativeIndex, negativeStart} of evidenceClauses(line)) {
+    if (negativeScope && affirmativeEvidenceDeclaration(clause)) negativeScope = false;
+    if (negativeIndex >= 0) {
+      if (ANAPHORIC_SUBJECT_RE.test(clause.trim())) selected.pop();
+      selected.push(clause.slice(0, negativeStart));
+      negativeScope = true;
+    } else {
+      const label = clause.match(/^\s*([\w -]+):/);
+      const independentNeutral = label && !label[1].match(EVIDENCE_LABEL_RE)
+        && !NEGATIVE_EVIDENCE_RE.test(clause);
+      if (!negativeScope || independentNeutral) selected.push(clause);
+    }
+  }
+  return selected.join('; ');
+}
+
 function safeArtifactEntries(listing, selectedMembers) {
   const entries = [];
   const filteredPayloadEntries = [];
@@ -1403,7 +1443,9 @@ async function fetchVerifierEvidence({
 }) {
   const criteriaChannels = requiredEvidenceChannels instanceof Set
     ? requiredEvidenceChannels : new Set(['comments', 'artifacts']);
-  const gateDeliberateBreakBindings = resolveGateDeliberateBreakBindings(evidenceTexts);
+  const gateBindingsResolved = resolveGateDeliberateBreakBindings(evidenceTexts);
+  const gateBindingsClassificationUnavailable = gateBindingsResolved?.__gateBindingsUnavailable === true;
+  const gateDeliberateBreakBindings = gateBindingsClassificationUnavailable ? [] : gateBindingsResolved;
   const diagnostics = { counters: { comment_pages: 0, comment_records: 0, comment_chars: 0, body_chars: 0, artifact_chars: 0, run_pages: 0, run_records: 0, artifact_pages: 0, artifact_records: 0, archive_bytes: 0, extracted_bytes: 0, entries: 0, unsupported_payloads: 0, provenance_failures: 0 }, failures: [] };
   if (gateDeliberateBreakBindings.length) {
     diagnostics.gate_context_sources = gateDeliberateBreakBindings;
@@ -1419,6 +1461,10 @@ async function fetchVerifierEvidence({
     diagnostics.failures.push(entry);
     return entry;
   };
+  if (gateBindingsClassificationUnavailable) {
+    fail('artifacts', 'gate_context_classification',
+      'Gate deliberate-break binding classification unavailable', {required_material: true});
+  }
   const commentPageLimit = positiveLimit('VERIFIER_EVIDENCE_COMMENT_PAGES', 10);
   const totalArchiveBytes = positiveLimit('VERIFIER_EVIDENCE_TOTAL_ARCHIVE_BYTES', 32 * 1024 * 1024);
   const totalExtractBytes = positiveLimit('VERIFIER_EVIDENCE_TOTAL_EXTRACT_BYTES', 64 * 1024 * 1024);
@@ -1651,7 +1697,7 @@ async function fetchVerifierEvidence({
     else {
       const bareRunLines = String(text || '').split('\n').filter((line) =>
         !/^\s*\|[^\n]+\|[^|\n]+\|\s*\[View run\]\([^\n)]+\)\s*\|\s*$/i.test(line)
-        && extractReferencedRunIds([line]).length);
+        && extractReferencedRunIds([negationFilteredReferenceLine(line)]).length);
       if (bareRunLines.length) typedEvidenceLines.push(...bareRunLines);
     }
   }
@@ -1664,25 +1710,7 @@ async function fetchVerifierEvidence({
   // when no positively selected URL exists. Typed references remain explicit.
   const filterFallbackReferenceText = (text) => {
     const lines = String(text || '').split('\n');
-    const filterFallbackLine = line => {
-      const selected = [];
-      let negativeScope = false;
-      for (const {clause, negativeIndex, negativeStart} of evidenceClauses(line)) {
-        if (negativeScope && affirmativeEvidenceDeclaration(clause)) negativeScope = false;
-        if (negativeIndex >= 0) {
-          if (ANAPHORIC_SUBJECT_RE.test(clause.trim())) selected.pop();
-          selected.push(clause.slice(0, negativeStart));
-          negativeScope = true;
-        } else {
-          const label = clause.match(/^\s*([\w -]+):/);
-          const independentNeutral = label && !label[1].match(EVIDENCE_LABEL_RE)
-            && !NEGATIVE_EVIDENCE_RE.test(clause);
-          if (!negativeScope || independentNeutral) selected.push(clause);
-        }
-      }
-      return selected.join('; ');
-    };
-    const filtered = lines.map(filterFallbackLine);
+    const filtered = lines.map(negationFilteredReferenceLine);
     // An anaphoric negative diagnostic can govern the immediately preceding
     // reference line across a Markdown break. It cannot erase other links in
     // the source, or independently affirmative evidence sections.
@@ -1698,7 +1726,7 @@ async function fetchVerifierEvidence({
         while (governed >= 0 && !extractReferencedRunIds([clauses[governed]]).length) governed -= 1;
         if (governed >= 0 && !positiveEvidenceClauses(clauses[governed]).length) {
           clauses[governed] = '';
-          filtered[previous] = filterFallbackLine(clauses.join('; '));
+          filtered[previous] = negationFilteredReferenceLine(clauses.join('; '));
         }
       }
     }
@@ -2211,7 +2239,8 @@ async function fetchVerifierEvidence({
           } : {}) };
         diagnostics.archive_inventory.push(capture);
         const gateDeliberateBreakArtifact = gateDeliberateBreakBindings.length
-          && artifact.name === 'gate-deliberate-break';
+          && artifact.name === 'gate-deliberate-break'
+          && repository.toLowerCase() === `${owner}/${repo}`.toLowerCase();
         if (gateDeliberateBreakArtifact) {
           capture.required = true;
           capture.evidence_role = 'gate-deliberate-break';
@@ -2440,7 +2469,13 @@ async function fetchVerifierEvidence({
       'required Gate deliberate-break artifact missing or not bound to exact PR head',
       { required_material: true, artifact_family: 'gate-deliberate-break' });
     artifacts.status = 'unavailable';
+    artifacts.complete = false;
     artifacts.reason ||= 'required Gate deliberate-break artifact unavailable';
+  }
+  if (gateBindingsClassificationUnavailable) {
+    artifacts.status = 'unavailable';
+    artifacts.complete = false;
+    artifacts.reason ||= 'Gate deliberate-break binding classification unavailable';
   }
   if (diagnostics.failures.some(f => f.channel === 'artifacts')) {
     artifacts.reason = [...new Set(diagnostics.failures.filter(f => f.channel === 'artifacts').map(f => `${f.kind}: ${f.detail}`))].join('; ');

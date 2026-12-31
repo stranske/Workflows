@@ -4,8 +4,8 @@
 from __future__ import annotations
 
 import json
-import re
 import sys
+from pathlib import Path
 from typing import Any
 
 SCHEMA = "gate-deliberate-break/v1"
@@ -15,27 +15,22 @@ ARTIFACT_FAMILY = "gate-deliberate-break"
 GATE_WORKFLOW_PATH = ".github/workflows/pr-00-gate.yml"
 GATE_JOB_ID = "test-quality"
 
-_MARKER_RE = re.compile(
-    r"(?:<!--\s*)?deliberate-break:\s*(?P<body>.*?)(?:\s*-->)?$",
-    re.IGNORECASE | re.MULTILINE,
-)
-_PYTEST_COMMAND_RE = re.compile(
-    r"\b(?:python\s+-m\s+)?pytest\b[^\n`]*",
-    re.IGNORECASE,
-)
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 
 def acceptance_cites_deliberate_break_pytest(acceptance: str | list[str]) -> bool:
+    from scripts.check_deliberate_break import parse_deliberate_break_spec  # noqa: E402
+
     sections = acceptance if isinstance(acceptance, list) else [acceptance]
     for section in sections:
         if not isinstance(section, str) or not section.strip():
             continue
-        if _MARKER_RE.search(section):
-            return True
-        lowered = section.lower()
-        if (
-            "deliberate-break" in lowered or "deliberate break" in lowered
-        ) and _PYTEST_COMMAND_RE.search(section):
+        try:
+            if parse_deliberate_break_spec(section) is not None:
+                return True
+        except ValueError:
             return True
     return False
 

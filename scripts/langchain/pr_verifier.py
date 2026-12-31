@@ -1228,10 +1228,12 @@ def _requirement_evidence_text(
     original = _original_requirement_evidence_text(
         plan_sources, source_coverage=source_coverage, legacy_prose=legacy_prose
     )
+    if original is None:
+        return None
     result = original
     if "corrective_scope_sources" in source_coverage:
         records = source_coverage["corrective_scope_sources"]
-        if original is None or not isinstance(records, list) or len(records) != 1:
+        if not isinstance(records, list) or len(records) != 1:
             return None
         row = records[0]
         if not isinstance(row, dict) or set(row) != {"binding", "required_scope_sha256"}:
