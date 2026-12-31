@@ -527,6 +527,40 @@ def test_maint_68_records_checked_sources_and_unblocks_kept_with_other_changes(
         assert len(artifact["product_edits"]) == 1
 
 
+def test_maint_68_preview_does_not_consume_pending_upstream_issue_upserts() -> None:
+    """Preview is read-only: no cross-run pending restore and reconcile stays dry-run."""
+    root = Path(__file__).resolve().parents[2]
+    workflow = yaml.safe_load(
+        (root / ".github/workflows/maint-68-sync-consumer-repos.yml").read_text(encoding="utf-8")
+    )
+    summary_steps = workflow["jobs"]["summary"]["steps"]
+    restore = next(
+        step
+        for step in summary_steps
+        if step.get("name") == "Restore pending upstream issue upserts"
+    )
+    reconcile = next(
+        step
+        for step in summary_steps
+        if step.get("name") == "Reconcile product-edit upstream issues"
+    )
+    stage = next(
+        step
+        for step in summary_steps
+        if step.get("name") == "Stage pending upstream issue upserts for cache"
+    )
+    save = next(
+        step for step in summary_steps if step.get("name") == "Save pending upstream issue upserts"
+    )
+    preview_guard = "needs.prepare.outputs.phase != 'preview'"
+    assert preview_guard in restore["if"]
+    assert preview_guard in stage["if"]
+    assert preview_guard in save["if"]
+    dry_run_expr = reconcile["env"]["DRY_RUN"]
+    assert "needs.prepare.outputs.phase == 'preview'" in dry_run_expr
+    assert dry_run_expr.count("'true'") >= 1
+
+
 def test_maint_68_summary_job_persists_pending_upstream_issue_upserts() -> None:
     root = Path(__file__).resolve().parents[2]
     workflow = yaml.safe_load(
@@ -600,7 +634,7 @@ def test_maint_68_summary_job_wires_upstream_issues() -> None:
     assert "upstream-issues" in step["run"]
     assert "--results-dir artifacts/consumer-sync-results" in step["run"]
     assert "--dry-run" in step["run"]
-    assert step["env"]["DRY_RUN"] == "${{ inputs.dry_run || 'false' }}"
+    assert "needs.prepare.outputs.phase == 'preview'" in step["env"]["DRY_RUN"]
     assert 'exit "$exit_code"' in step["run"]
     assert "Upstream issue reconciliation failed" in step["run"]
     assert "API call refused" not in step["run"]

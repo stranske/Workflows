@@ -2651,6 +2651,7 @@ jobs:
           merge-multiple: true
 
       - name: Restore pending upstream issue upserts
+        if: needs.prepare.outputs.phase != 'preview'
         id: pending_upserts_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -2726,13 +2727,13 @@ jobs:
           TARGET_REPOS_JSON: ${{ needs.prepare.outputs.repos || '{"repo":[]}' }}
           SYNC_JOB_RESULT: ${{ needs.sync.result }}
           TEMPLATE_HASH: ${{ needs.prepare.outputs.template_hash || '' }}
-          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          DRY_RUN: ${{ (inputs.dry_run == true || needs.prepare.outputs.phase == 'preview') && 'true' || 'false' }}
           FORCE: ${{ inputs.force || 'false' }}
 
       - name: Generate summary
         env:
           TEMPLATE_HASH: ${{ needs.prepare.outputs.template_hash }}
-          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          DRY_RUN: ${{ (inputs.dry_run == true || needs.prepare.outputs.phase == 'preview') && 'true' || 'false' }}
           TARGET_REPOS_JSON: ${{ needs.prepare.outputs.repos }}
         run: |
           {
@@ -2755,7 +2756,7 @@ jobs:
       - name: Reconcile product-edit upstream issues
         continue-on-error: true
         env:
-          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          DRY_RUN: ${{ (inputs.dry_run == true || needs.prepare.outputs.phase == 'preview') && 'true' || 'false' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           args=(
@@ -2793,7 +2794,7 @@ jobs:
           exit "$exit_code"
 
       - name: Stage pending upstream issue upserts for cache
-        if: always()
+        if: always() && needs.prepare.outputs.phase != 'preview'
         run: |
           mkdir -p artifacts/consumer-sync-results
           target="artifacts/consumer-sync-results/pending_upstream_issue_upserts.json"
@@ -2802,7 +2803,7 @@ jobs:
           fi
 
       - name: Save pending upstream issue upserts
-        if: always()
+        if: always() && needs.prepare.outputs.phase != 'preview'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: artifacts/consumer-sync-results/pending_upstream_issue_upserts.json
