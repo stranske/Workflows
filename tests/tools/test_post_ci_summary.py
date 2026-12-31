@@ -1229,8 +1229,11 @@ def test_required_segments_deduplicates_case_insensitive_job_names() -> None:
     ]
 
     assert post_ci_summary._collect_required_segments(
-        runs, [{"label": "Build", "patterns": ["build"]}]
+        runs, [{"label": "Compile", "patterns": ["build"]}]
     ) == ["Build: ⏳ queued"]
+    assert post_ci_summary._collect_required_segments(
+        runs, [{"label": "Compile", "patterns": ["build"], "require_all": True}]
+    ) == ["Compile: ⏳ queued"]
 
 
 def test_cancelled_pytest_receipts_do_not_report_test_failures(tmp_path: Path) -> None:

@@ -224,6 +224,10 @@ filterwarnings = [
     # GC after the test body succeeds; the junit is green but exit status is 1, which fails
     # Finalize check results (continue-on-error passes outcome=failure through).
     "ignore::pytest.PytestUnraisableExceptionWarning",
+    # Python 3.15 linecache.lazycache deprecates runpy/exec namespaces whose globals lack
+    # __spec__.loader; with warnings-as-errors above, pytest exception/unraisable formatting
+    # can raise RuntimeError instead of reporting the expected test failure.
+    "ignore:Module globals is missing a __spec__[.]loader:DeprecationWarning",
 ]
 
 [tool.coverage.run]
