@@ -282,3 +282,34 @@ gh api repos/stranske/Portable-Alpha-Extension-Model/contents/scripts/check_deli
 gh run rerun 52947500107 -R stranske/Workflows
 gh run rerun 52949469312 -R stranske/Portable-Alpha-Extension-Model
 ```
+
+## Live verification round 12 — 2026-12-31T11:55Z
+
+Re-ran T1–T3 / A2 on PAEM **default branch** (local worktree `orch/issue-6764`):
+
+| Check | Result |
+| --- | --- |
+| T1 retained row (PAEM, after cutoff) | `52944801893` `success` `2026-12-31T10:04:47Z` |
+| `gh api …/check_deliberate_break.py --jq '.sha'` | `c46ed79c87bbac1e70eb029a5fc0dbfc00ee5ab9` |
+| `detect` (saved main file) | `{"status": "edited", "reason": "content was never a Workflows version", "base_blob": "ebcb9f7db2d89bdd8ee07277bf79cf1b41f00b02", "versions_checked": 94}` |
+
+**A2:** not satisfied — PAEM `main` unchanged.
+
+### Round-12 delivery recovery
+
+| Event | Detail |
+| --- | --- |
+| Gate blocker (round 11) | `test_packaged_contract_schemas_match_docs` on sealed `d64367e…`: synced `docs/contracts/schemas/tracked-variable-v1.schema.json` (`c6b08764…`) vs stale `pa_core/contract_schemas` (`8f9871d7…`) |
+| Maint 68 rerun [52944801893](https://github.com/stranske/Workflows/actions/runs/52944801893) | Success `11:44Z`; refreshed head [bb62f791…](https://github.com/stranske/Portable-Alpha-Extension-Model/commit/bb62f79119f53591256b53150536e2d52c5845cd) (template sync **without** `scripts/check_deliberate_break.py`); Maint 71 [52958600686](https://github.com/stranske/Workflows/actions/runs/52958600686) sealed `bb62f791…` but Gate [52958373951](https://github.com/stranske/Portable-Alpha-Extension-Model/actions/runs/52958373951) still failed the schema test |
+| Recovery head [b7c0e6ce…](https://github.com/stranske/Portable-Alpha-Extension-Model/commit/b7c0e6cea60a63971020a0e56bbf95d93f31582c) on `#2710` | Delivers Workflows `scripts/check_deliberate_break.py` (blob `875c1166…`) + aligns `pa_core/contract_schemas/tracked-variable-v1.schema.json` to synced docs; `detect` → `"status": "not_edited"` on PR-head file |
+| Maint 71 [52959553827](https://github.com/stranske/Workflows/actions/runs/52959553827) | Closed `#2710` `stale_closed` after non-bot push to `sync/workflows-candidate` (untrusted actor vs `TRUSTED_SYNC_ACTORS`); **reopened** `#2710` at `b7c0e6ce…`; Gate [52959917282](https://github.com/stranske/Portable-Alpha-Extension-Model/actions/runs/52959917282) queued |
+
+**Assessment (round 12):** Correct delivery bytes exist on open `#2710` head `b7c0e6ce…`, but A2 requires merge to `main`. Closer cannot dispatch Maint 68/71; manual `gh run rerun` on Maint 71 without an open trusted refresh tends to mark the candidate `stale_closed`. **Sync-core:** seal exact head `b7c0e6ce…` (or Maint 68 trusted refresh that includes deliberate-break + schema parity), merge `#2710`, then re-run default-branch `gh api` + `detect`.
+
+**Commands run (round 12):**
+
+```bash
+gh api repos/stranske/Portable-Alpha-Extension-Model/contents/scripts/check_deliberate_break.py --jq '.sha'
+/opt/anaconda3/bin/python3 scripts/consumer_sync/detect_product_edits.py detect --workflows . --source scripts/check_deliberate_break.py --target <saved_paem_main_file>
+gh run rerun 52944801893 -R stranske/Workflows
+```
