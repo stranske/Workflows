@@ -132,3 +132,26 @@ Delivery state at round-5 check:
 | Maint 71 [52925584345](https://github.com/stranske/Workflows/actions/runs/52925584345) (`07:43Z`) | `seal: PAEM#2701 pending(seal_pending)`, `status: stable_base_refresh_required`, `refresh_reason: review_blocked`; next candidate refresh **queued** (Maint 71 log: clears ~`2026-12-31T08:30:31Z`, trip-planner sealed-cycle wait) |
 
 Closer lane cannot dispatch `maint-68-sync-consumer-repos.yml` or `maint-71-merge-sync-prs.yml` (orchestrator gh guard). **Re-run default-branch A2 after Maint 71 seals and merges #2701.**
+
+## Live verification round 6 — 2026-12-31T08:32Z
+
+Re-ran T1–T3 / A2 on PAEM **default branch** (still unchanged):
+
+| Check | Result |
+| --- | --- |
+| T1 retained row (PAEM, after cutoff) | `52911805173` `success` `2026-12-31T05:54:11Z` (list head is newer refresh `52921234098` at `07:09:49Z`) |
+| `gh api …/check_deliberate_break.py --jq '.sha'` | `c46ed79c87bbac1e70eb029a5fc0dbfc00ee5ab9` |
+| `detect` (Workflows branch checkout, saved main file) | `{"status": "edited", "reason": "content was never a Workflows version", "base_blob": "077dc2c02038be88cb0ea6ad1fe94b630315871f", "versions_checked": 95}` |
+
+**A2:** not satisfied — PAEM `main` blob and detect are unchanged from rounds 2–5.
+
+Delivery state at round-6 check:
+
+| Item | Value |
+| --- | --- |
+| [Portable-Alpha-Extension-Model#2701](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2701) | Open, head `eefdf9c…`, Gate failing (`delivery_not_sealed:staging`, `classify changed paths`, `generated delivery seal`, `gate-summary`) |
+| Unresolved P2 threads | Still open: `PRRT_kwDOO15QxM7Kvc2m`, `PRRT_kwDOO15QxM7Kvc2n` on synced gate-helper scripts |
+| [#6781](https://github.com/stranske/Workflows/pull/6781) / [#6782](https://github.com/stranske/Workflows/pull/6782) | Merged on Workflows `main` (`07:02Z` / `06:31Z`) but PAEM sync head still plan-bound to `source_commit` `a81294e7…` until Maint 68 refresh runs on a new delivery digest |
+| Maint 71 [52930244972](https://github.com/stranske/Workflows/actions/runs/52930244972) (`08:19Z`) | `refresh: queued` (clears `2026-12-31T08:30:31Z`); PAEM `stable_base_refresh_required`; `1 consumer sync PR(s) have failing checks`; no merge of #2701 |
+
+Closer lane still cannot close A2 without sync-core sealing/merging #2701 and re-running default-branch `gh api` + `detect`.
