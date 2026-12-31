@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 import yaml
 from scripts.consumer_sync import detect_product_edits as dpe
+from scripts.scope_consumer_sync_plan import changed_paths_for_range, select_plan
 from scripts.sync_manifest_compiler import compile_manifest
 
 SOURCE = "docs/contracts/example.md"
@@ -46,16 +47,24 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout
 
 
-def _workflows_repo(tmp_path: Path, source_path: str = SOURCE) -> Path:
-    """A Workflows checkout whose source path has versions V1 then V2."""
+def _workflows_repo(
+    tmp_path: Path,
+    source_path: str = SOURCE,
+    *,
+    versions: tuple[str, str] = (V1, V2),
+    seed_maint68: bool = False,
+) -> Path:
+    """A Workflows checkout with two committed versions of the source path."""
     repo = tmp_path / "workflows"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
     _git(repo, "config", "user.email", "test@example.invalid")
     _git(repo, "config", "user.name", "test")
+    if seed_maint68:
+        _seed_maint68_workflows(repo)
     source = repo / source_path
-    source.parent.mkdir(parents=True)
-    for message, text in (("v1", V1), ("v2", V2)):
+    source.parent.mkdir(parents=True, exist_ok=True)
+    for message, text in zip(("v1", "v2"), versions, strict=True):
         source.write_text(text, encoding="utf-8")
         _git(repo, "add", source_path)
         _git(repo, "commit", "-q", "-m", message)
@@ -79,7 +88,11 @@ def _maint68_sync_script() -> str:
 def _seed_maint68_workflows(repo: Path) -> None:
     """Add manifest compiler inputs the inlined Maint 68 step expects."""
     root = Path(__file__).resolve().parents[2]
-    for rel in ("scripts/sync_status_file_ignores.py", "templates/consumer-repo/.gitignore"):
+    for rel in (
+        "scripts/__init__.py",
+        "scripts/sync_status_file_ignores.py",
+        "templates/consumer-repo/.gitignore",
+    ):
         dest = repo / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text((root / rel).read_text(encoding="utf-8"), encoding="utf-8")
@@ -87,21 +100,28 @@ def _seed_maint68_workflows(repo: Path) -> None:
     _git(repo, "commit", "-q", "-m", "maint68 helpers")
 
 
-def _run_maint68_copy(tmp_path: Path, plan: dict) -> Path:
+def _run_maint68_copy(
+    tmp_path: Path, plan: dict, *, repo: str = "stranske/Example", plan_scope: str = "full"
+) -> Path:
     root = Path(__file__).resolve().parents[2]
     (tmp_path / "manifest.json").write_text(json.dumps(plan), encoding="utf-8")
-    (tmp_path / ".product-edit-tools").symlink_to(root, target_is_directory=True)
+    tools_checkout = tmp_path / ".product-edit-tools"
+    if not tools_checkout.is_symlink():
+        tools_checkout.symlink_to(root, target_is_directory=True)
     output = tmp_path / "github_output"
+    output.write_text("", encoding="utf-8")
     completed = subprocess.run(
         [sys.executable, "-B", "-c", _maint68_sync_script()],
         cwd=tmp_path,
         env={
             **os.environ,
-            "CURRENT_REPO": "stranske/Example",
+            "CURRENT_REPO": repo,
+            "GITHUB_REPOSITORY": "stranske/Workflows",
             "DRY_RUN": "false",
             "FORCE": "false",
-            "PLAN_SCOPE": "full",
+            "PLAN_SCOPE": plan_scope,
             "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "step_summary"),
         },
         capture_output=True,
         text=True,
@@ -387,7 +407,7 @@ def test_upstream_issue_summary_counts_only_issues_this_run_touched(
     assert "Upstream issues opened or updated: 1; closed: 0; failures: 0" in text
 
 
-def _maint68_step_script(step_name: str, marker: str) -> str:
+def _maint68_step_script(step_name: str, marker: str | None = None) -> str:
     root = Path(__file__).resolve().parents[2]
     workflow = yaml.safe_load(
         (root / ".github/workflows/maint-68-sync-consumer-repos.yml").read_text(encoding="utf-8")
@@ -398,6 +418,8 @@ def _maint68_step_script(step_name: str, marker: str) -> str:
         for step in job.get("steps", [])
         if step.get("name") == step_name
     )
+    if marker is None:
+        return code
     return code.split(f"<< '{marker}'\n", 1)[1].split(f"\n{marker}", 1)[0]
 
 
@@ -518,6 +540,218 @@ def _issue_for_conflict(source: str, consumer: str, diff: str, *, number: int = 
         ],
     )
     return {"number": number, "title": dpe.ISSUE_TITLE_PREFIX + source, "body": body}
+
+
+def test_maint_68_replaces_recorded_deliberate_break_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = Path(__file__).resolve().parents[2]
+    detector = root / "scripts/consumer_sync/detect_product_edits.py"
+    source = "scripts/check_deliberate_break.py"
+    template = root / "templates/consumer-repo" / source
+    consumer = "stranske/Portable-Alpha-Extension-Model"
+    base = "def _infer_break_file():\n    return 'base'\n\ndef main():\n    return _infer_break_file()\n"
+    product_text = base.replace("return 'base'", "return 'consumer'")
+    workflows_text = (root / source).read_text(encoding="utf-8")
+    repo = _workflows_repo(tmp_path, source, versions=(base, workflows_text), seed_maint68=True)
+    consumer_root = tmp_path / "consumer"
+    target = consumer_root / source
+    target.parent.mkdir(parents=True)
+    target.write_text(product_text, encoding="utf-8")
+    _git(consumer_root, "init", "-q")
+    _git(consumer_root, "config", "user.name", "test")
+    _git(consumer_root, "config", "user.email", "test@example.invalid")
+    _git(consumer_root, "add", source)
+    _git(consumer_root, "commit", "-qm", "consumer edit")
+    assert dpe.detect(repo, source, target).status == dpe.EDITED
+
+    diff = dpe.upstream_diff(base, product_text, source)
+    issues_file = tmp_path / "upstream-issues.json"
+    issues_file.write_text("[]", encoding="utf-8")
+    gh = tmp_path / "gh"
+    gh.write_text(
+        "#!/bin/sh\n"
+        'case "$1 $2" in\n'
+        '    "issue list") cat upstream-issues.json ;;\n'
+        "    \"issue view\") printf '%s\\n' '{\"comments\": []}' ;;\n"
+        '    "issue comment") cat > /dev/null ;;\n'
+        '    "issue create") cat > created-issue-body.md ;;\n'
+        '    "issue edit") [ "$3" = 42 ] && cat > edited-issue-body.md ;;\n'
+        "    *) exit 1 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join((str(tmp_path), os.environ["PATH"])))
+
+    plan_scope = "source-delta"
+    scope_base, source_commit, changed_paths = changed_paths_for_range(repo, "HEAD^", "HEAD")
+    delivery_plan, scope = select_plan(
+        compile_manifest(root / ".github/sync-manifest.yml").to_plan(),
+        mode=plan_scope,
+        changed_paths=changed_paths,
+        base_sha=scope_base,
+        source_commit=source_commit,
+    )
+    assert scope["selected_targets"] == [source]
+
+    artifact_script = tmp_path / "write-sync-result.sh"
+    artifact_script.write_text(_maint68_step_script("Write sync result artifact"), encoding="utf-8")
+    results_dir = tmp_path / "artifacts/consumer-sync-results"
+    artifact_file = results_dir / "stranske-Portable-Alpha-Extension-Model.json"
+
+    def write_result(*, create_pr_status: str = "") -> dict:
+        output = (tmp_path / "github_output").read_text(encoding="utf-8")
+        sync_outputs = dict(line.split("=", 1) for line in output.splitlines())
+        artifact = subprocess.run(
+            ["bash", "-e", str(artifact_script)],
+            cwd=tmp_path,
+            env={
+                "PATH": os.environ["PATH"],
+                "REPO": consumer,
+                "PLAN_ID": delivery_plan["plan_id"],
+                "PLAN_SCOPE": plan_scope,
+                "SCOPE_BASE_SHA": scope_base,
+                "SOURCE_COMMIT": source_commit,
+                "CONSUMER_HEAD_SHA": _git(consumer_root, "rev-parse", "HEAD").strip(),
+                "SYNC_OUTCOME": "success",
+                "HAS_CHANGES": sync_outputs["has_changes"],
+                "CHANGES_COUNT": sync_outputs["changes_count"],
+                "CREATE_PR_STATUS": create_pr_status,
+            },
+            capture_output=True,
+            text=True,
+        )
+        assert artifact.returncode == 0, artifact.stdout + artifact.stderr
+        return json.loads(artifact_file.read_text(encoding="utf-8"))
+
+    (tmp_path / "scripts").symlink_to(root / "scripts", target_is_directory=True)
+    summary_script = tmp_path / "reconcile-upstream-issues.sh"
+    summary_script.write_text(
+        _maint68_step_script("Reconcile product-edit upstream issues"), encoding="utf-8"
+    )
+
+    def run_upstream_summary(summary_file: Path) -> str:
+        summary = subprocess.run(
+            ["bash", "-e", str(summary_script)],
+            cwd=tmp_path,
+            env={
+                "PATH": os.environ["PATH"],
+                "DRY_RUN": "false",
+                "GITHUB_REPOSITORY": "stranske/Workflows",
+                "GITHUB_STEP_SUMMARY": str(summary_file),
+            },
+            capture_output=True,
+            text=True,
+        )
+        assert summary.returncode == 0, summary.stdout + summary.stderr
+        return summary.stdout
+
+    _run_maint68_copy(tmp_path, delivery_plan, repo=consumer, plan_scope=plan_scope)
+
+    held_result = write_result()
+    assert held_result["repo"] == consumer
+    assert held_result["status"] == "product_edit_hold"
+    assert held_result["product_edit_checked"] == [source]
+    (held_edit,) = held_result["product_edits"]
+    assert held_edit["action"] == dpe.ACTION_KEPT
+    assert _git(consumer_root, "diff", "HEAD", "--", source) == ""
+
+    held_summary = run_upstream_summary(tmp_path / "held-summary.md")
+    assert "Upstream issues opened or updated: 1; closed: 0; failures: 0" in held_summary
+    created_body = (tmp_path / "created-issue-body.md").read_text(encoding="utf-8")
+    assert diff.rstrip() in created_body
+    issue = {
+        "number": 42,
+        "title": dpe.ISSUE_TITLE_PREFIX + source,
+        "body": created_body,
+        "labels": [{"name": "priority:normal"}],
+    }
+    issues_file.write_text(json.dumps([issue]), encoding="utf-8")
+
+    _run_maint68_copy(tmp_path, delivery_plan, repo=consumer, plan_scope=plan_scope)
+
+    sync_result = write_result(create_pr_status="created_pr")
+    assert sync_result["repo"] == consumer
+    assert sync_result["plan_id"] == delivery_plan["plan_id"]
+    assert sync_result["plan_scope"] == plan_scope
+    assert sync_result["scope_base_sha"] == scope_base
+    assert sync_result["source_commit"] == source_commit
+    assert sync_result["consumer_head_sha"] == _git(consumer_root, "rev-parse", "HEAD").strip()
+    assert sync_result["status"] == "created_pr"
+    assert sync_result["product_edit_checked"] == [source]
+    (edit,) = sync_result["product_edits"]
+    assert edit["target"] == source
+    assert edit["action"] == dpe.ACTION_REPLACED
+    assert edit["upstream_issue"] == str(issue["number"])
+
+    summary_file = tmp_path / "upstream-summary.md"
+    summary_stdout = run_upstream_summary(summary_file)
+    assert "Upstream issues opened or updated: 1; closed: 0; failures: 0" in summary_stdout
+    edited_body = tmp_path / "edited-issue-body.md"
+    persisted_body = edited_body.read_text(encoding="utf-8")
+    assert diff.rstrip() in persisted_body
+    assert (
+        f"- `{consumer}` `{source}`: replaced (issue #{issue['number']})"
+        in summary_file.read_text(encoding="utf-8")
+    )
+
+    published_file = tmp_path / "published" / source
+    published_file.parent.mkdir(parents=True)
+
+    def detect_published_file() -> dict:
+        published_file.write_text(_git(consumer_root, "show", f"HEAD:{source}"), encoding="utf-8")
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(detector),
+                "detect",
+                "--workflows",
+                str(repo),
+                "--source",
+                source,
+                "--target",
+                str(published_file),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return json.loads(result.stdout)
+
+    # A prepared sync replacement leaves the published consumer file edited until delivery.
+    old_blob = _git(consumer_root, "rev-parse", f"HEAD:{source}").strip()
+    _git(consumer_root, "add", "--", source)
+    assert detect_published_file()["status"] == dpe.EDITED
+
+    _git(consumer_root, "commit", "-qm", "sync replacement")
+    delivered_blob = _git(consumer_root, "rev-parse", f"HEAD:{source}").strip()
+    assert delivered_blob != old_blob
+    assert delivered_blob == _git(repo, "hash-object", str(template)).strip()
+    detection = detect_published_file()
+    assert detection["status"] == dpe.NOT_EDITED
+    assert detection["base_blob"] == delivered_blob
+
+    persisted_issue = {**issue, "body": persisted_body}
+    issues_file.write_text(json.dumps([persisted_issue]), encoding="utf-8")
+    edited_body.unlink()
+
+    _run_maint68_copy(tmp_path, delivery_plan, repo=consumer, plan_scope=plan_scope)
+
+    replay_result = write_result()
+    assert replay_result["repo"] == consumer
+    assert replay_result["source_commit"] == source_commit
+    assert replay_result["consumer_head_sha"] == _git(consumer_root, "rev-parse", "HEAD").strip()
+    assert replay_result["status"] == "no_changes"
+    assert replay_result["product_edit_checked"] == [source]
+    assert replay_result["product_edits"] == []
+    replay_summary = tmp_path / "replay-summary.md"
+    run_upstream_summary(replay_summary)
+    assert not edited_body.exists()
+    assert (
+        "Upstream issues opened or updated: 0; closed: 0; failures: 0"
+        in replay_summary.read_text(encoding="utf-8")
+    )
 
 
 def test_python_except_bracket_style_difference_is_copied(tmp_path: Path) -> None:
