@@ -225,8 +225,10 @@ def _extract_fallback_test_name(named_line: str) -> str | None:
     named_test_id = re.search(r"\bnamed test:\s*`([^`]+)`", named_line, re.IGNORECASE)
     if named_test_id:
         token = named_test_id.group(1).strip()
-        if "::" in token and token.rsplit("::", 1)[0].endswith(".py"):
-            return token.rsplit("::", 1)[-1]
+        if "::" in token:
+            file_part, name_part = token.rsplit("::", 1)
+            if file_part.endswith(".py"):
+                return name_part
         if token.startswith("test_"):
             return token
 
