@@ -768,10 +768,15 @@ def test_write_github_output_appends_lines_to_target_file(
     )
 
 
-def test_write_github_output_is_a_noop_without_env_var(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+@pytest.mark.parametrize("output_path", [None, ""], ids=["unset", "empty"])
+def test_write_github_output_is_a_noop_without_output_path(
+    monkeypatch: pytest.MonkeyPatch, output_path: str | None
+) -> None:
+    if output_path is None:
+        monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    else:
+        monkeypatch.setenv("GITHUB_OUTPUT", output_path)
 
-    # Must not raise even though there is nowhere to write.
     state_fingerprint._write_github_output({"key": "value"})
 
 
