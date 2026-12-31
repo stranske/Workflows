@@ -28,6 +28,9 @@ _ALLOWED_LEGACY_ISSUE_NAMED_SCRIPTS: dict[str, str] = {
     "scripts/issue_6642_acceptance.py": (
         "Canonical keepalive acceptance for open #6642 until streak regression gates ship."
     ),
+    "scripts/issue_6868_acceptance.py": (
+        "Canonical keepalive acceptance for open #6868 until Gate deliberate-break artifact gates ship."
+    ),
 }
 
 
