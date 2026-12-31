@@ -1083,6 +1083,38 @@ test('computeWindowLastPage does not collapse when a stale tail widens first-pag
   );
 });
 
+test('computeWindowLastPage ignores an isolated close pair when estimating density', () => {
+  const selectionWindowMs = NOW - 7 * 24 * 60 * 60 * 1000;
+  const hourMs = 60 * 60 * 1000;
+  const pageOneArtifacts = Array.from({ length: 100 }, (_, index) => {
+    if (index === 0) {
+      return artifact(1, 'agents-autofix-metrics', new Date(NOW).toISOString());
+    }
+    if (index === 1) {
+      return artifact(
+        2,
+        'agents-autofix-metrics',
+        new Date(NOW - 1000).toISOString()
+      );
+    }
+    return artifact(
+      index + 1,
+      'agents-autofix-metrics',
+      new Date(NOW - index * hourMs).toISOString()
+    );
+  });
+  const windowLastPage = computeWindowLastPage({
+    firstPageArtifacts: pageOneArtifacts,
+    totalCount: 1000,
+    perPage: 100,
+    selectionWindowMs,
+  });
+  assert.ok(
+    windowLastPage < 5,
+    `expected median-gap density to avoid overshooting the window, got ${windowLastPage}`
+  );
+});
+
 test('computeWindowLastPage uses dense first-page gaps, not only newest-oldest span', () => {
   const selectionWindowMs = NOW - 7 * 24 * 60 * 60 * 1000;
   const clusteredRecent = Array.from({ length: 100 }, (_, index) =>

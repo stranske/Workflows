@@ -208,16 +208,29 @@ function normalizeSelectionOptions(options = {}) {
   };
 }
 
-function minPositiveTimestampGapMs(sortedDescTimestamps = []) {
-  let minGapMs = 0;
+function positiveTimestampGapsMs(sortedDescTimestamps = []) {
+  const gaps = [];
   for (let index = 1; index < sortedDescTimestamps.length; index += 1) {
     const gap =
       sortedDescTimestamps[index - 1] - sortedDescTimestamps[index];
-    if (gap > 0 && (minGapMs === 0 || gap < minGapMs)) {
-      minGapMs = gap;
+    if (gap > 0) {
+      gaps.push(gap);
     }
   }
-  return minGapMs;
+  return gaps;
+}
+
+function medianPositiveTimestampGapMs(sortedDescTimestamps = []) {
+  const gaps = positiveTimestampGapsMs(sortedDescTimestamps);
+  if (gaps.length === 0) {
+    return 0;
+  }
+  gaps.sort((left, right) => left - right);
+  const mid = Math.floor(gaps.length / 2);
+  if (gaps.length % 2 === 1) {
+    return gaps[mid];
+  }
+  return Math.floor((gaps[mid - 1] + gaps[mid]) / 2);
 }
 
 function computeWindowLastPage({
@@ -243,10 +256,10 @@ function computeWindowLastPage({
   const oldestMs = Math.min(...timestamps);
   const sortedDesc = [...timestamps].sort((left, right) => right - left);
   const pageSpanMs = Math.max(newestMs - oldestMs, 1);
-  const minGapMs = minPositiveTimestampGapMs(sortedDesc);
+  const typicalGapMs = medianPositiveTimestampGapMs(sortedDesc);
   const denseSpanMs =
-    minGapMs > 0
-      ? Math.max(minGapMs * Math.max(sortedDesc.length - 1, 1), 1)
+    typicalGapMs > 0
+      ? Math.max(typicalGapMs * Math.max(sortedDesc.length - 1, 1), 1)
       : pageSpanMs;
   const spanForEstimate = Math.min(pageSpanMs, denseSpanMs);
   const windowDepthMs = Math.max(newestMs - selectionWindowMs, spanForEstimate);
