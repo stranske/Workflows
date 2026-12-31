@@ -60,6 +60,17 @@ RUNNER_JS = textwrap.dedent(r"""
       };
       const githubStub = {
         rest: {
+          actions: {
+            listWorkflowRuns: async (params) => {
+              if (params.workflow_id !== 'pr-00-gate.yml' || params.head_sha !== input.head_sha) {
+                throw new Error('asked for the runs of something else');
+              }
+              const workflow_runs = input.runs || [];
+              // What the Gate reports just after its runs were read.
+              if (input.gate_reports_after_runs_read) add(input.gate_reports_after_runs_read);
+              return { data: { workflow_runs } };
+            },
+          },
           repos: {
             listCommitStatusesForRef: async () => ({ data: [...statuses].reverse() }),
             createCommitStatus: async (payload) => {
@@ -81,7 +92,7 @@ RUNNER_JS = textwrap.dedent(r"""
           repo: { owner: 'stranske', repo: 'Orchestrator' },
           payload: {
             pull_request: {
-              head: { sha: input.head_sha },
+              head: { sha: input.head_sha, repo: { full_name: input.head_repo } },
             },
           },
         },
@@ -114,6 +125,9 @@ def _run_pending_script(
     statuses: list[dict[str, Any]],
     *,
     gate_reports_before_write: dict[int, dict[str, Any]] | None = None,
+    gate_reports_after_runs_read: dict[str, Any] | None = None,
+    runs: list[dict[str, Any]] | None = None,
+    head_repo: str = "stranske/Orchestrator",
     script_override: str | None = None,
 ) -> list[dict[str, Any]]:
     node = shutil.which("node")
@@ -123,7 +137,13 @@ def _run_pending_script(
         pytest.skip("node is required to execute agents-gate-pending github-script")
 
     script = script_override or _extract_step_script(PENDING_WORKFLOW, STEP_NAME)
-    payload: dict[str, Any] = {"head_sha": head_sha, "statuses": statuses}
+    payload: dict[str, Any] = {
+        "head_sha": head_sha,
+        "statuses": statuses,
+        "runs": runs or [],
+        "head_repo": head_repo,
+        "gate_reports_after_runs_read": gate_reports_after_runs_read,
+    }
     if gate_reports_before_write is not None:
         payload["gate_reports_before_write"] = gate_reports_before_write
 
@@ -213,7 +233,7 @@ def test_gate_pending_placeholder_is_a_separate_workflow_from_gate_followups() -
     assert "pull_request.number" in followups_group
     assert pending["concurrency"]["cancel-in-progress"] is False
     assert followups["concurrency"]["cancel-in-progress"] is False
-    assert pending["permissions"] == {"statuses": "write"}
+    assert pending["permissions"] == {"actions": "read", "statuses": "write"}
 
     for job in pending["jobs"].values():
         for step in job.get("steps") or []:
@@ -386,13 +406,17 @@ def test_gate_and_pending_status_use_one_context() -> None:
     assert _gate_context_from_pending_script() == _gate_context_from_gate_template()
 
 
-def _verdict(state: str, description: str) -> dict[str, Any]:
+def _verdict(state: str, description: str, run: int = 1) -> dict[str, Any]:
     return {
         "context": "Gate / gate",
         "state": state,
         "description": description,
-        "target_url": f"https://example.com/{state}",
+        "target_url": f"https://github.com/stranske/Orchestrator/actions/runs/{run}",
     }
+
+
+def _run(number: int, status: str, started: str = "2026-01-01T00:00:00Z") -> dict[str, Any]:
+    return {"id": number, "status": status, "run_started_at": started}
 
 
 PLACEHOLDER = {
@@ -403,80 +427,77 @@ PLACEHOLDER = {
 }
 
 
-def test_a_verdict_hidden_by_the_placeholder_is_put_back() -> None:
+@pytest.mark.parametrize("own_run", ["completed", "in_progress"])
+def test_a_verdict_hidden_by_the_placeholder_is_put_back(own_run: str) -> None:
+    """A run is still unfinished for a moment after it has reported."""
+    verdict = _verdict("success", "Gate passed")
     writes = _run_pending_script(
-        "c" * 40, [], gate_reports_before_write={0: _verdict("success", "Gate passed")}
+        "c" * 40, [], gate_reports_before_write={0: verdict}, runs=[_run(1, own_run)]
     )
     assert [write["state"] for write in writes] == ["pending", "success"]
-    assert writes[1]["description"] == "Gate passed (restored from status 1)"
-    assert writes[1]["target_url"] == "https://example.com/success"
+    assert {key: writes[1][key] for key in verdict} == verdict
 
 
 def test_a_rerun_finishes_an_interrupted_repair() -> None:
     """The first run wrote its placeholder over a verdict and died before the repair."""
     verdict = {**_verdict("failure", "Gate failed"), "created_at": "2026-01-01T00:00:00Z"}
-    writes = _run_pending_script("d" * 40, [verdict, PLACEHOLDER])
+    writes = _run_pending_script("d" * 40, [verdict, PLACEHOLDER], runs=[_run(1, "completed")])
     assert [write["state"] for write in writes] == ["failure"]
     assert _run_pending_script("d" * 40, [PLACEHOLDER]) == []
 
 
-def test_a_newer_verdict_is_not_left_behind_an_older_one() -> None:
-    """A second Gate run reports while the first verdict is being put back."""
+@pytest.mark.parametrize(
+    "still_to_report",
+    [
+        _run(2, "in_progress"),
+        _run(2, "queued"),
+        _run(2, "waiting"),
+        _run(1, "in_progress", started="2026-12-31T00:00:00Z"),  # a rerun keeps its id
+    ],
+)
+def test_no_verdict_is_put_back_while_another_can_arrive(still_to_report: dict[str, Any]) -> None:
+    """An older success could then cover a newer failure; the awaited run reports by itself."""
     writes = _run_pending_script(
         "e" * 40,
         [],
-        gate_reports_before_write={
-            0: _verdict("success", "first run"),
-            1: _verdict("failure", "second run"),
-        },
+        gate_reports_before_write={0: _verdict("success", "first run")},
+        runs=[still_to_report, _run(1, "completed")][: 2 if still_to_report["id"] == 2 else 1],
     )
-    assert [write["state"] for write in writes] == ["pending", "success", "failure"]
-    assert writes[-1]["description"].startswith("second run")
+    assert [write["state"] for write in writes] == ["pending"]
 
 
-def test_every_verdict_that_arrives_during_a_repair_is_followed() -> None:
-    """There is no last round that could leave an older verdict on top."""
-    reports = {n: _verdict("failure" if n % 2 else "success", f"run {n}") for n in range(6)}
-    writes = _run_pending_script("a" * 40, [], gate_reports_before_write=reports)
-    assert [write["description"].split(" (")[0] for write in writes[1:]] == [
-        f"run {n}" for n in range(6)
-    ]
-
-
-def test_a_rerun_finds_a_newer_verdict_behind_an_interrupted_repair() -> None:
-    """The first run put the older success back over a new failure and was stopped there."""
-
-    def at(second: int, status: dict[str, Any]) -> dict[str, Any]:
-        return {**status, "created_at": f"2026-01-01T00:00:0{second}Z"}
-
-    first, second = _verdict("success", "first run"), _verdict("failure", "second run")
-    copy = _verdict("success", "first run (restored from status 1)")
-    interrupted = [at(1, first), at(2, PLACEHOLDER), at(3, second), at(4, copy)]
-    writes = _run_pending_script("b" * 40, interrupted)
-    assert [write["state"] for write in writes] == ["failure"]
-
-    finished = _verdict("failure", "second run (restored from status 3)")
-    assert _run_pending_script("b" * 40, [*interrupted, at(5, finished)]) == []
-    # A later Gate run that agrees with an older one is a verdict of its own.
-    assert _run_pending_script("b" * 40, [at(1, first), at(2, second), at(3, first)]) == []
-
-
-def test_a_gate_that_waits_for_a_rerun_is_not_covered_by_an_older_success() -> None:
-    """The Gate itself reports pending after a cancelled run; that is its newest word."""
-    waiting = _verdict("pending", "Required jobs were cancelled; awaiting a rerun")
+def test_a_verdict_that_arrives_after_the_runs_were_read_is_the_one_that_counts() -> None:
+    first = {**_verdict("success", "first run"), "created_at": "2026-01-01T00:00:00Z"}
     writes = _run_pending_script(
-        "d" * 40, [], gate_reports_before_write={0: _verdict("success", "first run"), 1: waiting}
+        "b" * 40,
+        [first, PLACEHOLDER],
+        runs=[_run(2, "in_progress"), _run(1, "completed")],
+        gate_reports_after_runs_read=_verdict("failure", "second run", run=2),
     )
-    assert [write["state"] for write in writes] == ["pending", "success", "pending"]
-    assert writes[-1]["description"].startswith(waiting["description"])
+    assert writes == []
 
 
-def test_a_long_description_keeps_its_mark_within_the_limit_of_github() -> None:
-    writes = _run_pending_script(
-        "c" * 40, [], gate_reports_before_write={0: _verdict("failure", "x" * 140)}
-    )
-    assert len(writes[1]["description"]) == 140
-    assert writes[1]["description"].endswith("x (restored from status 1)")
+def test_the_newest_of_two_hidden_verdicts_is_put_back() -> None:
+    """Also when it is the pending one the Gate writes after a cancelled run."""
+    first = {**_verdict("success", "first run"), "created_at": "2026-01-01T00:00:00Z"}
+    for state in ("failure", "pending"):
+        second = _verdict(state, "Required jobs were cancelled; awaiting a rerun", run=2)
+        writes = _run_pending_script(
+            "d" * 40,
+            [first, {**second, "created_at": "2026-01-01T00:00:01Z"}, PLACEHOLDER],
+            runs=[_run(2, "completed"), _run(1, "completed")],
+        )
+        assert [(write["state"], write["target_url"]) for write in writes] == [
+            (state, second["target_url"])
+        ]
+
+
+def test_a_fork_run_that_ended_can_still_have_its_verdict_published() -> None:
+    first = {**_verdict("success", "first run"), "created_at": "2026-01-01T00:00:00Z"}
+    runs = [_run(2, "completed"), _run(1, "completed")]
+    statuses = [first, PLACEHOLDER]
+    assert _run_pending_script("a" * 40, statuses, runs=runs, head_repo="someone/fork") == []
+    assert len(_run_pending_script("a" * 40, statuses, runs=runs)) == 1
 
 
 def test_foreign_contexts_and_foreign_pending_states_are_left_alone() -> None:

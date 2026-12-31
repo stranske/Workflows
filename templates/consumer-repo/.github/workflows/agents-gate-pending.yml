@@ -18,6 +18,7 @@ on:
       - synchronize
 
 permissions:
+  actions: read
   statuses: write
 
 concurrency:
@@ -30,6 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
       statuses: write
     steps:
       - name: Ensure pending Gate / gate when absent
@@ -78,32 +80,43 @@ jobs:
             }
 
             // The Gate can report between the read and the write above, and the placeholder then
-            // hides its verdict. GitHub has no conditional write for statuses, so this cannot be
-            // prevented, only repaired: put the newest verdict back, then read again. A verdict is any
-            // status of the Gate itself, also `pending` after a cancelled run. The copy names
-            // the verdict it was made from. So a verdict that arrived meanwhile is noticed, also by a
-            // rerun after the job was stopped halfway. No verdict is put back twice, so this ends.
-            const COPY_MARK = / \(restored from status (\d+)\)$/;
-            const copiedFrom = (status) => status.description?.match(COPY_MARK)?.[1];
+            // hides its verdict. Put the newest one back, but only when no Gate run on this head
+            // still has to report. GitHub has no conditional write for statuses, so a verdict that
+            // arrived in between would end up below an older one. A run that still has to report
+            // overwrites the placeholder itself. The runs are read before the statuses: a verdict
+            // that arrives between the two reads is then the newest one below.
+            const { data } = await github.rest.actions.listWorkflowRuns({
+              owner,
+              repo,
+              workflow_id: 'pr-00-gate.yml',
+              head_sha: sha,
+              per_page: 100,
+            });
+            statuses = await gateStatuses();
             const isPlaceholder = (status) =>
               status.state === 'pending' && status.description === PENDING_DESCRIPTION;
-            let lastCopied = null;
-            for (;;) {
-              const latest = statuses[0];
-              const verdict = statuses.find(
-                (status) => !isPlaceholder(status) && !copiedFrom(status),
+            const verdict = statuses.find((status) => !isPlaceholder(status));
+            if (!verdict || !isPlaceholder(statuses[0])) return;
+
+            // A run stays unfinished for a moment after it has reported, and a rerun keeps its id.
+            // The verdict of a run from a fork is published by another workflow after the run ends.
+            const fromFork = context.payload.pull_request.head.repo?.full_name !== `${owner}/${repo}`;
+            const hasReported = (run) =>
+              statuses.some(
+                (status) =>
+                  status.target_url?.endsWith(`/actions/runs/${run.id}`) &&
+                  new Date(status.created_at) >= new Date(run.run_started_at),
               );
-              if (!verdict || String(verdict.id) === lastCopied) return;
-              const origin = copiedFrom(latest);
-              const hidden = origin ? origin !== String(verdict.id) : isPlaceholder(latest);
-              if (!hidden) return;
-              core.info(`Restoring ${GATE_CONTEXT} (${verdict.state}) on ${sha}.`);
-              const mark = ` (restored from status ${verdict.id})`;
-              await write({
-                state: verdict.state,
-                description: `${verdict.description || 'Gate status update'}`.slice(0, 140 - mark.length) + mark,
-                target_url: verdict.target_url,
-              });
-              lastCopied = String(verdict.id);
-              statuses = await gateStatuses();
+            const awaited = data.workflow_runs.find(
+              (run) => (fromFork || run.status !== 'completed') && !hasReported(run),
+            );
+            if (awaited) {
+              core.info(`${GATE_CONTEXT} stays pending on ${sha}: run ${awaited.id} has to report.`);
+              return;
             }
+            core.info(`Restoring ${GATE_CONTEXT} (${verdict.state}) on ${sha}.`);
+            await write({
+              state: verdict.state,
+              description: verdict.description,
+              target_url: verdict.target_url,
+            });
