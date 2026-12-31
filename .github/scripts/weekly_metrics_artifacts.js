@@ -208,6 +208,18 @@ function normalizeSelectionOptions(options = {}) {
   };
 }
 
+function minPositiveTimestampGapMs(sortedDescTimestamps = []) {
+  let minGapMs = 0;
+  for (let index = 1; index < sortedDescTimestamps.length; index += 1) {
+    const gap =
+      sortedDescTimestamps[index - 1] - sortedDescTimestamps[index];
+    if (gap > 0 && (minGapMs === 0 || gap < minGapMs)) {
+      minGapMs = gap;
+    }
+  }
+  return minGapMs;
+}
+
 function computeWindowLastPage({
   firstPageArtifacts = [],
   totalCount,
@@ -224,17 +236,33 @@ function computeWindowLastPage({
   if (timestamps.length === 0) {
     return totalPages;
   }
-  const newestMs = Math.max(...timestamps);
-  const oldestMs = Math.min(...timestamps);
-  if (oldestMs < selectionWindowMs) {
-    return 1;
-  }
   if (firstPageArtifacts.length < perPage || totalPages === 1) {
     return 1;
   }
+  const newestMs = Math.max(...timestamps);
+  const oldestMs = Math.min(...timestamps);
+  const sortedDesc = [...timestamps].sort((left, right) => right - left);
   const pageSpanMs = Math.max(newestMs - oldestMs, 1);
-  const windowDepthMs = Math.max(newestMs - selectionWindowMs, pageSpanMs);
-  const estimatedPages = Math.ceil(windowDepthMs / pageSpanMs);
+  const minGapMs = minPositiveTimestampGapMs(sortedDesc);
+  const denseSpanMs =
+    minGapMs > 0
+      ? Math.max(minGapMs * Math.max(sortedDesc.length - 1, 1), 1)
+      : pageSpanMs;
+  const spanForEstimate = Math.min(pageSpanMs, denseSpanMs);
+  const windowDepthMs = Math.max(newestMs - selectionWindowMs, spanForEstimate);
+  const needsDepthEstimate =
+    oldestMs > selectionWindowMs ||
+    (oldestMs < selectionWindowMs && firstPageArtifacts.length >= perPage);
+  if (!needsDepthEstimate) {
+    return 1;
+  }
+  let estimatedPages = Math.ceil(windowDepthMs / spanForEstimate);
+  if (oldestMs > selectionWindowMs) {
+    estimatedPages = Math.max(
+      estimatedPages,
+      1 + Math.ceil((oldestMs - selectionWindowMs) / spanForEstimate)
+    );
+  }
   return Math.min(totalPages, Math.max(1, estimatedPages));
 }
 

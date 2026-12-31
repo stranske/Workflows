@@ -1055,6 +1055,139 @@ test('repo-wide fallback does not swallow errors from priority workflow discover
   }), (caught) => caught === error);
 });
 
+test('computeWindowLastPage does not collapse when a stale tail widens first-page span', () => {
+  const selectionWindowMs = NOW - 7 * 24 * 60 * 60 * 1000;
+  const pageOneArtifacts = Array.from({ length: 100 }, (_, index) => {
+    if (index < 99) {
+      return artifact(
+        index + 1,
+        'agents-autofix-metrics',
+        new Date(NOW - index * (7 * 60 * 60 * 1000) / 98).toISOString()
+      );
+    }
+    return artifact(
+      100,
+      'agents-autofix-metrics',
+      new Date(selectionWindowMs - 24 * 60 * 60 * 1000).toISOString()
+    );
+  });
+  const windowLastPage = computeWindowLastPage({
+    firstPageArtifacts: pageOneArtifacts,
+    totalCount: 2500,
+    perPage: 100,
+    selectionWindowMs,
+  });
+  assert.ok(
+    windowLastPage > 1,
+    `expected depth estimate beyond page 1 for clustered recent artifacts, got ${windowLastPage}`
+  );
+});
+
+test('computeWindowLastPage uses dense first-page gaps, not only newest-oldest span', () => {
+  const selectionWindowMs = NOW - 7 * 24 * 60 * 60 * 1000;
+  const clusteredRecent = Array.from({ length: 100 }, (_, index) =>
+    artifact(
+      index + 1,
+      'agents-autofix-metrics',
+      new Date(NOW - index * 15 * 60 * 1000).toISOString()
+    )
+  );
+  const wideSpanOnly = computeWindowLastPage({
+    firstPageArtifacts: clusteredRecent,
+    totalCount: 2500,
+    perPage: 100,
+    selectionWindowMs,
+  });
+  const sparseEven = Array.from({ length: 100 }, (_, index) =>
+    artifact(
+      index + 1,
+      'agents-autofix-metrics',
+      new Date(NOW - index * 6 * 60 * 60 * 1000).toISOString()
+    )
+  );
+  const sparseEstimate = computeWindowLastPage({
+    firstPageArtifacts: sparseEven,
+    totalCount: 2500,
+    perPage: 100,
+    selectionWindowMs,
+  });
+  assert.ok(wideSpanOnly > sparseEstimate);
+});
+
+test('collectRepoArtifacts reads beyond page one when autofix listings cluster on the first page', async () => {
+  const selectionWindowMs = NOW - 7 * 24 * 60 * 60 * 1000;
+  const autofixCalls = [];
+  const pageOneArtifacts = Array.from({ length: 100 }, (_, index) => {
+    if (index < 99) {
+      return artifact(
+        index + 1,
+        'agents-autofix-metrics',
+        new Date(NOW - index * (7 * 60 * 60 * 1000) / 98).toISOString()
+      );
+    }
+    return artifact(
+      100,
+      'agents-autofix-metrics',
+      new Date(selectionWindowMs - 24 * 60 * 60 * 1000).toISOString()
+    );
+  });
+  const windowLastPage = computeWindowLastPage({
+    firstPageArtifacts: pageOneArtifacts,
+    totalCount: 2500,
+    perPage: 100,
+    selectionWindowMs,
+  });
+  const inWindowDeepId = 24001;
+  const client = {
+    rest: {
+      actions: {
+        listArtifactsForRepo: async (params) => {
+          if (params.name !== 'agents-autofix-metrics') return emptyExactNameListingResponse();
+          autofixCalls.push(params.page);
+          if (params.page === 1) {
+            return { data: { total_count: 2500, artifacts: pageOneArtifacts } };
+          }
+          if (params.page === windowLastPage) {
+            return {
+              data: {
+                artifacts: [
+                  artifact(
+                    inWindowDeepId,
+                    'agents-autofix-metrics',
+                    new Date(selectionWindowMs + 2 * 24 * 60 * 60 * 1000).toISOString()
+                  ),
+                ],
+              },
+            };
+          }
+          return { data: { artifacts: [] } };
+        },
+        listWorkflowRuns: async () => ({ data: { workflow_runs: [] } }),
+        listWorkflowRunArtifacts: async () => ({ data: { artifacts: [] } }),
+      },
+    },
+  };
+
+  const artifacts = await collectRepoArtifacts({
+    github: client,
+    owner: 'owner',
+    repo: 'repo',
+    options: { now_ms: NOW, exact_name_pages_per_name: 2, per_page: 100 },
+    withRetry: (fn) => fn(client),
+  });
+
+  const ids = artifacts.map((item) => Number(item.id));
+  assert.ok(windowLastPage > 1);
+  assert.ok(
+    ids.includes(inWindowDeepId),
+    `expected window-bound page ${windowLastPage} in-window autofix artifact, pages=${autofixCalls.join(',')}`
+  );
+  assert.deepEqual(
+    autofixCalls.filter((page, index, pages) => pages.indexOf(page) === index).sort((a, b) => a - b),
+    [1, windowLastPage]
+  );
+});
+
 test('bounds exact-name pagination to the reporting window', async () => {
   const keepaliveCalls = [];
   const pageOneArtifacts = Array.from({ length: 100 }, (_, index) =>
