@@ -93,3 +93,20 @@ Re-ran A2 on PAEM **default branch** (still unchanged):
 Maint 71 run [52917618781](https://github.com/stranske/Workflows/actions/runs/52917618781) (`2026-12-31T06:41:13Z`, `success`) did **not** merge PAEM: annotations include `stable_base_refresh_required` for PAEM, canary promotion held, and `1 consumer sync PR(s) have failing checks`.
 
 Seal still blocked from run [52915507591](https://github.com/stranske/Workflows/actions/runs/52915507591): two unresolved P2 inline threads on synced `maint-post-ci.js` and `formatter_first_gate_wait.js`. Closer lane still cannot dispatch `maint-71-merge-sync-prs.yml` (orchestrator gh guard).
+
+## Live verification round 4 — 2026-12-31T07:22Z
+
+Re-ran A2 on PAEM **default branch**:
+
+| Check | Result |
+| --- | --- |
+| `gh api …/check_deliberate_break.py --jq '.sha'` | `c46ed79c87bbac1e70eb029a5fc0dbfc00ee5ab9` |
+| `detect` (Workflows `main` clone, saved main file) | `{"status": "edited", "reason": "content was never a Workflows version", "base_blob": "ebcb9f7db2d89bdd8ee07277bf79cf1b41f00b02", "versions_checked": 94}` |
+
+**A2:** not satisfied — PAEM `main` is unchanged.
+
+[Portable-Alpha-Extension-Model#2701](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2701) is still **open** (`sync:delivery-staging`, head `eefdf9c…`). Gate still reports expected pre-seal `delivery_not_sealed:staging` (`classify changed paths`, `generated delivery seal` fail).
+
+Unresolved P2 threads (not outdated): `PRRT_kwDOO15QxM7Kvc2m` (`.github/scripts/maint-post-ci.js:355`), `PRRT_kwDOO15QxM7Kvc2n` (`.github/scripts/formatter_first_gate_wait.js:136`). PR head still carries stale gate-helper blobs (`maint-post-ci.js` `a0e00f76…` vs Workflows `main` `95ed718d…` where the head-check fixes already live).
+
+Maint 68 delivery refresh [52921234098](https://github.com/stranske/Workflows/actions/runs/52921234098) (`2026-12-31T07:09:49Z`, dispatched after Maint 71 `stable_base_refresh_required`) had **Sync stranske/Portable-Alpha-Extension-Model** job `success` at round-4 check time; workflow run was still finishing. Even after refresh+seal+merge, **re-run the default-branch `gh api` + `detect` pair** to close A2.
