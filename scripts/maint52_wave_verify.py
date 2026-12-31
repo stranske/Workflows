@@ -326,7 +326,7 @@ def main(argv: list[str] | None = None) -> int:
         print(report["detail"])
         if report["pair_job_log_inspection"] is False:
             print(
-                "Paired job log does not show TPP pin advance/defer (co-resolves is OK).",
+                "Paired job log does not show TPP pin advance or defer (co-resolves alone is not task-2 evidence).",
                 file=sys.stderr,
             )
 

@@ -2,9 +2,11 @@ import importlib
 import json
 import sys
 import threading
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from scripts import repo_review_body_writer as body_writer
@@ -2442,3 +2444,376 @@ def test_monthly_extend_deliberate_break_without_merge_strip_fails(
     )
     with pytest.raises(AssertionError, match="normal upload must select only the regular repair"):
         test_monthly_extend_candidates_stay_off_auto_queue_for_extend_pick(tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize(
+    "merge_proposal_mutator",
+    [
+        pytest.param(
+            lambda extend: {
+                "title": f"{extend['title']} ",
+                "gap": extend["gap"],
+                "required_change": extend["required_change"],
+            },
+            id="trailing-space-on-title",
+        ),
+        pytest.param(
+            lambda extend: {
+                "title": f"  {extend['title'].upper().replace(' ', '  ')}.  ",
+                "gap": extend["gap"],
+                "required_change": f"{extend['required_change']}\n",
+            },
+            id="whitespace-case-punctuation-normalized",
+        ),
+        pytest.param(
+            lambda extend: {
+                "title": f"{extend['title']} ",
+                "gap": "Rewritten framing that still adopts the monthly extension title.",
+            },
+            id="copied-title-only-without-required-change",
+        ),
+        pytest.param(
+            lambda extend: {
+                "title": "Regular repair plus monthly extension",
+                "required_change": f"{extend['required_change']} ",
+            },
+            id="copied-required-change-with-different-title",
+        ),
+        pytest.param(
+            lambda extend: {
+                "title": f"Regular repair: {extend['title']}",
+                "required_change": "Combine the repair with the monthly extension.",
+            },
+            id="embedded-extend-title-in-merged-title",
+        ),
+        pytest.param(
+            lambda extend: {
+                "title": "Completely rephrased monthly extension title",
+                "required_change": "Completely rephrased change carrying extend-only metadata.",
+                "product_contract": extend["product_contract"],
+                "live_check": extend["live_check"],
+            },
+            id="extend-only-metadata-fields",
+        ),
+        pytest.param(
+            lambda extend: {
+                "title": "Rephrased title carrying extend task list",
+                "required_change": "Rephrased required change carrying extend task list.",
+                "tasks": [f" {task} " for task in extend["tasks"]],
+            },
+            id="copied-extend-tasks-list",
+        ),
+        pytest.param(
+            lambda _extend: {
+                "title": "Rephrased title referencing extend via merged_from",
+                "required_change": "Rephrased change referencing extend candidate index.",
+                "merged_from": [{"agent": "codex", "round1_index": 2}],
+            },
+            id="merged-from-extend-reference",
+        ),
+        pytest.param(
+            lambda _extend: {
+                "title": "Rephrased title with noisy extend scope",
+                "required_change": "Rephrased change with padded uppercase extend scope.",
+                "scope": " EXTEND ",
+            },
+            id="padded-uppercase-extend-scope",
+        ),
+    ],
+)
+def test_monthly_extend_copy_variations_cannot_bypass_extend_pick(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    merge_proposal_mutator: Callable[[dict[str, Any]], dict[str, Any]],
+) -> None:
+    """#6756: whitespace/formatting/partial copies of a monthly extend proposal must stay off the normal queue."""
+    repo = "stranske/Example"
+    output_dir = tmp_path / "review"
+    extend = _monthly_extend_candidate()
+    fix = {
+        **_candidate("Regular repair"),
+        "scope": "fix",
+        "body": """## Why
+
+The repository has a reviewed workflow that needs deterministic test coverage.
+
+## Scope
+
+Add a regression test around the existing example script.
+
+## Non-Goals
+
+Leave unrelated workflows outside the scope of this repair.
+
+## Tasks
+
+- [ ] Add a fixture for the example script inputs.
+- [ ] Run the script against the recorded example input.
+- [ ] Assert that the expected output appears in the report.
+- [ ] Document the command in the existing testing guide.
+
+## Acceptance Criteria
+
+- [ ] The script produces the expected report for the recorded input.
+- [ ] Removing the expected output causes the regression test to fail.
+- [ ] The documented command runs with local fixtures.
+
+## Implementation Notes
+
+Exercise `scripts/example.py` from `tests/scripts/test_example.py`.
+""",
+    }
+    codex_path = runner.round1_findings_path(output_dir, "codex", repo)
+    codex_path.parent.mkdir(parents=True, exist_ok=True)
+    codex_path.write_text(
+        json.dumps(
+            {
+                "agent": "codex",
+                "repo": repo,
+                "design_summary": "x" * 120,
+                "readiness_summary": "y" * 120,
+                "candidates": [fix],
+                "extend_proposal": extend,
+            }
+        ),
+        encoding="utf-8",
+    )
+    claude_path = runner.round1_findings_path(output_dir, "claude", repo)
+    _write_round1_findings(claude_path, agent="claude", repo=repo, candidates=[])
+    round1_paths = {"codex": codex_path, "claude": claude_path}
+    fix_key = runner.CandidateKey("codex", 1)
+    extend_key = runner.CandidateKey("codex", 2)
+
+    merge_into_fix = runner.CandidateResolution(
+        key=fix_key,
+        status="converged-merge",
+        merge_proposal=merge_proposal_mutator(extend),
+    )
+    extend_resolution = runner.CandidateResolution(
+        key=extend_key,
+        status="converged-keep",
+        marks_history=[
+            {"from_agent": "codex", "turn": 1, "mark": "agree-keep"},
+            {"from_agent": "claude", "turn": 1, "mark": "agree-keep"},
+        ],
+    )
+    payload = runner.synthesize_converged(
+        repo=repo,
+        output_dir=output_dir,
+        round1_paths=round1_paths,
+        turn_outputs=[],
+        turns_completed=1,
+        final_resolutions={fix_key: merge_into_fix, extend_key: extend_resolution},
+        meta_proposal=None,
+        meta_status="absent",
+        deadlocked_reason_max_turns_exhausted=False,
+    )
+
+    assert len(payload["extend_candidates"]) == 1
+    assert payload["extend_candidates"][0]["scope"] == "extend"
+    assert [item["title"] for item in payload["converged_candidates"]] == [fix["title"]]
+
+    converged_path = runner.round2_converged_path(output_dir, repo)
+    converged_path.parent.mkdir(parents=True)
+    converged_path.write_text(json.dumps(payload), encoding="utf-8")
+    feedback = output_dir / "feedback.json"
+    feedback.write_text(
+        json.dumps({"decisions": {repo: {"decision": "approve"}}}), encoding="utf-8"
+    )
+    queue = output_dir / "approved-issue-queue.json"
+    queue.write_text(json.dumps(build_queue(output_dir / "round2", feedback)), encoding="utf-8")
+
+    created: list[str] = []
+
+    def create_issue(issue: dict[str, Any], _prefix: list[str]) -> str:
+        created.append(issue["title"])
+        return f"https://github.com/{repo}/issues/{len(created)}"
+
+    monkeypatch.setattr(uploader, "fetch_open_issues", lambda *_args: [])
+    monkeypatch.setattr(uploader, "ensure_labels", lambda *_args: None)
+    monkeypatch.setattr(uploader, "author_issue_batch", lambda issues, **_kwargs: (issues, {}))
+    monkeypatch.setattr(uploader, "record_authoring_delivery", lambda *_args: None)
+    monkeypatch.setattr(uploader, "create_issue", create_issue)
+    monkeypatch.setattr(
+        sys, "argv", ["upload_repo_review_issues", "--queue", str(queue), "--apply"]
+    )
+    assert uploader.main() == 0
+    assert created == [fix["title"]], "normal upload must select only the regular repair"
+
+
+def test_legitimate_fix_merge_preserved_when_extend_proposal_present(tmp_path: Path) -> None:
+    """#6756: tightening extend copy detection must not strip an unrelated fix-to-fix merge."""
+    repo = "stranske/Example"
+    output_dir = tmp_path / "review"
+    extend = _monthly_extend_candidate()
+    fix = {**_candidate("Regular repair"), "scope": "fix"}
+    codex_path = runner.round1_findings_path(output_dir, "codex", repo)
+    codex_path.parent.mkdir(parents=True, exist_ok=True)
+    codex_path.write_text(
+        json.dumps(
+            {
+                "agent": "codex",
+                "repo": repo,
+                "design_summary": "x" * 120,
+                "readiness_summary": "y" * 120,
+                "candidates": [fix],
+                "extend_proposal": extend,
+            }
+        ),
+        encoding="utf-8",
+    )
+    claude_path = runner.round1_findings_path(output_dir, "claude", repo)
+    _write_round1_findings(
+        claude_path,
+        agent="claude",
+        repo=repo,
+        candidates=[{**_candidate("Regular repair follow-up"), "scope": "fix"}],
+    )
+    round1_paths = {"codex": codex_path, "claude": claude_path}
+    fix_key = runner.CandidateKey("codex", 1)
+    merge_proposal = {
+        "title": "Combined regular repair",
+        "required_change": "Consolidate both regular repair checks into one regression test.",
+    }
+    resolution = runner.CandidateResolution(
+        key=fix_key,
+        status="converged-merge",
+        merge_proposal=merge_proposal,
+    )
+    payload = runner.synthesize_converged(
+        repo=repo,
+        output_dir=output_dir,
+        round1_paths=round1_paths,
+        turn_outputs=[],
+        turns_completed=1,
+        final_resolutions={fix_key: resolution},
+        meta_proposal=None,
+        meta_status="absent",
+        deadlocked_reason_max_turns_exhausted=False,
+    )
+    assert [item["title"] for item in payload["converged_candidates"]] == [
+        "Combined regular repair"
+    ]
+    assert payload["converged_candidates"][0]["required_change"] == (
+        "Consolidate both regular repair checks into one regression test."
+    )
+
+
+def test_shared_gap_text_does_not_strip_unrelated_fix_merge(tmp_path: Path) -> None:
+    """#6756: a shared gap string alone must not downgrade an unrelated fix-to-fix merge."""
+    repo = "stranske/Example"
+    output_dir = tmp_path / "review"
+    extend_gap = _candidate()["gap"]
+    extend = _monthly_extend_candidate()
+    fix = {
+        **_candidate("Regular repair"),
+        "scope": "fix",
+        "gap": "Missing configuration is not rejected.",
+    }
+    codex_path = runner.round1_findings_path(output_dir, "codex", repo)
+    codex_path.parent.mkdir(parents=True, exist_ok=True)
+    codex_path.write_text(
+        json.dumps(
+            {
+                "agent": "codex",
+                "repo": repo,
+                "design_summary": "x" * 120,
+                "readiness_summary": "y" * 120,
+                "candidates": [fix],
+                "extend_proposal": extend,
+            }
+        ),
+        encoding="utf-8",
+    )
+    claude_path = runner.round1_findings_path(output_dir, "claude", repo)
+    _write_round1_findings(
+        claude_path,
+        agent="claude",
+        repo=repo,
+        candidates=[{**_candidate("Regular repair follow-up"), "scope": "fix"}],
+    )
+    round1_paths = {"codex": codex_path, "claude": claude_path}
+    fix_key = runner.CandidateKey("codex", 1)
+    merged_title = "Combined regular repair with shared gap framing"
+    merged_required_change = "Consolidate both repair gaps without adopting the monthly extension."
+    merge_proposal = {
+        "title": merged_title,
+        "required_change": merged_required_change,
+        "gap": extend_gap,
+    }
+    resolution = runner.CandidateResolution(
+        key=fix_key,
+        status="converged-merge",
+        merge_proposal=merge_proposal,
+    )
+    payload = runner.synthesize_converged(
+        repo=repo,
+        output_dir=output_dir,
+        round1_paths=round1_paths,
+        turn_outputs=[],
+        turns_completed=1,
+        final_resolutions={fix_key: resolution},
+        meta_proposal=None,
+        meta_status="absent",
+        deadlocked_reason_max_turns_exhausted=False,
+    )
+    converged = payload["converged_candidates"][0]
+    assert converged["title"] == merged_title
+    assert converged["required_change"] == merged_required_change
+    assert converged["gap"] == extend_gap
+
+
+def test_extend_only_fields_preserved_without_extend_candidate(tmp_path: Path) -> None:
+    """#6756: extend-only metadata on a fix merge must not strip when no extend candidate exists."""
+    repo = "stranske/Example"
+    output_dir = tmp_path / "review"
+    fix = {**_candidate("Regular repair"), "scope": "fix"}
+    codex_path = runner.round1_findings_path(output_dir, "codex", repo)
+    codex_path.parent.mkdir(parents=True, exist_ok=True)
+    codex_path.write_text(
+        json.dumps(
+            {
+                "agent": "codex",
+                "repo": repo,
+                "design_summary": "x" * 120,
+                "readiness_summary": "y" * 120,
+                "candidates": [fix],
+            }
+        ),
+        encoding="utf-8",
+    )
+    claude_path = runner.round1_findings_path(output_dir, "claude", repo)
+    _write_round1_findings(
+        claude_path,
+        agent="claude",
+        repo=repo,
+        candidates=[{**_candidate("Regular repair follow-up"), "scope": "fix"}],
+    )
+    round1_paths = {"codex": codex_path, "claude": claude_path}
+    fix_key = runner.CandidateKey("codex", 1)
+    merged_title = "Combined regular repair with objection field"
+    merged_required_change = "Preserve the merged repair even when strongest_objection is present."
+    merge_proposal = {
+        "title": merged_title,
+        "required_change": merged_required_change,
+        "strongest_objection": "Adds visible surface area before operators ask for it.",
+    }
+    resolution = runner.CandidateResolution(
+        key=fix_key,
+        status="converged-merge",
+        merge_proposal=merge_proposal,
+    )
+    payload = runner.synthesize_converged(
+        repo=repo,
+        output_dir=output_dir,
+        round1_paths=round1_paths,
+        turn_outputs=[],
+        turns_completed=1,
+        final_resolutions={fix_key: resolution},
+        meta_proposal=None,
+        meta_status="absent",
+        deadlocked_reason_max_turns_exhausted=False,
+    )
+    converged = payload["converged_candidates"][0]
+    assert converged["title"] == merged_title
+    assert converged["required_change"] == merged_required_change

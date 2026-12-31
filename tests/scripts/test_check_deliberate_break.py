@@ -30,6 +30,26 @@ GATE_RUN_51989353264_PRE_FIX_BASE_STDERR = (
     "ERROR: found no collectors for "
     f"/tmp/deliberate-break-base-4b7y9x2c/{GATE_RUN_51989353264_NAMED_NODE}"
 )
+MANUAL_MARKER_LINE = (
+    "deliberate-break: test=tests/test_app.py::test_value "
+    "test-file=tests/test_app.py break-file=app.py"
+)
+MARKER = f"<!-- {MANUAL_MARKER_LINE} -->"
+
+
+def _expect_marker_hint(spec, result: dict) -> None:
+    """Non-PASS verify_spec results must include a copy-paste deliberate-break marker line."""
+
+    assert result["verdict"] != VERDICT_PASS
+    hint = result["marker_hint"]
+    assert hint.startswith("deliberate-break:")
+    parsed = parse_deliberate_break_spec(hint)
+    assert parsed is not None
+    assert (parsed.test_id, parsed.test_file, parsed.break_file) == (
+        spec.test_id,
+        spec.test_file,
+        spec.break_file,
+    )
 
 
 def _run(repo: Path, *args: str) -> None:
@@ -95,6 +115,20 @@ def _write_test(repo: Path, expected: int) -> None:
     )
 
 
+@pytest.mark.parametrize("prefix", ["", "templates/consumer-repo/"])
+def test_missing_test_file_verdict_includes_manual_marker(tmp_path, prefix) -> None:
+    root = Path(__file__).resolve().parents[2]
+    helper = runpy.run_path(str(root / prefix / "scripts/check_deliberate_break.py"))
+    spec = helper["parse_deliberate_break_spec"](MARKER)
+    assert spec is not None
+
+    result = helper["verify_spec"](spec, base="HEAD", cwd=tmp_path)
+
+    assert result["verdict"] == VERDICT_BROKEN
+    assert result["reason"] == "test-file-missing"
+    assert helper["parse_deliberate_break_spec"](result["marker_hint"]) == spec
+
+
 def test_hollow_detected(tmp_path, monkeypatch) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -116,6 +150,7 @@ def test_hollow_detected(tmp_path, monkeypatch) -> None:
     result = verify_spec(spec, base=base, enforce_tamper=False)
 
     assert result["verdict"] == VERDICT_HOLLOW
+    assert result["marker_hint"] == MANUAL_MARKER_LINE
 
 
 def test_sound_passes(tmp_path, monkeypatch) -> None:
@@ -140,8 +175,65 @@ def test_sound_passes(tmp_path, monkeypatch) -> None:
     result = verify_spec(spec, base=base, enforce_tamper=False)
 
     assert result["verdict"] == VERDICT_PASS
+    assert "marker_hint" not in result
     assert result["reason"] == "head-passed-base-failed"
     assert "base_stderr" in result
+
+
+@pytest.mark.parametrize("skip_phase", ["head", "base"])
+@pytest.mark.parametrize("quiet_flag", [None, "-q", "-qq"], ids=["default", "quiet", "very-quiet"])
+def test_skipped_on_this_runner(tmp_path, monkeypatch, capsys, skip_phase, quiet_flag) -> None:
+    _init_repo(tmp_path)
+    _write_app(tmp_path, 0)
+    base = _commit(tmp_path, "base behavior")
+    _write_app(tmp_path, 1)
+    skip_value = 1 if skip_phase == "head" else 0
+    (tmp_path / "test_app.py").write_text(
+        "import pytest\n"
+        "import app\n\n"
+        "@pytest.mark.parametrize('control', [True, False])\n"
+        "def test_value(control):\n"
+        "    if control:\n"
+        "        return\n"
+        f"    if app.value() == {skip_value}:\n"
+        "        pytest.skip('requires the macOS sandbox')\n"
+        "    assert app.value() == 1\n",
+        encoding="utf-8",
+    )
+    _commit(tmp_path, "candidate test")
+    test_id = "test_app.py::test_value"
+    command = ""
+    if quiet_flag:
+        test_id += "[False]"
+        command = f' command="python -m pytest {quiet_flag} {test_id}"'
+    body = f"deliberate-break: test={test_id} test-file=test_app.py break-file=app.py{command}"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PR_BODY", body)
+    _capture_outputs(tmp_path, monkeypatch)
+
+    assert deliberate_break.main(["--base", base, "--no-tamper-check"]) == 1
+
+    output = capsys.readouterr()
+    result = json.loads(output.out)
+    assert result["reason"] == "test-skipped-on-this-runner"
+    assert result["verdict"] == VERDICT_BROKEN
+    assert result["phase"] == skip_phase
+    assert result["marker_hint"] in output.err.splitlines()
+    marker_spec = parse_deliberate_break_spec(result["marker_hint"])
+    assert marker_spec is not None
+    assert (marker_spec.test_id, marker_spec.test_file, marker_spec.break_file) == (
+        test_id,
+        "test_app.py",
+        "app.py",
+    )
+
+    direct = verify_spec(
+        parse_deliberate_break_spec(body),
+        base=base,
+        enforce_tamper=False,
+    )
+    assert direct["reason"] == "test-skipped-on-this-runner"
+    assert parse_deliberate_break_spec(direct["marker_hint"]) == marker_spec
 
 
 def test_new_test_file_absent_on_base_skips_base_archive_rerun(tmp_path, monkeypatch) -> None:
@@ -248,6 +340,7 @@ def test_cli_pr_6224_new_test_and_break_absent_on_base_exits_zero(
         "break-file=scripts/check_test_reversal.py -->",
         encoding="utf-8",
     )
+    _capture_outputs(tmp_path, monkeypatch)
 
     exit_code = deliberate_break.main(
         [
@@ -457,6 +550,7 @@ def test_hollow_new_test_with_new_unused_break_file_is_hollow(tmp_path, monkeypa
 
     assert result["verdict"] == VERDICT_HOLLOW
     assert result["reason"] == "test-passed-on-base-with-candidate-test"
+    _expect_marker_hint(spec, result)
 
 
 @pytest.mark.parametrize(
@@ -497,6 +591,7 @@ def test_base_existence_check_failure_is_structured_broken(
 
     assert result["verdict"] == VERDICT_BROKEN
     assert result["reason"] == reason
+    _expect_marker_hint(spec, result)
 
 
 def test_git_path_exists_uses_cat_file_without_reading_blob(tmp_path) -> None:
@@ -542,6 +637,17 @@ def test_incomplete_key_value_marker_still_raises() -> None:
         parse_deliberate_break_spec("<!-- deliberate-break: test=tests/test_app.py::test_value -->")
 
 
+def test_documentation_marker_template_in_task_prose_is_ignored() -> None:
+    body = (
+        "#### Tasks\n"
+        "- [ ] Print in every failing result the marker line that names a test and a "
+        "file by hand: `deliberate-break: test=... test-file=... break-file=...`.\n"
+        "## Acceptance Criteria\n"
+        "- [ ] `pytest tests/scripts/test_check_deliberate_break.py -k skipped_on_this_runner` passes.\n"
+    )
+    assert parse_deliberate_break_spec(body) is None
+
+
 def test_key_value_marker_with_unbalanced_quote_raises_named_error() -> None:
     with pytest.raises(ValueError, match="unbalanced"):
         parse_deliberate_break_spec(
@@ -562,6 +668,25 @@ def test_issue_acceptance_wording_is_supported() -> None:
     assert spec.test_id == "tests/scripts/test_check_deliberate_break.py::test_hollow_detected"
     assert spec.test_file == "tests/scripts/test_check_deliberate_break.py"
     assert spec.break_file == "scripts/check_deliberate_break.py"
+
+
+@pytest.mark.parametrize(
+    "break_line",
+    [
+        "take the exception for `/dev/null` out of `src/example.py`",
+        "revert `../other.py`, then revert `src/example.py`",
+        "revert `src/../../other.py`, then revert `src/example.py`",
+    ],
+)
+def test_break_file_outside_the_repository(break_line) -> None:
+    spec = parse_deliberate_break_spec(
+        "## Acceptance Criteria\n"
+        "- [ ] Named test: `tests/test_example.py::test_example`.\n"
+        f"- [ ] Deliberate-break: {break_line}.\n"
+    )
+
+    assert spec is not None
+    assert spec.break_file == "src/example.py"
 
 
 def test_issue_acceptance_named_test_precedes_harness_description() -> None:
@@ -651,15 +776,7 @@ def _load_consumer_deliberate_break_helpers() -> dict[str, object]:
         Path(__file__).resolve().parents[2]
         / "templates/consumer-repo/scripts/check_deliberate_break.py"
     )
-    consumer_source = consumer_path.read_text(encoding="utf-8")
-    namespace: dict[str, object] = {"re": __import__("re")}
-    extract_start = consumer_source.index("_PYTEST_NODE_IN_BACKTICKS_RE = re.compile")
-    extract_end = consumer_source.index("\ndef _fallback_marker", extract_start)
-    exec(consumer_source[extract_start:extract_end], namespace, namespace)
-    infer_start = consumer_source.index("def _infer_break_file")
-    infer_end = consumer_source.index("\ndef parse_deliberate_break_spec", infer_start)
-    exec(consumer_source[infer_start:infer_end], namespace, namespace)
-    return namespace
+    return runpy.run_path(str(consumer_path))
 
 
 def test_consumer_template_fallback_test_name_matches_main_parser() -> None:
@@ -1024,6 +1141,7 @@ def test_assertion_tamper_is_flagged(tmp_path, monkeypatch) -> None:
 
     assert result["verdict"] == VERDICT_BROKEN
     assert result["reason"] == "test-assertion-tamper"
+    _expect_marker_hint(spec, result)
 
 
 def test_tamper_git_failure_is_broken(tmp_path, monkeypatch) -> None:
@@ -1056,6 +1174,7 @@ def test_tamper_git_failure_is_broken(tmp_path, monkeypatch) -> None:
     assert result == {
         "verdict": VERDICT_BROKEN,
         "reason": "tamper-check-failed",
+        "marker_hint": MANUAL_MARKER_LINE,
         "command": ["git", "diff", f"{base}...HEAD"],
         "returncode": 128,
         "stdout": "",
@@ -1079,6 +1198,7 @@ def test_tamper_os_error_is_broken(tmp_path, monkeypatch) -> None:
     assert result == {
         "verdict": VERDICT_BROKEN,
         "reason": "tamper-check-unavailable",
+        "marker_hint": MANUAL_MARKER_LINE,
         "detail": "git unavailable",
     }
 
@@ -1100,6 +1220,7 @@ def test_tamper_timeout_has_distinct_reason(tmp_path, monkeypatch) -> None:
     assert result == {
         "verdict": VERDICT_BROKEN,
         "reason": "tamper-check-timeout",
+        "marker_hint": MANUAL_MARKER_LINE,
         "command": command,
         "timeout": 17,
     }
@@ -2305,6 +2426,7 @@ def test_dependency_install_timeout_is_broken(tmp_path, monkeypatch) -> None:
     assert result == {
         "verdict": VERDICT_BROKEN,
         "reason": "dependency-install-timeout",
+        "marker_hint": MANUAL_MARKER_LINE,
         "command": command,
         "timeout": 17,
     }
@@ -2333,6 +2455,7 @@ def test_dependency_install_failure_preserves_subprocess_context(tmp_path, monke
     assert result == {
         "verdict": VERDICT_BROKEN,
         "reason": "dependency-install-failed",
+        "marker_hint": MANUAL_MARKER_LINE,
         "command": ["pip", "install", "pyyaml==6.0.3"],
         "returncode": 17,
         "stdout": "resolver output",
@@ -2363,6 +2486,7 @@ def test_dependency_install_failure_normalizes_byte_output(tmp_path, monkeypatch
     assert result == {
         "verdict": VERDICT_BROKEN,
         "reason": "dependency-install-failed",
+        "marker_hint": MANUAL_MARKER_LINE,
         "command": ["pip", "install", "pyyaml==6.0.3"],
         "returncode": 17,
         "stdout": "resolver \ufffd output",
@@ -2390,6 +2514,7 @@ def test_dependency_install_unavailable_is_broken(tmp_path, monkeypatch) -> None
     assert result == {
         "verdict": VERDICT_BROKEN,
         "reason": "dependency-install-unavailable",
+        "marker_hint": MANUAL_MARKER_LINE,
         "detail": "pip unavailable",
     }
 
@@ -2418,6 +2543,7 @@ def test_dependency_import_failure_is_broken(tmp_path, monkeypatch) -> None:
     assert result == {
         "verdict": VERDICT_BROKEN,
         "reason": "dependency-import-failed",
+        "marker_hint": MANUAL_MARKER_LINE,
         "detail": "retry failed",
         "cause": "original import failed",
     }
@@ -2445,6 +2571,7 @@ def test_base_archive_command_failure_is_not_dependency_failure(tmp_path, monkey
     assert result == {
         "verdict": VERDICT_BROKEN,
         "reason": "archive-command-failed",
+        "marker_hint": MANUAL_MARKER_LINE,
         "command": ["git", "archive", base],
         "returncode": 17,
         "stdout": "archive output",
@@ -2469,6 +2596,7 @@ def test_base_setup_failure_is_not_dependency_failure(tmp_path, monkeypatch) -> 
     assert result == {
         "verdict": VERDICT_BROKEN,
         "reason": "base-setup-failed",
+        "marker_hint": MANUAL_MARKER_LINE,
         "detail": "disk unavailable",
     }
 
@@ -2497,6 +2625,7 @@ def test_base_command_launch_failure_is_reported_as_command_unavailable(
     assert result == {
         "verdict": VERDICT_BROKEN,
         "reason": "command-unavailable",
+        "marker_hint": MANUAL_MARKER_LINE,
         "command": list(spec.command),
         "detail": "base-only command is unavailable",
     }
@@ -2608,13 +2737,6 @@ def test_github_output_ignores_an_empty_variable(monkeypatch):
 # own report is the only thing saying it worked.
 # =================================================================================================
 
-MARKER = (
-    "<!-- deliberate-break: "
-    "test=tests/test_app.py::test_value "
-    "test-file=tests/test_app.py "
-    "break-file=app.py -->"
-)
-
 
 def _capture_outputs(tmp_path, monkeypatch):
     out = tmp_path / "gh-output"
@@ -2630,7 +2752,7 @@ def _stub_verdict(monkeypatch, verdict: str) -> dict:
         seen["spec"] = spec
         return {"verdict": verdict, "reason": "stubbed"}
 
-    monkeypatch.setattr(deliberate_break, "verify_spec", fake)
+    monkeypatch.setattr(deliberate_break, "_verify_spec", fake)
     return seen
 
 
@@ -2661,7 +2783,9 @@ def test_a_passing_verdict_exits_zero(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("PR_BODY", MARKER)
     _stub_verdict(monkeypatch, VERDICT_PASS)
     assert deliberate_break.main([]) == 0
-    capsys.readouterr()
+    captured = capsys.readouterr()
+    assert "marker_hint" not in json.loads(captured.out)
+    assert captured.err == ""
 
 
 @pytest.mark.parametrize("verdict", [VERDICT_BROKEN, VERDICT_HOLLOW, "ERROR"])
@@ -2672,7 +2796,64 @@ def test_any_non_passing_verdict_exits_non_zero(tmp_path, monkeypatch, capsys, v
     monkeypatch.setenv("PR_BODY", MARKER)
     _stub_verdict(monkeypatch, verdict)
     assert deliberate_break.main([]) == 1
-    capsys.readouterr()
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
+    assert result["marker_hint"] == MANUAL_MARKER_LINE
+    assert result["marker_hint"] in captured.err.splitlines()
+
+
+def test_inferred_break_failure_prints_a_parseable_explicit_marker(tmp_path, monkeypatch, capsys):
+    _capture_outputs(tmp_path, monkeypatch)
+    monkeypatch.setenv(
+        "PR_BODY",
+        "## Acceptance Criteria\n"
+        "- Named test: `tests/test_app.py::test_value[hello world]`\n"
+        "- Deliberate break: revert `src/app.py`.\n",
+    )
+    seen = _stub_verdict(monkeypatch, VERDICT_HOLLOW)
+
+    assert deliberate_break.main([]) == 1
+
+    captured = capsys.readouterr()
+    marker = json.loads(captured.out)["marker_hint"]
+    assert marker in captured.err.splitlines()
+    assert parse_deliberate_break_spec(marker) == seen["spec"]
+    assert seen["spec"].test_id == "tests/test_app.py::test_value[hello world]"
+
+
+def test_invalid_marker_failure_prints_the_required_fields(tmp_path, monkeypatch, capsys):
+    out = _capture_outputs(tmp_path, monkeypatch)
+    monkeypatch.setenv("PR_BODY", "deliberate-break: test=tests/test_app.py::test_value")
+
+    assert deliberate_break.main([]) == 1
+
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
+    assert result["verdict"] == VERDICT_BROKEN
+    assert result["reason"] == "invalid-marker"
+    assert result["marker_hint"] == "deliberate-break: test=... test-file=... break-file=..."
+    assert result["marker_hint"] in captured.err.splitlines()
+    assert out.read_text(encoding="utf-8") == f"verdict={VERDICT_BROKEN}\n"
+
+
+@pytest.mark.parametrize("body_bytes", [None, b"\xff"], ids=["missing", "invalid-utf8"])
+def test_unreadable_pr_body_failure_prints_the_required_fields(
+    tmp_path, monkeypatch, capsys, body_bytes
+):
+    out = _capture_outputs(tmp_path, monkeypatch)
+    body_file = tmp_path / "pr-body.md"
+    if body_bytes is not None:
+        body_file.write_bytes(body_bytes)
+
+    assert deliberate_break.main(["--pr-body-file", str(body_file)]) == 1
+
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
+    assert result["verdict"] == VERDICT_BROKEN
+    assert result["reason"] == "pr-body-unreadable"
+    assert result["marker_hint"] == "deliberate-break: test=... test-file=... break-file=..."
+    assert result["marker_hint"] in captured.err.splitlines()
+    assert out.read_text(encoding="utf-8") == f"verdict={VERDICT_BROKEN}\n"
 
 
 def test_the_verdict_reaches_the_workflow_output(tmp_path, monkeypatch, capsys):
@@ -2864,6 +3045,7 @@ def test_verify_spec_keeps_head_test_failed_for_a_real_failure(tmp_path, monkeyp
     result = verify_spec(spec, base=base, enforce_tamper=False)
 
     assert result["reason"] == "head-test-failed"
+    _expect_marker_hint(spec, result)
 
 
 def test_a_missing_module_raised_inside_a_test_body_is_a_real_failure() -> None:

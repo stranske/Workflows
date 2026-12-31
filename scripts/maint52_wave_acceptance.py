@@ -204,8 +204,6 @@ def pair_job_log_meets_inspection(
     outcome = classify_pair_job_log(log_text)
     if outcome == "deferred":
         return True
-    if outcome == "co_resolves":
-        return True
     if outcome == "advanced":
         advanced = _PAIR_ADVANCED_RE.search(log_text)
         pin_ok = advanced is not None and advanced.group("pin_key") == pin_env_key

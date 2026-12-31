@@ -39,7 +39,7 @@ if SRC_ROOT.exists():  # ensure local package import works before editable insta
     sys.path.insert(0, str(SRC_ROOT))
 
 try:  # pragma: no cover - exercised in worker runtime, mocked in tests
-    from utils.paths import proj_path  # type: ignore[import-not-found, unused-ignore]  # noqa: E402
+    from utils.paths import proj_path  # type: ignore[import-not-found, unused-ignore]
 except ModuleNotFoundError:  # pragma: no cover - fallback for repo scripts
 
     def proj_path() -> Path:  # type: ignore[no-redef, unused-ignore]
@@ -668,7 +668,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         if not ledgers:
             print("No ledger files found.")
-        for ledger_key, problems in results.items():  # noqa: B007
+        for problems in results.values():
             for problem in problems:
                 print(problem, file=sys.stderr)
         if not results and ledgers:

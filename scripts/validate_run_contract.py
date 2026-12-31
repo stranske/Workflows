@@ -157,6 +157,14 @@ def _validate_iso_calendar_date_field(
     return True
 
 
+def _validate_tracked_variable_dates(report: Report, document: dict[str, Any]) -> None:
+    """Calendar-check the optional tracked-variable/v1 dates that are
+    present."""
+    for field_name in ("as_of", "period_end"):
+        if field_name in document:
+            _validate_iso_calendar_date_field(report, document[field_name], field_name, field_name)
+
+
 def _day_after_one_calendar_year(start: date) -> date:
     try:
         return date(start.year + 1, start.month, start.day)
@@ -397,6 +405,7 @@ def validate_tracked_variables(*, paths: list[Path], schema_dir: Path) -> Report
         ):
             report.fail(err.message, "/".join(str(p) for p in err.absolute_path))
         if isinstance(document, dict):
+            _validate_tracked_variable_dates(report, document)
             _check_document_page(document.get("evidence"), report, "evidence/")
     return report
 
@@ -1079,6 +1088,7 @@ def _validate_consumer(
             if token == "evidence-object/v1":
                 _check_document_page(document, report)
             elif token == "tracked-variable/v1" and isinstance(document, dict):
+                _validate_tracked_variable_dates(report, document)
                 _check_document_page(document.get("evidence"), report, "evidence/")
             elif token == "fact-set/v1" and isinstance(document, dict):
                 for idx, fact in enumerate(document.get("facts", [])):
