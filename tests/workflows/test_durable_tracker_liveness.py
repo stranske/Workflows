@@ -1939,6 +1939,10 @@ def test_find_dead_schedules_health_68_drift_failure_is_not_dead(monkeypatch) ->
             compare_conclusion="failure",
             marker_conclusion="success",
         )
+    api.jobs[(repo, 517)] = _health_68_job_steps(
+        compare_conclusion="success",
+        marker_conclusion="success",
+    )
     api.install(monkeypatch)
 
     result = check_durable_tracker_liveness.find_dead_schedules(
@@ -1948,6 +1952,46 @@ def test_find_dead_schedules_health_68_drift_failure_is_not_dead(monkeypatch) ->
     )
 
     assert result["dead"] == []
+
+
+def test_find_dead_schedules_health_68_success_without_marker_stays_dead(monkeypatch) -> None:
+    """Bare workflow success without a marker must not count as operational (#6800)."""
+    api = _SavedFleetApi()
+    repo = "stranske/Workflows"
+    wf = "health-68-consumer-sync-drift.yml"
+    drift_runs = [
+        _sched_run(520 + n, wf, _iso_ago(days=n), conclusion="failure", repo=repo)
+        for n in range(1, 6)
+    ]
+    bogus_success = _sched_run(
+        510,
+        wf,
+        _iso_ago(hours=12),
+        conclusion="success",
+        repo=repo,
+    )
+    api.add_repo(repo, failed_runs=drift_runs)
+    api.add_workflow(repo, wf, last_good=[])
+    api.add_workflow_scheduled_runs(repo, wf, drift_runs + [bogus_success])
+    for run in drift_runs:
+        run_id = int(run["id"])
+        api.jobs[(repo, run_id)] = _health_68_job_steps(
+            compare_conclusion="failure",
+            marker_conclusion="skipped",
+        )
+    api.jobs[(repo, int(bogus_success["id"]))] = _health_68_job_steps(
+        compare_conclusion="success",
+        marker_conclusion=None,
+    )
+    api.install(monkeypatch)
+
+    result = check_durable_tracker_liveness.find_dead_schedules(
+        repos=[repo],
+        token="test-token",
+        now=_NOW,
+    )
+
+    assert any(d["workflow"] == wf for d in result["dead"])
 
 
 def test_find_dead_schedules_health_68_marker_skipped_is_dead(monkeypatch) -> None:
