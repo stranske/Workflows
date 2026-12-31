@@ -265,6 +265,33 @@ def test_todo_only_difference_is_not_an_edit(tmp_path: Path) -> None:
     assert dpe.detect(repo, SOURCE, target).status == dpe.NOT_EDITED
 
 
+def test_removed_noqa_is_an_unchanged_product_edit_until_restored(tmp_path: Path) -> None:
+    source = "tools/pick.py"
+    v1 = "if a:  # noqa: SIM108\n    b = a\nelse:\n    b = 1\n"
+    v2 = v1 + "print(b)\n"
+    repo = _workflows_repo(tmp_path, source, versions=(v1, v2))
+    target = tmp_path / "consumer" / source
+    target.parent.mkdir(parents=True)
+    product_text = v2.replace("  # noqa: SIM108", "")
+    target.write_text(product_text, encoding="utf-8")
+
+    outcome = dpe.reconcile(repo, source, repo / source, target)
+    assert outcome.detection == "edited"
+    assert outcome.action == "unchanged"
+    assert target.read_text(encoding="utf-8") == product_text
+
+    # With no open issue (for example, closed by a merged PR), the next sync files one.
+    edit = {"source": source, "target": source, "action": outcome.action}
+    held = [{"repo": "stranske/A", "product_edits": [edit], "product_edit_checked": [source]}]
+    plan = dpe.plan_upstream_issues(held, [])
+    assert [(item["source"], item["number"]) for item in plan["upsert"]] == [(source, None)]
+
+    target.write_text(v2, encoding="utf-8")
+    restored = dpe.reconcile(repo, source, repo / source, target)
+    assert restored.detection == "not_edited"
+    assert restored.action == "copied"
+
+
 def test_upstream_issue_plan_opens_and_closes_per_source() -> None:
     edit = {
         "source": SOURCE,
