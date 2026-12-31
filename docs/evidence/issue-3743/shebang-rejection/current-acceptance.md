@@ -13,7 +13,7 @@ Each record describes the input versions named in its own summary and manifest.
 ## Actual interpreter paths
 
 - Acceptance-run receipt interpreter: `/opt/anaconda3/bin/python3`
-- Matched-comparison interpreter: `/opt/anaconda3/bin/python`
+- Matched-comparison interpreter: `/opt/hostedtoolcache/Python/3.14.11/x64/bin/python`
 - Validation Python: `/opt/hostedtoolcache/Python/3.14.11/x64/bin/python`
 - Validation Black: `/opt/hostedtoolcache/Python/3.14.11/x64/bin/black`
 - Validation Ruff: `/opt/hostedtoolcache/Python/3.14.11/x64/bin/ruff`
