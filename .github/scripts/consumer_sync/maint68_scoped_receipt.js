@@ -79,6 +79,9 @@ const PREVIEW_WORKFLOWS = new Set([
   // Persist failed upstream issue-body upserts across summary runs (#6846).
   // Summary job cache restore/save only; preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
   '7dae841bd86590f210270431c62d9b12676cf3df6904abebb8b7e8893cef9048',
+  // Scope pending-queue cache per run attempt and exclude the queue from sync run report (#6581, #6846).
+  // Summary job cache restore/save and report reader only; preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '1233a34c2c06694bf2693a811eb05ce3f3f37cd9f7c81016a2e25af55631a339',
 ]);
 const PREPARE = 'Prepare sync from manifest';
 const UPLOAD = 'Upload plan and prospective-diff evidence';
@@ -296,6 +299,9 @@ const SOURCE_WORKFLOWS = new Set([
   // Persist failed upstream issue-body upserts across summary runs (#6846).
   // Summary job cache restore/save only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
   '7dae841bd86590f210270431c62d9b12676cf3df6904abebb8b7e8893cef9048',
+  // Scope pending-queue cache per run attempt and exclude the queue from sync run report (#6581, #6846).
+  // Summary job cache restore/save and report reader only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '1233a34c2c06694bf2693a811eb05ce3f3f37cd9f7c81016a2e25af55631a339',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates, noImpactPreview = false }) {
