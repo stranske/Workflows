@@ -79,3 +79,44 @@ test('maybeWaitForFormatterFirst polls head before the first sleep', async () =>
   assert.equal(pullCalls, 2);
   assert.ok(listCalls >= 1);
 });
+
+test('maybeWaitForFormatterFirst stops when the head changes without a Gate run', async () => {
+  const headSha = 'a'.repeat(40);
+  const newHead = 'b'.repeat(40);
+  const runWait = (liveHead) => {
+    const github = {
+      rest: {
+        pulls: {
+          get: async () => ({
+            data: { head: { sha: liveHead }, state: 'open', draft: false, labels: [] },
+          }),
+        },
+        actions: { listWorkflowRuns: {} },
+      },
+    };
+    return maybeWaitForFormatterFirst({
+      github,
+      withRetry: (fn) => fn(github),
+      paginateWithRetry: async () => [],
+      core: { info: () => {}, warning: () => {}, summary: null },
+      fs: { appendFileSync: () => {} },
+      owner: 'o',
+      repo: 'r',
+      prNumber: 1,
+      headSha,
+      gateWorkflowId: 9,
+      failedJobNames: ['lint-format', 'summary'],
+      isLocalLoopOwned: () => false,
+      isAgentsPaused: () => false,
+      process: { env: { FORMATTER_FIRST_MAX_WAIT_MS: '20', FORMATTER_FIRST_POLL_MS: '5' } },
+    });
+  };
+
+  const moved = await runWait(newHead);
+  assert.equal(moved.hit, false);
+  assert.equal(moved.eligibility_stop, 'head_changed_after_wait');
+
+  const unchanged = await runWait(headSha);
+  assert.equal(unchanged.hit, false);
+  assert.equal(unchanged.eligibility_stop, undefined);
+});
