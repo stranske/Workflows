@@ -1153,6 +1153,45 @@ function isGoalDriftIssue(issue = {}) {
   return issueLabelNames(issue).includes('goal-drift');
 }
 
+// Workflows #6318 — keep open until hosted-runner A3/A4 evidence is complete.
+const RUNNER_WORKFLOW_TRACKING_ISSUE = 6318;
+const RUNNER_WORKFLOW_TRACKING_REPO = 'stranske/Workflows';
+
+function isRunnerWorkflowTrackingIssue(issueNumber, owner, repo) {
+  if (issueNumber !== RUNNER_WORKFLOW_TRACKING_ISSUE) {
+    return false;
+  }
+  const full = `${String(owner || '').trim()}/${String(repo || '').trim()}`;
+  return full.toLowerCase() === RUNNER_WORKFLOW_TRACKING_REPO.toLowerCase();
+}
+
+function fetchRunnerWorkflowPreambleClosureAllowed(issueNumber, owner, repo, core) {
+  if (!isRunnerWorkflowTrackingIssue(issueNumber, owner, repo)) {
+    return undefined;
+  }
+  const python = process.env.PYTHON || 'python3';
+  const repoRoot = path.resolve(__dirname, '../..');
+  try {
+    const output = childProcess.execFileSync(
+      python,
+      ['-m', 'scripts.keepalive.runner_workflow_evidence', 'preamble-check'],
+      {
+        encoding: 'utf8',
+        cwd: repoRoot,
+        env: { ...process.env, PYTHONPATH: repoRoot },
+      },
+    );
+    const parsed = JSON.parse(String(output || '').trim());
+    return parsed.closure_allowed === true;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    core?.warning?.(
+      `Runner workflow closure readiness unavailable; preamble will not close #${issueNumber}: ${message}`,
+    );
+    return false;
+  }
+}
+
 function buildSourceContextRepairCommentBody(prNumber) {
   return [
     '<!-- missing-issue-warning -->',
@@ -1333,6 +1372,11 @@ function buildPreamble(sections) {
     } else if (isCampaignIssue(sections.sourceIssue)) {
       lines.push(`Related to campaign issue #${sections.issueNumber}`, '');
     } else if (isGoalDriftIssue(sections.sourceIssue)) {
+      lines.push(`Refs #${sections.issueNumber}`, '');
+    } else if (
+      isRunnerWorkflowTrackingIssue(sections.issueNumber, sections.owner, sections.repo)
+      && sections.runnerWorkflowClosureAllowed !== true
+    ) {
       lines.push(`Refs #${sections.issueNumber}`, '');
     } else {
       lines.push(`Closes #${sections.issueNumber}`, '');
@@ -1827,13 +1871,22 @@ async function run({github: rawGithub, context, core, inputs}) {
     || '';
   contextSection = augmentContextWithRelatedIssues(contextSection, issueBody);
 
+  const runnerWorkflowClosureAllowed = fetchRunnerWorkflowPreambleClosureAllowed(
+    issueNumber,
+    owner,
+    repo,
+    core,
+  );
   const preamble = buildPreamble({
     summary,
     testing,
     ci,
     issueNumber,
+    owner,
+    repo,
     sourceIssue: issueResponse.data,
     via: extractIssueSourceFromPull(pr).via,
+    runnerWorkflowClosureAllowed,
   });
 
   const workflowRuns = await collectStatusWorkflowRuns({
@@ -1963,6 +2016,10 @@ module.exports = {
   collectStatusWorkflowRuns,
   buildContextBlock,
   buildPreamble,
+  fetchRunnerWorkflowPreambleClosureAllowed,
+  isRunnerWorkflowTrackingIssue,
+  RUNNER_WORKFLOW_TRACKING_ISSUE,
+  RUNNER_WORKFLOW_TRACKING_REPO,
   buildSourceContextRepairCommentBody,
   buildSourceContextResolvedCommentBody,
   prLabelNames,
