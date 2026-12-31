@@ -1525,6 +1525,7 @@ def _changed_assertions(
     on HEAD and every existing test function in ``test_file`` keeps at least as many
     assert/raises checks as it had at base (a one-for-one expectation update).
     """
+    del pr_body  # Legacy argument: PR text never waives a tamper check.
     status = _git(["diff", "--name-status", f"{base}...{head}", "--", test_file], cwd)
     if any(line.split("\t", 1)[0] == "A" for line in status.stdout.splitlines()):
         return []
