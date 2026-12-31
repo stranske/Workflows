@@ -200,3 +200,28 @@ Delivery state at round-8 check:
 | Maint 71 [52939018090](https://github.com/stranske/Workflows/actions/runs/52939018090) (`09:23Z`) | `success`; #2701 not merged to `main` in this round |
 
 Closer lane still cannot satisfy A2 without merge of #2701 and a passing default-branch `gh api` + `detect` re-run.
+
+## Live verification round 9 — 2026-12-31T09:50Z
+
+Re-ran T1–T3 / A2 on PAEM **default branch** (still unchanged):
+
+| Check | Result |
+| --- | --- |
+| T1 retained row (PAEM, after cutoff) | `52911805173` `success` `2026-12-31T05:54:11Z` (list head `52938309571` `2026-12-31T09:18:11Z`) |
+| `gh api …/check_deliberate_break.py --jq '.sha'` | `c46ed79c87bbac1e70eb029a5fc0dbfc00ee5ab9` |
+| `detect` (saved main file, branch checkout) | `{"status": "edited", "reason": "content was never a Workflows version", "base_blob": "ebcb9f7db2d89bdd8ee07277bf79cf1b41f00b02", "versions_checked": 95}` |
+
+**A2:** not satisfied — PAEM `main` unchanged.
+
+### Recovery actions (PAEM #2701, round 9)
+
+Maint 71 [52940202831](https://github.com/stranske/Workflows/actions/runs/52940202831) (`09:31Z`) left PAEM at `seal_pending` with two unresolved P2 threads blocking seal. Closer cannot dispatch Maint 68/71 (orchestrator gh guard).
+
+| Step | Result |
+| --- | --- |
+| Refresh gate helpers from Workflows `main` onto `sync/workflows-candidate` | [Portable-Alpha-Extension-Model@76c6f7d](https://github.com/stranske/Portable-Alpha-Extension-Model/commit/76c6f7d17f5acab96eb080fc75633e8b34927be6) |
+| Resolve P2 threads `PRRT_kwDOO15QxM7Kvc2m`, `PRRT_kwDOO15QxM7Kvc2n` | Both `isResolved: true` |
+| Gate on head `76c6f7d` | Still expected pre-seal: `delivery_not_sealed:staging` (`classify changed paths`, `generated delivery seal`) |
+| PR head `check_deliberate_break.py` blob / detect | `875c1166…` → `"status": "not_edited"` (not A2’s default-branch target) |
+
+**Next for sync-core:** Maint 71 seal + merge [Portable-Alpha-Extension-Model#2701](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2701) at current head (delivery record may need refresh after manual head move), then re-run default-branch `gh api` + `detect` to close A2.
