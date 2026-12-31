@@ -47,6 +47,7 @@ RUNNER_JS = textwrap.dedent(r"""
       const input = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
       const src = fs.readFileSync(process.argv[3], 'utf8');
       const writes = [];
+      const warnings = [];
       const statuses = input.statuses.map((status, index) => ({ id: index + 1, ...status }));
       let clock = Date.parse('2026-06-01T00:00:00Z');
       const add = (status) => {
@@ -61,17 +62,6 @@ RUNNER_JS = textwrap.dedent(r"""
       };
       const githubStub = {
         rest: {
-          actions: {
-            listWorkflowRuns: async (params) => {
-              if (params.workflow_id !== 'pr-00-gate.yml' || params.head_sha !== input.head_sha) {
-                throw new Error('asked for the runs of something else');
-              }
-              const workflow_runs = input.runs || [];
-              // What the Gate reports just after its runs were read.
-              if (input.gate_reports_after_runs_read) add(input.gate_reports_after_runs_read);
-              return { data: { workflow_runs } };
-            },
-          },
           repos: {
             listCommitStatusesForRef: async () => ({ data: [...statuses].reverse() }),
             createCommitStatus: async (payload) => {
@@ -88,7 +78,7 @@ RUNNER_JS = textwrap.dedent(r"""
 
       const sandbox = {
         console: { log() {} },
-        core: { info() {} },
+        core: { info() {}, warning: (text) => warnings.push(text) },
         context: {
           repo: { owner: 'stranske', repo: 'Orchestrator' },
           payload: {
@@ -102,7 +92,7 @@ RUNNER_JS = textwrap.dedent(r"""
 
       vm.createContext(sandbox);
       await vm.runInContext('(async () => {\n' + src + '\n})()', sandbox);
-      process.stdout.write(JSON.stringify({ writes }));
+      process.stdout.write(JSON.stringify({ writes, warnings }));
     }
 
     main().catch((error) => {
@@ -126,8 +116,7 @@ def _run_pending_script(
     statuses: list[dict[str, Any]],
     *,
     gate_reports_before_write: dict[int, dict[str, Any]] | None = None,
-    gate_reports_after_runs_read: dict[str, Any] | None = None,
-    runs: list[dict[str, Any]] | None = None,
+    warnings: list[str] | None = None,
     script_override: str | None = None,
 ) -> list[dict[str, Any]]:
     node = shutil.which("node")
@@ -137,12 +126,7 @@ def _run_pending_script(
         pytest.skip("node is required to execute agents-gate-pending github-script")
 
     script = script_override or _extract_step_script(PENDING_WORKFLOW, STEP_NAME)
-    payload: dict[str, Any] = {
-        "head_sha": head_sha,
-        "statuses": statuses,
-        "runs": runs or [],
-        "gate_reports_after_runs_read": gate_reports_after_runs_read,
-    }
+    payload: dict[str, Any] = {"head_sha": head_sha, "statuses": statuses}
     if gate_reports_before_write is not None:
         payload["gate_reports_before_write"] = gate_reports_before_write
 
@@ -163,6 +147,8 @@ def _run_pending_script(
         )
     assert completed.returncode == 0, completed.stderr
     result = json.loads(completed.stdout)
+    if warnings is not None:
+        warnings.extend(result["warnings"])
     return list(result["writes"])
 
 
@@ -232,7 +218,7 @@ def test_gate_pending_placeholder_is_a_separate_workflow_from_gate_followups() -
     assert "pull_request.number" in followups_group
     assert pending["concurrency"]["cancel-in-progress"] is False
     assert followups["concurrency"]["cancel-in-progress"] is False
-    assert pending["permissions"] == {"actions": "read", "statuses": "write"}
+    assert pending["permissions"] == {"statuses": "write"}
 
     for job in pending["jobs"].values():
         for step in job.get("steps") or []:
@@ -358,30 +344,6 @@ def test_live_fleet_gate_workflows_publish_report_gate_commit_status() -> None:
     assert not missing, f"fleet Gate workflows without {GATE_STATUS_STEP!r}: {missing}"
 
 
-def _script_without_absent_status_guard() -> str:
-    """Break the workflow step by always posting pending, even when Gate / gate exists."""
-    script = _extract_step_script(PENDING_WORKFLOW, STEP_NAME)
-    old = """if (statuses.length === 0) {
-  await write({ state: 'pending', description: PENDING_DESCRIPTION });
-  statuses = await gateStatuses();
-}"""
-    new = """{
-  await write({ state: 'pending', description: PENDING_DESCRIPTION });
-  statuses = await gateStatuses();
-}"""
-    broken = script.replace(old, new)
-    assert broken != script, "agents-gate-pending absent-status guard block changed shape"
-    return broken
-
-
-def _writes_over_verdicts(script_override: str | None = None) -> list[list[dict[str, Any]]]:
-    """What the script writes when the Gate has already reported success, then failure."""
-    return [
-        _run_pending_script("b" * 40, [_verdict(state, "prior")], script_override=script_override)
-        for state in ("success", "failure")
-    ]
-
-
 def test_a_head_without_a_gate_run_shows_a_pending_gate() -> None:
     writes = _run_pending_script("a" * 40, [])
     assert len(writes) == 1
@@ -390,105 +352,62 @@ def test_a_head_without_a_gate_run_shows_a_pending_gate() -> None:
     assert writes[0]["description"] == "Gate has not reported yet"
     assert writes[0]["sha"] == "a" * 40
 
-    assert _writes_over_verdicts() == [[], []]
+    for state in ("success", "failure"):
+        assert _run_pending_script("b" * 40, [_verdict(state, "prior")]) == []
 
 
-def test_deliberate_break_without_absent_status_guard_fails_named_gate() -> None:
-    """#6573: without the guard, the assertion of the named acceptance test no longer holds."""
-    broken = _writes_over_verdicts(_script_without_absent_status_guard())
-    assert [writes[0]["state"] for writes in broken] == ["pending", "pending"]
+def test_deliberate_break_without_absent_status_guard_fails_named_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#6573: the named acceptance test itself fails when the guard is taken out."""
+    script = _extract_step_script(PENDING_WORKFLOW, STEP_NAME)
+    broken = script.replace("if ((await gateStatuses()).length > 0) {", "if (false) {")
+    assert broken != script, "agents-gate-pending absent-status guard changed shape"
+    monkeypatch.setitem(globals(), "_extract_step_script", lambda *_: broken)
     with pytest.raises(AssertionError):
-        assert broken == [[], []]
+        test_a_head_without_a_gate_run_shows_a_pending_gate()
 
 
 def test_gate_and_pending_status_use_one_context() -> None:
     assert _gate_context_from_pending_script() == _gate_context_from_gate_template()
 
 
-def _verdict(state: str, description: str, run: int = 1) -> dict[str, Any]:
+def _verdict(state: str, description: str) -> dict[str, Any]:
     return {
         "context": "Gate / gate",
         "state": state,
         "description": description,
-        "target_url": f"https://github.com/stranske/Orchestrator/actions/runs/{run}",
+        "target_url": "https://github.com/stranske/Orchestrator/actions/runs/1",
     }
 
 
-def _run(number: int, status: str, started: str = "2026-01-01T00:00:00Z") -> dict[str, Any]:
-    return {"id": number, "status": status, "run_started_at": started}
-
-
-PLACEHOLDER = {
-    "context": "Gate / gate",
-    "state": "pending",
-    "description": "Gate has not reported yet",
-    "created_at": "2026-01-01T00:00:05Z",
-}
-
-
-@pytest.mark.parametrize("own_run", ["completed", "in_progress"])
-def test_a_verdict_hidden_by_the_placeholder_is_put_back(own_run: str) -> None:
-    """A run is still unfinished for a moment after it has reported."""
-    verdict = _verdict("success", "Gate passed")
-    writes = _run_pending_script(
-        "c" * 40, [], gate_reports_before_write={0: verdict}, runs=[_run(1, own_run)]
-    )
-    assert [write["state"] for write in writes] == ["pending", "success"]
-    assert {key: writes[1][key] for key in verdict} == verdict
-
-
-def test_a_rerun_finishes_an_interrupted_repair() -> None:
-    """The first run wrote its placeholder over a verdict and died before the repair."""
-    verdict = {**_verdict("failure", "Gate failed"), "created_at": "2026-01-01T00:00:00Z"}
-    writes = _run_pending_script("d" * 40, [verdict, PLACEHOLDER], runs=[_run(1, "completed")])
-    assert [write["state"] for write in writes] == ["failure"]
-    assert _run_pending_script("d" * 40, [PLACEHOLDER]) == []
-
-
-@pytest.mark.parametrize(
-    "still_to_report",
-    [
-        _run(2, "in_progress"),
-        _run(2, "queued"),
-        _run(2, "waiting"),
-        _run(1, "in_progress", started="2026-12-31T00:00:00Z"),  # a rerun keeps its id
-    ],
-)
-def test_no_verdict_is_put_back_while_another_can_arrive(still_to_report: dict[str, Any]) -> None:
-    """An older success could then cover a newer failure; the awaited run reports by itself."""
-    writes = _run_pending_script(
-        "e" * 40,
-        [],
-        gate_reports_before_write={0: _verdict("success", "first run")},
-        runs=[still_to_report, _run(1, "completed")][: 2 if still_to_report["id"] == 2 else 1],
-    )
-    assert [write["state"] for write in writes] == ["pending"]
-
-
-def test_a_verdict_that_arrives_after_the_runs_were_read_is_the_one_that_counts() -> None:
-    first = {**_verdict("success", "first run"), "created_at": "2026-01-01T00:00:00Z"}
-    writes = _run_pending_script(
-        "b" * 40,
-        [first, PLACEHOLDER],
-        runs=[_run(2, "in_progress"), _run(1, "completed")],
-        gate_reports_after_runs_read=_verdict("failure", "second run", run=2),
-    )
-    assert writes == []
-
-
-def test_the_newest_of_two_hidden_verdicts_is_put_back() -> None:
-    """Also when it is the pending one the Gate writes after a cancelled run."""
-    first = {**_verdict("success", "first run"), "created_at": "2026-01-01T00:00:00Z"}
-    for state in ("failure", "pending"):
-        second = _verdict(state, "Required jobs were cancelled; awaiting a rerun", run=2)
+def test_the_placeholder_never_copies_a_verdict() -> None:
+    """A copied success could cover a newer failure, so only `pending` is ever written."""
+    for reports in (
+        {0: _verdict("success", "Gate passed")},
+        {0: _verdict("success", "first run"), 1: _verdict("failure", "second run")},
+    ):
+        warnings: list[str] = []
         writes = _run_pending_script(
-            "d" * 40,
-            [first, {**second, "created_at": "2026-01-01T00:00:01Z"}, PLACEHOLDER],
-            runs=[_run(2, "completed"), _run(1, "completed")],
+            "c" * 40, [], gate_reports_before_write=reports, warnings=warnings
         )
-        assert [(write["state"], write["target_url"]) for write in writes] == [
-            (state, second["target_url"])
-        ]
+        assert [write["state"] for write in writes] == ["pending"]
+        assert len(warnings) == 1
+        assert "c" * 40 in warnings[0]
+        assert _verdict("success", "")["target_url"] in warnings[0]
+
+
+def test_an_undisturbed_placeholder_warns_about_nothing() -> None:
+    warnings: list[str] = []
+    placeholder = {**_verdict("pending", "Gate has not reported yet"), "target_url": None}
+    assert len(_run_pending_script("d" * 40, [], warnings=warnings)) == 1
+    assert _run_pending_script("d" * 40, [placeholder], warnings=warnings) == []
+    assert warnings == []
+
+
+def test_the_status_of_another_check_does_not_count_as_a_gate_report() -> None:
+    other = {**_verdict("success", "x"), "context": "ci / tests"}
+    assert [w["state"] for w in _run_pending_script("f" * 40, [other])] == ["pending"]
 
 
 def test_forks_are_left_to_the_workflow_that_publishes_for_them() -> None:
@@ -500,11 +419,3 @@ def test_forks_are_left_to_the_workflow_that_publishes_for_them() -> None:
     triggers = publisher.get("on", publisher.get(True))
     assert triggers["workflow_run"]["workflows"] == ["Gate"]
     assert {"requested", "completed"} <= set(triggers["workflow_run"]["types"])
-
-
-def test_foreign_contexts_and_foreign_pending_states_are_left_alone() -> None:
-    other = {**_verdict("success", "x"), "context": "ci / tests"}
-    assert [w["state"] for w in _run_pending_script("f" * 40, [other])] == ["pending"]
-    running = {**PLACEHOLDER, "description": "Gate is running"}
-    older = {**_verdict("success", "old"), "created_at": "2026-01-01T00:00:00Z"}
-    assert _run_pending_script("f" * 40, [older, running]) == []
