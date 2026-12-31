@@ -25,6 +25,14 @@ test('isFormatterOnlyFailedJobs accepts lint-format and lint-ruff only', () => {
   );
 });
 
+test('isFormatterOnlyFailedJobs recognises the gate-summary job name some receivers use', () => {
+  assert.equal(isFormatterOnlyFailedJobs(['Python CI / lint-ruff', 'gate-summary']), true);
+  assert.equal(isFormatterOnlyFailedJobs(['Python CI / lint-ruff', 'Gate / gate-summary']), true);
+  assert.equal(isFormatterOnlyFailedJobs(['Python CI / pytest', 'gate-summary']), false);
+  assert.equal(isFormatterOnlyFailedJobs(['Python CI / lint-ruff', 'coverage-summary']), false);
+  assert.equal(isFormatterOnlyFailedJobs(['gate-summary']), false);
+});
+
 test('failedJobNamesFromGateJobs collects failed job names', () => {
   const names = failedJobNamesFromGateJobs([
     { name: 'lint-format', conclusion: 'failure' },
