@@ -928,6 +928,24 @@ test('buildPreamble does not close active campaign issues', () => {
   assert.ok(!result.includes('Closes #1836'));
 });
 
+test('buildPreamble does not emit Closes #6318 until runner workflow A3 and A4 are complete', () => {
+  const blocked = buildPreamble({
+    issueNumber: 6318,
+    summary: 'Hosted runner evidence tracking',
+  });
+
+  assert.match(blocked, /Refs #6318/);
+  assert.doesNotMatch(blocked, /Closes #6318/);
+
+  const allowed = buildPreamble({
+    issueNumber: 6318,
+    summary: 'Hosted runner evidence tracking',
+    runnerWorkflowClosureAllowed: true,
+  });
+
+  assert.match(allowed, /Closes #6318/);
+});
+
 test('buildSourceContextRepairCommentBody explains non-issue source options', () => {
   const result = buildSourceContextRepairCommentBody(55);
 

@@ -1,3 +1,4 @@
+import json
 from unittest.mock import Mock, call
 
 import pytest
@@ -964,6 +965,60 @@ def test_closure_rule_allows_closes_6318_only_when_both_a3_and_a4_are_complete(m
     assert readiness["closure_allowed"] is True
     assert readiness["missing"] == []
     proof.enforce_closure_rule(readiness, pr_body="Closes #6318")
+
+
+def test_evaluate_preamble_closure_allowed_defers_non_tracking_issues():
+    evidence = object()
+    assert proof.evaluate_preamble_closure_allowed(6845, evidence) is True
+
+
+def test_evaluate_preamble_closure_allowed_reflects_readiness(monkeypatch):
+    evidence = object()
+
+    def fake_readiness(*_args, **_kwargs):
+        return {"closure_allowed": False}
+
+    monkeypatch.setattr(proof, "evaluate_closure_readiness", fake_readiness)
+    assert proof.evaluate_preamble_closure_allowed(6318, evidence) is False
+
+    monkeypatch.setattr(
+        proof,
+        "evaluate_closure_readiness",
+        lambda *_args, **_kwargs: {"closure_allowed": True},
+    )
+    assert proof.evaluate_preamble_closure_allowed(6318, evidence) is True
+
+
+def test_cli_preamble_check_reports_non_tracking_issue_without_gh_reads(monkeypatch, capsys):
+    monkeypatch.setattr(
+        "sys.argv",
+        ["runner_workflow_evidence", "preamble-check", "--issue-number", "6845"],
+    )
+    proof.main()
+    payload = json.loads(capsys.readouterr().out)
+    assert payload == {"issue": 6845, "closure_allowed": True, "runner_workflow_tracking": False}
+
+
+def test_cli_preamble_check_reports_tracking_issue_readiness(monkeypatch, capsys):
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "runner_workflow_evidence",
+            "preamble-check",
+            "--cursor-run-id",
+            "52069685690",
+            "--gemini-run-id",
+            "52073713839",
+        ],
+    )
+    monkeypatch.setattr(
+        proof,
+        "evaluate_preamble_closure_allowed",
+        lambda issue_number, evidence, run_ids=None: issue_number == 6318 and False,
+    )
+    proof.main()
+    payload = json.loads(capsys.readouterr().out)
+    assert payload == {"issue": 6318, "closure_allowed": False, "runner_workflow_tracking": True}
 
 
 def test_enforce_closure_rule_validates_issue_number_and_readiness_target():

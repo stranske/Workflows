@@ -571,9 +571,22 @@ def enforce_closure_rule(
     )
 
 
+def evaluate_preamble_closure_allowed(
+    issue_number: int,
+    evidence: Evidence,
+    *,
+    run_ids: Mapping[str, int] | None = None,
+) -> bool:
+    """Return whether pr-meta may emit a GitHub closing keyword for issue_number."""
+    if issue_number != TRACKING_ISSUE:
+        return True
+    readiness = evaluate_closure_readiness(evidence, run_ids=run_ids, issue_number=issue_number)
+    return bool(readiness.get("closure_allowed"))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("agent", choices=(*AGENTS, "closure"))
+    parser.add_argument("agent", choices=(*AGENTS, "closure", "preamble-check"))
     parser.add_argument(
         "run_id", type=int, nargs="?", help="GitHub Actions parent run ID (omit to search)"
     )
@@ -612,6 +625,55 @@ def main() -> None:
         args.muse_run_id,
         args.pr_body_file,
     )
+    if args.agent == "preamble-check":
+        if args.issue_number < 1:
+            parser.error("--issue-number must be a positive integer")
+        if args.run_id is not None or args.exclude_run_id:
+            parser.error("run_id and --exclude-run-id cannot be used with preamble-check mode")
+        if args.pr_body_file is not None:
+            parser.error("--pr-body-file cannot be used with preamble-check mode")
+        for flag, value in (
+            ("--cursor-run-id", args.cursor_run_id),
+            ("--gemini-run-id", args.gemini_run_id),
+            ("--muse-run-id", args.muse_run_id),
+        ):
+            if value is not None and value < 1:
+                parser.error(f"{flag} must be a positive integer")
+        if args.issue_number != TRACKING_ISSUE:
+            print(
+                json.dumps(
+                    {
+                        "issue": args.issue_number,
+                        "closure_allowed": True,
+                        "runner_workflow_tracking": False,
+                    }
+                )
+            )
+            return
+        run_ids = {
+            agent: value
+            for agent, value in (
+                ("cursor", args.cursor_run_id),
+                ("gemini", args.gemini_run_id),
+                ("muse", args.muse_run_id),
+            )
+            if value is not None
+        }
+        evidence = Evidence(native_gh_pages)
+        allowed = evaluate_preamble_closure_allowed(
+            args.issue_number, evidence, run_ids=run_ids or None
+        )
+        print(
+            json.dumps(
+                {
+                    "issue": args.issue_number,
+                    "closure_allowed": allowed,
+                    "runner_workflow_tracking": True,
+                }
+            )
+        )
+        return
+
     if args.agent == "closure":
         if args.issue_number < 1:
             parser.error("--issue-number must be a positive integer")
@@ -656,7 +718,7 @@ def main() -> None:
     ):
         parser.error(
             "--cursor-run-id, --gemini-run-id, --muse-run-id, --pr-body-file, and "
-            "--issue-number can only be used with closure mode"
+            "a non-default --issue-number can only be used with closure or preamble-check mode"
         )
     if args.run_id is not None and args.exclude_run_id:
         parser.error("--exclude-run-id can only be used when searching")
