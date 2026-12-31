@@ -349,7 +349,10 @@ def test_retained_coverage_matches_current_helper_statements(phase):
     module = load_compare()
     report = EVIDENCE / "matched-comparison" / f"{phase}.json"
     recorded = module["file_views"](json.loads(report.read_text(encoding="utf-8")))
-    coverage = Coverage(config_file=str(ROOT / module["COVERAGE_INI"]))
+    coverage = Coverage(
+        config_file=str(ROOT / module["COVERAGE_INI"]),
+        data_file=None,
+    )
     for helper in module["HELPERS"]:
         _, statements, excluded, _, _ = coverage.analysis2(str(ROOT / helper))
         assert recorded[helper]["statements"] == set(statements) | set(excluded), helper
