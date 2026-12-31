@@ -5,11 +5,11 @@
     "coverage",
     "json",
     "--rcfile=docs/evidence/issue-3743/shebang-rejection/coverage.ini",
-    "--data-file=/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-matched-comparison-dwu2jexg/candidate.coverage",
+    "--data-file=/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-matched-comparison-rcc6xg9u/candidate.coverage",
     "-o",
-    "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6827__closer/docs/evidence/issue-3743/shebang-rejection/matched-comparison/candidate.json"
+    "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6863__closer/docs/evidence/issue-3743/shebang-rejection/matched-comparison/candidate.json"
   ],
-  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6827__closer",
+  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6863__closer",
   "exit": 0,
   "duration_seconds": 0.229,
   "env_overrides": {
