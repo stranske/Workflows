@@ -159,7 +159,8 @@ def _attention(tmp_path, runs, default_branch_files=None):
     script = script.replace("/tmp/monthly-audit-details", str(tmp_path / "details"))
     output = tmp_path / "outputs"
     env = {**os.environ, "GITHUB_OUTPUT": str(output)}
-    env.pop("WORKFLOW_INVENTORY_ROOT", None)
+    # Branch checkout inventory (not Maint 66 default-branch sparse checkout).
+    env["WORKFLOW_INVENTORY_ROOT"] = "."
     if default_branch_files is not None:
         inventory = tmp_path / "default-branch/.github/workflows"
         inventory.mkdir(parents=True)
@@ -191,8 +192,9 @@ def test_november_zero_failure_regression(tmp_path):
     assert "75% failed outcomes (6/8 decisive" in outputs["failing"]
     assert "skipped=8050" in outputs["conclusion_mix"]
     assert "neutral=4866" in outputs["conclusion_mix"]
-    assert "- a.yml" not in outputs["not_run"]  # path, not display-name match
-    assert "- a-extra.yml" in outputs["not_run"]
+    not_run_lines = [line for line in outputs["not_run"].splitlines() if line.strip()]
+    assert not any(line.startswith("- a.yml (") for line in not_run_lines)  # path-keyed, not title
+    assert any(line.startswith("- a-extra.yml (") for line in not_run_lines)
 
 
 @pytest.mark.parametrize(
