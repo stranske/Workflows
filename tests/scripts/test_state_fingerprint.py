@@ -186,10 +186,13 @@ def test_compare_command_writes_first_run_github_outputs(
 
 
 def test_store_command_persists_current_hash(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     storage = MemoryStorage()
     fingerprint = "d" * 64
+    output_path = tmp_path / "github_output.txt"
+    output_path.write_text("existing=1\n", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output_path))
 
     monkeypatch.setattr(state_fingerprint, "_storage_from_name", lambda _name, _workflow: storage)
 
@@ -209,6 +212,9 @@ def test_store_command_persists_current_hash(
     assert exit_code == 0
     assert outputs["stored"] == "true"
     assert storage.writes == [fingerprint]
+    assert (
+        output_path.read_text(encoding="utf-8") == f"existing=1\nstored=true\nhash={fingerprint}\n"
+    )
 
 
 def test_pr_comment_marker_includes_visible_guidance() -> None:
