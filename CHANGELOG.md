@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.70.20](https://github.com/stranske/Workflows/compare/v1.70.19...v1.70.20) (2026-12-31)
+
+
+### Bug Fixes
+
+* **sync:** replace the removed guard variant instead of keeping it ([#6887](https://github.com/stranske/Workflows/issues/6887)) ([347eca9](https://github.com/stranske/Workflows/commit/347eca9ff2ffe52a864fd89acc4ad7d8b602dfb4))
+
 ## [1.70.19](https://github.com/stranske/Workflows/compare/v1.70.18...v1.70.19) (2026-12-31)
 
 
