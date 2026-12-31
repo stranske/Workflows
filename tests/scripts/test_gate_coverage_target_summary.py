@@ -170,6 +170,72 @@ def test_measurement_returns_the_report_or_says_why_there_is_none(
     assert report == tmp_path / "coverage.json"
 
 
+def _git(repository: Path, *arguments: str) -> str:
+    identity = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+    return subprocess.run(
+        ["git", "-C", str(repository), *identity, *arguments],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+@pytest.mark.parametrize("suite_fails", [False, True])
+def test_measurement_removes_its_worktree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suite_fails: bool
+) -> None:
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    _git(repository, "init", "-q")
+    _git(repository, "commit", "-q", "--allow-empty", "-m", "start")
+    used: list[Path] = []
+
+    def suite(worktree: Path, **_: object) -> Path:
+        used.append(worktree)
+        assert worktree.is_dir()
+        if suite_fails:
+            raise subprocess.CalledProcessError(1, "pytest")
+        report = worktree / "coverage.json"
+        report.write_text(
+            json.dumps(_coverage_payload({"tools/coverage_guard.py": (2, 1)})), encoding="utf-8"
+        )
+        return report
+
+    monkeypatch.setattr(gate_targets, "run_gate_coverage", suite)
+    monkeypatch.setattr(gate_targets, "gate_markers_for_repository", lambda _: "not slow")
+    if suite_fails:
+        with pytest.raises(subprocess.CalledProcessError):
+            gate_targets.measure_at_revision(repository, "HEAD")
+    else:
+        assert gate_targets.measure_at_revision(repository, "HEAD").missing_units == 3
+    assert len(used) == 1 and not used[0].exists()
+    assert len(_git(repository, "worktree", "list").splitlines()) == 1
+
+
+def test_measurement_commands_pass_their_arguments_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[Path, str, dict[str, object]]] = []
+
+    def measure(repository: Path, revision: str, **options: object) -> gate_targets.TargetSummary:
+        calls.append((repository, revision, options))
+        return gate_targets.summarize_coverage(_coverage_payload({}))
+
+    monkeypatch.setattr(gate_targets, "measure_at_revision", measure)
+    place = ["--repository", str(tmp_path), "--python", "py"]
+    report = tmp_path / "report.json"
+    single = ["measure", "--revision", "one", "--write-coverage", str(report)]
+    assert gate_targets.main([*single, *place]) == 0
+    pair = ["compare-revisions", "--baseline", "before", "--final", "after"]
+    assert gate_targets.main([*pair, *place]) == 0
+    where = tmp_path.resolve()
+    assert calls == [
+        (where, "one", {"python": "py", "write_coverage": report}),
+        (where, "before", {"python": "py"}),
+        (where, "after", {"python": "py"}),
+    ]
+
+
 def test_recorded_python314_gate_parent_baseline_totals() -> None:
     """Hosted-equivalent Gate runs on 2026-12-30 (python3.14, python-ci selection)."""
     parent_counts = {
@@ -186,7 +252,7 @@ def test_recorded_python314_gate_parent_baseline_totals() -> None:
 
 
 def test_recorded_pr6327_head_matches_advisory_panel_reduction() -> None:
-    """PR #6327 head ea901f84 vs merge parent cb2fb37f8 — matches runs 52111104153/52113061255."""
+    """PR #6327 head ea901f84 vs merge parent cb2fb37f8 — matches Gate runs 52106413853/52113061255."""
     parent = gate_targets.summarize_coverage(
         _coverage_payload(
             {
