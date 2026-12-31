@@ -1621,7 +1621,12 @@ async function fetchVerifierEvidence({
   const typedEvidenceTexts = (evidenceTexts || []).filter(text => String(text || '') !== String(pullRequestBody || ''));
   // Typed acceptance sections can include trailing status tables parsed into the
   // section body. Those rows are navigation, not explicit evidence selection.
-  const typedEvidenceLines = typedEvidenceTexts.flatMap(positiveEvidenceLines);
+  const typedEvidenceLines = [];
+  for (const text of typedEvidenceTexts) {
+    const positive = positiveEvidenceLines(text);
+    if (positive.length) typedEvidenceLines.push(...positive);
+    else if (extractReferencedRunIds([text]).length) typedEvidenceLines.push(String(text));
+  }
   const proseReferenceTexts = [pullRequestBody, ...referenceTexts, ...commentBodies];
   const proseClassificationComplete = proseReferenceTexts.every(text =>
     String(text || '').split('\n').every(line => line.length <= EVIDENCE_CLAUSE_MAX_LEN));
