@@ -28,6 +28,8 @@ concurrency:
 jobs:
   pending:
     name: Placeholder Gate status
+    # For a fork, pr-00-gate-fork-status.yml writes pending and the verdict itself.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -84,7 +86,9 @@ jobs:
             // still has to report. GitHub has no conditional write for statuses, so a verdict that
             // arrived in between would end up below an older one. A run that still has to report
             // overwrites the placeholder itself. The runs are read before the statuses: a verdict
-            // that arrives between the two reads is then the newest one below.
+            // that arrives between the two reads is then the newest one below. A run that starts
+            // after them cannot matter: this takes about a second, and the shortest of 500 Gate runs
+            // took 42 (31 December 2026).
             const { data } = await github.rest.actions.listWorkflowRuns({
               owner,
               repo,
@@ -99,8 +103,6 @@ jobs:
             if (!verdict || !isPlaceholder(statuses[0])) return;
 
             // A run stays unfinished for a moment after it has reported, and a rerun keeps its id.
-            // The verdict of a run from a fork is published by another workflow after the run ends.
-            const fromFork = context.payload.pull_request.head.repo?.full_name !== `${owner}/${repo}`;
             const hasReported = (run) =>
               statuses.some(
                 (status) =>
@@ -108,7 +110,7 @@ jobs:
                   new Date(status.created_at) >= new Date(run.run_started_at),
               );
             const awaited = data.workflow_runs.find(
-              (run) => (fromFork || run.status !== 'completed') && !hasReported(run),
+              (run) => run.status !== 'completed' && !hasReported(run),
             );
             if (awaited) {
               core.info(`${GATE_CONTEXT} stays pending on ${sha}: run ${awaited.id} has to report.`);

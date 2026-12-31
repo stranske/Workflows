@@ -34,6 +34,7 @@ FOLLOWUPS_WORKFLOW = (
     / "workflows"
     / "agents-81-gate-followups.yml"
 )
+FORK_STATUS_WORKFLOW = PENDING_WORKFLOW.with_name("pr-00-gate-fork-status.yml")
 MAINT68 = REPO_ROOT / ".github" / "workflows" / "maint-68-sync-consumer-repos.yml"
 STEP_NAME = "Ensure pending Gate / gate when absent"
 GATE_STATUS_STEP = "Report Gate commit status"
@@ -92,7 +93,7 @@ RUNNER_JS = textwrap.dedent(r"""
           repo: { owner: 'stranske', repo: 'Orchestrator' },
           payload: {
             pull_request: {
-              head: { sha: input.head_sha, repo: { full_name: input.head_repo } },
+              head: { sha: input.head_sha },
             },
           },
         },
@@ -127,7 +128,6 @@ def _run_pending_script(
     gate_reports_before_write: dict[int, dict[str, Any]] | None = None,
     gate_reports_after_runs_read: dict[str, Any] | None = None,
     runs: list[dict[str, Any]] | None = None,
-    head_repo: str = "stranske/Orchestrator",
     script_override: str | None = None,
 ) -> list[dict[str, Any]]:
     node = shutil.which("node")
@@ -141,7 +141,6 @@ def _run_pending_script(
         "head_sha": head_sha,
         "statuses": statuses,
         "runs": runs or [],
-        "head_repo": head_repo,
         "gate_reports_after_runs_read": gate_reports_after_runs_read,
     }
     if gate_reports_before_write is not None:
@@ -492,12 +491,15 @@ def test_the_newest_of_two_hidden_verdicts_is_put_back() -> None:
         ]
 
 
-def test_a_fork_run_that_ended_can_still_have_its_verdict_published() -> None:
-    first = {**_verdict("success", "first run"), "created_at": "2026-01-01T00:00:00Z"}
-    runs = [_run(2, "completed"), _run(1, "completed")]
-    statuses = [first, PLACEHOLDER]
-    assert _run_pending_script("a" * 40, statuses, runs=runs, head_repo="someone/fork") == []
-    assert len(_run_pending_script("a" * 40, statuses, runs=runs)) == 1
+def test_forks_are_left_to_the_workflow_that_publishes_for_them() -> None:
+    pending = yaml.safe_load(PENDING_WORKFLOW.read_text(encoding="utf-8"))
+    condition = "github.event.pull_request.head.repo.full_name == github.repository"
+    assert [job["if"] for job in pending["jobs"].values()] == [condition]
+
+    publisher = yaml.safe_load(FORK_STATUS_WORKFLOW.read_text(encoding="utf-8"))
+    triggers = publisher.get("on", publisher.get(True))
+    assert triggers["workflow_run"]["workflows"] == ["Gate"]
+    assert {"requested", "completed"} <= set(triggers["workflow_run"]["types"])
 
 
 def test_foreign_contexts_and_foreign_pending_states_are_left_alone() -> None:
