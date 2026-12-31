@@ -10,11 +10,11 @@
   "commands": {
     "baseline": {
       "exit": 0,
-      "duration_seconds": 256.687
+      "duration_seconds": 272.091
     },
     "candidate": {
       "exit": 0,
-      "duration_seconds": 170.654
+      "duration_seconds": 303.117
     }
   },
   "comparison": {
@@ -4417,9 +4417,9 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "007d59f0a6a22fe2921600ec5ef9589b56d9aa85fcc41b6694c290faa4b8be86",
-    "bytes": 75306,
+    "sha256": "7443489098256e632a9c0493d724a736e3b91d0a6227412c78212cd22541bc02",
+    "bytes": 75756,
     "verified_manifest_members": 19,
-    "manifest_sha256": "ea7b1f375884ed4d85f7ae580c7187ff3faec1e0d5916ca62e31525003ea5189"
+    "manifest_sha256": "7bbb06c2bed19a43ade7d2b8ae770c7fecadf7408e2df8f61fc41e56c49661c3"
   }
 }

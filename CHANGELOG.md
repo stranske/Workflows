@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.70.18](https://github.com/stranske/Workflows/compare/v1.70.17...v1.70.18) (2026-12-31)
+
+
+### Bug Fixes
+
+* **maint-68:** persist failed upstream issue upserts across summary runs ([#6846](https://github.com/stranske/Workflows/issues/6846)) ([#6853](https://github.com/stranske/Workflows/issues/6853)) ([467459a](https://github.com/stranske/Workflows/commit/467459a54179d4a3ad42622caf9475973e22a35d))
+* **resolve_mypy_pin:** drop obsolete SIM108 per-file ignore ([#6857](https://github.com/stranske/Workflows/issues/6857)) ([#6860](https://github.com/stranske/Workflows/issues/6860)) ([2d7a4af](https://github.com/stranske/Workflows/commit/2d7a4af5afee2e51c1fb5a9b75fea68dc7f891ee))
+
 ## [1.70.17](https://github.com/stranske/Workflows/compare/v1.70.16...v1.70.17) (2026-12-31)
 
 
