@@ -279,6 +279,22 @@ ignore = ["E501"]
 known-first-party = ["counter_risk", "tools"]
 """
 
+# Counter_Risk#1309 red Gate lint-ruff exercised N816 on scripts/ before consumer
+# per-file ignores; keep that scope for the local sync-core classifier proxy.
+COUNTER_RISK_CR1309_PROXY_PYPROJECT = """\
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N816", "N806", "W", "UP", "B", "C4", "SIM"]
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["counter_risk", "tools"]
+"""
+
 CONSUMER_RUFF_PYPROJECT = """\
 [tool.ruff]
 target-version = "py313"
@@ -801,7 +817,7 @@ def test_counter_risk_consumer_ruff_clears_sync_core_cr1309_finding(
     """Local proxy for #5816 Gate lint-ruff clearance and sync-core classification."""
     workspace = tmp_path / "counter-risk"
     workspace.mkdir()
-    (workspace / "pyproject.toml").write_text(COUNTER_RISK_RUFF_PYPROJECT, encoding="utf-8")
+    (workspace / "pyproject.toml").write_text(COUNTER_RISK_CR1309_PROXY_PYPROJECT, encoding="utf-8")
     for rel_path in COUNTER_RISK_RUFF_NAMING_PATHS:
         destination = workspace / rel_path
         destination.parent.mkdir(parents=True, exist_ok=True)
