@@ -7891,3 +7891,91 @@ test('the evidence classifier runs once per question and is asked again after a 
     fs.rmSync(dir, {recursive: true, force: true});
   }
 });
+
+test('a labelled evidence line does not hide unlabelled runs, and a negated run stays out', async () => {
+  const head = 'b'.repeat(40);
+  const run = id => `https://github.com/octo/workflows/actions/runs/${id}`;
+  const explicit = async text => {
+    const ids = [11, 12, 13];
+    const evidence = await fetchVerifierEvidence({
+      github: buildGithubStub({
+        prDetails: { head: { sha: head } },
+        workflowRunsById: Object.fromEntries(ids.map(id => [id, { id, head_sha: head, status: 'completed',
+          conclusion: 'success', run_attempt: 1, repository: { full_name: 'octo/workflows' } }])),
+      }),
+      core: buildCore(), owner: 'octo', repo: 'workflows', pullNumber: 700, pullRequestBody: '',
+      evidenceTexts: [text], associatedCommitShas: [head],
+    });
+    return [...evidence.diagnostics.references.explicit_run_ids].sort();
+  };
+  assert.deepEqual(await explicit(`Evidence: ${run(11)}\n- The second check passed in ${run(12)}`), [11, 12]);
+  assert.deepEqual(await explicit(`- It passed in ${run(12)}; ${run(13)} is not evidence`), [12]);
+  assert.deepEqual(await explicit(`Evidence: ${run(11)}\nCompleted Selftest ${run(12)} failed.\nThis is not evidence.`), [11]);
+  assert.deepEqual(await explicit(`Evidence: ${run(11)}\n\`\`\`\n${run(12)}\n\`\`\`\n> ${run(13)}`), [11]);
+  assert.deepEqual(await explicit(`Evidence: ${run(11)}\n| Gate | success | [View run](${run(12)}) |`), [11]);
+});
+
+test('an older run\'s deliberate-break artifact is not required as proof of the current head', async () => {
+  const head = 'b'.repeat(40);
+  const earlier = 'a'.repeat(40);
+  const repository = { id: 1, full_name: 'octo/workflows' };
+  const archive = Buffer.from('zip');
+  const digest = `sha256:${require('node:crypto').createHash('sha256').update(archive).digest('hex')}`;
+  const run = (id, sha, conclusion) => ({ id, head_sha: sha, status: 'completed', conclusion, run_attempt: 1, repository,
+    head_repository: repository, pull_requests: [{ number: 700 }], path: '.github/workflows/pr-00-gate.yml' });
+  const artifact = (id, runId, sha) => ({ id, name: 'gate-deliberate-break', size_in_bytes: 3, expired: false, digest,
+    workflow_run: { id: runId, head_sha: sha, repository_id: 1, head_repository_id: 1 } });
+  const github = buildGithubStub({
+    prDetails: { head: { sha: head } },
+    workflowRunsById: { 11: run(11, head, 'success'), 12: run(12, earlier, 'failure') },
+    runsByWorkflow: { 'pr-00-gate.yml': [run(11, head, 'success')] },
+    artifactsByRun: { 11: [artifact(101, 11, head)], 12: [artifact(102, 12, earlier)] },
+    artifactDownloads: { 101: archive, 102: archive },
+  });
+  github.rest.repos = { ...github.rest.repos, getContent: async () => ({ data: { encoding: 'base64',
+    content: Buffer.from('jobs:\n  q:\n    steps:\n      - with:\n          name: gate-deliberate-break\n').toString('base64') } }) };
+  const material = JSON.stringify([{ kind: 'artifact_member', run_id: 12, artifact_id: 102, path: 'gate-deliberate-break.json' }]);
+  const evidence = await withEnv('VERIFICATION_MATERIAL', material, () => fetchVerifierEvidence({
+    github, core: buildCore(), owner: 'octo', repo: 'workflows', pullNumber: 700,
+    pullRequestBody: 'Red: https://github.com/octo/workflows/actions/runs/12\n'
+      + 'Green: https://github.com/octo/workflows/actions/runs/11',
+    evidenceTexts: ['<!-- deliberate-break: test=tests/test_a.py::test_b test-file=tests/test_a.py break-file=src/x.py -->'],
+    associatedCommitShas: [head], pullRequest: { base: { sha: earlier }, head: { sha: head } },
+    extractArtifactText: () => ({ text: 'OUTPUT', truncated: false,
+      members: [{ name: 'gate-deliberate-break.json', status: 'included', text: 'OUTPUT' }] }),
+  }));
+  const roles = Object.fromEntries(evidence.diagnostics.archive_inventory.map(row => [row.artifact_id, row.evidence_role]));
+  assert.deepEqual(roles, { 101: 'gate-deliberate-break', 102: 'historical-pr-evidence' });
+  const failures = evidence.diagnostics.failures.filter(failure => /artifact 102/.test(failure.detail));
+  assert.deepEqual(failures, []);
+});
+
+test('lookups of artifacts cited from older runs are limited, and the rest stays missing', async () => {
+  const head = 'b'.repeat(40);
+  const earlier = 'a'.repeat(40);
+  const repository = { full_name: 'octo/workflows' };
+  const run = (id, sha, conclusion) => ({ id, head_sha: sha, status: 'completed', conclusion, run_attempt: 1, repository,
+    pull_requests: [{ number: 700 }] });
+  const github = buildGithubStub({
+    prDetails: { head: { sha: head } },
+    workflowRunsById: { 11: run(11, head, 'success'), 12: run(12, earlier, 'failure') },
+    artifactsByRun: { 11: [] },
+  });
+  let lookups = 0;
+  github.rest.actions.getArtifact = async ({ artifact_id: id }) => {
+    lookups += 1;
+    return { data: { id, workflow_run: { id: 12 } } };
+  };
+  const cited = [201, 202, 203].map(id => `Evidence: https://github.com/octo/workflows/actions/runs/12/artifacts/${id}`);
+  const evidence = await withEnv('VERIFICATION_MATERIAL', '', () => withEnv('VERIFIER_EVIDENCE_CITED_ARTIFACT_LOOKUPS', '2',
+    () => fetchVerifierEvidence({
+      github, core: buildCore(), owner: 'octo', repo: 'workflows', pullNumber: 700,
+      pullRequestBody: `${cited.join('\n')}\nEvidence: https://github.com/octo/workflows/actions/runs/11`,
+      associatedCommitShas: [head],
+    })));
+  assert.equal(lookups, 2);
+  const kinds = evidence.diagnostics.failures.filter(failure => failure.kind.startsWith('cited_artifact'));
+  assert.deepEqual(kinds.map(failure => [failure.kind, failure.artifact_id]),
+    [['cited_artifact_lookup_bound', undefined], ['cited_artifact_missing', 203]]);
+  assert.equal(evidence.artifacts.complete, false);
+});

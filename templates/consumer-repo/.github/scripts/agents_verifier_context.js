@@ -1731,24 +1731,6 @@ async function fetchVerifierEvidence({
 
   const artifacts = { status: 'absent', complete: true, records: [], reason: '' };
   const typedEvidenceTexts = (evidenceTexts || []).filter(text => String(text || '') !== String(pullRequestBody || ''));
-  // Typed acceptance sections can include trailing status tables parsed into the
-  // section body. Those rows are navigation, not explicit evidence selection.
-  const typedEvidenceLines = [];
-  for (const text of typedEvidenceTexts) {
-    const positive = positiveEvidenceLines(text);
-    if (positive.length) typedEvidenceLines.push(...positive);
-    else {
-      const bareRunLines = String(text || '').split('\n').filter((line) =>
-        !/^\s*\|[^\n]+\|[^|\n]+\|\s*\[View run\]\([^\n)]+\)\s*\|\s*$/i.test(line)
-        && extractReferencedRunIds([negationFilteredReferenceLine(line)]).length);
-      if (bareRunLines.length) typedEvidenceLines.push(...bareRunLines);
-    }
-  }
-  const proseReferenceTexts = [pullRequestBody, ...referenceTexts, ...commentBodies];
-  const proseClassificationComplete = proseReferenceTexts.every(text =>
-    String(text || '').split('\n').every(line => line.length <= EVIDENCE_CLAUSE_MAX_LEN));
-  if (!proseClassificationComplete) fail('artifacts', 'clause_length',
-    'evidence clause character limit prevented complete scope classification');
   // A filtered negative diagnostic must not return through incidental fallback
   // when no positively selected URL exists. Typed references remain explicit.
   const filterFallbackReferenceText = (text) => {
@@ -1777,6 +1759,30 @@ async function fetchVerifierEvidence({
     // retains incidental references except those locally governed by negation.
     return filtered.join('\n');
   };
+  // Typed acceptance sections can include trailing status tables parsed into the
+  // section body. Those rows are navigation, not explicit evidence selection.
+  const typedEvidenceLines = [];
+  // A labelled line does not hide the unlabelled runs beside it, but then code blocks and quotations
+  // stay out. Only the part of a line that survives the negation check counts as evidence.
+  for (const text of typedEvidenceTexts) {
+    const positive = positiveEvidenceLines(text);
+    let fence = null;
+    const bare = String(text || '').split('\n').filter((line) => {
+      const marker = line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
+      const inside = fence !== null || Boolean(marker);
+      if (marker && !fence) fence = marker[1];
+      else if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = null;
+      return !(positive.length && (inside || /^\s*>/.test(line)))
+        && !/^\s*\|[^\n]+\|[^|\n]+\|\s*\[View run\]\([^\n)]+\)\s*\|\s*$/i.test(line);
+    });
+    typedEvidenceLines.push(...positive, ...filterFallbackReferenceText(bare.join('\n')).split('\n')
+      .filter((line) => extractReferencedRunIds([line]).length));
+  }
+  const proseReferenceTexts = [pullRequestBody, ...referenceTexts, ...commentBodies];
+  const proseClassificationComplete = proseReferenceTexts.every(text =>
+    String(text || '').split('\n').every(line => line.length <= EVIDENCE_CLAUSE_MAX_LEN));
+  if (!proseClassificationComplete) fail('artifacts', 'clause_length',
+    'evidence clause character limit prevented complete scope classification');
   const fallbackReferenceTexts = proseReferenceTexts.map(filterFallbackReferenceText);
   const issueFallbackReferenceTexts = referenceTexts.map(filterFallbackReferenceText);
   const sourceIssueReferencedRunIds = new Set(extractReferencedRunIds(issueFallbackReferenceTexts));
@@ -2291,7 +2297,9 @@ async function fetchVerifierEvidence({
         diagnostics.archive_inventory.push(capture);
         const gateDeliberateBreakArtifact = gateDeliberateBreakBindings.length
           && artifact.name === 'gate-deliberate-break'
-          && repository.toLowerCase() === `${owner}/${repo}`.toLowerCase();
+          && repository.toLowerCase() === `${owner}/${repo}`.toLowerCase()
+          // An older run of this pull request also has one. Only the run at the current head can prove it.
+          && (!pullRequest?.head?.sha || runHeads.get(runId) === pullRequest.head.sha);
         if (gateDeliberateBreakArtifact) {
           capture.required = true;
           capture.evidence_role = 'gate-deliberate-break';
@@ -2495,9 +2503,16 @@ async function fetchVerifierEvidence({
   }
   // Artifacts of an older run of this pull request are not read unless selected. Such a citation is
   // settled once GitHub confirms that the run holds the artifact; otherwise it is missing proof.
+  let citedLookups = 0;
+  const citedLookupLimit = positiveLimit('VERIFIER_EVIDENCE_CITED_ARTIFACT_LOOKUPS', 20);
   for (const artifactId of [...unresolvedCitedArtifactIds]) {
     const runId = citedArtifactRunIds.get(artifactId);
     if (!historicalExplicitRunIds.has(runId) || selectedRunIds.has(runId)) continue;
+    citedLookups += 1;
+    if (citedLookups > citedLookupLimit) {
+      fail('artifacts', 'cited_artifact_lookup_bound', `more than ${citedLookupLimit} artifacts of older runs are cited`);
+      break;
+    }
     try {
       const { data } = await github.rest.actions.getArtifact({
         owner, repo, artifact_id: artifactId, request: { timeout: 15000 },
