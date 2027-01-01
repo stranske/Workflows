@@ -4,8 +4,8 @@
 Reads the jobs and failed-job logs for a GitHub Actions workflow run attempt
 using ``GITHUB_TOKEN`` (requiring ``actions: read``) and produces:
 
-- Up to four failed jobs with job name, failed step name, last error line before
-  the end of the step/log, and up to two following lines (omitting the generic
+- Up to four failed jobs with job name, failed step name, last error line that
+  step logged, and up to two following lines (omitting the generic
   ``Process completed with exit code`` line).
 - The exact list of consumer repositories whose copy jobs failed, or
   ``The run stopped before any repository was reached.`` when no copy job ran.
@@ -58,6 +58,8 @@ _SYNC_REPO_JOB_RE = re.compile(r"^Sync ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$")
 _TIMESTAMP_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s?")
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 _EXIT_CODE_RE = re.compile(r"process completed with exit code\b", re.IGNORECASE)
+_EXIT_CODE_ZERO_RE = re.compile(r"process completed with exit code 0\b", re.IGNORECASE)
+_SECOND_LENGTH = len("2026-12-27T20:47:28")
 _SCAFFOLDING_LINE_RE = re.compile(
     r"^(?:"
     r"\[command\]"
@@ -328,16 +330,22 @@ def format_affected_repos(jobs: Sequence[Mapping[str, Any]] | None) -> str:
     return NO_REPO_FAILED_MESSAGE
 
 
-def find_failed_step_name(job: Mapping[str, Any]) -> str:
-    """Return the first failed step name in ``job``, or ``unknown step``."""
+def _find_failed_step(job: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """Return the first named step in ``job`` that failed."""
     steps = job.get("steps")
     if isinstance(steps, Sequence) and not isinstance(steps, (str, bytes)):
         for step in steps:
             if isinstance(step, Mapping) and step.get("conclusion") in _FAILED_CONCLUSIONS:
                 name = step.get("name")
                 if isinstance(name, str) and name.strip():
-                    return name.strip()
-    return "unknown step"
+                    return step
+    return None
+
+
+def find_failed_step_name(job: Mapping[str, Any]) -> str:
+    """Return the first failed step name in ``job``, or ``unknown step``."""
+    step = _find_failed_step(job)
+    return "unknown step" if step is None else str(step["name"]).strip()
 
 
 def _clean_log_line(raw_line: str) -> str:
@@ -384,6 +392,110 @@ def _is_secondary_error_line(line: str) -> bool:
     if stripped.startswith("- ") or stripped[0] in "{[\"'":
         return False
     return bool(_ERROR_LINE_RE.search(stripped))
+
+
+def _split_log_into_step_blocks(log_text: str) -> list[list[tuple[str, str]]]:
+    """Split a job log where the runner announces a step, as ``(second, raw line)`` pairs.
+
+    Composite actions announce each inner step too, so one step may own several blocks.
+    """
+    blocks: list[list[tuple[str, str]]] = [[]]
+    second = ""
+    for raw_line in log_text.splitlines():
+        line = raw_line.lstrip("\ufeff")
+        if _TIMESTAMP_PREFIX_RE.match(line):
+            second = line[:_SECOND_LENGTH]
+        clean = _clean_log_line(raw_line)
+        if clean.startswith("##[group]Run "):
+            blocks.append([])
+        elif clean in {"Post job cleanup.", "Post job cleanup"}:
+            # Blank the header: extract_error_excerpt() stops reading at it, which would
+            # hide the error of a failed post step.
+            blocks.append([(second, "")])
+            continue
+        blocks[-1].append((second, raw_line))
+    return [block for block in blocks if block]
+
+
+def _has_error_marker(block: Sequence[tuple[str, str]]) -> bool:
+    return any(_clean_log_line(raw_line).startswith("##[error]") for _, raw_line in block)
+
+
+def _log_text_by_step_time(
+    log_text: str, steps: Sequence[Mapping[str, Any]], failed_idx: int
+) -> str | None:
+    """Return the failed step's block, or ``None`` when the log or step has no timestamps.
+
+    The jobs API only reports whole seconds, so neighbouring steps can share the window.
+    Steps that ran earlier but started in the same second are skipped by count, and the
+    first remaining block with an ``##[error]`` line belongs to the failed step.
+    """
+    started = str(steps[failed_idx].get("started_at") or "")[:_SECOND_LENGTH]
+    completed = str(steps[failed_idx].get("completed_at") or "")[:_SECOND_LENGTH]
+    blocks = _split_log_into_step_blocks(log_text)
+    if not started or not completed or not any(block[-1][0] for block in blocks):
+        return None
+
+    same_second = sum(
+        str(step.get("started_at") or "").startswith(started) and step.get("name") != "Set up job"
+        for step in steps[:failed_idx]
+    )
+    candidates = [block for block in blocks if started <= block[0][0] <= completed][same_second:]
+    # A step that fails before it is announced logs its error at the end of the previous block.
+    for block in blocks:
+        if block[0][0] < started:
+            candidates.append([entry for entry in block if started <= entry[0] <= completed])
+
+    for block in candidates:
+        if _has_error_marker(block):
+            return "\n".join(raw_line for _, raw_line in block)
+    return ""
+
+
+def _log_text_by_exit_marker(
+    log_text: str, steps: Sequence[Mapping[str, Any]], failed_idx: int
+) -> str:
+    """Return the failed step's log using only ``Process completed with exit code`` lines."""
+    segments: list[str] = []
+    failing: list[str] = []
+    current: list[str] = []
+    for raw_line in log_text.splitlines():
+        current.append(raw_line)
+        clean = _clean_log_line(raw_line)
+        if _EXIT_CODE_RE.search(clean):
+            segments.append("\n".join(current))
+            if not _EXIT_CODE_ZERO_RE.search(clean):
+                failing.append(segments[-1])
+            current = []
+    if not failing:
+        return log_text
+    if len(segments) == len(steps):
+        return segments[failed_idx]
+    # Successful steps usually print no marker, so positions only line up among failures.
+    if len(failing) == sum(step.get("conclusion") in _FAILED_CONCLUSIONS for step in steps):
+        return failing[0]
+    return ""
+
+
+def log_text_for_failed_step(log_text: str, job: Mapping[str, Any]) -> str:
+    """Return the part of the job log written by the step ``find_failed_step_name`` names.
+
+    Returns an empty string when the log cannot be attributed to that step, so the alarm
+    reports an unreadable cause instead of quoting another step's output.
+    """
+    failed_step = _find_failed_step(job)
+    if failed_step is None:
+        return log_text
+    steps = [
+        step
+        for step in job["steps"]
+        if isinstance(step, Mapping) and step.get("conclusion") not in {None, "skipped"}
+    ]
+    failed_idx = next(idx for idx, step in enumerate(steps) if step is failed_step)
+    by_time = _log_text_by_step_time(log_text, steps, failed_idx)
+    if by_time is not None:
+        return by_time
+    return _log_text_by_exit_marker(log_text, steps, failed_idx)
 
 
 def extract_error_excerpt(
@@ -572,7 +684,8 @@ def describe_sync_failure(
             )
             continue
 
-        excerpt = tuple(extract_error_excerpt(log_text, max_following_lines=max_following_lines))
+        step_log = log_text_for_failed_step(log_text, job)
+        excerpt = tuple(extract_error_excerpt(step_log, max_following_lines=max_following_lines))
         details.append(
             FailedJobDetail(
                 job_name=job_name,
