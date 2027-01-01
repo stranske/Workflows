@@ -102,7 +102,12 @@ def _seed_maint68_workflows(repo: Path) -> None:
 
 
 def _run_maint68_copy(
-    tmp_path: Path, plan: dict, *, repo: str = "stranske/Example", plan_scope: str = "full"
+    tmp_path: Path,
+    plan: dict,
+    *,
+    repo: str = "stranske/Example",
+    plan_scope: str = "full",
+    dry_run: bool = False,
 ) -> Path:
     root = Path(__file__).resolve().parents[2]
     (tmp_path / "manifest.json").write_text(json.dumps(plan), encoding="utf-8")
@@ -118,7 +123,7 @@ def _run_maint68_copy(
             **os.environ,
             "CURRENT_REPO": repo,
             "GITHUB_REPOSITORY": "stranske/Workflows",
-            "DRY_RUN": "false",
+            "DRY_RUN": str(dry_run).lower(),
             "FORCE": "false",
             "PLAN_SCOPE": plan_scope,
             "GITHUB_OUTPUT": str(output),
@@ -183,6 +188,61 @@ def test_maint_68_copy_step_keeps_product_edit(tmp_path: Path, via_directory: bo
     synced = synced_path.read_text(encoding="utf-8")
     assert "A discrepancy ID is compact JSON of fact_key" in synced
     assert "Each manifest names its source commit." in synced
+
+
+def test_maint_68_dry_run_trip_planner_ledger_b007_edit(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[2]
+    source = "scripts/ledger_validate.py"
+    workflows_text = (root / source).read_text(encoding="utf-8")
+    old_loop = "for ledger_key, problems in results.items():"
+    previous_text = workflows_text.replace(
+        "for problems in results.values():", f"{old_loop}  # noqa: B007", 1
+    )
+    product_text = previous_text.replace(f"{old_loop}  # noqa: B007", old_loop, 1)
+    repo = _workflows_repo(
+        tmp_path, source, versions=(previous_text, workflows_text), seed_maint68=True
+    )
+    consumer = tmp_path / "consumer"
+    target = consumer / source
+    target.parent.mkdir(parents=True)
+    target.write_text(product_text, encoding="utf-8")
+    _git(consumer, "init", "-q", "-b", "main")
+    _git(consumer, "add", source)
+    _git(
+        consumer,
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "product edit",
+    )
+
+    base, head, changed_paths = changed_paths_for_range(repo, "HEAD^", "HEAD")
+    plan, scope = select_plan(
+        compile_manifest(root / ".github/sync-manifest.yml").to_plan(),
+        mode="source-delta",
+        changed_paths=changed_paths,
+        base_sha=base,
+        source_commit=head,
+    )
+    assert scope["selected_targets"] == [source]
+    _run_maint68_copy(
+        tmp_path, plan, repo="stranske/trip-planner", plan_scope="source-delta", dry_run=True
+    )
+
+    result = json.loads((tmp_path / "product_edits.json").read_text(encoding="utf-8"))
+    (edit,) = result["product_edits"]
+    assert (edit["source"], edit["target"], edit["action"]) == (
+        source,
+        source,
+        dpe.ACTION_UNCHANGED,
+    )
+    assert (tmp_path / "github_output").read_text(encoding="utf-8").splitlines() == [
+        "changes_count=0",
+        "has_changes=false",
+    ]
 
 
 def test_product_edit_survives_template_copy(tmp_path: Path) -> None:
