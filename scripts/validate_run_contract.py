@@ -928,6 +928,7 @@ def validate_identity_maps(*, paths: list[Path], schema_dir: Path) -> Report:
         if not isinstance(entity_type, str) or not isinstance(entries, list):
             continue
 
+        intake_publisher = document.get("publisher") == "stranske/Inv-Man-Intake"
         seen_canonical_ids: set[str] = set()
         for idx, entry in enumerate(entries):
             if not isinstance(entry, dict):
@@ -978,10 +979,10 @@ def validate_identity_maps(*, paths: list[Path], schema_dir: Path) -> Report:
                         f"{entry_prefix}canonical_id",
                     )
                 elif expected is None and not key.startswith("unresolved_"):
-                    publisher = document.get("publisher")
                     confidence = entry.get("confidence")
+                    # Intake publishes provisional name-based IDs before registry resolution.
                     intake_name_anchored = (
-                        publisher == "stranske/Inv-Man-Intake"
+                        intake_publisher
                         and isinstance(confidence, (int, float))
                         and not isinstance(confidence, bool)
                         and 0 <= confidence < 1.0

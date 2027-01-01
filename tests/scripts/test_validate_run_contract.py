@@ -1140,6 +1140,27 @@ def test_sync_manifest_ships_identity_map_schema_for_default_cli(
         assert "/entries/0/canonical_id" in result.stderr
 
 
+def test_identity_map_intake_fallback_checks_publisher_per_file(tmp_path: Path) -> None:
+    intake_path = tmp_path / "intake.json"
+    other_path = tmp_path / "other.json"
+    payload = _minimal_identity_map_payload()
+    payload["entries"][0].update(canonical_id="manager:test_manager", confidence=0.9)
+    payload["publisher"] = "stranske/Inv-Man-Intake"
+    intake_path.write_text(json.dumps(payload), encoding="utf-8")
+    payload["publisher"] = "stranske/Pension-Data"
+    other_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    report = vrc.validate_identity_maps(paths=[intake_path, other_path], schema_dir=SCHEMA_DIR)
+
+    assert not report.conformant
+    assert [(violation.path, violation.message) for violation in report.violations] == [
+        (
+            f"{other_path}:/entries/0/canonical_id",
+            "manager without CIK or CRD requires an unresolved canonical_id",
+        ),
+    ]
+
+
 def test_main_rejects_ambiguous_or_missing_envelope_arguments() -> None:
     with pytest.raises(SystemExit, match="2"):
         vrc.main(["--evidence-objects", "one.json", "--tracked-variables", "two.json"])
