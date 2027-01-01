@@ -3303,6 +3303,67 @@ def test_identity_map_validator_accepts_map_without_resolved(tmp_path: Path) -> 
     assert mod.main(["--identity-map", str(path), "--schema-dir", str(SCHEMA_DIR)]) == 0
 
 
+@pytest.mark.parametrize(
+    ("publisher", "confidence", "entry_overrides", "error_field"),
+    [
+        pytest.param("stranske/Inv-Man-Intake", 0.9, {}, None, id="intake-fallback"),
+        pytest.param("stranske/Inv-Man-Intake", 0, {}, None, id="zero-confidence"),
+        pytest.param("stranske/Inv-Man-Intake", 1.0, {}, "canonical_id", id="full-confidence"),
+        pytest.param("stranske/Pension-Data", 0.9, {}, "canonical_id", id="other-publisher"),
+        pytest.param("stranske/Inv-Man-Intake", "0.9", {}, "confidence", id="non-numeric"),
+        pytest.param("stranske/Inv-Man-Intake", False, {}, "confidence", id="boolean"),
+        pytest.param("stranske/Inv-Man-Intake", 10**400, {}, "confidence", id="oversized-integer"),
+        pytest.param(
+            "stranske/Inv-Man-Intake", 0.9, {"resolved": False}, "resolved", id="resolved-flag"
+        ),
+        pytest.param(
+            "stranske/Inv-Man-Intake",
+            0.9,
+            {"registry_ids": {"cik": "0001067983"}},
+            "canonical_id",
+            id="registry-id-takes-precedence",
+        ),
+    ],
+)
+def test_identity_map_intake_name_anchored_manager(
+    tmp_path: Path,
+    publisher: str,
+    confidence: object,
+    entry_overrides: dict[str, object],
+    error_field: str | None,
+) -> None:
+    mod = _import_validator()
+    path = tmp_path / "identity_map.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": "identity-map/v1",
+                "entity_type": "manager",
+                "publisher": publisher,
+                "published_at": "2024-06-30T12:00:00Z",
+                "entries": [
+                    {
+                        "canonical_id": "manager:summit_arc_advisors",
+                        "aliases": ["Summit Arc Advisors LLC"],
+                        "native_keys": {"name": "Summit Arc Advisors LLC"},
+                        "confidence": confidence,
+                        **entry_overrides,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    report = mod.validate_identity_maps(paths=[path], schema_dir=SCHEMA_DIR)
+
+    if error_field is None:
+        assert report.conformant, report.violations
+    else:
+        assert not report.conformant
+        assert any(v.path == f"{path}:/entries/0/{error_field}" for v in report.violations)
+
+
 def test_standalone_validators_and_evidence_paths_fail_closed_on_unreadable_inputs(
     tmp_path: Path,
 ) -> None:

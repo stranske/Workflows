@@ -971,6 +971,11 @@ def validate_identity_maps(*, paths: list[Path], schema_dir: Path) -> Report:
                 elif isinstance(crd, str):
                     expected = f"manager:crd_{crd}"
                 else:
+                    confidence = entry.get("confidence")
+                    if isinstance(confidence, int) and not 0 <= confidence <= 1:
+                        # The schema already rejected this value. Very large integers
+                        # would overflow the name-anchored fallback's float conversion.
+                        continue
                     expected = None
                 if expected is not None and cid != expected:
                     report.fail(
@@ -978,10 +983,18 @@ def validate_identity_maps(*, paths: list[Path], schema_dir: Path) -> Report:
                         f"{entry_prefix}canonical_id",
                     )
                 elif expected is None and not key.startswith("unresolved_"):
-                    report.fail(
-                        "manager without CIK or CRD requires an unresolved canonical_id",
-                        f"{entry_prefix}canonical_id",
+                    publisher = document.get("publisher")
+                    confidence = entry.get("confidence")
+                    intake_name_anchored = (
+                        publisher == "stranske/Inv-Man-Intake"
+                        and isinstance(confidence, (int, float))
+                        and float(confidence) < 1.0
                     )
+                    if not intake_name_anchored:
+                        report.fail(
+                            "manager without CIK or CRD requires an unresolved canonical_id",
+                            f"{entry_prefix}canonical_id",
+                        )
     return report
 
 
