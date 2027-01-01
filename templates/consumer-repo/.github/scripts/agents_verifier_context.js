@@ -269,6 +269,30 @@ function resolveGateDeliberateBreakBindings(acceptanceTexts) {
   }
 }
 
+// A repository owns its Gate, so the artifact is owed only where that Gate uploads it. The base is
+// read as well as the head: a pull request cannot drop the obligation by removing the upload step.
+// An unreadable Gate keeps the obligation.
+async function gateUploadsDeliberateBreakArtifact({ github, core, owner, repo, binding, refs }) {
+  const known = refs.filter(ref => isValidSha(ref));
+  if (known.length !== refs.length || !github?.rest?.repos?.getContent) return true;
+  const uploads = text => text.split('\n').some(line =>
+    line.match(/^\s*name:\s*(['"]?)([^'"\s]+)\1\s*(?:#.*)?$/)?.[2] === binding.artifact_name);
+  for (const ref of new Set(known)) {
+    try {
+      const { data } = await github.rest.repos.getContent({
+        owner, repo, path: binding.workflow_path, ref, request: { timeout: 15000 },
+      });
+      if (data?.encoding !== 'base64' || typeof data.content !== 'string') return true;
+      if (uploads(Buffer.from(data.content, 'base64').toString('utf8'))) return true;
+    } catch (error) {
+      if (error?.status === 404) continue;
+      core?.warning?.(`Gate workflow unreadable at ${ref}: ${error?.message || error}`);
+      return true;
+    }
+  }
+  return false;
+}
+
 function buildGateContextSourceObligations(acceptanceCriteriaTexts) {
   const resolved = resolveGateDeliberateBreakBindings(acceptanceCriteriaTexts);
   if (resolved?.__gateBindingsUnavailable) {
@@ -1456,8 +1480,16 @@ async function fetchVerifierEvidence({
     ? requiredEvidenceChannels : new Set(['comments', 'artifacts']);
   const gateBindingsResolved = resolveGateDeliberateBreakBindings(evidenceTexts);
   const gateBindingsClassificationUnavailable = gateBindingsResolved?.__gateBindingsUnavailable === true;
-  const gateDeliberateBreakBindings = gateBindingsClassificationUnavailable ? [] : gateBindingsResolved;
+  let gateDeliberateBreakBindings = gateBindingsClassificationUnavailable ? [] : gateBindingsResolved;
   const diagnostics = { counters: { comment_pages: 0, comment_records: 0, comment_chars: 0, body_chars: 0, artifact_chars: 0, run_pages: 0, run_records: 0, artifact_pages: 0, artifact_records: 0, archive_bytes: 0, extracted_bytes: 0, entries: 0, unsupported_payloads: 0, provenance_failures: 0 }, failures: [] };
+  if (gateDeliberateBreakBindings.length && !(await gateUploadsDeliberateBreakArtifact({
+    github, core, owner, repo, binding: gateDeliberateBreakBindings[0],
+    refs: [pullRequest?.base?.sha, pullRequest?.head?.sha],
+  }))) {
+    diagnostics.gate_deliberate_break_not_produced = gateDeliberateBreakBindings[0].workflow_path;
+    core?.info?.('This repository\'s Gate uploads no deliberate-break artifact; none is required.');
+    gateDeliberateBreakBindings = [];
+  }
   if (gateDeliberateBreakBindings.length) {
     diagnostics.gate_context_sources = gateDeliberateBreakBindings;
   }
@@ -1776,6 +1808,9 @@ async function fetchVerifierEvidence({
     }
   }
   const unresolvedCitedArtifactIds = new Set(citedArtifactIds);
+  const citedArtifactRunIds = new Map(prEvidenceLines.flatMap(text =>
+    [...String(text || '').matchAll(/\/actions\/runs\/(\d+)\/artifacts\/(\d+)(?!\d)/g)]
+      .map(match => [Number(match[2]), Number(match[1])])));
   const unresolvedArtifactDiscoveryFailures = [];
   const citedRunIds = new Set(extractReferencedRunIds(prEvidenceLines));
   const explicitEvidenceRunIds = new Set(citedRunIds);
@@ -1812,6 +1847,7 @@ async function fetchVerifierEvidence({
   const pendingManualBindings = new Map();
   const historicalBaselineBindings = new Map();
   const historicalExplicitRunIds = new Set();
+  const historicalPrBindings = new Map();
   const seenRunIds = new Set();
   let artifactIncomplete = allRunIds.length > referencedRunIds.length;
   if (artifactIncomplete) unresolvedArtifactDiscoveryFailures.push(
@@ -1915,6 +1951,7 @@ async function fetchVerifierEvidence({
           });
           if (historical) {
             historicalExplicitRunIds.add(runId);
+            historicalPrBindings.set(runId, historical);
             Object.assign(lookup, {status: 'authenticated', head_sha: runHeadSha,
               run_attempt: workflowRun.run_attempt, conclusion: workflowRun.conclusion,
               evidence_role: 'historical-pr-evidence', historical_binding: historical});
@@ -2247,6 +2284,9 @@ async function fetchVerifierEvidence({
           ...(downstreamBinding ? {evidence_role: 'downstream-evidence', downstream_binding: downstreamBinding} : {}),
           ...(historicalBaselineBindings.has(runId) ? {
             evidence_role: 'historical-baseline', historical_binding: historicalBaselineBindings.get(runId),
+          } : {}),
+          ...(historicalPrBindings.has(runId) ? {
+            evidence_role: 'historical-pr-evidence', historical_binding: historicalPrBindings.get(runId),
           } : {}) };
         diagnostics.archive_inventory.push(capture);
         const gateDeliberateBreakArtifact = gateDeliberateBreakBindings.length
@@ -2431,6 +2471,9 @@ async function fetchVerifierEvidence({
             ...(historicalBaselineBindings.has(runId) ? {
               evidence_role: 'historical-baseline', historical_binding: historicalBaselineBindings.get(runId),
             } : {}),
+            ...(historicalPrBindings.has(runId) ? {
+              evidence_role: 'historical-pr-evidence', historical_binding: historicalPrBindings.get(runId),
+            } : {}),
           });
         }
       }
@@ -2450,7 +2493,29 @@ async function fetchVerifierEvidence({
       diagnostics.counters.provenance_failures+=1;
     }
   }
+  // Artifacts of an older run of this pull request are not read unless selected. Such a citation is
+  // settled once GitHub confirms that the run holds the artifact; otherwise it is missing proof.
+  for (const artifactId of [...unresolvedCitedArtifactIds]) {
+    const runId = citedArtifactRunIds.get(artifactId);
+    if (!historicalExplicitRunIds.has(runId) || selectedRunIds.has(runId)) continue;
+    try {
+      const { data } = await github.rest.actions.getArtifact({
+        owner, repo, artifact_id: artifactId, request: { timeout: 15000 },
+      });
+      if (data?.id === artifactId && data.workflow_run?.id === runId) {
+        unresolvedCitedArtifactIds.delete(artifactId);
+      }
+    } catch (error) {
+      core?.warning?.(`Cited artifact ${artifactId} of run ${runId} not confirmed: ${error.message}`);
+    }
+  }
   if (unresolvedCitedArtifactIds.size > 0) {
+    artifactIncomplete = true;
+    for (const artifactId of unresolvedCitedArtifactIds) {
+      const detail = `cited artifact ${artifactId} was not found in any inspected run`;
+      fail('artifacts', 'cited_artifact_missing', detail, { required_material: true, artifact_id: artifactId });
+      artifacts.reason ||= detail;
+    }
     for (const failure of unresolvedArtifactDiscoveryFailures) {
       failure.required_material = true;
     }
@@ -2580,6 +2645,7 @@ function formatVerifierEvidence(evidence) {
       if (artifact.evidence_role === 'downstream-evidence') lines.push(
         `Downstream evidence: ${artifact.repository} at ${artifact.head_sha}; not current-revision proof. Acceptance relevance remains to be evaluated.`, '');
       if (artifact.evidence_role === 'historical-baseline') lines.push('Historical baseline — not current-revision proof; acceptance relevance remains to be evaluated.', '');
+      if (artifact.evidence_role === 'historical-pr-evidence') lines.push('Older run of this pull request — not current-revision proof; acceptance relevance remains to be evaluated.', '');
       lines.push(`#### Run ${artifact.runId}: ${artifact.name}${artifact.url ? ` — ${artifact.url}` : ''}`, '', 'Untrusted workflow artifact:', fenceUntrustedEvidence(artifact.text), '');
     }
   }

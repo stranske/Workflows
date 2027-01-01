@@ -50,6 +50,9 @@ def _publish_scenario(
     pull_requests=None,
     open_prs=None,
     pr=None,
+    run_fields=None,
+    status_created_at=None,
+    extra_jobs=(),
 ):
     if pr is None:
         pr = {
@@ -73,6 +76,7 @@ def _publish_scenario(
         "conclusion": "success",
         "html_url": "https://example.test/runs/9",
         "pull_requests": [{"number": 4}] if pull_requests is None else pull_requests,
+        **(run_fields or {}),
     }
     scenario = {
         "initialRun": initial_run,
@@ -85,6 +89,7 @@ def _publish_scenario(
                     "context": "Gate / gate",
                     "state": bound_state if bound_state is not None else "success",
                     "target_url": "https://example.test/runs/9",
+                    "created_at": status_created_at,
                 }
             ]
             if replay or bound_state is not None
@@ -121,7 +126,8 @@ const github = {{
     actions: {{
       getWorkflowRun: async () => ({{data: runReads++ === 0 ? scenario.initialRun : currentRun}}),
       getWorkflow: endpoint({{id: 7, path: '.github/workflows/pr-00-gate.yml'}}),
-      listJobsForWorkflowRunAttempt: endpoint([{{name: {json.dumps(summary_name)}, status: 'completed', conclusion: 'success'}}]),
+      listJobsForWorkflowRunAttempt: endpoint([{{name: {json.dumps(summary_name)}, status: 'completed', conclusion: 'success'}},
+        ...{json.dumps(list(extra_jobs))}]),
       listWorkflowRuns: async () => ({{data: statusRead && scenario.statusReadDrift === 'newer-run'
         ? [scenario.initialRun, {{...scenario.initialRun, id: 10, run_number: 6}}]
         : [scenario.initialRun]}}),
@@ -332,10 +338,69 @@ def test_fork_gate_status_replaces_terminal_status_bound_to_same_run_url():
 
 
 def test_same_repo_leaves_bound_status_alone_when_state_differs_from_final_verdict():
-    for differing_state in ("failure", "error", "pending"):
+    for differing_state in ("failure", "error"):
         outcome = _publish_scenario(same_repo=True, bound_state=differing_state)
         assert outcome["result"]["state"] == "success", outcome
         assert outcome["writes"] == [], outcome
+
+
+@pytest.mark.parametrize("conclusion", ["success", "failure"])
+def test_same_repo_replaces_a_fallback_pending_of_a_finished_run(conclusion):
+    """The Gate falls back to pending without a verdict; nothing else would replace it."""
+    outcome = _publish_scenario(
+        same_repo=True, bound_state="pending", run_fields={"conclusion": conclusion}
+    )
+    assert [write["state"] for write in outcome["writes"]] == [conclusion], outcome
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"run_fields": {"conclusion": "cancelled"}},
+        {
+            "run_fields": {"conclusion": "failure"},
+            "extra_jobs": [{"name": "test", "status": "completed", "conclusion": "cancelled"}],
+        },
+    ],
+)
+def test_same_repo_keeps_the_pending_of_a_cancelled_run_that_awaits_a_rerun(case):
+    outcome = _publish_scenario(same_repo=True, bound_state="pending", **case)
+    assert outcome["writes"] == [], outcome
+
+
+@pytest.mark.parametrize("same_repo", [False, True])
+def test_a_status_from_an_earlier_attempt_does_not_stand_for_the_rerun(same_repo):
+    """A rerun keeps the run ID and URL, so only the status time tells the attempts apart."""
+    rerun = {"run_attempt": 2, "run_started_at": "2027-01-01T01:00:00Z"}
+    for stale_state in ("failure", "success"):
+        before = _publish_scenario(
+            same_repo=same_repo,
+            bound_state=stale_state,
+            run_fields=rerun,
+            status_created_at="2027-01-01T00:30:00Z",
+        )
+        assert [write["state"] for write in before["writes"]] == ["success"], before
+    during = _publish_scenario(
+        same_repo=same_repo,
+        bound_state="success",
+        run_fields=rerun,
+        status_created_at="2027-01-01T01:10:00Z",
+    )
+    assert during["writes"] == [], during
+
+
+def test_a_rerun_in_progress_replaces_the_earlier_green_status_on_a_fork():
+    outcome = _publish_scenario(
+        bound_state="success",
+        run_fields={
+            "run_attempt": 2,
+            "run_started_at": "2027-01-01T01:00:00Z",
+            "status": "in_progress",
+            "conclusion": None,
+        },
+        status_created_at="2027-01-01T00:30:00Z",
+    )
+    assert [write["state"] for write in outcome["writes"]] == ["pending"], outcome
 
 
 def test_a_verdict_hidden_by_the_pending_placeholder_is_published_again():

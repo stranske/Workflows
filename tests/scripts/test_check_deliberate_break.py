@@ -1240,6 +1240,24 @@ def test_nested_function_assertions_do_not_preserve_parent_counts() -> None:
     assert head["test_outer"] == 0
 
 
+@pytest.mark.parametrize(
+    "block", ["if enabled:", "for item in items:", "with context():", "try:", "match value:"]
+)
+@pytest.mark.parametrize("definition", ["def", "async def"])
+def test_assertions_moved_into_a_function_defined_inside_a_block_are_not_counted(
+    block: str, definition: str
+) -> None:
+    inner = "        case 1:\n            " if block.startswith("match") else "        "
+    tail = "    finally:\n        pass\n" if block == "try:" else ""
+    step = " " * (len(inner.rsplit("\n", 1)[-1]) + 4)
+    direct = f"def test_outer():\n    {block}\n{inner}assert ready\n{tail}"
+    moved = (
+        f"def test_outer():\n    {block}\n{inner}{definition} unused():\n{step}assert ready\n{tail}"
+    )
+    assert deliberate_break._test_function_checks(direct) == {"test_outer": 1}
+    assert deliberate_break._test_function_checks(moved) == {"test_outer": 0}
+
+
 def test_module_level_assertion_removal_still_reported_with_new_deliberate_test(
     tmp_path, monkeypatch
 ) -> None:
