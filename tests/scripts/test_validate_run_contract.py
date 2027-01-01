@@ -1074,8 +1074,25 @@ def _minimal_identity_map_payload() -> dict:
     }
 
 
+@pytest.mark.parametrize(
+    ("publisher", "canonical_id", "confidence", "expected_exit"),
+    [
+        pytest.param("stranske/Workflows", "manager:unresolved_test", 1.0, 0, id="unresolved"),
+        pytest.param("stranske/Inv-Man-Intake", "manager:test_manager", 0.9, 0, id="intake"),
+        pytest.param(
+            "stranske/Inv-Man-Intake", "manager:test_manager", 1.0, 1, id="full-confidence"
+        ),
+        pytest.param("stranske/Workflows", "manager:test_manager", 0.9, 1, id="other-publisher"),
+    ],
+)
 def test_sync_manifest_ships_identity_map_schema_for_default_cli(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+    publisher: str,
+    canonical_id: str,
+    confidence: float,
+    expected_exit: int,
 ) -> None:
     """Consumer sync must bundle identity-map-v1.schema.json for --identity-map without --schema-dir."""
     manifest = yaml.safe_load((ROOT / ".github" / "sync-manifest.yml").read_text(encoding="utf-8"))
@@ -1106,7 +1123,10 @@ def test_sync_manifest_ships_identity_map_schema_for_default_cli(
         encoding="utf-8",
     )
     map_path = repo_root / "identity_map.json"
-    map_path.write_text(json.dumps(_minimal_identity_map_payload()), encoding="utf-8")
+    payload = _minimal_identity_map_payload()
+    payload["publisher"] = publisher
+    payload["entries"][0].update(canonical_id=canonical_id, confidence=confidence)
+    map_path.write_text(json.dumps(payload), encoding="utf-8")
     monkeypatch.setattr(vrc, "__file__", str(scripts_dir / "validate_run_contract.py"))
 
     with pytest.raises(FileNotFoundError, match="identity-map-v1.schema.json"):
@@ -1116,7 +1136,12 @@ def test_sync_manifest_ships_identity_map_schema_for_default_cli(
         (ROOT / IDENTITY_MAP_SCHEMA).read_text(encoding="utf-8"),
         encoding="utf-8",
     )
-    assert vrc.main(["--identity-map", str(map_path)]) == 0
+    assert vrc.main(["--identity-map", str(map_path)]) == expected_exit
+    if expected_exit:
+        assert (
+            "manager without CIK or CRD requires an unresolved canonical_id"
+            in capsys.readouterr().err
+        )
 
 
 def test_main_rejects_ambiguous_or_missing_envelope_arguments() -> None:
