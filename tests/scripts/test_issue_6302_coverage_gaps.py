@@ -421,23 +421,27 @@ def test_cmd_assemble_rejects_deployed_correction_sidecar(monkeypatch: pytest.Mo
 class _CommentPageApi:
     repo = "owner/repo"
 
-    def __init__(self, nodes: list[dict[str, Any]]) -> None:
-        self.nodes = nodes
+    def __init__(self, pages: dict[str | None, tuple[list[dict[str, Any]], str | None]]) -> None:
+        self.pages = pages
         self.calls: list[tuple[str, str]] = []
 
     def request(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
         self.calls.append((method, path))
         if path != "/graphql":
             return {"id": 42, "node_id": "N_42"}
+        assert body is not None
+        if body["query"].startswith("mutation"):
+            return {"data": {"minimizeComment": {"minimizedComment": {"isMinimized": True}}}}
+        nodes, previous_cursor = self.pages[body["variables"]["cursor"]]
         return {
             "data": {
                 "repository": {
                     "pullRequest": {
                         "comments": {
-                            "nodes": self.nodes,
+                            "nodes": nodes,
                             "pageInfo": {
-                                "hasPreviousPage": False,
-                                "startCursor": None,
+                                "hasPreviousPage": previous_cursor is not None,
+                                "startCursor": previous_cursor,
                                 "hasNextPage": False,
                                 "endCursor": None,
                             },
@@ -477,26 +481,18 @@ def test_write_completion_immutable_respects_newer_reservation_identity() -> Non
         {"provider": "codex", "pr_number": 3, "status": "pending", "reservation_id": "other"},
         marker_prefix=runner_core.RESERVATION_MARKER_PREFIX,
     )
-    api = _CommentPageApi(
-        [
-            {
-                "fullDatabaseId": 1,
-                "body": existing_completion,
-                "author": {"login": "github-actions", "__typename": "Bot"},
-                "authorAssociation": "NONE",
-            },
-            {
-                "fullDatabaseId": 2,
-                "body": reservation_new,
-                "author": {"login": "github-actions", "__typename": "Bot"},
-                "authorAssociation": "NONE",
-            },
-        ]
-    )
+    receipt_node = {
+        "fullDatabaseId": 1,
+        "body": existing_completion,
+        "author": {"login": "github-actions", "__typename": "Bot"},
+        "authorAssociation": "NONE",
+    }
+    reservation_node = {**receipt_node, "fullDatabaseId": 2, "body": reservation_new}
+    api = _CommentPageApi({None: ([reservation_node], "older"), "older": ([receipt_node], None)})
     storage = runner_core.PrCommentRunnerStorage(api)  # type: ignore[arg-type]
-    assert storage.write_completion(3, "codex", record, immutable=True) is False
-    assert ("POST", "/repos/owner/repo/issues/3/comments") not in api.calls
-    assert not any(method == "PATCH" for method, _ in api.calls)
+    written = storage.write_completion(3, "codex", record, immutable=True)
+    assert api.calls == [("POST", "/graphql"), ("POST", "/graphql")]
+    assert written is False
 
     reservation_same = runner_core._build_marker(
         3,
@@ -505,20 +501,7 @@ def test_write_completion_immutable_respects_newer_reservation_identity() -> Non
         marker_prefix=runner_core.RESERVATION_MARKER_PREFIX,
     )
     api_same = _CommentPageApi(
-        [
-            {
-                "fullDatabaseId": 1,
-                "body": existing_completion,
-                "author": {"login": "github-actions", "__typename": "Bot"},
-                "authorAssociation": "NONE",
-            },
-            {
-                "fullDatabaseId": 2,
-                "body": reservation_same,
-                "author": {"login": "github-actions", "__typename": "Bot"},
-                "authorAssociation": "NONE",
-            },
-        ]
+        {None: ([receipt_node, {**reservation_node, "body": reservation_same}], None)}
     )
     storage_same = runner_core.PrCommentRunnerStorage(api_same)  # type: ignore[arg-type]
     assert storage_same.write_completion(3, "codex", record, immutable=True) is True
