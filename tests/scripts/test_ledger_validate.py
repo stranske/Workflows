@@ -907,8 +907,8 @@ def test_main_reports_no_ledgers(tmp_path: Path, monkeypatch, capsys) -> None:
     assert "No ledger files found." in capsys.readouterr().out
 
 
-def test_main_prints_errors_to_stderr(tmp_path: Path, monkeypatch, capsys) -> None:
-    ledger_validate = _load_module(monkeypatch, tmp_path)
+def test_cli_prints_errors_to_stderr_in_input_order(tmp_path: Path) -> None:
+    script = Path(__file__).resolve().parents[2] / "scripts" / "ledger_validate.py"
     first_ledger = tmp_path / "z.yml"
     first_ledger.write_text(
         "version: 0\nissue: invalid\nbase: main\nbranch: feature\ntasks: []\n",
@@ -917,12 +917,17 @@ def test_main_prints_errors_to_stderr(tmp_path: Path, monkeypatch, capsys) -> No
     second_ledger = tmp_path / "a.yml"
     second_ledger.write_text("[]\n", encoding="utf-8")
 
-    exit_code = ledger_validate.main([str(first_ledger), str(second_ledger)])
+    result = subprocess.run(
+        [sys.executable, str(script), str(first_ledger), str(second_ledger)],
+        cwd=script.parents[1],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
-    assert exit_code == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err.splitlines() == [
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr.splitlines() == [
         f"{first_ledger}: version must be 1",
         f"{first_ledger}: issue must be an integer",
         f"{first_ledger}: tasks must be a non-empty list",
