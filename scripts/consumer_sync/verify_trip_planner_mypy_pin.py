@@ -64,10 +64,20 @@ def main(argv: list[str] | None = None) -> int:
         consumer_path = f"repos/{CONSUMER}/contents/{SOURCE}"
         if _github_api(f"{consumer_path}?ref={merge_sha}", *RAW) != expected:
             raise ValueError(f"{CONSUMER}#{args.sync_pr} did not install the Workflows copy")
+        main_sha = (
+            _github_api(f"repos/{CONSUMER}/branches/main", "--jq", ".commit.sha").decode().strip()
+        )
+        if not main_sha:
+            raise ValueError(f"Could not resolve {CONSUMER} main")
+        comparison_path = f"repos/{CONSUMER}/compare/{merge_sha}...{main_sha}"
+        merge_base = _github_api(f"{comparison_path}?per_page=1", "--jq", ".merge_base_commit.sha")
+        if merge_base.decode().strip() != merge_sha:
+            raise ValueError(f"{CONSUMER} main does not contain sync PR #{args.sync_pr}")
         print(
             f"Verified sync merge: https://github.com/{CONSUMER}/pull/{args.sync_pr} ({merge_sha})"
         )
-        published = _github_api(f"{consumer_path}?ref=main", *RAW)
+        print(f"Checking {CONSUMER} main at {main_sha}")
+        published = _github_api(f"{consumer_path}?ref={main_sha}", *RAW)
         with TemporaryDirectory() as directory:
             workflows_file = Path(directory) / "workflows.py"
             consumer_file = Path(directory) / "trip-planner.py"

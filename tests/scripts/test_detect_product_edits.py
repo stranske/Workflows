@@ -1001,6 +1001,8 @@ def test_maint_68_replaces_recorded_program_conflict(
         ("unrelated-pr", 1, "must be a Maint 68 sync PR merged into main"),
         ("missing-sync-path", 1, "did not change tools/resolve_mypy_pin.py"),
         ("wrong-merge-copy", 1, "did not install the Workflows copy"),
+        ("missing-main", 1, "Could not resolve stranske/trip-planner main"),
+        ("sync-outside-main", 1, "main does not contain sync PR #123"),
         ("extra-newline", 1, "diff exit status: 1"),
         ("stale-source", 1, "Workflows origin/main is stale"),
         ("download-failed", 1, "Verification failed"),
@@ -1027,6 +1029,8 @@ def test_verify_trip_planner_mypy_pin(
     pr_path = "repos/stranske/trip-planner/pulls/123"
     consumer_path = f"repos/stranske/trip-planner/contents/{source}"
     merge_sha = "ab" * 20
+    main_sha = "cd" * 20
+    comparison_path = f"repos/stranske/trip-planner/compare/{merge_sha}...{main_sha}?per_page=1"
     requested_paths: list[str] = []
 
     def github_api(path: str, *args: str) -> bytes:
@@ -1053,10 +1057,16 @@ def test_verify_trip_planner_mypy_pin(
         if path == f"repos/stranske/Workflows/contents/{source}?ref=main":
             assert args == ("--jq", ".sha")
             return b"0" * len(source_blob) if scenario == "stale-source" else source_blob
+        if path == "repos/stranske/trip-planner/branches/main":
+            assert args == ("--jq", ".commit.sha")
+            return b"\n" if scenario == "missing-main" else f"{main_sha}\n".encode()
+        if path == comparison_path:
+            assert args == ("--jq", ".merge_base_commit.sha")
+            return b"ef" * 20 if scenario == "sync-outside-main" else f"{merge_sha}\n".encode()
         assert args == ("-H", "Accept: application/vnd.github.raw")
         if path == f"{consumer_path}?ref={merge_sha}":
             return b"# earlier pin\n" if scenario == "wrong-merge-copy" else published
-        assert path == f"{consumer_path}?ref=main"
+        assert path == f"{consumer_path}?ref={main_sha}"
         if scenario == "download-failed":
             raise subprocess.CalledProcessError(1, ["gh", "api"])
         return published + b"\n" if scenario == "extra-newline" else published
@@ -1067,9 +1077,11 @@ def test_verify_trip_planner_mypy_pin(
     output = capsys.readouterr()
     assert message in output.out + output.err
     assert requested_paths[0] == pr_path
-    assert (f"{consumer_path}?ref=main" in requested_paths) == (
-        scenario in {"match", "extra-newline", "download-failed", "shallow-checkout"}
-    )
+    if scenario in {"match", "extra-newline", "download-failed", "shallow-checkout"}:
+        assert requested_paths[-2:] == [comparison_path, f"{consumer_path}?ref={main_sha}"]
+        assert f"Checking stranske/trip-planner main at {main_sha}" in output.out
+    else:
+        assert f"{consumer_path}?ref={main_sha}" not in requested_paths
     assert ("diff exit status: 0" in output.out) == (scenario in {"match", "shallow-checkout"})
     assert ("detect():" in output.out) == (scenario in {"match", "shallow-checkout"})
 
