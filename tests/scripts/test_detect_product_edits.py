@@ -997,6 +997,7 @@ def test_maint_68_replaces_recorded_program_conflict(
     ("scenario", "exit_code", "message"),
     [
         ("match", 0, "detect(): not_edited"),
+        ("newer-main-copy", 0, "detect(): not_edited"),
         ("auto-match", 0, "detect(): not_edited"),
         ("auto-no-commit", 1, "No commit found for tools/resolve_mypy_pin.py"),
         ("auto-no-pr", 1, "Could not identify a single merged PR"),
@@ -1006,8 +1007,10 @@ def test_maint_68_replaces_recorded_program_conflict(
         ("sync-before-issue", 1, "must have merged after stranske/Workflows#6878 opened"),
         ("missing-sync-path", 1, "did not change tools/resolve_mypy_pin.py"),
         ("missing-sync-marker", 1, "has no valid Maint 68 run metadata"),
+        ("invalid-sync-source", 1, "has no valid Maint 68 run metadata"),
         ("wrong-sync-run", 1, "references a run from another workflow"),
         ("wrong-merge-copy", 1, "did not install the Workflows copy"),
+        ("merge-matches-only-current-main", 1, "did not install the Workflows copy"),
         ("missing-main", 1, "Could not resolve stranske/trip-planner main"),
         ("sync-outside-main", 1, "main does not contain sync PR #123"),
         ("extra-newline", 1, "diff exit status: 1"),
@@ -1028,7 +1031,12 @@ def test_verify_trip_planner_mypy_pin(
 ) -> None:
     source = verify_mypy_pin.SOURCE
     published = b'output_version = mypy_version or (matrix_version or "3.14")\n'
-    repo = _workflows_repo(tmp_path, source, versions=("# earlier pin\n", published.decode()))
+    earlier = b"# earlier pin\n"
+    repo = _workflows_repo(tmp_path, source, versions=(earlier.decode(), published.decode()))
+    source_ref = (
+        "HEAD^" if scenario in {"newer-main-copy", "merge-matches-only-current-main"} else "HEAD"
+    )
+    source_commit = _git(repo, "rev-parse", source_ref).strip()
     if scenario == "shallow-checkout":
         _git(tmp_path, "clone", "--depth", "1", repo.as_uri(), "shallow")
         repo = tmp_path / "shallow"
@@ -1051,6 +1059,7 @@ def test_verify_trip_planner_mypy_pin(
     metadata = {
         "schema": "workflows-consumer-sync-pr/v1",
         "source_repository": "stranske/Workflows",
+        "source_commit": "main" if scenario == "invalid-sync-source" else source_commit,
         "consumer_repo": "stranske/trip-planner",
         "sync_branch": "sync/workflows-delivery",
         "run_id": "456",
@@ -1131,7 +1140,7 @@ def test_verify_trip_planner_mypy_pin(
             return b"ef" * 20 if scenario == "sync-outside-main" else f"{merge_sha}\n".encode()
         assert args == ("-H", "Accept: application/vnd.github.raw")
         if path == f"{consumer_path}?ref={merge_sha}":
-            return b"# earlier pin\n" if scenario == "wrong-merge-copy" else published
+            return earlier if scenario in {"wrong-merge-copy", "newer-main-copy"} else published
         assert path == f"{consumer_path}?ref={main_sha}"
         if scenario == "download-failed":
             raise subprocess.CalledProcessError(1, ["gh", "api"])
@@ -1156,11 +1165,11 @@ def test_verify_trip_planner_mypy_pin(
         assert requested_paths[1] == pr_path
     if scenario == "sync-before-issue":
         assert requested_paths == [branches_path, pr_path, issue_path]
-    elif scenario == "missing-sync-marker":
+    elif scenario in {"missing-sync-marker", "invalid-sync-source"}:
         assert requested_paths[-1] == f"{pr_path}/files"
     elif scenario == "wrong-sync-run":
         assert requested_paths[-1] == run_path
-    if scenario in {"match", "auto-match", "source-changed", "consumer-changed"}:
+    if scenario in {"match", "newer-main-copy", "auto-match", "source-changed", "consumer-changed"}:
         assert requested_paths[requested_paths.index(comparison_path) + 1] == (
             f"{consumer_path}?ref={main_sha}"
         )
@@ -1177,9 +1186,18 @@ def test_verify_trip_planner_mypy_pin(
         assert f"{consumer_path}?ref={main_sha}" not in requested_paths
     assert ("diff exit status: 0" in output.out) == (
         scenario
-        in {"match", "auto-match", "shallow-checkout", "source-changed", "consumer-changed"}
+        in {
+            "match",
+            "newer-main-copy",
+            "auto-match",
+            "shallow-checkout",
+            "source-changed",
+            "consumer-changed",
+        }
     )
-    assert ("detect():" in output.out) == (scenario in {"match", "auto-match", "shallow-checkout"})
+    assert ("detect():" in output.out) == (
+        scenario in {"match", "newer-main-copy", "auto-match", "shallow-checkout"}
+    )
 
 
 def test_python_except_bracket_style_difference_is_copied(tmp_path: Path) -> None:

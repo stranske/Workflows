@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from datetime import datetime
@@ -63,7 +64,7 @@ def _find_sync_pr(main_sha: str) -> int:
     return int(matches[0])
 
 
-def _sync_merge(number: int) -> tuple[str, str]:
+def _sync_merge(number: int) -> tuple[str, str, str]:
     path = f"repos/{CONSUMER}/pulls/{number}"
     pr = json.loads(_github_api(path))
     if (
@@ -86,6 +87,7 @@ def _sync_merge(number: int) -> tuple[str, str]:
         raise ValueError(f"{CONSUMER}#{number} did not change {SOURCE}")
 
     metadata = read_sync_marker(pr.get("body") or "", "workflows-consumer-sync:v1")
+    source_commit = metadata.get("source_commit")
     run_id = metadata.get("run_id")
     run_attempt = metadata.get("run_attempt")
     if (
@@ -93,6 +95,8 @@ def _sync_merge(number: int) -> tuple[str, str]:
         or metadata.get("source_repository") != WORKFLOWS
         or metadata.get("consumer_repo") != CONSUMER
         or metadata.get("sync_branch") != pr["head"]["ref"]
+        or not isinstance(source_commit, str)
+        or not re.fullmatch(r"[0-9a-f]{40}", source_commit)
         or not isinstance(run_id, str)
         or not run_id.isascii()
         or not run_id.isdecimal()
@@ -107,7 +111,7 @@ def _sync_merge(number: int) -> tuple[str, str]:
     if workflow_path != f".github/workflows/{MAINT_68_WORKFLOW_FILE}":
         raise ValueError(f"{CONSUMER}#{number} references a run from another workflow")
     run_url = f"https://github.com/{WORKFLOWS}/actions/runs/{run_id}/attempts/{run_attempt}"
-    return pr["merge_commit_sha"], run_url
+    return pr["merge_commit_sha"], source_commit, run_url
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -126,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
         if not main_sha:
             raise ValueError(f"Could not resolve {CONSUMER} main")
         sync_pr = args.sync_pr if args.sync_pr is not None else _find_sync_pr(main_sha)
-        merge_sha, run_url = _sync_merge(sync_pr)
+        merge_sha, source_commit, run_url = _sync_merge(sync_pr)
         local_blob = subprocess.check_output(
             [*git, "rev-parse", "--verify", f"origin/main:{SOURCE}"]
         ).strip()
@@ -139,7 +143,8 @@ def main(argv: list[str] | None = None) -> int:
 
         expected = subprocess.check_output([*git, "show", local_blob.decode("ascii")])
         consumer_path = f"repos/{CONSUMER}/contents/{SOURCE}"
-        if _github_api(f"{consumer_path}?ref={merge_sha}", *RAW) != expected:
+        sync_source = subprocess.check_output([*git, "show", f"{source_commit}:{SOURCE}"])
+        if _github_api(f"{consumer_path}?ref={merge_sha}", *RAW) != sync_source:
             raise ValueError(f"{CONSUMER}#{sync_pr} did not install the Workflows copy")
         comparison_path = f"repos/{CONSUMER}/compare/{merge_sha}...{main_sha}"
         merge_base = _github_api(f"{comparison_path}?per_page=1", "--jq", ".merge_base_commit.sha")
@@ -147,6 +152,7 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError(f"{CONSUMER} main does not contain sync PR #{sync_pr}")
         print(f"Verified sync merge: https://github.com/{CONSUMER}/pull/{sync_pr} ({merge_sha})")
         print(f"Maint 68 run: {run_url}")
+        print(f"Maint 68 source commit: {source_commit}")
         print(f"Checking {CONSUMER} main at {main_sha}")
         published = _github_api(f"{consumer_path}?ref={main_sha}", *RAW)
         with TemporaryDirectory() as directory:
