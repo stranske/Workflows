@@ -1456,13 +1456,27 @@ Other scoped consumer exceptions do not imply a custom Gate:
 Other files listed in the sync manifest continue to sync normally; these
 exceptions are limited to the named repositories and files.
 
-`.github/workflows/agents-gate-pending.yml` has no exception. It posts a pending
-`Gate / gate` until the Gate reports, so a Gate that is held and never runs holds
-up an automatic merge in a repository without a required check (#6573). In
-`Manager-Database` and `Manager-Diagnostics` no workflow publishes the verdict
-again for the repository's own pull requests. If the placeholder and the verdict
-are written in the same few seconds there, the pull request can stay pending;
-rerun the Gate to clear it.
+`.github/workflows/agents-gate-pending.yml` has no exception. When the Gate has
+not reported and is not running, for example because it is held, it posts a
+pending `Gate / gate` (#6573). That status is optional, so what it holds up
+depends on who merges (#7003):
+
+- **Renovate's own merge waits for it.** Renovate waits for every reported status
+  and check, required or not, and never merges in the run that opens the pull
+  request.
+- **GitHub's native auto-merge does not.** It waits only for required checks.
+  `renovate-presets/fleet.json` therefore sets `platformAutomerge: false` and turns
+  it on only for the listed repositories whose `main` requires the Gate. Add a
+  repository there after its `main` requires the Gate, and remove it before that
+  requirement is dropped. `gh api repos/OWNER/REPO/branches/main` (branch
+  protection) and `gh api repos/OWNER/REPO/rules/branches/main` (rulesets) show
+  what is required.
+- **A person or another tool can still merge.** Only a required check stops that.
+
+The placeholder is not written while a Gate is running, so it cannot cover the
+verdict that Gate is about to report. This matters in `Manager-Database` and
+`Manager-Diagnostics`, where no workflow publishes the verdict again for the
+repository's own pull requests.
 
 Maint 68 implements these exceptions through each entry's typed manifest
 `skip_repos` rules. There is no separate hard-coded custom-Gate list in the
@@ -1477,7 +1491,7 @@ app's runs can be 12 hours apart; on 2026-11-23 none fell inside the earlier
 01:00–05:00 window. Routine releases wait three days, and the PR opens as soon as
 its branch exists (`prCreation: immediate`: consumer Gate runs only on PRs, so a
 branch never gets checks of its own); vulnerability alerts bypass each routine delay. Trusted GitHub Actions
-digest, pin, minor, and patch updates are grouped for green automerge, while majors
+digest, pin, minor, and patch updates are grouped for green automerge (by GitHub where `main` requires the Gate, otherwise by Renovate itself), while majors
 stay visible in the Dependency Dashboard until explicitly approved. Lock-file
 maintenance is grouped into the same weekly maintenance window.
 

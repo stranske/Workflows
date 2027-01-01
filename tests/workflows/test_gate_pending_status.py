@@ -62,6 +62,14 @@ RUNNER_JS = textwrap.dedent(r"""
       };
       const githubStub = {
         rest: {
+          actions: {
+            listWorkflowRuns: async (params) => {
+              if (params.workflow_id !== 'pr-00-gate.yml' || params.head_sha !== input.head_sha) {
+                throw new Error(`unexpected run query ${JSON.stringify(params)}`);
+              }
+              return { data: input.gate_runs || [] };
+            },
+          },
           repos: {
             listCommitStatusesForRef: async () => ({ data: [...statuses].reverse() }),
             createCommitStatus: async (payload) => {
@@ -115,6 +123,7 @@ def _run_pending_script(
     head_sha: str,
     statuses: list[dict[str, Any]],
     *,
+    gate_runs: list[dict[str, Any]] | None = None,
     gate_reports_before_write: dict[int, dict[str, Any]] | None = None,
     warnings: list[str] | None = None,
     script_override: str | None = None,
@@ -126,7 +135,11 @@ def _run_pending_script(
         pytest.skip("node is required to execute agents-gate-pending github-script")
 
     script = script_override or _extract_step_script(PENDING_WORKFLOW, STEP_NAME)
-    payload: dict[str, Any] = {"head_sha": head_sha, "statuses": statuses}
+    payload: dict[str, Any] = {
+        "head_sha": head_sha,
+        "statuses": statuses,
+        "gate_runs": gate_runs or [],
+    }
     if gate_reports_before_write is not None:
         payload["gate_reports_before_write"] = gate_reports_before_write
 
@@ -395,6 +408,37 @@ def test_the_placeholder_never_copies_a_verdict() -> None:
         assert len(warnings) == 1
         assert "c" * 40 in warnings[0]
         assert _verdict("success", "")["target_url"] in warnings[0]
+
+
+def test_a_running_gate_is_left_to_report_its_own_verdict() -> None:
+    """#7003: a Gate about to report could be covered for good where nothing publishes it again."""
+    writes = _run_pending_script(
+        "e" * 40,
+        [],
+        gate_runs=[{"status": "in_progress", "conclusion": None}],
+        gate_reports_before_write={0: _verdict("success", "Gate passed")},
+    )
+    assert writes == []
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        {"status": "completed", "conclusion": "action_required"},
+        {"status": "completed", "conclusion": "cancelled"},
+        {"status": "queued", "conclusion": None},
+        {"status": "waiting", "conclusion": None},
+    ],
+    ids=["held", "cancelled", "queued", "waiting"],
+)
+def test_a_gate_that_is_not_running_still_gets_the_placeholder(run: dict[str, Any]) -> None:
+    writes = _run_pending_script("e" * 40, [], gate_runs=[run])
+    assert [write["state"] for write in writes] == ["pending"]
+
+
+def test_the_placeholder_may_read_gate_runs() -> None:
+    (job,) = yaml.safe_load(PENDING_WORKFLOW.read_text(encoding="utf-8"))["jobs"].values()
+    assert job["permissions"] == {"actions": "read", "statuses": "write"}
 
 
 def test_the_placeholder_waits_in_the_queue_of_the_verdict_publisher() -> None:
