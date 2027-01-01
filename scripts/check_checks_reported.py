@@ -41,10 +41,11 @@ LEGACY_HELPER_SHA256 = "ba653f7e90af12b4f8651b6fb8ecb629b2703a1ed161f96f447b31db
 
 FORK_PUBLISHER_PATH = ".github/workflows/pr-00-gate-fork-status.yml"
 FORK_HELPER_PATH = ".github/scripts/gate-fork-status-publication.js"
-# Both audited workflow revisions use the same immutable publication helper.
-FORK_WORKFLOW_SHA256 = "ebcf6f7b6bea7ae24feb77e46af19ea80b9c2bca741b51a7803d0e415c04053e"
+# The audited workflow revisions use the same immutable publication helper.
+FORK_WORKFLOW_SHA256 = "bdffeb8fcd21e875813a503064e7870bde340e022c4dfad7b2b95d5e0f5b3410"
 FORK_WORKFLOW_HASHES = (
     FORK_WORKFLOW_SHA256,
+    "ebcf6f7b6bea7ae24feb77e46af19ea80b9c2bca741b51a7803d0e415c04053e",
     "a561b8155f5b7f2f375b9b665eeb9a4d5065127d578980ce1bcc41b1fde14859",
     "9ea99adebfe79ca9054d5e19e2fdcfe0b66afb39fb243ae296021c935920b43c",
 )
