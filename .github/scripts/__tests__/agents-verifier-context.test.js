@@ -7910,6 +7910,7 @@ test('a labelled evidence line does not hide unlabelled runs, and a negated run 
   };
   assert.deepEqual(await explicit(`Evidence: ${run(11)}\n- The second check passed in ${run(12)}`), [11, 12]);
   assert.deepEqual(await explicit(`- It passed in ${run(12)}; ${run(13)} is not evidence`), [12]);
+  assert.deepEqual(await explicit(`Evidence: ${run(11)}\nCompleted Selftest ${run(12)} failed.\nThis is not evidence.`), [11]);
   assert.deepEqual(await explicit(`Evidence: ${run(11)}\n\`\`\`\n${run(12)}\n\`\`\`\n> ${run(13)}`), [11]);
   assert.deepEqual(await explicit(`Evidence: ${run(11)}\n| Gate | success | [View run](${run(12)}) |`), [11]);
 });
