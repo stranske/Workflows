@@ -1145,6 +1145,29 @@ test('F1 uses the median gap to reach page 7 on a long-tailed first page', () =>
   assert.equal(estimatedLastPage, 7);
 });
 
+test('F1 averages the middle gaps when an upload shares a timestamp', () => {
+  const minuteMs = 60 * 1000;
+  const selectionWindowMs = NOW - 7 * 24 * 60 * minuteMs;
+  const firstPageArtifacts = Array.from({ length: 100 }, (_, index) => {
+    // One duplicate, then 49 ten-minute gaps, 48 thirty-minute gaps, and the tail.
+    const gaps = Math.max(index - 1, 0);
+    const ageMinutes = index === 99
+      ? 48 * 60
+      : Math.min(gaps, 49) * 10 + Math.max(gaps - 49, 0) * 30;
+    return artifact(
+      index + 1,
+      'agents-autofix-metrics',
+      new Date(NOW - ageMinutes * minuteMs).toISOString()
+    );
+  });
+
+  // The middle positive gaps are ten and thirty minutes, giving a 33-hour estimated page span.
+  assert.equal(
+    computeWindowLastPage({ firstPageArtifacts, totalCount: 2500, perPage: 100, selectionWindowMs }),
+    6
+  );
+});
+
 test('computeWindowLastPage still reaches page 7 with a single one-second gap on the long-tailed page', () => {
   const selectionWindowMs = NOW - 7 * 24 * 60 * 60 * 1000;
   const firstPageArtifacts = autofixPageWithLongTail();
