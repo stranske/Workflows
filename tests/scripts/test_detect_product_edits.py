@@ -2292,6 +2292,7 @@ def test_maint_68_refused_issue_write_keeps_conflict_and_delivers_unrelated(
     (tmp_path / "manifest.json").write_text(json.dumps(plan), encoding="utf-8")
     (tmp_path / ".product-edit-tools").symlink_to(root, target_is_directory=True)
     output = tmp_path / "github_output"
+    summary = tmp_path / "github_step_summary"
     completed = subprocess.run(
         [sys.executable, "-B", "-c", _maint68_sync_script()],
         cwd=tmp_path,
@@ -2304,6 +2305,7 @@ def test_maint_68_refused_issue_write_keeps_conflict_and_delivers_unrelated(
             "FORCE": "false",
             "PLAN_SCOPE": "full",
             "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(summary),
         },
         capture_output=True,
         text=True,
@@ -2312,6 +2314,7 @@ def test_maint_68_refused_issue_write_keeps_conflict_and_delivers_unrelated(
     assert (consumer / source).read_text(encoding="utf-8") == product_text
     assert (consumer / unrelated).read_text(encoding="utf-8") == "v2\n"
     assert "has_changes=true" in output.read_text(encoding="utf-8")
+    assert "- Kept: 1" in summary.read_text(encoding="utf-8")
     record = json.loads((tmp_path / "product_edits.json").read_text(encoding="utf-8"))
     kept = [entry for entry in record["product_edits"] if entry["target"] == source]
     assert len(kept) == 1
