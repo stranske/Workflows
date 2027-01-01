@@ -911,11 +911,22 @@ def test_maint_68_replaces_recorded_program_conflict(
 
     published_file = tmp_path / "published" / source
     published_file.parent.mkdir(parents=True)
+    expected_file = tmp_path / "workflows-source.py"
+    expected_file.write_bytes(
+        subprocess.check_output(["git", "-C", str(repo), "show", f"{source_commit}:{source}"])
+    )
 
-    def detect_published_file() -> dict:
+    def read_published_file() -> None:
         published_file.write_bytes(
             subprocess.check_output(["git", "-C", str(consumer_root), "show", f"HEAD:{source}"])
         )
+
+    def compare_published_file() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["diff", str(published_file), str(expected_file)], capture_output=True, text=True
+        )
+
+    def detect_published_file() -> dict:
         result = subprocess.run(
             [
                 sys.executable,
@@ -935,17 +946,23 @@ def test_maint_68_replaces_recorded_program_conflict(
         return json.loads(result.stdout)
 
     # A prepared sync replacement leaves the published consumer file edited until delivery.
-    old_blob = _git(consumer_root, "rev-parse", f"HEAD:{source}").strip()
     _git(consumer_root, "add", "--", source)
+    read_published_file()
+    assert compare_published_file().returncode == 1
     assert detect_published_file()["status"] == dpe.EDITED
 
     _git(consumer_root, "commit", "-qm", "sync replacement")
-    delivered_blob = _git(consumer_root, "rev-parse", f"HEAD:{source}").strip()
-    assert delivered_blob != old_blob
-    assert delivered_blob == _git(repo, "rev-parse", f"HEAD:{source}").strip()
+    read_published_file()
+    comparison = compare_published_file()
+    assert comparison.returncode == 0, comparison.stdout + comparison.stderr
     detection = detect_published_file()
     assert detection["status"] == dpe.NOT_EDITED
-    assert detection["base_blob"] == delivered_blob
+    assert detection["base_blob"] == _git(repo, "rev-parse", f"{source_commit}:{source}").strip()
+
+    # The detector ignores whitespace, so its result alone cannot prove byte equality.
+    published_file.write_bytes(published_file.read_bytes() + b"\n")
+    assert detect_published_file()["status"] == dpe.NOT_EDITED
+    assert compare_published_file().returncode == 1
 
     persisted_issue = {**issue, "body": persisted_body}
     issues_file.write_text(json.dumps([persisted_issue]), encoding="utf-8")
