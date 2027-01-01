@@ -971,11 +971,6 @@ def validate_identity_maps(*, paths: list[Path], schema_dir: Path) -> Report:
                 elif isinstance(crd, str):
                     expected = f"manager:crd_{crd}"
                 else:
-                    confidence = entry.get("confidence")
-                    if isinstance(confidence, int) and not 0 <= confidence <= 1:
-                        # The schema already rejected this value. Very large integers
-                        # would overflow the name-anchored fallback's float conversion.
-                        continue
                     expected = None
                 if expected is not None and cid != expected:
                     report.fail(
@@ -988,7 +983,8 @@ def validate_identity_maps(*, paths: list[Path], schema_dir: Path) -> Report:
                     intake_name_anchored = (
                         publisher == "stranske/Inv-Man-Intake"
                         and isinstance(confidence, (int, float))
-                        and float(confidence) < 1.0
+                        and not isinstance(confidence, bool)
+                        and 0 <= confidence < 1.0
                     )
                     if not intake_name_anchored:
                         report.fail(
