@@ -163,6 +163,35 @@ def test_trip_planner_gate_evidence_passes_black(
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
+def test_trip_planner_gate_evidence_rejects_original_multi_except(
+    tmp_path: Path, trip_planner_shipment_sources: dict[str, Path]
+) -> None:
+    """The original exception handler caused Black to reject the sync shipment."""
+    python = primary_runtime_python_with_black()
+    if python is None:
+        pytest.skip("Python 3.14+ with black required for primary-runtime black check")
+
+    def restore_original_handler(_destination: Path, text: str) -> str:
+        return text.replace(
+            "except ValueError:\n        parsed = raw",
+            "except (json.JSONDecodeError, ValueError):\n        parsed = raw",
+            1,
+        )
+
+    target = "scripts/verifier/gate_deliberate_break_evidence.py"
+    workspace = write_consumer_black_workspace(
+        tmp_path,
+        {target: trip_planner_shipment_sources[target]},
+        mutate=restore_original_handler,
+    )
+    completed = run_consumer_black_check(workspace, python)
+    output = completed.stdout + completed.stderr
+    assert completed.returncode == 1, output
+    assert any(
+        line.startswith("would reformat ") and line.endswith(target) for line in output.splitlines()
+    ), output
+
+
 def test_parenthesized_except_fails_consumer_primary_runtime_black(
     tmp_path: Path, trip_planner_shipment_sources: dict[str, Path]
 ) -> None:

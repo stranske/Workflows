@@ -54,7 +54,7 @@ def run_consumer_black_check(workspace: Path, python: Path) -> subprocess.Comple
             "--line-length",
             "100",
             "--exclude",
-            r"(\.workflows-lib|node_modules)",
+            r"(\.venv|\.workflows-lib|node_modules)",
             ".",
         ],
         cwd=workspace,
