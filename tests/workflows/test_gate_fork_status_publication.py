@@ -386,20 +386,33 @@ def test_a_status_from_an_earlier_attempt_does_not_stand_for_the_rerun(
         same_repo=same_repo,
         bound_state=previous_verdict,
         run_fields=rerun,
-        status_created_at="2027-01-01T00:30:00Z",
+        status_created_at="2027-01-01T00:59:59Z",
+        publisher_attempt="3",
     )
     assert [(write["state"], write["target_url"]) for write in before["writes"]] == [
         (verdict, "https://example.test/runs/9")
     ], before
-    assert [
-        (receipt["gate_run_attempt"], receipt["status_id"]) for receipt in before["receipts"]
-    ] == [(2, 123)], before
+    assert before["receipts"] == [
+        {
+            "schema": "gate-fork-status/v1",
+            "repository": "stranske/Workflows",
+            "head": "abc",
+            "pr": 4,
+            "gate_run_id": 9,
+            "gate_run_attempt": 2,
+            "publisher_run_id": 99,
+            "publisher_run_attempt": 3,
+            "status_id": 123,
+        }
+    ], before
 
     during = _publish_scenario(
         same_repo=same_repo,
         bound_state=verdict,
         run_fields=rerun,
-        status_created_at="2027-01-01T01:10:00Z",
+        # GitHub can report the run start and the status creation in the same second.
+        status_created_at=rerun["run_started_at"],
+        publisher_attempt="3",
     )
     assert during["result"]["state"] == verdict, during
     assert during["writes"] == [], during
