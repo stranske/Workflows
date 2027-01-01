@@ -1758,6 +1758,31 @@ def test_fact_set_enforces_snapshot_allocation_constraints(
     assert message in report.violations[0].message
 
 
+def test_snapshot_fact_set_cli_enforces_dictionary_constraints(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], snapshot_allocation_fact_set: dict
+) -> None:
+    mod = _import_validator()
+    fact = snapshot_allocation_fact_set["facts"][0]
+    fact.update(value=-0.05, entity_ref="fund:example")
+    fact_path = tmp_path / "snapshot.json"
+    fact_path.write_text(json.dumps(snapshot_allocation_fact_set), encoding="utf-8")
+    args = ["--fact-set", str(fact_path)]
+
+    assert mod.main(args) == 1
+    errors = capsys.readouterr().err
+    assert "sign non_negative" in errors
+    assert "entity_ref type 'fund'" in errors
+
+    dictionary_path = SCHEMA_DIR.parent / "dictionary" / "terms.json"
+    dictionary = json.loads(dictionary_path.read_text(encoding="utf-8"))
+    term = dictionary["terms"][fact["ontology_key"]]
+    term.update(sign="any", entity_types=["pension", "fund"])
+    alternate_path = tmp_path / "terms.json"
+    alternate_path.write_text(json.dumps(dictionary), encoding="utf-8")
+
+    assert mod.main([*args, "--dictionary", str(alternate_path)]) == 0
+
+
 def test_tracked_variables_cli_works_with_two_schema_directory(tmp_path: Path, capsys) -> None:
     """Legacy --tracked-variables must not require fact-set-v1.schema.json in
     --schema-dir."""
