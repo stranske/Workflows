@@ -7715,7 +7715,9 @@ test('the evidence classifier runs once per question and is asked again after a 
   fs.writeFileSync(script, `
     const fs = require('fs');
     fs.appendFileSync(${JSON.stringify(calls)}, 'x');
-    if (fs.readFileSync(${JSON.stringify(calls)}, 'utf8').length === 1) process.exit(1);
+    const call = fs.readFileSync(${JSON.stringify(calls)}, 'utf8').length;
+    if (call === 1) process.exit(1);
+    if (call === 2) { console.log('not JSON'); process.exit(0); }
     console.log('["body"]');
   `);
   const {resolveRequiredEvidenceChannels: ask} = require('../agents_verifier_context.js');
@@ -7724,13 +7726,14 @@ test('the evidence classifier runs once per question and is asked again after a 
   try {
     await withEnv('VERIFIER_EVIDENCE_CLASSIFIER', `${process.execPath} ${script}`, async () => {
       assert.deepEqual([...ask(['a'], quiet)], ['comments', 'artifacts']); // failed: safe default
+      assert.deepEqual([...ask(['a'], quiet)], ['comments', 'artifacts']); // unreadable answer
       assert.deepEqual([...ask(['a'], quiet)], ['body']); // asked again
-      assert.equal(count(), 2);
+      assert.equal(count(), 3);
       ask(['a'], quiet).add('changed by a caller');
       assert.deepEqual([...ask(['a'], quiet)], ['body']);
-      assert.equal(count(), 2);
-      ask(['b'], quiet);
       assert.equal(count(), 3);
+      ask(['b'], quiet);
+      assert.equal(count(), 4);
     });
   } finally {
     fs.rmSync(dir, {recursive: true, force: true});
