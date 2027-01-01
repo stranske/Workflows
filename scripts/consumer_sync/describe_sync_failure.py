@@ -427,14 +427,23 @@ def _log_text_by_step_time(
     """Return the failed step's block, or ``None`` when the log or step has no timestamps.
 
     The jobs API only reports whole seconds, so neighbouring steps can share the window.
-    Steps that ran earlier but started in the same second are skipped by count, and the
-    first remaining block with an ``##[error]`` line belongs to the failed step.
+    Steps that ran earlier but started in the same second are skipped by count.
     """
     started = str(steps[failed_idx].get("started_at") or "")[:_SECOND_LENGTH]
     completed = str(steps[failed_idx].get("completed_at") or "")[:_SECOND_LENGTH]
     blocks = _split_log_into_step_blocks(log_text)
     if not started or not completed or not any(block[-1][0] for block in blocks):
         return None
+
+    if failed_idx + 1 < len(steps):
+        next_started = str(steps[failed_idx + 1].get("started_at") or "")[:_SECOND_LENGTH]
+        if started < next_started <= completed:
+            # The next step can announce itself in the failed step's final second.
+            # Stop at the first header in that second, keeping any output before it.
+            for index, block in enumerate(blocks):
+                if block[0][0] == next_started:
+                    blocks = blocks[:index]
+                    break
 
     same_second = sum(
         str(step.get("started_at") or "").startswith(started) and step.get("name") != "Set up job"

@@ -455,6 +455,47 @@ def test_excerpt_reads_failures_outside_an_announced_run_step() -> None:
     assert _excerpt([checkout, post], log) == ("Failed to revoke token",)
 
 
+@pytest.mark.parametrize(
+    ("clone_output", "expected_cause"),
+    [
+        pytest.param(
+            "2026-12-27T20:47:28.6388342Z "
+            "GraphQL: API rate limit already exceeded for user ID 23046322.\n"
+            "2026-12-27T20:47:28.6422734Z ##[error]Process completed with exit code 1.\n",
+            "GraphQL: API rate limit already exceeded for user ID 23046322.",
+            id="clone-rate-limit-before-upload",
+        ),
+        pytest.param("", mod.UNREADABLE_CAUSE_MESSAGE, id="no-clone-error-before-upload"),
+    ],
+)
+def test_alarm_excludes_upload_started_in_unannounced_clones_completion_second(
+    clone_output: str, expected_cause: str
+) -> None:
+    log = (
+        "2026-12-27T20:47:25.0000000Z ##[group]Run actions/checkout@v7\n"
+        "2026-12-27T20:47:25.1000000Z ##[endgroup]\n"
+        f"{clone_output}"
+        "2026-12-27T20:47:28.7000000Z ##[group]Run actions/upload-artifact@v7\n"
+        "2026-12-27T20:47:28.7100000Z ##[endgroup]\n"
+        "2026-12-27T20:47:29.2902266Z ##[error]Failed to upload artifact: HTTP 503\n"
+    )
+    job = {
+        "id": 1,
+        "name": "Sync stranske/Ready",
+        "conclusion": "failure",
+        "steps": [
+            _step("Checkout Workflows", "success", "25", "26"),
+            _step("Clone consumer repo", "failure", "27", "28"),
+            _step("Upload sync result artifact", "failure", "28", "29"),
+        ],
+    }
+    desc = mod.describe_sync_failure(fetch_jobs=lambda: [job], fetch_log=lambda _job_id: log)
+
+    assert "step `Clone consumer repo`" in desc.failure_details_markdown
+    assert expected_cause in desc.failure_details_markdown
+    assert "HTTP 503" not in desc.failure_details_markdown
+
+
 def test_unattributable_failure_is_unreadable_not_another_steps_error() -> None:
     """Report an unreadable cause when the log does not show the named step's error."""
     untimed = [
