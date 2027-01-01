@@ -73,8 +73,30 @@ def collector_gate_artifact_bindings(*, required: bool) -> list[dict[str, Any]]:
     ]
 
 
+def workflow_uploads_artifact(source: str, artifact_name: str) -> bool | None:
+    """Recognize a named upload step, or return None if the workflow is unreadable."""
+    import yaml
+
+    try:
+        workflow = yaml.safe_load(source)
+        for job in workflow["jobs"].values():
+            for step in job.get("steps", []):
+                uses = step.get("uses", "")
+                if (
+                    uses.lower().startswith("actions/upload-artifact@")
+                    and step.get("with", {}).get("name") == artifact_name
+                ):
+                    return True
+    except (yaml.YAMLError, AttributeError, KeyError, TypeError):
+        return None
+    return False
+
+
 def main() -> None:
     raw = sys.stdin.read()
+    if len(sys.argv) == 3 and sys.argv[1] == "--workflow-uploads-artifact":
+        print(json.dumps(workflow_uploads_artifact(raw, sys.argv[2])))
+        return
     try:
         parsed = json.loads(raw)
     except ValueError:
