@@ -261,15 +261,15 @@ function resolveGateDeliberateBreakBindings(acceptanceTexts) {
 async function gateUploadsDeliberateBreakArtifact({ github, core, owner, repo, binding, refs }) {
   const known = refs.filter(ref => isValidSha(ref));
   if (known.length !== refs.length || !github?.rest?.repos?.getContent) return true;
-  const name = String(binding.artifact_name).replace(/[^\w-]/g, '\\$&');
-  const upload = new RegExp(`^\\s*name:\\s*(['"]?)${name}\\1\\s*(?:#.*)?$`, 'm');
+  const uploads = text => text.split('\n').some(line =>
+    line.match(/^\s*name:\s*(['"]?)([^'"\s]+)\1\s*(?:#.*)?$/)?.[2] === binding.artifact_name);
   for (const ref of new Set(known)) {
     try {
       const { data } = await github.rest.repos.getContent({
         owner, repo, path: binding.workflow_path, ref, request: { timeout: 15000 },
       });
       if (data?.encoding !== 'base64' || typeof data.content !== 'string') return true;
-      if (upload.test(Buffer.from(data.content, 'base64').toString('utf8'))) return true;
+      if (uploads(Buffer.from(data.content, 'base64').toString('utf8'))) return true;
     } catch (error) {
       if (error?.status === 404) continue;
       core?.warning?.(`Gate workflow unreadable at ${ref}: ${error?.message || error}`);

@@ -999,10 +999,14 @@ def test_own_branch_leaves_bound_status_and_rejects_stale_head() -> None:
     assert bound["result"]["state"] == "success", bound
     assert bound["writes"] == [], bound
 
-    for differing_state in ("failure", "error", "pending"):
+    for differing_state in ("failure", "error"):
         left_alone = _publish_deferred_own_branch_scenario(bound_state=differing_state)
         assert left_alone["result"]["state"] == "success", left_alone
         assert left_alone["writes"] == [], left_alone
+
+    # The finished Gate left its fallback: nothing else would replace it.
+    replaced = _publish_deferred_own_branch_scenario(bound_state="pending")
+    assert [write["state"] for write in replaced["writes"]] == ["success"], replaced
 
     stale = _publish_deferred_own_branch_scenario(status_read_drift="pr-head")
     assert stale["error"] == "PR head no longer matches Gate head"
