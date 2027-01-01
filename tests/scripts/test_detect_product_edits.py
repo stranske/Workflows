@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 import yaml
 from scripts.consumer_sync import detect_product_edits as dpe
+from scripts.consumer_sync import verify_trip_planner_mypy_pin as verify_mypy_pin
 from scripts.scope_consumer_sync_plan import changed_paths_for_range, select_plan
 from scripts.sync_manifest_compiler import compile_manifest
 
@@ -990,6 +991,57 @@ def test_maint_68_replaces_recorded_program_conflict(
         "Upstream issues opened or updated: 0; closed: 0; failures: 0"
         in replay_summary.read_text(encoding="utf-8")
     )
+
+
+@pytest.mark.parametrize(
+    ("scenario", "exit_code", "message"),
+    [
+        ("match", 0, "detect(): not_edited"),
+        ("extra-newline", 1, "diff exit status: 1"),
+        ("stale-source", 1, "Workflows origin/main is stale"),
+        ("download-failed", 1, "Verification failed"),
+        ("shallow-checkout", 1, "detect(): unknown (shallow checkout)"),
+    ],
+)
+def test_verify_trip_planner_mypy_pin(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    scenario: str,
+    exit_code: int,
+    message: str,
+) -> None:
+    source = verify_mypy_pin.SOURCE
+    published = b'output_version = mypy_version or (matrix_version or "3.14")\n'
+    repo = _workflows_repo(tmp_path, source, versions=("# earlier pin\n", published.decode()))
+    if scenario == "shallow-checkout":
+        _git(tmp_path, "clone", "--depth", "1", repo.as_uri(), "shallow")
+        repo = tmp_path / "shallow"
+    else:
+        _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    source_blob = _git(repo, "rev-parse", f"origin/main:{source}").strip().encode()
+    requests: list[tuple[str, tuple[str, ...]]] = []
+
+    def github_file(name: str, *args: str) -> bytes:
+        requests.append((name, args))
+        if name == "Workflows":
+            return b"0" * len(source_blob) if scenario == "stale-source" else source_blob
+        if scenario == "download-failed":
+            raise subprocess.CalledProcessError(1, ["gh", "api"])
+        return published + b"\n" if scenario == "extra-newline" else published
+
+    monkeypatch.setattr(verify_mypy_pin, "_github_file", github_file)
+
+    assert verify_mypy_pin.main(["--workflows", str(repo)]) == exit_code
+    output = capsys.readouterr()
+    assert message in output.out + output.err
+    assert requests[0] == ("Workflows", ("--jq", ".sha"))
+    if scenario == "stale-source":
+        assert len(requests) == 1
+    else:
+        assert requests[1] == ("trip-planner", ("-H", "Accept: application/vnd.github.raw"))
+    assert ("diff exit status: 0" in output.out) == (scenario in {"match", "shallow-checkout"})
+    assert ("detect():" in output.out) == (scenario in {"match", "shallow-checkout"})
 
 
 def test_python_except_bracket_style_difference_is_copied(tmp_path: Path) -> None:
