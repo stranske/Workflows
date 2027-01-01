@@ -77,7 +77,7 @@ def main() -> None:
     raw = sys.stdin.read()
     try:
         parsed = json.loads(raw)
-    except (json.JSONDecodeError, ValueError):
+    except ValueError:
         parsed = raw
     if isinstance(parsed, list):
         cited = acceptance_cites_deliberate_break_pytest(parsed)
