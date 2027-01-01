@@ -370,7 +370,7 @@ def _fallback_marker(section: str, markdown: str = "") -> DeliberateBreakSpec | 
             else:
                 test_file_match = re.search(r"`([^`]*(?:test|tests)[^`]*\.py)`", named_line)
                 fallback_name = _extract_fallback_test_name(named_line)
-                if not test_file_match or fallback_name is None:
+                if not test_file_match or not fallback_name:
                     return None
                 test_file = test_file_match.group(1)
                 test_name = fallback_name

@@ -62,6 +62,19 @@ def test_fallback_selects_the_implementation_target(helper, kind):
     )
 
 
+def test_whitespace_only_fallback_test_name_yields_no_spec(helper):
+    body = (
+        "## Acceptance Criteria\n"
+        "- [ ] Named test: `tests/test_proof.py` with `   `.\n"
+        "- [ ] Deliberate-break: revert `src/policy.py`.\n"
+    )
+    assert helper["parse_deliberate_break_spec"](body) is None
+    # The same prose with a real name parses, so only the blank name causes the rejection.
+    named = helper["parse_deliberate_break_spec"](body.replace("`   `", "`test_policy`"))
+    assert named is not None
+    assert named.test_id == "tests/test_proof.py::test_policy"
+
+
 _PAEM_IGNORE_EXTRAS_BODY = """\
 ## Scope
 
