@@ -12,7 +12,6 @@ from scripts.select_consumer_sync_phase import select_phase
 from scripts.sync_manifest_compiler import CompiledManifest, compile_manifest
 
 from tests.workflows.github_scripts.consumer_primary_runtime_black import (
-    TRIP_PLANNER_BLACK_SHIPMENT_PATHS,
     primary_runtime_python_with_black,
     run_consumer_black_check,
     write_consumer_black_workspace,
@@ -35,7 +34,10 @@ def compiled_manifest() -> CompiledManifest:
 
 @pytest.fixture(scope="module")
 def trip_planner_shipment_sources(compiled_manifest: CompiledManifest) -> dict[str, Path]:
-    targets = (*TRIP_PLANNER_BLACK_SHIPMENT_PATHS, ".github/scripts/gate_summary.py")
+    """Every Python file the sync plan writes in trip-planner.
+
+    Read from the manifest: a list kept by hand missed the file that stopped trip-planner#2211.
+    """
     sources: dict[str, Path] = {}
     for entry in compiled_manifest.all_entries():
         if entry.include_repos and TRIP_PLANNER not in entry.include_repos:
@@ -44,18 +46,17 @@ def trip_planner_shipment_sources(compiled_manifest: CompiledManifest) -> dict[s
             continue
         if entry.sync_mode == "create_only" and TRIP_PLANNER not in entry.overwrite_repos:
             continue
-        for name in targets:
-            target = Path(name)
-            source = REPO_ROOT / entry.resolved_source
-            if entry.is_directory and target.is_relative_to(entry.target):
-                source /= target.relative_to(entry.target)
-            elif name != entry.target:
+        source = REPO_ROOT / entry.resolved_source
+        files = source.rglob("*.py") if entry.is_directory else [source]
+        for path in files:
+            if path.suffix != ".py" or "__pycache__" in path.parts:
                 continue
+            name = entry.target
+            if entry.is_directory:
+                name = (Path(name) / path.relative_to(source)).as_posix()
             assert name not in sources, f"multiple shipment sources for {name}"
-            assert source.is_file(), f"missing shipment source for {name}: {source}"
-            sources[name] = source
-    missing = sorted(set(targets) - sources.keys())
-    assert not missing, f"sync plan cannot refresh these trip-planner paths: {missing}"
+            assert path.is_file(), f"missing shipment source for {name}: {path}"
+            sources[name] = path
     return sources
 
 
@@ -122,6 +123,17 @@ def test_check_test_reversal_pre_typeguard_mypy_fails_consumer_primary_runtime(
     assert "scripts/check_test_reversal.py" in output
     assert 'Incompatible types in "yield"' in output
     assert '"stmt" has no attribute "name"' in output
+
+
+def test_black_check_covers_every_delivered_python_file(
+    trip_planner_shipment_sources: dict[str, Path],
+) -> None:
+    """Files of three delivery kinds are covered: a script, a directory's file, a workflow script."""
+    assert {
+        "scripts/verifier/gate_deliberate_break_evidence.py",
+        "scripts/runner_lib/core.py",
+        ".github/scripts/gate_summary.py",
+    } <= trip_planner_shipment_sources.keys()
 
 
 def test_black_format_matches_pre_commit_gate(
