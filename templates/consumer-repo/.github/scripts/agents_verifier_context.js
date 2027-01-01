@@ -229,6 +229,24 @@ const GATE_DELIBERATE_BREAK_CONTEXT_SOURCES = Object.freeze([
   }),
 ]);
 
+const classifierAnswers = new Map();
+
+// The classifiers only read their input, so the same question gets the same answer. Starting Python
+// for each repeat took 135 of the 157 seconds of this file's tests. A failed call or an unreadable
+// answer is never remembered.
+function runClassifier(argv, input) {
+  const key = JSON.stringify([argv, process.env.PATH, input]);
+  if (!classifierAnswers.has(key)) {
+    const [python, ...args] = argv;
+    const out = String(execFileSync(python, args, {
+      cwd: WORKFLOWS_REPO_ROOT, input, encoding: 'utf8', timeout: 30000,
+    }) || '[]').trim();
+    JSON.parse(out);
+    classifierAnswers.set(key, out);
+  }
+  return JSON.parse(classifierAnswers.get(key));
+}
+
 const GATE_DELIBERATE_BREAK_BINDINGS_UNAVAILABLE = {__gateBindingsUnavailable: true};
 
 function resolveGateDeliberateBreakBindings(acceptanceTexts) {
@@ -243,11 +261,7 @@ function resolveGateDeliberateBreakBindings(acceptanceTexts) {
     ? classifierCmd
     : [process.env.PYTHON || 'python3', classifierScript];
   try {
-    const [python, ...classifierArgs] = classifierArgv;
-    const out = execFileSync(python, classifierArgs, {
-      cwd: WORKFLOWS_REPO_ROOT, input: acceptance, encoding: 'utf8', timeout: 30000,
-    });
-    return JSON.parse(String(out || '[]').trim());
+    return runClassifier(classifierArgv, acceptance);
   } catch (error) {
     const message = `Verifier Gate deliberate-break binding classification unavailable: ${error?.message || error}`;
     console.warn(message);
@@ -300,11 +314,7 @@ function resolveRequiredEvidenceChannels(acceptanceTexts, core) {
     ? classifierCmd
     : [process.env.PYTHON || 'python3', classifierScript];
   try {
-    const [python, ...classifierArgs] = classifierArgv;
-    const out = execFileSync(python, classifierArgs, {
-      cwd: WORKFLOWS_REPO_ROOT, input: acceptance, encoding: 'utf8', timeout: 30000,
-    });
-    const parsed = new Set(JSON.parse(String(out || '[]').trim()));
+    const parsed = new Set(runClassifier(classifierArgv, acceptance));
     return parsed.size ? parsed : new Set(['comments', 'artifacts']);
   } catch (error) {
     const message = `Verifier required evidence channel classification unavailable: ${error?.message || error}`;
