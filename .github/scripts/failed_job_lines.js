@@ -210,7 +210,7 @@ function decodeJobLogBuffer(data) {
 }
 
 function isSummaryJobName(jobName) {
-  return String(jobName || '').toLowerCase() === 'summary';
+  return /^(?:.*\/ )?(?:gate-)?summary$/i.test(String(jobName || '').trim());
 }
 
 function isFailingJobStep(step) {
