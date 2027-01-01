@@ -285,7 +285,14 @@ def test_synced_error_tuples_pass_consumer_naming_rules() -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_ledger_validator_passes_b007_without_inline_suppression() -> None:
+@pytest.mark.parametrize(
+    "lint_args",
+    [
+        pytest.param(["--select", "B007", "--ignore-noqa"], id="unused-loop-binding"),
+        pytest.param(["--select", "B007,RUF100"], id="unused-lint-suppression"),
+    ],
+)
+def test_ledger_validator_passes_b007_without_inline_suppression(lint_args: list[str]) -> None:
     result = subprocess.run(
         [
             sys.executable,
@@ -293,9 +300,7 @@ def test_ledger_validator_passes_b007_without_inline_suppression() -> None:
             "ruff",
             "check",
             "--isolated",
-            "--select",
-            "B007",
-            "--ignore-noqa",
+            *lint_args,
             str(ROOT / "scripts/ledger_validate.py"),
         ],
         capture_output=True,
