@@ -997,6 +997,10 @@ def test_maint_68_replaces_recorded_program_conflict(
     ("scenario", "exit_code", "message"),
     [
         ("match", 0, "detect(): not_edited"),
+        ("unmerged-sync", 1, "must be a Maint 68 sync PR merged into main"),
+        ("unrelated-pr", 1, "must be a Maint 68 sync PR merged into main"),
+        ("missing-sync-path", 1, "did not change tools/resolve_mypy_pin.py"),
+        ("wrong-merge-copy", 1, "did not install the Workflows copy"),
         ("extra-newline", 1, "diff exit status: 1"),
         ("stale-source", 1, "Workflows origin/main is stale"),
         ("download-failed", 1, "Verification failed"),
@@ -1020,26 +1024,52 @@ def test_verify_trip_planner_mypy_pin(
     else:
         _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     source_blob = _git(repo, "rev-parse", f"origin/main:{source}").strip().encode()
-    requests: list[tuple[str, tuple[str, ...]]] = []
+    pr_path = "repos/stranske/trip-planner/pulls/123"
+    consumer_path = f"repos/stranske/trip-planner/contents/{source}"
+    merge_sha = "ab" * 20
+    requested_paths: list[str] = []
 
-    def github_file(name: str, *args: str) -> bytes:
-        requests.append((name, args))
-        if name == "Workflows":
+    def github_api(path: str, *args: str) -> bytes:
+        requested_paths.append(path)
+        if path == pr_path:
+            return json.dumps(
+                {
+                    "merged": scenario != "unmerged-sync",
+                    "base": {"ref": "main"},
+                    "head": {
+                        "ref": (
+                            "other-branch"
+                            if scenario == "unrelated-pr"
+                            else "sync/workflows-delivery"
+                        ),
+                        "repo": {"full_name": "stranske/trip-planner"},
+                    },
+                    "merge_commit_sha": merge_sha,
+                }
+            ).encode()
+        if path == f"{pr_path}/files":
+            assert args == ("--paginate", "--jq", ".[].filename")
+            return b"README.md\n" if scenario == "missing-sync-path" else source.encode() + b"\n"
+        if path == f"repos/stranske/Workflows/contents/{source}?ref=main":
+            assert args == ("--jq", ".sha")
             return b"0" * len(source_blob) if scenario == "stale-source" else source_blob
+        assert args == ("-H", "Accept: application/vnd.github.raw")
+        if path == f"{consumer_path}?ref={merge_sha}":
+            return b"# earlier pin\n" if scenario == "wrong-merge-copy" else published
+        assert path == f"{consumer_path}?ref=main"
         if scenario == "download-failed":
             raise subprocess.CalledProcessError(1, ["gh", "api"])
         return published + b"\n" if scenario == "extra-newline" else published
 
-    monkeypatch.setattr(verify_mypy_pin, "_github_file", github_file)
+    monkeypatch.setattr(verify_mypy_pin, "_github_api", github_api)
 
-    assert verify_mypy_pin.main(["--workflows", str(repo)]) == exit_code
+    assert verify_mypy_pin.main(["--workflows", str(repo), "--sync-pr", "123"]) == exit_code
     output = capsys.readouterr()
     assert message in output.out + output.err
-    assert requests[0] == ("Workflows", ("--jq", ".sha"))
-    if scenario == "stale-source":
-        assert len(requests) == 1
-    else:
-        assert requests[1] == ("trip-planner", ("-H", "Accept: application/vnd.github.raw"))
+    assert requested_paths[0] == pr_path
+    assert (f"{consumer_path}?ref=main" in requested_paths) == (
+        scenario in {"match", "extra-newline", "download-failed", "shallow-checkout"}
+    )
     assert ("diff exit status: 0" in output.out) == (scenario in {"match", "shallow-checkout"})
     assert ("detect():" in output.out) == (scenario in {"match", "shallow-checkout"})
 

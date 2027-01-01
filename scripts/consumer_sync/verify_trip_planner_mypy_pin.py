@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -11,25 +12,47 @@ from tempfile import TemporaryDirectory
 from scripts.consumer_sync import detect_product_edits
 
 SOURCE = "tools/resolve_mypy_pin.py"
+CONSUMER = "stranske/trip-planner"
+SYNC_BRANCHES = {"sync/workflows-candidate", "sync/workflows-delivery"}
+RAW = ("-H", "Accept: application/vnd.github.raw")
 
 
-def _github_file(repo: str, *args: str) -> bytes:
-    return subprocess.check_output(
-        ["gh", "api", f"repos/stranske/{repo}/contents/{SOURCE}?ref=main", *args]
-    )
+def _github_api(path: str, *args: str) -> bytes:
+    return subprocess.check_output(["gh", "api", path, *args])
+
+
+def _sync_merge_sha(number: int) -> str:
+    path = f"repos/{CONSUMER}/pulls/{number}"
+    pr = json.loads(_github_api(path))
+    if (
+        not pr["merged"]
+        or pr["base"]["ref"] != "main"
+        or pr["head"]["ref"] not in SYNC_BRANCHES
+        or (pr["head"]["repo"] or {}).get("full_name") != CONSUMER
+        or not pr["merge_commit_sha"]
+    ):
+        raise ValueError(f"{CONSUMER}#{number} must be a Maint 68 sync PR merged into main")
+    changed = _github_api(f"{path}/files", "--paginate", "--jq", ".[].filename").splitlines()
+    if SOURCE.encode() not in changed:
+        raise ValueError(f"{CONSUMER}#{number} did not change {SOURCE}")
+    return pr["merge_commit_sha"]
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workflows", type=Path, default=Path.cwd(), help="Workflows checkout")
+    parser.add_argument("--sync-pr", type=int, required=True, help="Merged trip-planner sync PR")
     args = parser.parse_args(argv)
     git = ["git", "-C", str(args.workflows)]
 
     try:
+        merge_sha = _sync_merge_sha(args.sync_pr)
         local_blob = subprocess.check_output(
             [*git, "rev-parse", "--verify", f"origin/main:{SOURCE}"]
         ).strip()
-        live_blob = _github_file("Workflows", "--jq", ".sha").strip()
+        live_blob = _github_api(
+            f"repos/stranske/Workflows/contents/{SOURCE}?ref=main", "--jq", ".sha"
+        ).strip()
         if local_blob != live_blob:
             print(
                 f"Workflows origin/main is stale for {SOURCE}. Fetch origin/main first.",
@@ -38,7 +61,13 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
         expected = subprocess.check_output([*git, "show", local_blob.decode("ascii")])
-        published = _github_file("trip-planner", "-H", "Accept: application/vnd.github.raw")
+        consumer_path = f"repos/{CONSUMER}/contents/{SOURCE}"
+        if _github_api(f"{consumer_path}?ref={merge_sha}", *RAW) != expected:
+            raise ValueError(f"{CONSUMER}#{args.sync_pr} did not install the Workflows copy")
+        print(
+            f"Verified sync merge: https://github.com/{CONSUMER}/pull/{args.sync_pr} ({merge_sha})"
+        )
+        published = _github_api(f"{consumer_path}?ref=main", *RAW)
         with TemporaryDirectory() as directory:
             workflows_file = Path(directory) / "workflows.py"
             consumer_file = Path(directory) / "trip-planner.py"
@@ -54,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:
                 return comparison.returncode
 
             result = detect_product_edits.detect(args.workflows, SOURCE, consumer_file)
-    except (OSError, subprocess.CalledProcessError) as exc:
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"Verification failed: {exc}", file=sys.stderr)
         return 1
 
