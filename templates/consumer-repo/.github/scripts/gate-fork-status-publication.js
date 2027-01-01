@@ -146,8 +146,12 @@ function validateBinding({ run, workflow, pr, repository, allowSameRepository = 
   }
 }
 
+/** True when this status was written for the run's current attempt. */
 function statusBoundToRun(status, run) {
-  return status?.context === GATE_CONTEXT && status?.target_url === run.html_url;
+  if (status?.context !== GATE_CONTEXT || status?.target_url !== run.html_url) return false;
+  if (Number(run.run_attempt) <= 1) return true;
+  // A rerun keeps the run's URL, so an older attempt's status looks the same. Only its time differs.
+  return Date.parse(status.created_at) >= Date.parse(run.run_started_at);
 }
 
 async function publishBoundCommitStatus({

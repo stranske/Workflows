@@ -1766,6 +1766,9 @@ async function fetchVerifierEvidence({
     }
   }
   const unresolvedCitedArtifactIds = new Set(citedArtifactIds);
+  const citedArtifactRunIds = new Map(prEvidenceLines.flatMap(text =>
+    [...String(text || '').matchAll(/\/actions\/runs\/(\d+)\/artifacts\/(\d+)(?!\d)/g)]
+      .map(match => [Number(match[2]), Number(match[1])])));
   const unresolvedArtifactDiscoveryFailures = [];
   const citedRunIds = new Set(extractReferencedRunIds(prEvidenceLines));
   const explicitEvidenceRunIds = new Set(citedRunIds);
@@ -1802,6 +1805,7 @@ async function fetchVerifierEvidence({
   const pendingManualBindings = new Map();
   const historicalBaselineBindings = new Map();
   const historicalExplicitRunIds = new Set();
+  const historicalPrBindings = new Map();
   const seenRunIds = new Set();
   let artifactIncomplete = allRunIds.length > referencedRunIds.length;
   if (artifactIncomplete) unresolvedArtifactDiscoveryFailures.push(
@@ -1905,6 +1909,7 @@ async function fetchVerifierEvidence({
           });
           if (historical) {
             historicalExplicitRunIds.add(runId);
+            historicalPrBindings.set(runId, historical);
             Object.assign(lookup, {status: 'authenticated', head_sha: runHeadSha,
               run_attempt: workflowRun.run_attempt, conclusion: workflowRun.conclusion,
               evidence_role: 'historical-pr-evidence', historical_binding: historical});
@@ -2237,6 +2242,9 @@ async function fetchVerifierEvidence({
           ...(downstreamBinding ? {evidence_role: 'downstream-evidence', downstream_binding: downstreamBinding} : {}),
           ...(historicalBaselineBindings.has(runId) ? {
             evidence_role: 'historical-baseline', historical_binding: historicalBaselineBindings.get(runId),
+          } : {}),
+          ...(historicalPrBindings.has(runId) ? {
+            evidence_role: 'historical-pr-evidence', historical_binding: historicalPrBindings.get(runId),
           } : {}) };
         diagnostics.archive_inventory.push(capture);
         const gateDeliberateBreakArtifact = gateDeliberateBreakBindings.length
@@ -2421,6 +2429,9 @@ async function fetchVerifierEvidence({
             ...(historicalBaselineBindings.has(runId) ? {
               evidence_role: 'historical-baseline', historical_binding: historicalBaselineBindings.get(runId),
             } : {}),
+            ...(historicalPrBindings.has(runId) ? {
+              evidence_role: 'historical-pr-evidence', historical_binding: historicalPrBindings.get(runId),
+            } : {}),
           });
         }
       }
@@ -2440,7 +2451,20 @@ async function fetchVerifierEvidence({
       diagnostics.counters.provenance_failures+=1;
     }
   }
+  // Artifacts of an older run of this pull request are not read unless selected, so they are not missing.
+  for (const artifactId of unresolvedCitedArtifactIds) {
+    const runId = citedArtifactRunIds.get(artifactId);
+    if (historicalExplicitRunIds.has(runId) && !selectedRunIds.has(runId)) {
+      unresolvedCitedArtifactIds.delete(artifactId);
+    }
+  }
   if (unresolvedCitedArtifactIds.size > 0) {
+    artifactIncomplete = true;
+    for (const artifactId of unresolvedCitedArtifactIds) {
+      const detail = `cited artifact ${artifactId} was not found in any inspected run`;
+      fail('artifacts', 'cited_artifact_missing', detail, { required_material: true, artifact_id: artifactId });
+      artifacts.reason ||= detail;
+    }
     for (const failure of unresolvedArtifactDiscoveryFailures) {
       failure.required_material = true;
     }
@@ -2570,6 +2594,7 @@ function formatVerifierEvidence(evidence) {
       if (artifact.evidence_role === 'downstream-evidence') lines.push(
         `Downstream evidence: ${artifact.repository} at ${artifact.head_sha}; not current-revision proof. Acceptance relevance remains to be evaluated.`, '');
       if (artifact.evidence_role === 'historical-baseline') lines.push('Historical baseline — not current-revision proof; acceptance relevance remains to be evaluated.', '');
+      if (artifact.evidence_role === 'historical-pr-evidence') lines.push('Older run of this pull request — not current-revision proof; acceptance relevance remains to be evaluated.', '');
       lines.push(`#### Run ${artifact.runId}: ${artifact.name}${artifact.url ? ` — ${artifact.url}` : ''}`, '', 'Untrusted workflow artifact:', fenceUntrustedEvidence(artifact.text), '');
     }
   }

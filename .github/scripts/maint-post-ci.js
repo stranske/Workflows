@@ -388,7 +388,6 @@ function clearGateBlockerOutputs(core, reason) {
   core.setOutput('statuses', '[]');
   core.setOutput('checks', '[]');
   core.setOutput('mergeable', '{}');
-  core.setOutput('gate_blocker_green', 'false');
   core.setOutput('pr_files_json', 'null');
   core.setOutput('source_issue_json', JSON.stringify({ read: false, reason }));
   core.setOutput('gate_state', '');
@@ -471,7 +470,6 @@ async function prepareGateBlockerPublish({ github: rawGithub, context, core }) {
         ? { state: 'error', description: `Gate workflow concluded with ${gateConclusion}.` }
         : null;
 
-  core.setOutput('gate_blocker_green', gateConclusion === 'success' ? 'true' : 'false');
   core.setOutput('pr_files_json', JSON.stringify(facts.pr_files));
   core.setOutput('source_issue_json', JSON.stringify(facts.source_issue));
   if (gateVerdict) {
@@ -558,7 +556,7 @@ async function upsertGateBlockerComment({ github: rawGithub, context, core, prNu
         comment_id: existing.id,
       });
     }
-    core.notice('Removed gate blocker comment because Gate is green.');
+    core.notice('Removed gate blocker comment because nothing blocks the merge.');
     return;
   }
 

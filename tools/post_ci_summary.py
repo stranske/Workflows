@@ -865,8 +865,10 @@ _ERROR_LINE_PREFIXES = ("error:", "ERROR:", "FAILED ", "E  ")
 _LOG_EXCERPT_BOUNDARIES = ("=====", "##[")
 _MAX_FAILING_TEST_CASES = 5
 _MAX_ERROR_CHARS = 1200
-_FAILED_PYTEST_LINE = re.compile(r"^FAILED (\S+)")
-_PATH_IN_ERROR = re.compile(r"(?:[\w.-]+/)+[\w.-]+\.[\w]+")
+# A parameter label may hold spaces, so a node ID ends at its closing bracket, not at a space.
+_FAILED_PYTEST_LINE = re.compile(r"^FAILED ([^\s\[]+(?:\[.*?\](?= - |\s*$))?)")
+_PATH_IN_ERROR = re.compile(r"(?:[\w.-]+/)*[\w.-]+\.[\w]+")
+_RUNNER_CHECKOUT = re.compile(r"^(?:.*/)?work/([^/]+)/\1/")
 _LOG_TIMESTAMP = re.compile(r"^\ufeff?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?")
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _FAILED_STATES = {
@@ -878,6 +880,8 @@ _FAILED_STATES = {
     "action_required",
     "startup_failure",
 }
+# GitHub allows the merge in these states, even when an optional check has failed.
+_MERGEABLE_STATES = {"clean", "has_hooks", "unstable"}
 _WAITING_STATES = {"pending", "queued", "in_progress", "waiting", "requested", "expected"}
 
 
@@ -947,6 +951,16 @@ def _collect_pytest_failures_from_runs(
     return failures
 
 
+def _error_path_names_file(token: str, filename: str) -> bool:
+    path = _RUNNER_CHECKOUT.sub("", token)
+    if path == filename:
+        return True
+    # A bare name could be a file in any folder, so it matches only a root-level file.
+    return ("/" in path and filename.endswith(f"/{path}")) or (
+        "/" in filename and path.endswith(f"/{filename}")
+    )
+
+
 def _pr_files_named_in_errors(
     errors: Iterable[str],
     pr_files: Sequence[str],
@@ -962,7 +976,7 @@ def _pr_files_named_in_errors(
             continue
         for token in _PATH_IN_ERROR.findall(error):
             for filename in normalized_files:
-                if filename == token or filename.endswith(f"/{token}") or token.endswith(filename):
+                if _error_path_names_file(token, filename):
                     matches.add(filename)
     return sorted(matches)
 
@@ -1054,8 +1068,10 @@ def _collect_blocker_section(
     gate_verdict: Mapping[str, object] | None = None,
     pr_files: Sequence[str] | None = None,
     source_issue: Mapping[str, object] | None = None,
+    include_waiting: bool = True,
 ) -> list[str]:
     """Build the "Why this pull request is not merged" section, or [] when nothing blocks."""
+    reported_states = _FAILED_STATES | (_WAITING_STATES if include_waiting else set())
 
     failed_entries: list[tuple[str, str | None]] = []
     waiting_jobs: list[str] = []
@@ -1076,7 +1092,7 @@ def _collect_blocker_section(
                 log_text = _read_job_log(job)
                 error = _first_log_error(log_text) if log_text else None
                 failed_entries.append((name, error))
-            elif state in _WAITING_STATES:
+            elif state in reported_states:
                 waiting_jobs.append(name)
 
     has_non_summary_failure = any(name.casefold() != "summary" for name, _ in failed_entries)
@@ -1119,7 +1135,7 @@ def _collect_blocker_section(
 
     for status in statuses:
         state = str(status.get("state") or "").lower()
-        if state not in _FAILED_STATES and state not in _WAITING_STATES:
+        if state not in reported_states:
             continue
         badge = "❌" if state in _FAILED_STATES else "⏳"
         context = _safe_text(status.get("context")) or "status"
@@ -1130,7 +1146,7 @@ def _collect_blocker_section(
         if not isinstance(check, Mapping):
             continue
         state = _job_state(check)
-        if state is None or (state not in _FAILED_STATES and state not in _WAITING_STATES):
+        if state is None or state not in reported_states:
             continue
         badge = "❌" if state in _FAILED_STATES else "⏳"
         name = _safe_text(check.get("name")) or "check"
@@ -1173,6 +1189,10 @@ def build_blocker_comment(
     pr_files: Sequence[str] | None = None,
     source_issue: Mapping[str, object] | None = None,
 ) -> str:
+    gate_passed = str((gate_verdict or {}).get("state") or "").lower() == "success"
+    merge_state = str((mergeable or {}).get("mergeable_state") or "").lower()
+    if gate_passed and merge_state in _MERGEABLE_STATES:
+        return ""
     blocker_lines = _collect_blocker_section(
         runs,
         commit_statuses=commit_statuses,
@@ -1181,6 +1201,9 @@ def build_blocker_comment(
         gate_verdict=gate_verdict,
         pr_files=pr_files,
         source_issue=source_issue,
+        # This comment is refreshed only when Gate finishes. After a passing Gate, nothing would
+        # remove a line about a check that was still running.
+        include_waiting=not gate_passed,
     )
     return "\n".join(blocker_lines)
 

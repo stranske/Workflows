@@ -1218,7 +1218,7 @@ test('upsertGateBlockerComment removes anchored comment when Gate is green', asy
     body: '',
   });
   assert.deepEqual(deleted, [55]);
-  assert.match(notices.join('\n'), /Removed gate blocker comment because Gate is green/);
+  assert.match(notices.join('\n'), /Removed gate blocker comment because nothing blocks the merge/);
 });
 
 test('upsertGateBlockerComment preserves newer failing commit blocker when delayed older green Gate completes', async () => {
@@ -1313,7 +1313,7 @@ test('upsertGateBlockerComment clears a previous-head blocker when current head 
     body: '',
   });
   assert.deepEqual(deleted, [61]);
-  assert.match(notices.join('\n'), /Removed gate blocker comment because Gate is green/);
+  assert.match(notices.join('\n'), /Removed gate blocker comment because nothing blocks the merge/);
 });
 
 test('upsertGateBlockerComment clears stale and current-head blockers without marker-only deletion', async () => {

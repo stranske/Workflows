@@ -7707,3 +7707,56 @@ test('ordinary builder never launches evaluation from a retained recovery no-POS
   }
  } finally {process.chdir(originalCwd);fs.rmSync(directory,{recursive:true,force:true});}
 });
+
+test('a cited artifact that no inspected run holds is missing proof', async () => {
+  const head = 'b'.repeat(40);
+  const earlier = 'a'.repeat(40);
+  const repository = { full_name: 'octo/workflows' };
+  const run = (id, sha, conclusion) => ({
+    id, head_sha: sha, status: 'completed', conclusion, run_attempt: 1, repository,
+    pull_requests: [{ number: 700 }],
+  });
+  const collect = (body, material = '') => withEnv('VERIFICATION_MATERIAL', material, () => fetchVerifierEvidence({
+    github: buildGithubStub({
+      prDetails: { head: { sha: head } },
+      workflowRunsById: { 11: run(11, head, 'success'), 12: run(12, earlier, 'failure') },
+      artifactsByRun: {
+        11: [{ id: 101, name: 'validation', size_in_bytes: 10, expired: false }],
+        12: [{ id: 102, name: 'red-run', size_in_bytes: 10, expired: false,
+          digest: `sha256:${'0'.repeat(64)}`, workflow_run: { id: 12, head_sha: earlier } }],
+      },
+      artifactDownloads: { 101: Buffer.from('zip'), 102: Buffer.from('zip') },
+    }),
+    core: buildCore(), owner: 'octo', repo: 'workflows', pullNumber: 700, pullRequestBody: body,
+    associatedCommitShas: [head], extractArtifactText: () => ({ text: 'OUTPUT', truncated: false }),
+  }));
+  const url = (runId, id) => `https://github.com/octo/workflows/actions/runs/${runId}/artifacts/${id}`;
+  const missing = evidence => evidence.diagnostics.failures
+    .filter(failure => failure.kind === 'cited_artifact_missing').map(failure => failure.artifact_id);
+
+  const present = await collect(`Evidence: ${url(11, 101)}`);
+  assert.deepEqual(missing(present), []);
+  assert.equal(present.artifacts.complete, true);
+
+  const absent = await collect(`Evidence: ${url(11, 999)}`);
+  assert.deepEqual(missing(absent), [999]);
+  assert.equal(absent.artifacts.complete, false);
+  assert.equal(absent.artifacts.status, 'unavailable');
+
+  // The red half of a red-then-green proof is an older run, which is not read on purpose.
+  const redThenGreen = await collect(`Evidence: ${url(12, 102)}\nEvidence: ${url(11, 101)}`);
+  assert.deepEqual(missing(redThenGreen), []);
+  assert.equal(redThenGreen.artifacts.complete, true);
+});
+
+test('a selected artifact from an older run of the pull request is labelled as older', () => {
+  const binding = { schema: 'verifier-pr-historical-run/v1', run_id: 12 };
+  const text = formatVerifierEvidence({
+    comments: { records: [] },
+    artifacts: { records: [{
+      runId: 12, repository: 'octo/workflows', head_sha: 'a'.repeat(40), name: 'red-run', text: 'RED',
+      required_material: true, evidence_role: 'historical-pr-evidence', historical_binding: binding,
+    }] },
+  });
+  assert.match(text, /Older run of this pull request — not current-revision proof/);
+});
