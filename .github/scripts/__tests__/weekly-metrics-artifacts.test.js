@@ -1127,22 +1127,31 @@ function autofixPageWithLongTail(artifactsPerTimestamp = 1) {
 }
 
 test('F1 uses the median gap to reach page 7 on a long-tailed first page', () => {
-  const selectionWindowMs = NOW - 7 * 24 * 60 * 60 * 1000;
-  const firstPageArtifacts = autofixPageWithLongTail();
-  const estimatedLastPage = computeWindowLastPage({
-    firstPageArtifacts,
+  const hourMs = 60 * 60 * 1000;
+  const options = {
     totalCount: 2500,
     perPage: 100,
-    selectionWindowMs,
-  });
+    selectionWindowMs: NOW - 7 * 24 * hourMs,
+  };
+  const longTailPage = autofixPageWithLongTail();
+  const uniformPage = [...longTailPage];
+  uniformPage[99] = artifact(
+    100,
+    'agents-autofix-metrics',
+    new Date(NOW - 99 * hourMs / 4).toISOString()
+  );
 
-  const newestMs = Date.parse(firstPageArtifacts[0].created_at);
-  const oldestMs = Date.parse(firstPageArtifacts.at(-1).created_at);
-  assert.ok(oldestMs >= selectionWindowMs, 'the whole first page must be within the window');
-  const spanOnlyLastPage = Math.ceil((newestMs - selectionWindowMs) / (newestMs - oldestMs));
+  const spanOnlyLastPage = (page) => {
+    const newestMs = Date.parse(page[0].created_at);
+    const oldestMs = Date.parse(page.at(-1).created_at);
+    assert.ok(oldestMs > options.selectionWindowMs, 'the whole first page must be within the window');
+    return Math.ceil((newestMs - options.selectionWindowMs) / (newestMs - oldestMs));
+  };
 
-  assert.equal(spanOnlyLastPage, 4);
-  assert.equal(estimatedLastPage, 7);
+  assert.equal(spanOnlyLastPage(uniformPage), 7);
+  assert.equal(spanOnlyLastPage(longTailPage), 4);
+  assert.equal(computeWindowLastPage({ ...options, firstPageArtifacts: uniformPage }), 7);
+  assert.equal(computeWindowLastPage({ ...options, firstPageArtifacts: longTailPage }), 7);
 });
 
 test('F1 averages the middle gaps when an upload shares a timestamp', () => {
