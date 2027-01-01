@@ -29,6 +29,14 @@ jobs:
     name: Placeholder Gate status
     # For a fork, pr-00-gate-fork-status.yml writes pending and the verdict itself.
     if: github.event.pull_request.head.repo.full_name == github.repository
+    # The queue of pr-00-gate-fork-status.yml for this head: a publisher started while this job
+    # runs waits for it, then replaces a placeholder that covered the verdict. The group is on the
+    # job, so a skipped run (a fork) never takes a place in that queue.
+    concurrency:
+      group: gate-fork-status-${{ github.event.pull_request.head.sha || github.run_id }}
+      cancel-in-progress: false
+      # Without this a newly queued run cancels the one that waits, which may hold the verdict.
+      queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -74,8 +82,8 @@ jobs:
 
             // The Gate can report between the read and the write above. Never copy its verdict back
             // from the history: GitHub has no conditional write, so the copy could cover a newer
-            // verdict. pr-00-gate-fork-status.yml publishes the verdict of the finished run again
-            // when the newest status is not that run's own.
+            // verdict. pr-00-gate-fork-status.yml shares this job's queue and publishes the verdict
+            // of the finished run again when the newest status is not that run's own.
             const hidden = (await gateStatuses()).find(
               (status) => status.description !== PENDING_DESCRIPTION,
             );

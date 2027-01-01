@@ -397,6 +397,24 @@ def test_the_placeholder_never_copies_a_verdict() -> None:
         assert _verdict("success", "")["target_url"] in warnings[0]
 
 
+def test_the_placeholder_waits_in_the_queue_of_the_verdict_publisher() -> None:
+    """#6935: without one queue, both could finish and leave `pending` on top of the verdict."""
+
+    def queue(concurrency: dict[str, Any], event: str) -> str:
+        assert concurrency["cancel-in-progress"] is False
+        return str(concurrency["group"]).replace(event, "HEAD")
+
+    pending = yaml.safe_load(PENDING_WORKFLOW.read_text(encoding="utf-8"))
+    (job,) = pending["jobs"].values()
+    publisher = yaml.safe_load(FORK_STATUS_WORKFLOW.read_text(encoding="utf-8"))
+    shared = queue(job["concurrency"], "github.event.pull_request.head.sha")
+    assert shared == queue(publisher["concurrency"], "github.event.workflow_run.head_sha")
+    # By default GitHub keeps one waiting run and cancels it for the next: the verdict could go.
+    assert job["concurrency"]["queue"] == publisher["concurrency"]["queue"] == "max"
+    # GitHub cancels a run whose workflow and job ask for the same group.
+    assert queue(pending["concurrency"], "github.event.pull_request.head.sha") != shared
+
+
 def test_an_undisturbed_placeholder_warns_about_nothing() -> None:
     warnings: list[str] = []
     placeholder = {**_verdict("pending", "Gate has not reported yet"), "target_url": None}
