@@ -318,10 +318,13 @@ async function publishGateForkStatus({ github, context, core }) {
       await assertLatestAttempt({ github, retry, owner, repo, run });
 
       const current = statuses.find(status => status.context === GATE_CONTEXT);
+      // A finished Gate reports pending on purpose only when a job was cancelled and a rerun is
+      // expected. Otherwise its own pending is a fallback that nothing else would replace.
+      const awaitsRerun = [run, ...jobs].some(item => item.conclusion === 'cancelled');
       return {
         skip: Boolean(
           statusBoundToRun(current, run) &&
-            (sameRepository ||
+            ((sameRepository && (current.state !== 'pending' || awaitsRerun)) ||
               current.state === result.state ||
               (current.state !== 'pending' && result.state === 'pending')),
         ),

@@ -52,6 +52,7 @@ def _publish_scenario(
     pr=None,
     run_fields=None,
     status_created_at=None,
+    extra_jobs=(),
 ):
     if pr is None:
         pr = {
@@ -125,7 +126,8 @@ const github = {{
     actions: {{
       getWorkflowRun: async () => ({{data: runReads++ === 0 ? scenario.initialRun : currentRun}}),
       getWorkflow: endpoint({{id: 7, path: '.github/workflows/pr-00-gate.yml'}}),
-      listJobsForWorkflowRunAttempt: endpoint([{{name: {json.dumps(summary_name)}, status: 'completed', conclusion: 'success'}}]),
+      listJobsForWorkflowRunAttempt: endpoint([{{name: {json.dumps(summary_name)}, status: 'completed', conclusion: 'success'}},
+        ...{json.dumps(list(extra_jobs))}]),
       listWorkflowRuns: async () => ({{data: statusRead && scenario.statusReadDrift === 'newer-run'
         ? [scenario.initialRun, {{...scenario.initialRun, id: 10, run_number: 6}}]
         : [scenario.initialRun]}}),
@@ -336,10 +338,34 @@ def test_fork_gate_status_replaces_terminal_status_bound_to_same_run_url():
 
 
 def test_same_repo_leaves_bound_status_alone_when_state_differs_from_final_verdict():
-    for differing_state in ("failure", "error", "pending"):
+    for differing_state in ("failure", "error"):
         outcome = _publish_scenario(same_repo=True, bound_state=differing_state)
         assert outcome["result"]["state"] == "success", outcome
         assert outcome["writes"] == [], outcome
+
+
+@pytest.mark.parametrize("conclusion", ["success", "failure"])
+def test_same_repo_replaces_a_fallback_pending_of_a_finished_run(conclusion):
+    """The Gate falls back to pending without a verdict; nothing else would replace it."""
+    outcome = _publish_scenario(
+        same_repo=True, bound_state="pending", run_fields={"conclusion": conclusion}
+    )
+    assert [write["state"] for write in outcome["writes"]] == [conclusion], outcome
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"run_fields": {"conclusion": "cancelled"}},
+        {
+            "run_fields": {"conclusion": "failure"},
+            "extra_jobs": [{"name": "test", "status": "completed", "conclusion": "cancelled"}],
+        },
+    ],
+)
+def test_same_repo_keeps_the_pending_of_a_cancelled_run_that_awaits_a_rerun(case):
+    outcome = _publish_scenario(same_repo=True, bound_state="pending", **case)
+    assert outcome["writes"] == [], outcome
 
 
 @pytest.mark.parametrize("same_repo", [False, True])
