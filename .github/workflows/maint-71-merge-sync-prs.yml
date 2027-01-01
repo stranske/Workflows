@@ -433,6 +433,29 @@ jobs:
           permission-contents: read
           permission-pull-requests: read
 
+      # Before any evidence is read: a reviewer's finding on a delivered file that is the same as in
+      # this repository gets a source issue here and stops blocking its delivery.
+      - name: File findings on source files and resolve their threads
+        if: ${{ github.ref == 'refs/heads/main' && !inputs.dry_run }}
+        continue-on-error: true
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          RECEIVERS: ${{ steps.repos.outputs.list }}
+        with:
+          github-token: ${{ secrets.OWNER_PR_PAT }}
+          script: |
+            const { fileSourceFindings } = require('./.github/scripts/consumer_sync/maint71_source_findings.js');
+            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            const { withRetry } = await createTokenAwareRetry({ github, core, env: process.env, task: 'maint-71-source-findings' });
+            const policy = require('./config/consumer_sync_review_policy.json');
+            await fileSourceFindings({
+              github, core, withRetry, source: 'stranske/Workflows',
+              receivers: process.env.RECEIVERS.split(',').map((name) => name.trim())
+                .filter((name) => name && name !== 'stranske/Collab-Admin'),
+              reviewerLogins: policy.reviewers.flatMap((reviewer) => reviewer.logins),
+              trustedActors: ['stranske', 'stranske-automation-bot'],
+            });
+
       - name: Apply proof-bound candidate review resolutions
         id: candidate_review_resolution
         if: >-

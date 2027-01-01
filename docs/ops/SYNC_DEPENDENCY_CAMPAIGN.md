@@ -32,7 +32,8 @@ Maint 71 advances a stable PR from `staging` to `reviewing` and finally
 response is sufficient after seven minutes, all-capacity-unavailable may
 degrade after that quiet period, and a zero-response window degrades after
 fifteen minutes. None of these paths permits an active non-outdated review
-thread. Sealing binds the record to the exact head and triggers a fresh Gate via
+thread; findings on unchanged source files are filed and resolved before they are
+counted (see "Findings on source files"). Sealing binds the record to the exact head and triggers a fresh Gate via
 `sync:delivery-ready`. The Gate summary rejects an unsealed stable delivery and
 the shared merger guard rejects `sync:delivery-staging`; only Maint 71 may
 override that label after independently verifying the seal, checks, head, and
@@ -139,9 +140,26 @@ contributes to candidate or campaign evidence. Scheduled, repository-dispatch,
 workflow-call, mixed-repository, unscoped, candidate, campaign, and dev-tool
 requests continue to exclude it.
 
-An active review thread remains a hard merge block. Bot authorship on a
-manifest-managed consumer path does not authorize automatic resolution. Repair
-the Workflows source, regenerate through Maint 68, and obtain originating-reviewer
+#### Findings on source files
+
+Owner decision, 1 January 2027: a configured automatic reviewer's finding on a
+delivered file that is the same as in Workflows does not block the delivery. At
+the start of each real pass on main, Maint 71 (`maint71_source_findings.js`)
+records such findings in one open Workflows issue per file, answers each thread
+with the issue link, and resolves it. The step writes the issue first, so a failed
+write leaves the thread blocking. Its log line gives the active, filed and still
+blocking counts with the reasons.
+
+"The same" means that the file at the pull request head has the same Git blob as a
+file in the delivery's source commit, and that this commit is on main. These keep
+blocking: failed checks, a file that the receiver changed or that is generated per
+receiver, a thread in which a person takes part, and every finding in a private
+receiver, because Workflows issues are public. To undo the decision, revert the
+change that added the step.
+
+Any other active review thread remains a hard merge block. For those threads, bot
+authorship on a manifest-managed consumer path does not authorize automatic
+resolution. Repair the Workflows source, regenerate through Maint 68, and obtain originating-reviewer
 disposition on the exact head. A trusted dispatcher supplies Maint 71 with
 `review_resolution_json`, a `workflows-sync-review-resolution/v1` proof for the
 active thread, PR, head, source fix and reviewer. For an inline response, the acceptance URL

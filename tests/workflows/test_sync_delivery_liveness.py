@@ -248,7 +248,14 @@ def test_maint71_has_proof_bound_review_resolution_and_exact_evidence_promotion(
     assert "permission-statuses" not in mint_steps
     assert "sha: pr.head.sha" in executor
     # The bounded Guard-only recovery job also needs the cross-repository owner token.
-    assert workflow.count("github-token: ${{ secrets.OWNER_PR_PAT }}") == 6
+    assert workflow.count("github-token: ${{ secrets.OWNER_PR_PAT }}") == 7
+    # Findings on source files are filed before any step counts active threads, and a failure of
+    # that step leaves them blocking instead of stopping the pass.
+    filing = workflow.index("- name: File findings on source files and resolve their threads")
+    first_reader = workflow.index("- name: Apply proof-bound candidate review resolutions")
+    assert filing < first_reader
+    assert "continue-on-error: true" in workflow[filing:first_reader]
+    assert "github.ref == 'refs/heads/main' && !inputs.dry_run" in workflow[filing:first_reader]
 
 
 def test_maint71_reviewer_reassessment_is_trusted_request_only_dispatch():
