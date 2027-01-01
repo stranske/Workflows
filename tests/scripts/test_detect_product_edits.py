@@ -1003,6 +1003,7 @@ def test_maint_68_replaces_recorded_program_conflict(
         ("auto-ambiguous-pr", 1, "Could not identify a single merged PR"),
         ("unmerged-sync", 1, "must be a Maint 68 sync PR merged into main"),
         ("unrelated-pr", 1, "must be a Maint 68 sync PR merged into main"),
+        ("sync-before-issue", 1, "must have merged after stranske/Workflows#6878 opened"),
         ("missing-sync-path", 1, "did not change tools/resolve_mypy_pin.py"),
         ("missing-sync-marker", 1, "has no valid Maint 68 run metadata"),
         ("wrong-sync-run", 1, "references a run from another workflow"),
@@ -1035,6 +1036,7 @@ def test_verify_trip_planner_mypy_pin(
         _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     source_blob = _git(repo, "rev-parse", f"origin/main:{source}").strip().encode()
     pr_path = "repos/stranske/trip-planner/pulls/123"
+    issue_path = "repos/stranske/Workflows/issues/6878"
     consumer_path = f"repos/stranske/trip-planner/contents/{source}"
     source_main_path = f"repos/stranske/Workflows/contents/{source}?ref=main"
     consumer_main_path = f"{consumer_path}?ref=main"
@@ -1082,6 +1084,7 @@ def test_verify_trip_planner_mypy_pin(
             return json.dumps(
                 {
                     "merged": scenario != "unmerged-sync",
+                    "merged_at": "2027-01-01T06:00:00Z",
                     "body": None if scenario == "missing-sync-marker" else sync_body,
                     "base": {"ref": "main"},
                     "head": {
@@ -1095,6 +1098,13 @@ def test_verify_trip_planner_mypy_pin(
                     "merge_commit_sha": merge_sha,
                 }
             ).encode()
+        if path == issue_path:
+            assert args == ("--jq", ".created_at")
+            return (
+                b"2027-01-01T07:00:00Z\n"
+                if scenario == "sync-before-issue"
+                else b"2027-01-01T05:00:00Z\n"
+            )
         if path == f"{pr_path}/files":
             assert args == ("--paginate", "--jq", ".[].filename")
             return b"README.md\n" if scenario == "missing-sync-path" else source.encode() + b"\n"
@@ -1144,7 +1154,9 @@ def test_verify_trip_planner_mypy_pin(
         assert requested_paths[:4] == [branches_path, commits_path, associated_prs_path, pr_path]
     elif scenario != "missing-main":
         assert requested_paths[1] == pr_path
-    if scenario == "missing-sync-marker":
+    if scenario == "sync-before-issue":
+        assert requested_paths == [branches_path, pr_path, issue_path]
+    elif scenario == "missing-sync-marker":
         assert requested_paths[-1] == f"{pr_path}/files"
     elif scenario == "wrong-sync-run":
         assert requested_paths[-1] == run_path

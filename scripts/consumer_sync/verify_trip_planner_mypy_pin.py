@@ -6,6 +6,7 @@ import argparse
 import json
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -15,6 +16,7 @@ from scripts.consumer_sync.check_consumer_sync_drift import MAINT_68_WORKFLOW_FI
 SOURCE = "tools/resolve_mypy_pin.py"
 WORKFLOWS = "stranske/Workflows"
 CONSUMER = "stranske/trip-planner"
+ISSUE = 6878
 SYNC_BRANCHES = {"sync/workflows-candidate", "sync/workflows-delivery"}
 RAW = ("-H", "Accept: application/vnd.github.raw")
 
@@ -66,12 +68,19 @@ def _sync_merge(number: int) -> tuple[str, str]:
     pr = json.loads(_github_api(path))
     if (
         not pr["merged"]
+        or not pr.get("merged_at")
         or pr["base"]["ref"] != "main"
         or pr["head"]["ref"] not in SYNC_BRANCHES
         or (pr["head"]["repo"] or {}).get("full_name") != CONSUMER
         or not pr["merge_commit_sha"]
     ):
         raise ValueError(f"{CONSUMER}#{number} must be a Maint 68 sync PR merged into main")
+
+    issue_path = f"repos/{WORKFLOWS}/issues/{ISSUE}"
+    opened_at = _github_api(issue_path, "--jq", ".created_at").decode().strip()
+    if datetime.fromisoformat(pr["merged_at"]) <= datetime.fromisoformat(opened_at):
+        raise ValueError(f"{CONSUMER}#{number} must have merged after {WORKFLOWS}#{ISSUE} opened")
+
     changed = _github_api(f"{path}/files", "--paginate", "--jq", ".[].filename").splitlines()
     if SOURCE.encode() not in changed:
         raise ValueError(f"{CONSUMER}#{number} did not change {SOURCE}")
