@@ -1712,3 +1712,34 @@ def test_blocker_comment_after_a_passing_gate_lists_only_what_still_blocks() -> 
     # Nothing would remove this line when the check finishes.
     assert comment("blocked", waiting) == ""
     assert "Check **Verifier** is queued" in comment("blocked", waiting, gate="failure")
+
+
+@pytest.mark.parametrize("source", ["check_runs", "commit_statuses", "jobs"])
+def test_waiting_checks_from_every_source_are_dropped_after_a_passing_gate(source: str) -> None:
+    def comment(gate: str) -> str:
+        names = {"Verifier": ("queued", ""), "Security scan": ("completed", "failure")}
+        checks = [
+            {"name": name, "status": status, "conclusion": conclusion}
+            for name, (status, conclusion) in names.items()
+        ]
+        inputs: dict[str, list[dict[str, object]]] = {
+            "check_runs": list(checks),
+            "commit_statuses": [
+                {"context": "Verifier", "state": "pending"},
+                {"context": "Security scan", "state": "failure"},
+            ],
+            "jobs": list(checks),
+        }
+        return post_ci_summary.build_blocker_comment(
+            runs=[{"jobs": inputs["jobs"]}] if source == "jobs" else [],
+            check_runs=inputs["check_runs"] if source == "check_runs" else None,
+            commit_statuses=inputs["commit_statuses"] if source == "commit_statuses" else None,
+            mergeable={"mergeable_state": "blocked", "base_ref": "main"},
+            gate_verdict={"state": gate, "description": "Gate"},
+        )
+
+    passed, failed = comment("success"), comment("failure")
+    assert "Security scan" in passed
+    assert "Verifier" not in passed
+    assert "Security scan" in failed
+    assert "Verifier" in failed

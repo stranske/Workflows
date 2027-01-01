@@ -255,6 +255,30 @@ function resolveGateDeliberateBreakBindings(acceptanceTexts) {
   }
 }
 
+// A repository owns its Gate, so the artifact is owed only where that Gate uploads it. The base is
+// read as well as the head: a pull request cannot drop the obligation by removing the upload step.
+// An unreadable Gate keeps the obligation.
+async function gateUploadsDeliberateBreakArtifact({ github, core, owner, repo, binding, refs }) {
+  const known = refs.filter(ref => isValidSha(ref));
+  if (known.length !== refs.length || !github?.rest?.repos?.getContent) return true;
+  const name = String(binding.artifact_name).replace(/[^\w-]/g, '\\$&');
+  const upload = new RegExp(`^\\s*name:\\s*(['"]?)${name}\\1\\s*(?:#.*)?$`, 'm');
+  for (const ref of new Set(known)) {
+    try {
+      const { data } = await github.rest.repos.getContent({
+        owner, repo, path: binding.workflow_path, ref, request: { timeout: 15000 },
+      });
+      if (data?.encoding !== 'base64' || typeof data.content !== 'string') return true;
+      if (upload.test(Buffer.from(data.content, 'base64').toString('utf8'))) return true;
+    } catch (error) {
+      if (error?.status === 404) continue;
+      core?.warning?.(`Gate workflow unreadable at ${ref}: ${error?.message || error}`);
+      return true;
+    }
+  }
+  return false;
+}
+
 function buildGateContextSourceObligations(acceptanceCriteriaTexts) {
   const resolved = resolveGateDeliberateBreakBindings(acceptanceCriteriaTexts);
   if (resolved?.__gateBindingsUnavailable) {
@@ -1446,8 +1470,16 @@ async function fetchVerifierEvidence({
     ? requiredEvidenceChannels : new Set(['comments', 'artifacts']);
   const gateBindingsResolved = resolveGateDeliberateBreakBindings(evidenceTexts);
   const gateBindingsClassificationUnavailable = gateBindingsResolved?.__gateBindingsUnavailable === true;
-  const gateDeliberateBreakBindings = gateBindingsClassificationUnavailable ? [] : gateBindingsResolved;
+  let gateDeliberateBreakBindings = gateBindingsClassificationUnavailable ? [] : gateBindingsResolved;
   const diagnostics = { counters: { comment_pages: 0, comment_records: 0, comment_chars: 0, body_chars: 0, artifact_chars: 0, run_pages: 0, run_records: 0, artifact_pages: 0, artifact_records: 0, archive_bytes: 0, extracted_bytes: 0, entries: 0, unsupported_payloads: 0, provenance_failures: 0 }, failures: [] };
+  if (gateDeliberateBreakBindings.length && !(await gateUploadsDeliberateBreakArtifact({
+    github, core, owner, repo, binding: gateDeliberateBreakBindings[0],
+    refs: [pullRequest?.base?.sha, pullRequest?.head?.sha],
+  }))) {
+    diagnostics.gate_deliberate_break_not_produced = gateDeliberateBreakBindings[0].workflow_path;
+    core?.info?.('This repository\'s Gate uploads no deliberate-break artifact; none is required.');
+    gateDeliberateBreakBindings = [];
+  }
   if (gateDeliberateBreakBindings.length) {
     diagnostics.gate_context_sources = gateDeliberateBreakBindings;
   }
@@ -2451,11 +2483,20 @@ async function fetchVerifierEvidence({
       diagnostics.counters.provenance_failures+=1;
     }
   }
-  // Artifacts of an older run of this pull request are not read unless selected, so they are not missing.
-  for (const artifactId of unresolvedCitedArtifactIds) {
+  // Artifacts of an older run of this pull request are not read unless selected. Such a citation is
+  // settled once GitHub confirms that the run holds the artifact; otherwise it is missing proof.
+  for (const artifactId of [...unresolvedCitedArtifactIds]) {
     const runId = citedArtifactRunIds.get(artifactId);
-    if (historicalExplicitRunIds.has(runId) && !selectedRunIds.has(runId)) {
-      unresolvedCitedArtifactIds.delete(artifactId);
+    if (!historicalExplicitRunIds.has(runId) || selectedRunIds.has(runId)) continue;
+    try {
+      const { data } = await github.rest.actions.getArtifact({
+        owner, repo, artifact_id: artifactId, request: { timeout: 15000 },
+      });
+      if (data?.id === artifactId && data.workflow_run?.id === runId) {
+        unresolvedCitedArtifactIds.delete(artifactId);
+      }
+    } catch (error) {
+      core?.warning?.(`Cited artifact ${artifactId} of run ${runId} not confirmed: ${error.message}`);
     }
   }
   if (unresolvedCitedArtifactIds.size > 0) {

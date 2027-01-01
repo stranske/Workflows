@@ -7716,8 +7716,8 @@ test('a cited artifact that no inspected run holds is missing proof', async () =
     id, head_sha: sha, status: 'completed', conclusion, run_attempt: 1, repository,
     pull_requests: [{ number: 700 }],
   });
-  const collect = (body, material = '') => withEnv('VERIFICATION_MATERIAL', material, () => fetchVerifierEvidence({
-    github: buildGithubStub({
+  const collect = (body, lookup) => withEnv('VERIFICATION_MATERIAL', '', () => fetchVerifierEvidence({
+    github: withLookup(lookup, buildGithubStub({
       prDetails: { head: { sha: head } },
       workflowRunsById: { 11: run(11, head, 'success'), 12: run(12, earlier, 'failure') },
       artifactsByRun: {
@@ -7726,10 +7726,17 @@ test('a cited artifact that no inspected run holds is missing proof', async () =
           digest: `sha256:${'0'.repeat(64)}`, workflow_run: { id: 12, head_sha: earlier } }],
       },
       artifactDownloads: { 101: Buffer.from('zip'), 102: Buffer.from('zip') },
-    }),
+    })),
     core: buildCore(), owner: 'octo', repo: 'workflows', pullNumber: 700, pullRequestBody: body,
     associatedCommitShas: [head], extractArtifactText: () => ({ text: 'OUTPUT', truncated: false }),
   }));
+  const withLookup = (lookup = async ({ artifact_id: id }) => {
+    if (id !== 102) throw Object.assign(new Error('Not Found'), { status: 404 });
+    return { data: { id, workflow_run: { id: 12 } } };
+  }, github) => {
+    github.rest.actions.getArtifact = lookup;
+    return github;
+  };
   const url = (runId, id) => `https://github.com/octo/workflows/actions/runs/${runId}/artifacts/${id}`;
   const missing = evidence => evidence.diagnostics.failures
     .filter(failure => failure.kind === 'cited_artifact_missing').map(failure => failure.artifact_id);
@@ -7747,6 +7754,98 @@ test('a cited artifact that no inspected run holds is missing proof', async () =
   const redThenGreen = await collect(`Evidence: ${url(12, 102)}\nEvidence: ${url(11, 101)}`);
   assert.deepEqual(missing(redThenGreen), []);
   assert.equal(redThenGreen.artifacts.complete, true);
+
+  // Knowing the older run does not prove that it holds the cited artifact.
+  const cited = id => `Evidence: ${url(12, id)}\nEvidence: ${url(11, 101)}`;
+  for (const [id, lookup] of [
+    [999, undefined],
+    [102, async () => ({ data: { id: 102, workflow_run: { id: 77 } } })],
+    [102, async () => { throw new Error('timeout'); }],
+  ]) {
+    const unproven = await collect(cited(id), lookup);
+    assert.deepEqual(missing(unproven), [id]);
+    assert.equal(unproven.artifacts.complete, false);
+  }
+});
+
+test('the deliberate-break artifact is required only where the Gate uploads it', async () => {
+  const head = 'b'.repeat(40);
+  const base = 'a'.repeat(40);
+  const upload = 'jobs:\n  quality:\n    steps:\n      - with:\n          name: gate-deliberate-break\n';
+  const plain = 'jobs:\n  python-ci:\n    steps: []\n  # name: gate-deliberate-break-notes\n';
+  const criterion = '<!-- deliberate-break: test=tests/test_a.py::test_b test-file=tests/test_a.py break-file=src/x.py -->';
+  const collect = async (gates, pullRequest = { base: { sha: base }, head: { sha: head } }) => {
+    const github = buildGithubStub({ prDetails: { head: { sha: head } } });
+    const reads = [];
+    github.rest.repos = { ...github.rest.repos, async getContent({ path: file, ref }) {
+      reads.push([file, ref]);
+      const gate = gates[ref];
+      if (typeof gate !== 'string') throw Object.assign(new Error('unreadable'), { status: gate });
+      return { data: { encoding: 'base64', content: Buffer.from(gate).toString('base64') } };
+    } };
+    const evidence = await fetchVerifierEvidence({
+      github, core: buildCore(), owner: 'octo', repo: 'product', pullNumber: 700, pullRequestBody: '',
+      evidenceTexts: [criterion], associatedCommitShas: [head], pullRequest,
+    });
+    return { reads, diagnostics: evidence.diagnostics,
+      required: evidence.diagnostics.failures.some(failure => failure.kind === 'gate_deliberate_break') };
+  };
+
+  const withoutUpload = await collect({ [base]: plain, [head]: plain });
+  assert.equal(withoutUpload.required, false);
+  assert.equal(withoutUpload.diagnostics.gate_deliberate_break_not_produced, '.github/workflows/pr-00-gate.yml');
+  assert.deepEqual(withoutUpload.reads.map(([, ref]) => ref), [base, head]);
+  assert.equal((await collect({ [base]: 404, [head]: 404 })).required, false);
+
+  assert.equal((await collect({ [base]: upload, [head]: upload })).required, true);
+  assert.equal((await collect({ [base]: plain, [head]: upload })).required, true);
+  // Removing the upload step in the pull request does not remove the obligation.
+  assert.equal((await collect({ [base]: upload, [head]: plain })).required, true);
+  // Not knowing is not the same as knowing that there is none.
+  assert.equal((await collect({ [base]: 500, [head]: plain })).required, true);
+  assert.equal((await collect({ [base]: plain, [head]: plain }, { head: { sha: head } })).required, true);
+});
+
+test('a selected older artifact keeps its role from collection to the rendered context', async () => {
+  const head = 'b'.repeat(40);
+  const earlier = 'a'.repeat(40);
+  const repository = { id: 1, full_name: 'octo/workflows' };
+  const archive = Buffer.from('zip');
+  const run = (id, sha, conclusion) => ({
+    id, head_sha: sha, status: 'completed', conclusion, run_attempt: 1, repository,
+    head_repository: repository, pull_requests: [{ number: 700 }],
+  });
+  const material = JSON.stringify([{ kind: 'artifact_member', run_id: 12, artifact_id: 102, path: 'proof.txt' }]);
+  const evidence = await withEnv('VERIFICATION_MATERIAL', material, () => fetchVerifierEvidence({
+    github: buildGithubStub({
+      prDetails: { head: { sha: head } },
+      workflowRunsById: { 11: run(11, head, 'success'), 12: run(12, earlier, 'failure') },
+      artifactsByRun: {
+        11: [{ id: 101, name: 'validation', size_in_bytes: 3, expired: false }],
+        12: [{ id: 102, name: 'red-run', size_in_bytes: 3, expired: false,
+          digest: `sha256:${require('node:crypto').createHash('sha256').update(archive).digest('hex')}`,
+          workflow_run: { id: 12, head_sha: earlier, repository_id: 1, head_repository_id: 1 } }],
+      },
+      artifactDownloads: { 101: archive, 102: archive },
+    }),
+    core: buildCore(), owner: 'octo', repo: 'workflows', pullNumber: 700,
+    pullRequestBody: 'Red: https://github.com/octo/workflows/actions/runs/12\n'
+      + 'Green: https://github.com/octo/workflows/actions/runs/11',
+    associatedCommitShas: [head],
+    extractArtifactText: () => ({ text: 'RED OUTPUT', truncated: false,
+      members: [{ name: 'proof.txt', status: 'included', text: 'RED OUTPUT' }] }),
+  }));
+  const record = evidence.artifacts.records.find(row => row.runId === 12);
+  const inventory = evidence.diagnostics.archive_inventory.find(row => row.artifact_id === 102);
+  for (const row of [record, inventory]) {
+    assert.equal(row.evidence_role, 'historical-pr-evidence');
+    assert.equal(row.historical_binding.run_id, 12);
+    assert.equal(row.historical_binding.head_sha, earlier);
+  }
+  const current = evidence.diagnostics.archive_inventory.filter(row => row.run_id === 11);
+  assert.ok(current.every(row => row.evidence_role === undefined));
+  const text = formatVerifierEvidence(evidence);
+  assert.equal(text.match(/Older run of this pull request — not current-revision proof/g).length, 1);
 });
 
 test('a selected artifact from an older run of the pull request is labelled as older', () => {

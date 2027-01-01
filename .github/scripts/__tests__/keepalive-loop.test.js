@@ -2542,6 +2542,64 @@ test('issue 6642 summary preserves streak on gate-pending without agent run', as
   );
 });
 
+test('a failure before the agent started does not extend the no-progress streak', async () => {
+  for (const [started, expected] of [['false', 2], ['true', 3], ['', 3]]) {
+    const headSha = 'cd56'.repeat(10);
+    const pr = {
+      number: 6645,
+      head: { ref: 'feature/summary-streak', sha: headSha },
+      labels: [{ name: 'agent:codex' }],
+      body: '## Tasks\n- [ ] one\n## Acceptance Criteria\n- [ ] a',
+    };
+    const comments = [{
+      id: 6645,
+      body: formatStateComment({
+        trace: 'trace-6645',
+        iteration: 2,
+        max_iterations: 12,
+        rounds_without_task_completion: 2,
+        tasks: { total: 2, unchecked: 2 },
+        last_files_changed: 1,
+      }),
+      user: { login: 'agents-workflows-bot[bot]', type: 'Bot' },
+      html_url: 'https://example.com/6645',
+    }];
+    const github = buildGithubStub({
+      pr,
+      comments,
+      workflowRuns: [{ id: 66451, head_sha: headSha, conclusion: 'success' }],
+    });
+    await updateKeepaliveLoopSummary({
+      github,
+      context: buildContext(pr.number),
+      core: buildCore(),
+      inputs: {
+        prNumber: pr.number,
+        action: 'run',
+        reason: 'ready',
+        gateConclusion: 'success',
+        runResult: 'failure',
+        agent_execution_started: started,
+        tasksTotal: 2,
+        tasksUnchecked: 2,
+        iteration: 2,
+        maxIterations: 12,
+        rounds_without_task_completion: 2,
+        keepaliveEnabled: true,
+        trace: 'trace-6645',
+      },
+    });
+    const update = github.actions.find((action) => action.type === 'update' && action.body.includes('keepalive-state'));
+    assert.ok(update);
+    const persisted = parseStateComment(update.body).data;
+    assert.equal(
+      persisted.rounds_without_task_completion,
+      expected,
+      `agent_execution_started=${started}`,
+    );
+  }
+});
+
 test('three gate waits after a task tick do not inflate the next agent prompt streak', async () => {
   const headSha = 'cc12'.repeat(10);
   const prAfterTaskTick = {

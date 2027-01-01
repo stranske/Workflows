@@ -5096,10 +5096,11 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       const liveTasksCompletedSinceLastRound =
         liveCompletionDelta > 0 ? liveCompletionDelta : 0;
       const prevRounds = toNumber(previousState?.rounds_without_task_completion, 0);
-      const agentRoundFinished =
-        AGENT_EXECUTION_ACTIONS.has(action) &&
-        runResult &&
-        !['skipped', 'cancelled'].includes(runResult);
+      const agentRoundFinished = agentRoundRanForZeroActivity({
+        action,
+        runResult,
+        agentExecutionStarted,
+      });
       const recalculated = liveTasksCompletedSinceLastRound > 0
         ? 0
         : agentRoundFinished

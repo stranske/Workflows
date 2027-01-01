@@ -3,16 +3,16 @@
 Current matched comparison for the input bytes in input-bindings.json. summary.json, proof.tar.gz, path-lookup/, and replay-validation/ are historical receipts for earlier bytes. They are not this comparison.
 
 Check date: 2027-01-01
-cwd: `/private/tmp/claude-502/s/828171852201/scratchpad/wfmypy`
-Interpreter: `/opt/anaconda3/bin/python3` (3.12.2 | packaged by conda-forge | (main, Feb 16 2024, 20:54:21) [Clang 16.0.6 ])
+cwd: `/private/tmp/claude-502/s/033192429362/scratchpad/wf2`
+Interpreter: `/Users/teacher/.codex/py314/bin/python` (3.14.3 (main, Feb 12 2026, 00:29:58) [Clang 21.1.4 ])
 
 Selection: the twelve modules in replay-validation `baseline-command.json`,
 with only `tests/scripts/test_check_deliberate_break_shebang_rejection.py`
 added for the candidate. Both phases use `coverage.ini`, `-q -o addopts=`,
 and `-m not slow`.
 
-Baseline nodes: 403 (403 passed)
-Candidate nodes: 411 (411 passed)
+Baseline nodes: 413 (413 passed)
+Candidate nodes: 421 (421 passed)
 Added passing nodes: 8
 Removed nodes: 0
 Changed old outcomes: 0
