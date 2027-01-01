@@ -668,7 +668,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         if not ledgers:
             print("No ledger files found.")
-        for problems in results.values():
+        for ledger_key, problems in results.items():  # noqa: B007
             for problem in problems:
                 print(problem, file=sys.stderr)
         if not results and ledgers:
