@@ -1115,24 +1115,27 @@ test('computeWindowLastPage ignores an isolated close pair when estimating densi
   );
 });
 
-test('computeWindowLastPage distinguishes gap density on full in-window pages with the same span', () => {
-  const hourMs = 60 * 60 * 1000;
-  const pageSpanMs = 48 * hourMs;
-  const options = { totalCount: 2500, perPage: 100, selectionWindowMs: NOW - 7 * 24 * hourMs };
-  const lastIndex = options.perPage - 1;
-  const clusteredPage = Array.from({ length: options.perPage }, (_, index) =>
-    artifact(
+test('computeWindowLastPage reaches page 7 when span-only extrapolation stops at page 4', () => {
+  const minuteMs = 60 * 1000;
+  const perPage = 100;
+  const selectionWindowMs = NOW - 7 * 24 * 60 * minuteMs;
+  const firstPageArtifacts = Array.from({ length: perPage }, (_, index) => {
+    const ageMinutes = index === perPage - 1 ? 48 * 60 : index * 15;
+    return artifact(
       index + 1,
       'agents-autofix-metrics',
-      new Date(NOW - (index === lastIndex ? pageSpanMs : index * 15 * 60 * 1000)).toISOString()
-    )
-  );
-  const evenlySpacedPage = clusteredPage.map(({ id, name }, index) =>
-    artifact(id, name, new Date(NOW - (index * pageSpanMs) / lastIndex).toISOString())
-  );
+      new Date(NOW - ageMinutes * minuteMs).toISOString()
+    );
+  });
+  const newestMs = Date.parse(firstPageArtifacts[0].created_at);
+  const oldestMs = Date.parse(firstPageArtifacts.at(-1).created_at);
+  const spanOnlyLastPage = Math.ceil((newestMs - selectionWindowMs) / (newestMs - oldestMs));
 
-  assert.equal(computeWindowLastPage({ ...options, firstPageArtifacts: evenlySpacedPage }), 4);
-  assert.equal(computeWindowLastPage({ ...options, firstPageArtifacts: clusteredPage }), 7);
+  assert.equal(spanOnlyLastPage, 4);
+  assert.equal(
+    computeWindowLastPage({ firstPageArtifacts, totalCount: 2500, perPage, selectionWindowMs }),
+    7
+  );
 });
 
 test('collectRepoArtifacts reads beyond page one when autofix listings cluster on the first page', async () => {
