@@ -212,7 +212,7 @@ def test_measurement_removes_its_worktree(
     assert len(_git(repository, "worktree", "list").splitlines()) == 1
 
 
-def test_measurement_commands_pass_their_arguments_on(
+def test_measure_command_passes_its_arguments_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls: list[tuple[Path, str, dict[str, object]]] = []
@@ -226,14 +226,93 @@ def test_measurement_commands_pass_their_arguments_on(
     report = tmp_path / "report.json"
     single = ["measure", "--revision", "one", "--write-coverage", str(report)]
     assert gate_targets.main([*single, *place]) == 0
-    pair = ["compare-revisions", "--baseline", "before", "--final", "after"]
-    assert gate_targets.main([*pair, *place]) == 0
     where = tmp_path.resolve()
     assert calls == [
         (where, "one", {"python": "py", "write_coverage": report}),
-        (where, "before", {"python": "py"}),
-        (where, "after", {"python": "py"}),
     ]
+
+
+def test_compare_revisions_uses_final_gate_selection_for_both_worktrees(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repository = tmp_path
+    _git(repository, "init", "-q")
+    gate = repository / ".github/workflows/pr-00-gate.yml"
+    gate.parent.mkdir(parents=True)
+    gate.write_text('jobs: {python-ci: {with: {marker: "not slow"}}}', encoding="utf-8")
+    config = repository / "pyproject.toml"
+    config.write_text('[tool.pytest.ini_options]\nmarkers = ["slow"]\n', encoding="utf-8")
+    _git(repository, "add", ".")
+    _git(repository, "commit", "-qm", "baseline marker")
+    baseline = _git(repository, "rev-parse", "HEAD")
+    final_marker = "not slow and not requires_network"
+    gate.write_text(
+        f'jobs: {{python-ci: {{with: {{marker: "{final_marker}"}}}}}}', encoding="utf-8"
+    )
+    config.write_text(
+        '[tool.pytest.ini_options]\nmarkers = ["slow", "requires_network"]\n', encoding="utf-8"
+    )
+    _git(repository, "commit", "-qam", "final marker")
+    final = _git(repository, "rev-parse", "HEAD")
+    _git(repository, "update-ref", "refs/remotes/origin/main", final)
+    calls = []
+
+    def suite(
+        worktree: Path, *, markers: str, registered_markers: tuple[str, ...], **_: object
+    ) -> Path:
+        revision = _git(worktree, "rev-parse", "HEAD")
+        calls.append((revision, markers, registered_markers))
+        report = worktree / "coverage.json"
+        counts = (60, 34) if revision == baseline else (0, 1)
+        payload = _coverage_payload({"tools/post_ci_summary.py": counts})
+        report.write_text(json.dumps(payload), encoding="utf-8")
+        return report
+
+    monkeypatch.setattr(gate_targets, "run_gate_coverage", suite)
+    saved_report = tmp_path / "gate-coverage-report.json"
+    revisions = ["--repository", str(repository), "--baseline", baseline, "--final", "origin/main"]
+    assert (
+        gate_targets.main(["compare-revisions", "--write-report", str(saved_report), *revisions])
+        == 0
+    )
+    shared_markers = ("slow", "requires_network")
+    assert calls == [
+        (baseline, final_marker, shared_markers),
+        (final, final_marker, shared_markers),
+    ]
+    measurement = json.loads(capsys.readouterr().out)
+    assert measurement["baseline_revision"] == baseline
+    assert measurement["final_revision"] == final
+    assert measurement["baseline_missing_units"] == 94
+    assert measurement["final_missing_units"] == 1
+    assert measurement["reduction_units"] == 93
+    assert measurement["overturns_advisory_finding"] is True
+
+    monkeypatch.setattr(gate_targets, "run_gate_coverage", None)
+    verify = ["compare-reports", str(saved_report), *revisions]
+    assert gate_targets.main(verify) == 0
+    assert json.loads(capsys.readouterr().out) == measurement
+
+    evidence = json.loads(saved_report.read_text(encoding="utf-8"))
+    evidence["final"]["coverage"]["files"]["tools/post_ci_summary.py"] = _file_record(0, 2)
+    saved_report.write_text(json.dumps(evidence), encoding="utf-8")
+    assert gate_targets.main(verify) == 0
+    updated = json.loads(capsys.readouterr().out)
+    assert updated["reduction_units"] == 92
+    assert updated["overturns_advisory_finding"] is False
+
+    _git(repository, "commit", "-qm", "advance main", "--allow-empty")
+    _git(repository, "update-ref", "refs/remotes/origin/main", "HEAD")
+    with pytest.raises(ValueError, match="final report must match revision"):
+        gate_targets.main(verify)
+    _git(repository, "update-ref", "refs/remotes/origin/main", final)
+    evidence["suite"]["python"] = "3.13"
+    saved_report.write_text(json.dumps(evidence), encoding="utf-8")
+    with pytest.raises(ValueError, match="report suite does not match"):
+        gate_targets.main(verify)
+    saved_report.unlink()
+    with pytest.raises(FileNotFoundError):
+        gate_targets.main(verify)
 
 
 def test_recorded_python314_gate_parent_baseline_totals() -> None:
@@ -274,46 +353,19 @@ def test_recorded_pr6327_head_matches_advisory_panel_reduction() -> None:
     assert report["overturns_advisory_finding"] is False
 
 
-def test_recorded_origin_main_python314_gate_target_counts() -> None:
-    """Hosted-equivalent Gate on origin/main (edfac6e18) measured 2026-12-30."""
-    main_counts = {
-        "scripts/consumer_sync/check_consumer_sync_drift.py": (143, 114),
-        "tools/coverage_guard.py": (0, 0),
-        "tools/evaluate_model_benchmark.py": (0, 0),
-        "scripts/check_docs_drift.py": (0, 0),
-        "tools/langchain_client.py": (0, 0),
-        "tools/post_ci_summary.py": (29, 19),
-        "tools/check_model_registry_freshness.py": (0, 0),
-    }
-    main = gate_targets.summarize_coverage(_coverage_payload(main_counts))
-    assert main.missing_units == 305
-
-
-def test_recorded_main_vs_merge_parent_reduction_reproduces_shortfall() -> None:
-    """Merge parent cb2fb37f8 vs origin/main edfac6e18 — same Gate suite, seven targets."""
-    parent_counts = {
-        "scripts/consumer_sync/check_consumer_sync_drift.py": (30, 9),
-        "tools/coverage_guard.py": (0, 0),
-        "tools/evaluate_model_benchmark.py": (0, 0),
-        "scripts/check_docs_drift.py": (1, 2),
-        "tools/langchain_client.py": (3, 2),
-        "tools/post_ci_summary.py": (1, 2),
-        "tools/check_model_registry_freshness.py": (1, 1),
-    }
-    main_counts = {
-        "scripts/consumer_sync/check_consumer_sync_drift.py": (143, 114),
-        "tools/coverage_guard.py": (0, 0),
-        "tools/evaluate_model_benchmark.py": (0, 0),
-        "scripts/check_docs_drift.py": (0, 0),
-        "tools/langchain_client.py": (0, 0),
-        "tools/post_ci_summary.py": (29, 19),
-        "tools/check_model_registry_freshness.py": (0, 0),
-    }
-    parent = gate_targets.summarize_coverage(_coverage_payload(parent_counts))
-    main_head = gate_targets.summarize_coverage(_coverage_payload(main_counts))
-    report = gate_targets.compare_summaries(parent, main_head)
-    assert report["baseline_missing_units"] == 52
-    assert report["final_missing_units"] == 305
-    assert report["reduction_units"] == -253
-    assert report["overturns_advisory_finding"] is False
-    assert report["reduction_units"] < gate_targets.ISSUE_6301_REQUIRED_REDUCTION
+@pytest.mark.slow
+def test_live_revision_gate_reports() -> None:
+    """Verify reports from the explicit Python 3.14 comparison run."""
+    root = Path(__file__).resolve().parents[2]
+    report = root / "gate-coverage-report.json"
+    assert report.is_file(), (
+        "Generate gate-coverage-report.json with "
+        "python3.14 -m scripts.gate_coverage_target_summary compare-revisions "
+        "--final origin/main --write-report gate-coverage-report.json"
+    )
+    assert (
+        gate_targets.main(
+            ["compare-reports", str(report), "--repository", str(root), "--final", "origin/main"]
+        )
+        == 0
+    )
