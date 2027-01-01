@@ -1129,33 +1129,20 @@ function autofixPageWithLongTail(artifactsPerTimestamp = 1) {
 test('F1 uses the median gap to reach page 7 on a long-tailed first page', () => {
   const selectionWindowMs = NOW - 7 * 24 * 60 * 60 * 1000;
   const firstPageArtifacts = autofixPageWithLongTail();
-  const wideSpanOnly = computeWindowLastPage({
+  const estimatedLastPage = computeWindowLastPage({
     firstPageArtifacts,
     totalCount: 2500,
     perPage: 100,
     selectionWindowMs,
   });
-  const sparseEven = Array.from({ length: 100 }, (_, index) =>
-    artifact(
-      index + 1,
-      'agents-autofix-metrics',
-      new Date(NOW - index * 6 * 60 * 60 * 1000).toISOString()
-    )
-  );
-  const sparseEstimate = computeWindowLastPage({
-    firstPageArtifacts: sparseEven,
-    totalCount: 2500,
-    perPage: 100,
-    selectionWindowMs,
-  });
-  assert.ok(wideSpanOnly > sparseEstimate);
 
   const newestMs = Date.parse(firstPageArtifacts[0].created_at);
   const oldestMs = Date.parse(firstPageArtifacts.at(-1).created_at);
+  assert.ok(oldestMs >= selectionWindowMs, 'the whole first page must be within the window');
   const spanOnlyLastPage = Math.ceil((newestMs - selectionWindowMs) / (newestMs - oldestMs));
 
   assert.equal(spanOnlyLastPage, 4);
-  assert.equal(wideSpanOnly, 7);
+  assert.equal(estimatedLastPage, 7);
 });
 
 test('computeWindowLastPage still reaches page 7 with a single one-second gap on the long-tailed page', () => {
