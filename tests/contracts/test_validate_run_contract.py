@@ -1711,6 +1711,53 @@ def test_fact_set_refuses_snapshot_fact_without_as_of(
     ]
 
 
+SNAPSHOT_ALLOCATION_KEYS = (
+    "alloc.equity_weight",
+    "alloc.fixed_income_weight",
+    "alloc.real_estate_weight",
+    "alloc.alternatives_weight",
+    "alloc.cash_weight",
+)
+
+
+@pytest.mark.parametrize("ontology_key", SNAPSHOT_ALLOCATION_KEYS)
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({}, None),
+        ({"value": 0}, None),
+        ({"value": -0.05}, ("value", "sign non_negative")),
+        ({"entity_ref": "manager:example"}, ("entity_ref", "entity_ref type 'manager'")),
+        ({"entity_ref": "fund:example"}, ("entity_ref", "entity_ref type 'fund'")),
+    ],
+    ids=["valid", "zero", "negative", "manager_entity", "fund_entity"],
+)
+def test_fact_set_enforces_snapshot_allocation_constraints(
+    tmp_path: Path,
+    snapshot_allocation_fact_set: dict,
+    ontology_key: str,
+    changes: dict,
+    expected: tuple[str, str] | None,
+) -> None:
+    mod = _import_validator()
+    snapshot_allocation_fact_set["facts"][0].update(ontology_key=ontology_key, **changes)
+    path = tmp_path / "snapshot_constraints.json"
+    path.write_text(json.dumps(snapshot_allocation_fact_set), encoding="utf-8")
+
+    report = mod.validate_fact_sets(
+        paths=[path],
+        schema_dir=SCHEMA_DIR,
+        dictionary_path=SCHEMA_DIR.parent / "dictionary" / "terms.json",
+    )
+    if expected is None:
+        assert report.conformant, [v.message for v in report.violations]
+        return
+    field, message = expected
+    assert len(report.violations) == 1, [v.message for v in report.violations]
+    assert report.violations[0].path.endswith(field)
+    assert message in report.violations[0].message
+
+
 def test_tracked_variables_cli_works_with_two_schema_directory(tmp_path: Path, capsys) -> None:
     """Legacy --tracked-variables must not require fact-set-v1.schema.json in
     --schema-dir."""
