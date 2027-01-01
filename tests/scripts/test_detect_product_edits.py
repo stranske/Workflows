@@ -993,6 +993,101 @@ def test_maint_68_replaces_recorded_program_conflict(
     )
 
 
+def test_inv_man_intake_validator_replacement_converges(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[2]
+    source = "scripts/validate_run_contract.py"
+    consumer = "stranske/Inv-Man-Intake"
+    schema = Path("docs/contracts/schemas/identity-map-v1.schema.json")
+    # Reduce the issue #6915 diff to the changed manager branch.
+    original = """\
+def check_manager(document, entry, expected, key, report, entry_prefix):
+    if expected is None and not key.startswith("unresolved_"):
+        report.fail(
+            "manager without CIK or CRD requires an unresolved canonical_id",
+            f"{entry_prefix}canonical_id",
+        )
+"""
+    product = """\
+def check_manager(document, entry, expected, key, report, entry_prefix):
+    if expected is None and not key.startswith("unresolved_"):
+        publisher = document.get("publisher")
+        confidence = entry.get("confidence")
+        intake_name_anchored = (
+            publisher == "stranske/Inv-Man-Intake"
+            and isinstance(confidence, (int, float))
+            and float(confidence) < 1.0
+        )
+        if not intake_name_anchored:
+            report.fail(
+                "manager without CIK or CRD requires an unresolved canonical_id",
+                f"{entry_prefix}canonical_id",
+            )
+"""
+    repo = _workflows_repo(
+        tmp_path, source, versions=(original, (root / source).read_text(encoding="utf-8"))
+    )
+    consumer_root = tmp_path / "consumer"
+    target = consumer_root / source
+    target.parent.mkdir(parents=True)
+    target.write_text(product, encoding="utf-8")
+    issue = {
+        "number": 6915,
+        "body": dpe.render_issue_body(
+            source,
+            [
+                {
+                    "repo": consumer,
+                    "target": source,
+                    "action": dpe.ACTION_MERGED,
+                    "upstream_diff": dpe.upstream_diff(original, product, source),
+                }
+            ],
+        ),
+    }
+    lookup = dpe.UpstreamIssueLookup(entries=[issue])
+
+    outcome = dpe.reconcile(
+        repo, source, repo / source, target, consumer_repo=consumer, upstream_issue_lookup=lookup
+    )
+    assert outcome.action == dpe.ACTION_REPLACED, outcome
+    assert outcome.extra["upstream_issue"] == "6915"
+
+    schema_path = consumer_root / schema
+    schema_path.parent.mkdir(parents=True)
+    schema_path.write_bytes((root / schema).read_bytes())
+    payload = consumer_root / "identity_map.json"
+    payload.write_text(
+        json.dumps(
+            {
+                "schema_version": "identity-map/v1",
+                "entity_type": "manager",
+                "publisher": consumer,
+                "published_at": "2026-12-31T12:00:00Z",
+                "entries": [
+                    {
+                        "canonical_id": "manager:summit_arc_advisors",
+                        "aliases": ["Summit Arc Advisors"],
+                        "native_keys": {},
+                        "confidence": 0.9,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [sys.executable, "-I", str(target), "--identity-map", str(payload)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+    replay = dpe.reconcile(repo, source, repo / source, target, dry_run=True)
+    assert replay.detection == dpe.NOT_EDITED
+    assert replay.action == dpe.ACTION_COPIED
+
+
 @pytest.mark.parametrize(
     ("scenario", "exit_code", "message"),
     [
