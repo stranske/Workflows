@@ -481,7 +481,7 @@ def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | 
         r"\b(?:drop|remove|omit)\s+`[^`]+`\s+from\s+the\s+text\b", break_line, re.IGNORECASE
     )
     if text_mutation:
-        implementation_paths = [
+        implementation_paths: list[str] = [
             path
             for path in re.findall(r"`(src/[^`:]+\.py)(?::[^`]+)?`", markdown)
             if _is_repo_relative_path(path)
@@ -1961,11 +1961,11 @@ def main(argv: list[str] | None = None) -> int:
         helper_path = (
             Path(__file__).resolve().parent / "verifier" / "gate_deliberate_break_evidence.py"
         )
-        spec = importlib.util.spec_from_file_location("gate_deliberate_break_evidence", helper_path)
-        if spec is None or spec.loader is None:
+        helper_spec = importlib.util.spec_from_file_location("gate_deliberate_break_evidence", helper_path)
+        if helper_spec is None or helper_spec.loader is None:
             raise ImportError(f"unable to load gate deliberate-break helper from {helper_path}")
-        helper = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(helper)
+        helper = importlib.util.module_from_spec(helper_spec)
+        helper_spec.loader.exec_module(helper)
         build_gate_artifact_document = helper.build_gate_artifact_document
 
         pull_number = args.pull_number

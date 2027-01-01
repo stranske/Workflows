@@ -377,6 +377,28 @@ def test_delivered_ledger_scripts_type_check_in_a_consumer_layout(tmp_path):
 
 
 @pytest.mark.skipif(not mypy_available, reason="mypy is not installed")
+def test_deliberate_break_helper_type_checks_under_strict_consumer_settings(tmp_path):
+    """Deliverable-Render checks this helper with ``strict``.
+
+    Workflows' own settings ignore errors in scripts.*, so they hid what stopped
+    its delivery (Workflows#6920).
+    """
+    package = tmp_path / "scripts"
+    package.mkdir()
+    shutil.copy(ROOT / "scripts/check_deliberate_break.py", package)
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.mypy]\npython_version = "3.13"\nstrict = true\n', encoding="utf-8"
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "mypy", "--no-incremental", "scripts/check_deliberate_break.py"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(not mypy_available, reason="mypy is not installed")
 @pytest.mark.parametrize(
     "source_path",
     [
