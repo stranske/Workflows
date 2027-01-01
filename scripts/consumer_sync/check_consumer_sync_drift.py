@@ -594,16 +594,30 @@ def observed_sync_plan_id(
 def fetch_open_sync_prs(
     session: requests.Session, repo: str
 ) -> tuple[list[dict[str, object]], str | None]:
-    """Return open Workflows sync PRs for a consumer repo, or a non-fatal lookup error."""
-    try:
-        response = session.get(f"https://api.github.com/repos/{repo}/pulls?state=open&per_page=50")
-    except requests.RequestException as exc:
-        return [], f"{repo}: sync PR lookup failed (requests.{type(exc).__name__})"
-    if response.status_code >= 400:
-        return [], f"{repo}: sync PR lookup failed ({response_failure_reason(response)})"
+    """Find open Workflows sync PRs, including older PRs on later pages."""
+    page_size = 50
+    page = 1
+    items: list[object] = []
+    while True:
+        url = (
+            f"https://api.github.com/repos/{repo}/pulls?state=open&per_page={page_size}&page={page}"
+        )
+        try:
+            response = session.get(url)
+            if response.status_code >= 400:
+                return [], f"{repo}: sync PR lookup failed ({response_failure_reason(response)})"
+            batch = response.json()
+        except requests.RequestException as exc:
+            return [], f"{repo}: sync PR lookup failed (requests.{type(exc).__name__})"
+        if not isinstance(batch, list):
+            return [], f"{repo}: sync PR lookup failed (expected a list of pull requests)"
+        items.extend(batch)
+        if len(batch) < page_size:
+            break
+        page += 1
 
     prs: list[dict[str, object]] = []
-    for item in response.json() or []:
+    for item in items:
         if not isinstance(item, dict):
             continue
         head = item.get("head") if isinstance(item.get("head"), dict) else {}
