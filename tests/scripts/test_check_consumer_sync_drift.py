@@ -2509,12 +2509,29 @@ def test_main_recovers_from_scheduled_repo_access_failure(tmp_path, monkeypatch)
     assert "No drift detected." in summary_path.read_text(encoding="utf-8")
 
 
-def test_main_reports_body_drift_but_ignores_syncer_header_differences(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    ("remote_text", "tree_error", "expected_exit", "expected_drift"),
+    [
+        pytest.param("# remote header\nname: Example\n", None, 0, [], id="header-only"),
+        pytest.param(
+            "name: Changed\n",
+            None,
+            1,
+            ["owner/repo: .github/workflows/example.yml"],
+            id="blocking-drift",
+        ),
+        pytest.param(None, "owner/repo: repository tree fetch failed", 1, [], id="checker-error"),
+    ],
+)
+def test_main_distinguishes_blocking_drift_from_comparison_errors(
+    tmp_path, monkeypatch, remote_text, tree_error, expected_exit, expected_drift
 ) -> None:
     source = tmp_path / "source.yml"
     source.write_text("# local header\nname: Example\n", encoding="utf-8")
     report_path = tmp_path / "report.json"
+    github_output = tmp_path / "github-output.txt"
+    github_output.touch()
+    monkeypatch.setenv("GITHUB_OUTPUT", str(github_output))
     entry = _make_entry(source=str(source), target=".github/workflows/example.yml")
     compiled = SimpleNamespace(
         to_plan=lambda: {"plan_id": "sha256:" + "a" * 64},
@@ -2537,29 +2554,21 @@ def test_main_reports_body_drift_but_ignores_syncer_header_differences(
     monkeypatch.setattr(
         check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
     )
+    remote_tree = {entry.target: {"type": "blob", "sha": "remote-sha"}}
     monkeypatch.setattr(
         check_consumer_sync_drift,
         "fetch_remote_tree",
-        lambda _session, _repo: (
-            {".github/workflows/example.yml": {"type": "blob", "sha": "remote-sha"}},
-            None,
-        ),
+        lambda _session, _repo: (remote_tree if tree_error is None else None, tree_error),
     )
     monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
-    monkeypatch.setattr(
-        check_consumer_sync_drift,
-        "remote_blob_text",
-        lambda *_args: "# remote header\nname: Example\n",
-    )
+    monkeypatch.setattr(check_consumer_sync_drift, "remote_blob_text", lambda *_args: remote_text)
 
-    assert check_consumer_sync_drift.main() == 0
-    monkeypatch.setattr(
-        check_consumer_sync_drift, "remote_blob_text", lambda *_args: "name: Changed\n"
-    )
-    assert check_consumer_sync_drift.main() == 1
-    assert json.loads(report_path.read_text(encoding="utf-8"))["drift"] == [
-        "owner/repo: .github/workflows/example.yml"
-    ]
+    assert check_consumer_sync_drift.main() == expected_exit
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["drift"] == expected_drift
+    assert report["errors"] == ([tree_error] if tree_error else [])
+    outputs = github_output.read_text(encoding="utf-8").splitlines()
+    assert ("comparison_complete=true" in outputs) is (tree_error is None)
 
 
 def test_drift_cli_and_remote_read_boundaries(tmp_path, monkeypatch) -> None:
