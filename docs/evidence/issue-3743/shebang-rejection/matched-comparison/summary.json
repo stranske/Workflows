@@ -10,11 +10,11 @@
   "commands": {
     "baseline": {
       "exit": 0,
-      "duration_seconds": 243.919
+      "duration_seconds": 187.049
     },
     "candidate": {
       "exit": 0,
-      "duration_seconds": 203.329
+      "duration_seconds": 169.875
     }
   },
   "comparison": {
@@ -4288,12 +4288,12 @@
   },
   "input_sha256": {
     "scripts/check_deliberate_break.py": {
-      "sha256": "c8ef581565207ec8182ebc9f52f0fa6f07d079dfa2765b07681f638d3d35578e",
-      "bytes": 74092
+      "sha256": "1885ea20615ea04561874070ce5888a6be93b34d2d7da2b26b5826e7e6b12f15",
+      "bytes": 74114
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "c8ef581565207ec8182ebc9f52f0fa6f07d079dfa2765b07681f638d3d35578e",
-      "bytes": 74092
+      "sha256": "1885ea20615ea04561874070ce5888a6be93b34d2d7da2b26b5826e7e6b12f15",
+      "bytes": 74114
     },
     "tests/scripts/test_check_deliberate_break.py": {
       "sha256": "fa5babedf90b27d8ae7692eaabf2b9bc00cc676df36e8677b3da5b0f9894795e",
@@ -4399,12 +4399,12 @@
       "bytes": 2652
     },
     "scripts/check_deliberate_break.py": {
-      "sha256": "c8ef581565207ec8182ebc9f52f0fa6f07d079dfa2765b07681f638d3d35578e",
-      "bytes": 74092
+      "sha256": "1885ea20615ea04561874070ce5888a6be93b34d2d7da2b26b5826e7e6b12f15",
+      "bytes": 74114
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "c8ef581565207ec8182ebc9f52f0fa6f07d079dfa2765b07681f638d3d35578e",
-      "bytes": 74092
+      "sha256": "1885ea20615ea04561874070ce5888a6be93b34d2d7da2b26b5826e7e6b12f15",
+      "bytes": 74114
     },
     "tests/scripts/test_check_deliberate_break_shebang_rejection.py": {
       "sha256": "e1a4ad6a51b8a29075e63a1ba67c3a294cd438a07abf27595d26d7f40e1ab89a",
@@ -4417,9 +4417,9 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "76707d113821ed3a83e5fb78b66d08a5568f3da53046d500359478aecd4baa42",
-    "bytes": 75989,
+    "sha256": "379edf601eab789bb9dc2ac9e01ad04bdeafe5b038c0fad407ebafe01b56e7eb",
+    "bytes": 75880,
     "verified_manifest_members": 19,
-    "manifest_sha256": "870a3b46c478ec99e8075fedf5a12a81279778ee38cc5718841ce9c0ece26393"
+    "manifest_sha256": "faaf92d211dda584af66c0216f5404df86ceec3d814a8c1e125903807c6578cd"
   }
 }

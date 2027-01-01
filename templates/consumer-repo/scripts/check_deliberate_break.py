@@ -1961,7 +1961,9 @@ def main(argv: list[str] | None = None) -> int:
         helper_path = (
             Path(__file__).resolve().parent / "verifier" / "gate_deliberate_break_evidence.py"
         )
-        helper_spec = importlib.util.spec_from_file_location("gate_deliberate_break_evidence", helper_path)
+        helper_spec = importlib.util.spec_from_file_location(
+            "gate_deliberate_break_evidence", helper_path
+        )
         if helper_spec is None or helper_spec.loader is None:
             raise ImportError(f"unable to load gate deliberate-break helper from {helper_path}")
         helper = importlib.util.module_from_spec(helper_spec)
