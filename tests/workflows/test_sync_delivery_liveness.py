@@ -258,7 +258,10 @@ def test_maint71_has_proof_bound_review_resolution_and_exact_evidence_promotion(
     # A token registry could replace the owner's client with one that may not write issues.
     assert "createTokenAwareRetry" not in workflow[filing:first_reader]
     assert "github.ref == 'refs/heads/main' && !inputs.dry_run" in workflow[filing:first_reader]
-    assert "format('{0}', github.event.client_payload.dry_run) != 'true'" in workflow[filing:first_reader]
+    assert (
+        "format('{0}', github.event.client_payload.dry_run) != 'true'"
+        in workflow[filing:first_reader]
+    )
 
 
 def test_maint71_reviewer_reassessment_is_trusted_request_only_dispatch():
