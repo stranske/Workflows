@@ -1004,6 +1004,8 @@ def test_maint_68_replaces_recorded_program_conflict(
         ("unmerged-sync", 1, "must be a Maint 68 sync PR merged into main"),
         ("unrelated-pr", 1, "must be a Maint 68 sync PR merged into main"),
         ("missing-sync-path", 1, "did not change tools/resolve_mypy_pin.py"),
+        ("missing-sync-marker", 1, "has no valid Maint 68 run metadata"),
+        ("wrong-sync-run", 1, "references a run from another workflow"),
         ("wrong-merge-copy", 1, "did not install the Workflows copy"),
         ("missing-main", 1, "Could not resolve stranske/trip-planner main"),
         ("sync-outside-main", 1, "main does not contain sync PR #123"),
@@ -1043,6 +1045,16 @@ def test_verify_trip_planner_mypy_pin(
     commits_path = "repos/stranske/trip-planner/commits"
     associated_prs_path = f"{commits_path}/{file_commit}/pulls"
     comparison_path = f"repos/stranske/trip-planner/compare/{merge_sha}...{main_sha}?per_page=1"
+    run_path = "repos/stranske/Workflows/actions/runs/456/attempts/2"
+    metadata = {
+        "schema": "workflows-consumer-sync-pr/v1",
+        "source_repository": "stranske/Workflows",
+        "consumer_repo": "stranske/trip-planner",
+        "sync_branch": "sync/workflows-delivery",
+        "run_id": "456",
+        "run_attempt": "2",
+    }
+    sync_body = f"<!-- workflows-consumer-sync:v1 {json.dumps(metadata)} -->"
     requested_paths: list[str] = []
 
     def github_api(path: str, *args: str) -> bytes:
@@ -1070,6 +1082,7 @@ def test_verify_trip_planner_mypy_pin(
             return json.dumps(
                 {
                     "merged": scenario != "unmerged-sync",
+                    "body": None if scenario == "missing-sync-marker" else sync_body,
                     "base": {"ref": "main"},
                     "head": {
                         "ref": (
@@ -1085,6 +1098,11 @@ def test_verify_trip_planner_mypy_pin(
         if path == f"{pr_path}/files":
             assert args == ("--paginate", "--jq", ".[].filename")
             return b"README.md\n" if scenario == "missing-sync-path" else source.encode() + b"\n"
+        if path == run_path:
+            assert args == ("--jq", ".path")
+            if scenario == "wrong-sync-run":
+                return b".github/workflows/maint-71-merge-sync-prs.yml\n"
+            return b".github/workflows/maint-68-sync-consumer-repos.yml@refs/heads/main\n"
         if path == source_main_path:
             assert args == ("--jq", ".sha")
             if scenario == "stale-source" or (
@@ -1126,6 +1144,10 @@ def test_verify_trip_planner_mypy_pin(
         assert requested_paths[:4] == [branches_path, commits_path, associated_prs_path, pr_path]
     elif scenario != "missing-main":
         assert requested_paths[1] == pr_path
+    if scenario == "missing-sync-marker":
+        assert requested_paths[-1] == f"{pr_path}/files"
+    elif scenario == "wrong-sync-run":
+        assert requested_paths[-1] == run_path
     if scenario in {"match", "auto-match", "source-changed", "consumer-changed"}:
         assert requested_paths[requested_paths.index(comparison_path) + 1] == (
             f"{consumer_path}?ref={main_sha}"
@@ -1134,6 +1156,7 @@ def test_verify_trip_planner_mypy_pin(
         if scenario != "source-changed":
             rechecks.append(consumer_main_path)
         assert requested_paths[-len(rechecks) :] == rechecks
+        assert "https://github.com/stranske/Workflows/actions/runs/456/attempts/2" in output.out
         assert f"Checking stranske/trip-planner main at {main_sha}" in output.out
     elif scenario in {"extra-newline", "download-failed", "shallow-checkout"}:
         assert requested_paths[-2:] == [comparison_path, f"{consumer_path}?ref={main_sha}"]

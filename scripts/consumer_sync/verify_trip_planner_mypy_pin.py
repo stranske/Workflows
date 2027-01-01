@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from scripts.consumer_sync import detect_product_edits
+from scripts.consumer_sync.check_consumer_sync_drift import MAINT_68_WORKFLOW_FILE, read_sync_marker
 
 SOURCE = "tools/resolve_mypy_pin.py"
 WORKFLOWS = "stranske/Workflows"
@@ -60,7 +61,7 @@ def _find_sync_pr(main_sha: str) -> int:
     return int(matches[0])
 
 
-def _sync_merge_sha(number: int) -> str:
+def _sync_merge(number: int) -> tuple[str, str]:
     path = f"repos/{CONSUMER}/pulls/{number}"
     pr = json.loads(_github_api(path))
     if (
@@ -74,7 +75,30 @@ def _sync_merge_sha(number: int) -> str:
     changed = _github_api(f"{path}/files", "--paginate", "--jq", ".[].filename").splitlines()
     if SOURCE.encode() not in changed:
         raise ValueError(f"{CONSUMER}#{number} did not change {SOURCE}")
-    return pr["merge_commit_sha"]
+
+    metadata = read_sync_marker(pr.get("body") or "", "workflows-consumer-sync:v1")
+    run_id = metadata.get("run_id")
+    run_attempt = metadata.get("run_attempt")
+    if (
+        metadata.get("schema") != "workflows-consumer-sync-pr/v1"
+        or metadata.get("source_repository") != WORKFLOWS
+        or metadata.get("consumer_repo") != CONSUMER
+        or metadata.get("sync_branch") != pr["head"]["ref"]
+        or not isinstance(run_id, str)
+        or not run_id.isascii()
+        or not run_id.isdecimal()
+        or not isinstance(run_attempt, str)
+        or not run_attempt.isascii()
+        or not run_attempt.isdecimal()
+    ):
+        raise ValueError(f"{CONSUMER}#{number} has no valid Maint 68 run metadata")
+
+    run_path = f"repos/{WORKFLOWS}/actions/runs/{run_id}/attempts/{run_attempt}"
+    workflow_path = _github_api(run_path, "--jq", ".path").decode().strip().split("@", 1)[0]
+    if workflow_path != f".github/workflows/{MAINT_68_WORKFLOW_FILE}":
+        raise ValueError(f"{CONSUMER}#{number} references a run from another workflow")
+    run_url = f"https://github.com/{WORKFLOWS}/actions/runs/{run_id}/attempts/{run_attempt}"
+    return pr["merge_commit_sha"], run_url
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -93,7 +117,7 @@ def main(argv: list[str] | None = None) -> int:
         if not main_sha:
             raise ValueError(f"Could not resolve {CONSUMER} main")
         sync_pr = args.sync_pr if args.sync_pr is not None else _find_sync_pr(main_sha)
-        merge_sha = _sync_merge_sha(sync_pr)
+        merge_sha, run_url = _sync_merge(sync_pr)
         local_blob = subprocess.check_output(
             [*git, "rev-parse", "--verify", f"origin/main:{SOURCE}"]
         ).strip()
@@ -113,6 +137,7 @@ def main(argv: list[str] | None = None) -> int:
         if merge_base.decode().strip() != merge_sha:
             raise ValueError(f"{CONSUMER} main does not contain sync PR #{sync_pr}")
         print(f"Verified sync merge: https://github.com/{CONSUMER}/pull/{sync_pr} ({merge_sha})")
+        print(f"Maint 68 run: {run_url}")
         print(f"Checking {CONSUMER} main at {main_sha}")
         published = _github_api(f"{consumer_path}?ref={main_sha}", *RAW)
         with TemporaryDirectory() as directory:
