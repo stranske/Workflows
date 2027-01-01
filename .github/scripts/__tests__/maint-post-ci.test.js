@@ -1196,7 +1196,7 @@ test('upsertGateBlockerComment removes anchored comment when Gate is green', asy
     notice: message => notices.push(message),
   };
   const github = {
-    paginate: async () => [{ id: 55, user: { type: 'Bot' }, body: '<!-- gate-blocker: pr=5 head=abc --> stale' }],
+    paginate: async () => [{ id: 55, user: { type: 'Bot', login: 'github-actions[bot]' }, body: '<!-- gate-blocker: pr=5 head=abc --> stale' }],
     rest: {
       pulls: {
         get: async () => ({ data: { number: 5, head: { sha: 'abc123' } } }),
@@ -1480,8 +1480,8 @@ test('upsertGateBlockerComment deletes only matching PR blocker when live head r
   const deleted = [];
   const github = {
     paginate: async () => [
-      { id: 10, user: { type: 'Bot' }, body: '<!-- gate-blocker: pr=99 head=cccccccccccc -->\nquoted from another PR' },
-      { id: 55, user: { type: 'Bot' }, body: `<!-- gate-blocker: pr=5 head=${oldHead.slice(0, 12)} -->\n## Why this pull request is not merged` },
+      { id: 10, user: { type: 'Bot', login: 'github-actions[bot]' }, body: '<!-- gate-blocker: pr=99 head=cccccccccccc -->\nquoted from another PR' },
+      { id: 55, user: { type: 'Bot', login: 'github-actions[bot]' }, body: `<!-- gate-blocker: pr=5 head=${oldHead.slice(0, 12)} -->\n## Why this pull request is not merged` },
     ],
     rest: {
       pulls: {
@@ -1511,7 +1511,7 @@ test('upsertGateBlockerComment skips delete when a newer Gate run supersedes the
   const deleted = [];
   const github = {
     paginate: async () => [
-      { id: 55, user: { type: 'Bot' }, body: `<!-- gate-blocker: pr=5 head=${sameHead.slice(0, 12)} -->\n## Why this pull request is not merged` },
+      { id: 55, user: { type: 'Bot', login: 'github-actions[bot]' }, body: `<!-- gate-blocker: pr=5 head=${sameHead.slice(0, 12)} -->\n## Why this pull request is not merged` },
     ],
     rest: {
       pulls: {
@@ -1570,7 +1570,7 @@ test('upsertGateBlockerComment skips stale failing update and fails closed when 
   };
   const staleGithub = {
     paginate: async () => [
-      { id: 77, user: { type: 'Bot' }, body: `<!-- gate-blocker: pr=5 head=${newHead.slice(0, 12)} -->\n## Why this pull request is not merged` },
+      { id: 77, user: { type: 'Bot', login: 'github-actions[bot]' }, body: `<!-- gate-blocker: pr=5 head=${newHead.slice(0, 12)} -->\n## Why this pull request is not merged` },
     ],
     rest: {
       pulls: {
@@ -1595,7 +1595,7 @@ test('upsertGateBlockerComment skips stale failing update and fails closed when 
 
   const failingLookupGithub = {
     paginate: async () => [
-      { id: 77, user: { type: 'Bot' }, body: `<!-- gate-blocker: pr=5 head=${newHead.slice(0, 12)} -->\n## Why this pull request is not merged` },
+      { id: 77, user: { type: 'Bot', login: 'github-actions[bot]' }, body: `<!-- gate-blocker: pr=5 head=${newHead.slice(0, 12)} -->\n## Why this pull request is not merged` },
     ],
     rest: {
       pulls: {
@@ -1776,6 +1776,7 @@ test('a comment that only quotes the blocker marker is never deleted or replaced
     blockerComment(2, BLOCKER_HUMAN, 'The bot says:\n'),
     blockerComment(3, BLOCKER_BOT, 'Review note:\n'),
     blockerComment(4, undefined),
+    blockerComment(5, { type: 'Bot', login: 'coderabbitai[bot]' }),
   ];
   assert.deepEqual((await publishBlocker([...quotes, blockerComment(9, BLOCKER_BOT)], '')).deleted, [9]);
   const body = '## Why this pull request is not merged\n- Python CI failed';

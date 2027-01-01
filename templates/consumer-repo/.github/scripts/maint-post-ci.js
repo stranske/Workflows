@@ -265,16 +265,18 @@ async function collectBlockerFacts({
   return facts;
 }
 
-// Accounts that publish through the workflow's tokens without being a GitHub App.
-const BLOCKER_PUBLISHER_LOGINS = new Set(['stranske', 'stranske-automation-bot']);
+// Every identity that this workflow's tokens can publish as: the job token, the two Apps and the PATs.
+const BLOCKER_PUBLISHER_LOGINS = new Set([
+  'github-actions[bot]', 'agents-workflows-bot[bot]', 'stranske-keepalive[bot]',
+  'stranske', 'stranske-automation-bot',
+]);
 
 /** True for a blocker comment this workflow published, not one that only quotes the marker. */
 function isPublishedGateBlocker(comment) {
   const body = String(comment?.body || '').trimStart();
   const meta = extractAnchoredMetadata(body, GATE_BLOCKER_ANCHOR);
   if (!meta || !body.startsWith(meta.raw)) return false;
-  return comment.user?.type === 'Bot'
-    || BLOCKER_PUBLISHER_LOGINS.has(String(comment.user?.login || '').toLowerCase());
+  return BLOCKER_PUBLISHER_LOGINS.has(String(comment.user?.login || '').toLowerCase());
 }
 
 /** True when the completed run is the Gate workflow itself, not another one named `Gate`. */
