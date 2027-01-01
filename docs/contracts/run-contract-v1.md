@@ -171,13 +171,19 @@ needed for replay/audit; `Counter_Risk` blueprint issue, `manifest.py:97-120`).
 
 ## Optional Shared Fields
 
+The `evidence_refs` row records Inv-Man-Intake's G2 assessment from
+[producer commit `6a285ee`](https://github.com/stranske/Inv-Man-Intake/commit/6a285eedefb55c6b311fc13bf0bbcf80d90c615e).
+The Manager-Mosaic fee and Trend returns joins reviewed for this note read
+`facts.json` and show no dependency on the prior standalone `source_id` or
+`fact_ref` values. Historical and undeclared reader dependencies remain unverified.
+
 | Field | Meaning |
 | --- | --- |
 | `cost` | Object: `{ "usd": number\|null, "input_tokens": int, "output_tokens": int }`. `usd` is null-able for non-LLM/local-numpy runs; **the point is the field exists** so cost stops being un-capturable (the universal gap: cost is captured nowhere in ≥3 repos, hard-coded `0.0` in Manager-Database `adapters/base.py:173`). |
 | `latency` | Object: `{ "wall_ms": number }` (+ optional `peak_mem_mb`). Most repos already have a timing value; this normalizes it into the envelope. |
 | `warnings` | Array of `{ "code", "severity", "message", "context"? }`. Closes the universal "warnings survive only to logs/stderr" gap (PAEM, Trend_Model, Counter_Risk). Severity ∈ `info`/`warning`/`error`. When a tool's registry entry lists `warnings` as required, the *key* must be present; an **empty array is valid** and means "ran, no warnings" (a clean run is not a contract violation). |
 | `data_quality` | Object surfacing run-level missingness/conflict/low-confidence state (counts of dropped/coerced rows, a `conflict` indicator when two sources disagree). Closes the "rich at the domain layer, collapsed at the run layer" gap (`FEASIBILITY-blueprint.md` §4.5). Optional and only meaningful for tools whose registry entry lists `data_quality` in `required_sections`. |
-| `evidence_refs` | Array of references to `evidence-object/v1` objects (by `evidence_id`), present when the tool's run produced attributable facts. See `schemas/evidence-object-v1.schema.json`. Required-when-applicable per the registry's `required_sections`. |
+| `evidence_refs` | Array of references to `evidence-object/v1` objects (by `evidence_id`), present when the tool's run produced attributable facts. See `schemas/evidence-object-v1.schema.json`. Required-when-applicable per the registry's `required_sections`. Standalone Inv-Man-Intake evidence uses the source document's content SHA-256 as `source_id` and, for emitted management-fee facts, the fact's `variable_id` as `fact_ref`, so `evidence_refs` join to `facts.json` and copied sources. That identifier correction is an in-place `evidence-object/v1` fix under interoperability rule G2: no reader had declared a join on the prior internal document ids or field-key `fact_ref` values. |
 | `identity_refs` | Array of canonical entity IDs (per `identity-map-conventions.md`) this run consumed/emitted, so the orchestrator can join across tools. |
 | `langsmith` | Object: `{ "trace_id", "trace_url" }` linking this run to its `langsmith-fleet/v1` trace. Cross-references the sibling observability contract without duplicating payloads. |
 | `recorded_at` | ISO timestamp used for stale-artifact / reference-run freshness. |
