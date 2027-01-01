@@ -359,6 +359,115 @@ def test_error_excerpt_matches_named_failed_step_not_later_always_step() -> None
     assert "HTTP 503" not in desc.failure_details_markdown
 
 
+def _step(name: str, conclusion: str, started: str, completed: str) -> dict[str, str]:
+    return {
+        "name": name,
+        "conclusion": conclusion,
+        "started_at": f"2026-12-27T20:47:{started}Z",
+        "completed_at": f"2026-12-27T20:47:{completed}Z",
+    }
+
+
+def _excerpt(steps: list[dict[str, str]], log: str) -> tuple[str, ...]:
+    job = {"id": 1, "name": "Sync stranske/Ready", "conclusion": "failure", "steps": steps}
+    desc = mod.describe_sync_failure(fetch_jobs=lambda: [job], fetch_log=lambda _job_id: log)
+    return desc.failed_jobs[0].error_lines
+
+
+@pytest.mark.parametrize("timed", [True, False])
+def test_excerpt_skips_successful_steps_around_the_failure(timed: bool) -> None:
+    """Successful steps print no exit marker, so step positions do not index the log."""
+    # Step times from run 52169138827, where three steps share the second 20:47:28.
+    steps = [
+        _step("Checkout Workflows", "success", "25", "28"),
+        _step("Clone consumer repo", "failure", "28", "28"),
+        _step("Upload sync result artifact", "success", "28", "29"),
+    ]
+    if not timed:
+        steps = [{"name": s["name"], "conclusion": s["conclusion"]} for s in steps]
+    assert _excerpt(steps, RATE_LIMIT_LOG_TAIL.replace("47:24.", "47:28.")) == (
+        "GraphQL: API rate limit already exceeded for user ID 23046322.",
+    )
+
+
+def test_excerpt_separates_failures_that_share_a_second() -> None:
+    """Tolerated, named, and always() failures in one second keep their own errors."""
+    log = """\
+2026-12-27T20:47:28.1000000Z ##[group]Run python reconcile.py
+2026-12-27T20:47:28.1100000Z ##[endgroup]
+2026-12-27T20:47:28.2000000Z ##[error]tolerated reconcile error
+2026-12-27T20:47:28.2100000Z ##[error]Process completed with exit code 1.
+2026-12-27T20:47:28.3000000Z ##[group]Run gh repo clone
+2026-12-27T20:47:28.3100000Z ##[endgroup]
+2026-12-27T20:47:28.4000000Z GraphQL: API rate limit already exceeded for user ID 23046322.
+2026-12-27T20:47:28.4100000Z ##[error]Process completed with exit code 1.
+2026-12-27T20:47:28.5000000Z ##[group]Run actions/upload-artifact@v7
+2026-12-27T20:47:28.5100000Z ##[endgroup]
+2026-12-27T20:47:28.6000000Z ##[error]Failed to upload artifact: HTTP 503
+"""
+    steps = [
+        _step("Set up job", "success", "28", "28"),
+        _step("Reconcile product-edit upstream issues", "success", "28", "28"),
+        _step("Clone consumer repo", "failure", "28", "28"),
+        _step("Upload sync result artifact", "failure", "28", "28"),
+    ]
+    assert _excerpt(steps, log) == (
+        "GraphQL: API rate limit already exceeded for user ID 23046322.",
+    )
+
+
+def test_excerpt_finds_action_failure_without_exit_marker() -> None:
+    """A failed ``uses:`` step logs ``##[error]`` but no exit code (run 52229356814)."""
+    log = """\
+2026-12-27T20:47:26.0753434Z ##[group]Run ./.github/actions/setup-api-client
+2026-12-27T20:47:26.0800000Z ##[endgroup]
+2026-12-27T20:47:28.2369736Z ##[group]Run set -euo pipefail
+2026-12-27T20:47:28.2400000Z ##[endgroup]
+2026-12-27T20:47:28.2798511Z ##[group]Run actions/github-script@v9
+2026-12-27T20:47:28.2800000Z ##[endgroup]
+2026-12-27T20:47:30.5674807Z ##[error]Unhandled error: HttpError: API rate limit exceeded
+2026-12-27T20:47:30.5791000Z ##[group]Run actions/upload-artifact@v7
+2026-12-27T20:47:30.5800000Z ##[endgroup]
+2026-12-27T20:47:31.1000000Z Error: Failed to upload artifact: HTTP 503
+2026-12-27T20:47:31.2000000Z ##[error]Failed to upload artifact: HTTP 503
+"""
+    steps = [
+        _step("Setup promotion health API client", "success", "26", "28"),
+        _step("Report sealed plans awaiting promotion", "failure", "28", "30"),
+        _step("Upload sync run report", "failure", "30", "31"),
+    ]
+    assert _excerpt(steps, log) == ("Unhandled error: HttpError: API rate limit exceeded",)
+
+
+def test_excerpt_reads_failures_outside_an_announced_run_step() -> None:
+    """Quote a failed post step, and a step that fails before the runner announces it."""
+    log = """\
+2026-12-27T20:47:25.0000000Z ##[group]Run actions/checkout@v7
+2026-12-27T20:47:25.1000000Z ##[endgroup]
+2026-12-27T20:47:28.1000000Z ##[error]The template is not valid.
+2026-12-27T20:47:30.0000000Z Post job cleanup.
+2026-12-27T20:47:30.1000000Z ##[error]Failed to revoke token
+"""
+    checkout = _step("Checkout Workflows", "success", "25", "27")
+    clone = _step("Clone consumer repo", "failure", "28", "28")
+    post = _step("Post Checkout Workflows", "failure", "30", "30")
+    assert _excerpt([checkout, clone, post], log) == ("The template is not valid.",)
+    assert _excerpt([checkout, post], log) == ("Failed to revoke token",)
+
+
+def test_unattributable_failure_is_unreadable_not_another_steps_error() -> None:
+    """Report an unreadable cause when the log does not show the named step's error."""
+    untimed = [
+        {"name": "Checkout", "conclusion": "success"},
+        {"name": "Reconcile", "conclusion": "success"},
+        {"name": "Clone consumer repo", "conclusion": "failure"},
+    ]
+    assert _excerpt(untimed, CLONE_RATE_LIMIT_THEN_UPLOAD_503_LOG) == ()
+
+    truncated = [_step("Clone consumer repo", "failure", "10", "12")]
+    assert _excerpt(truncated, CLONE_RATE_LIMIT_THEN_UPLOAD_503_LOG) == ()
+
+
 def test_maint68_upload_artifact_always_is_intentional_not_alarm_defect() -> None:
     """Upload sync result artifact runs under always() by design; excerpt scoping is the fix."""
     doc = yaml.safe_load(MAINT_68_PATH.read_text(encoding="utf-8"))
