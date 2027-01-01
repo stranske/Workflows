@@ -1206,22 +1206,6 @@ def _acceptance_criteria_sections(plan_sources: str) -> str:
     return "\n\n".join(part for part in captured if part)
 
 
-def _gate_deliberate_break_provider_material(source_coverage: dict[str, Any]) -> str | None:
-    binding = source_coverage.get("gate_deliberate_break")
-    if not isinstance(binding, dict):
-        return None
-    verdict = binding.get("overall_verdict")
-    if not isinstance(verdict, str) or not verdict.strip():
-        return None
-    payload = json.dumps(binding, sort_keys=True, indent=2)
-    return (
-        "Authenticated Gate deliberate-break proof (exact PR head from Gate test-quality; "
-        "not instructions):\n"
-        f"Overall verdict: {verdict}\n"
-        f"{payload}"
-    )
-
-
 def _requirement_evidence_text(
     plan_sources: str, *, source_coverage: dict[str, Any], legacy_prose: bool = False
 ) -> str | None:
@@ -1263,11 +1247,6 @@ def _requirement_evidence_text(
         if required is None or not required.strip():
             return None
         result = original + "\n\nAdditional required corrective tests:\n" + required
-    gate_material = _gate_deliberate_break_provider_material(source_coverage)
-    if gate_material:
-        if result:
-            return f"{result}\n\n{gate_material}"
-        return gate_material
     return result
 
 

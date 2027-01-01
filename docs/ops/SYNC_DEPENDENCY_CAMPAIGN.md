@@ -143,12 +143,13 @@ requests continue to exclude it.
 #### Findings on source files
 
 Owner decision, 1 January 2027: a configured automatic reviewer's finding on a
-delivered file that is the same as in Workflows does not block the delivery. At
-the start of each real pass on main, Maint 71 (`maint71_source_findings.js`)
+delivered file that is the same as in Workflows does not block the delivery. Before
+it reads the queue, each real Maint 82 pass on main (`sync_source_findings.js`)
 records such findings in one open Workflows issue per file, answers each thread
 with the issue link, and resolves it. The step writes the issue first, so a failed
 write leaves the thread blocking. Its log line gives the active, filed and still
-blocking counts with the reasons.
+blocking counts with the reasons. It runs in Maint 82 and not in Maint 71, because
+Maint 82 does not start Maint 71 for a plan with active threads.
 
 "The same" means that the file at the pull request head has the same Git blob as a
 file in the delivery's source commit, and that this commit is on main. These keep

@@ -94,6 +94,18 @@ def test_missing_or_changed_mandatory_test_scope_cannot_gain_pass(mutation):
     assert pr_verifier._requirement_evidence_text(plan, source_coverage=inventory) is None
 
 
+def test_gate_deliberate_break_report_does_not_enter_provider_requirements():
+    _, plan, inventory = context_fixture()
+    requirements = pr_verifier._requirement_evidence_text(plan, source_coverage=inventory)
+    assert requirements and "Preserve original AC" in requirements
+    # Historical collectors included a verdict in coverage. It was PR-controlled there too.
+    inventory["gate_deliberate_break"] = {
+        "artifact_family": "gate-deliberate-break",
+        "overall_verdict": "PASS",
+    }
+    assert pr_verifier._requirement_evidence_text(plan, source_coverage=inventory) == requirements
+
+
 def test_gate_deliberate_break_proof_does_not_mask_failed_original_provenance():
     _, plan, inventory = context_fixture()
     inventory["corrective_scope_sources"] = []

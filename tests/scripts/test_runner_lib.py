@@ -1872,6 +1872,36 @@ def test_should_dispatch_uses_specific_retry_reason_for_error_status() -> None:
     assert decision.reason == "retry-error"
 
 
+@pytest.mark.parametrize("status", [None, "", 0, False])
+def test_should_dispatch_uses_unknown_for_missing_or_falsey_status(status: Any) -> None:
+    storage = MemoryRunnerStorage()
+    record: dict[str, Any] = {"head_sha": "aaa"}
+    if status is not None:
+        record["status"] = status
+    storage.records[(42, "codex")] = record
+
+    assert should_dispatch(42, "aaa", "codex", storage=storage).reason == "retry-unknown"
+
+
+def test_should_dispatch_converts_retry_status_to_string() -> None:
+    storage = MemoryRunnerStorage()
+    storage.records[(42, "codex")] = {"head_sha": "aaa", "status": 42}
+
+    assert should_dispatch(42, "aaa", "codex", storage=storage).reason == "retry-42"
+
+
+def test_github_output_appends_encoded_values_in_input_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output = tmp_path / "output"
+    output.write_text("existing=value\n", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+
+    runner_core._write_github_output({"first": "a%\nb", "second": "é\r"})
+
+    assert output.read_text(encoding="utf-8") == ("existing=value\nfirst=a%25%0Ab\nsecond=é%0D\n")
+
+
 def test_record_completion_is_idempotent_for_same_key() -> None:
     storage = MemoryRunnerStorage()
     should_dispatch(42, "aaa", "claude", storage=storage)

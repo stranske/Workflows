@@ -188,19 +188,16 @@ function isRateLimitError(error) {
   return Number.isFinite(remaining) && remaining <= 0;
 }
 
-function hasRetryAfterHeader(headers) {
-  const raw = headers['retry-after'];
-  if (raw === undefined || raw === null) {
-    return false;
-  }
-  const trimmed = String(raw).trim();
+function parseRetryAfterMs(headers) {
+  const trimmed = String(headers['retry-after'] ?? '').trim();
   if (!trimmed) {
-    return false;
+    return null;
   }
   if (/^\d+$/.test(trimmed)) {
-    return true;
+    return Number(trimmed) * 1000;
   }
-  return Number.isFinite(Date.parse(trimmed));
+  const retryAt = Date.parse(trimmed);
+  return Number.isFinite(retryAt) ? Math.max(0, retryAt - Date.now()) : null;
 }
 
 function isSecondaryRateLimitError(error) {
@@ -225,7 +222,7 @@ function isSecondaryRateLimitError(error) {
       return true;
     }
     const isPrimaryExhausted = Number.isFinite(remaining) && remaining <= 0;
-    if (hasRetryAfterHeader(headers) && !isPrimaryExhausted && !message.includes('api rate limit exceeded')) {
+    if (!isPrimaryExhausted && !message.includes('api rate limit exceeded') && parseRetryAfterMs(headers) !== null) {
       return true;
     }
   }
@@ -582,6 +579,19 @@ async function withRetry(fn, options = {}) {
         throw error;
       }
 
+      const retryAfterMs = secondaryRateLimit ? parseRetryAfterMs(headers) : null;
+      if (retryAfterMs !== null && retryAfterMs > maxDelay) {
+        logWithCore(core, 'warning',
+          `Secondary rate limit requested a ${retryAfterMs}ms wait, exceeding maxDelay (${maxDelay}ms).`);
+        recordRateLimitIncident(error, options, {
+          task,
+          tokenSource: currentTokenSource,
+          errorCategory: 'secondary_rate_limit',
+          reroute: 'bounded_backoff_exhausted',
+        });
+        throw error;
+      }
+
       // Calculate delay with exponential backoff
       const baseDelay = secondaryRateLimit
         ? initialDelay * 2  // Secondary rate limits need longer delays
@@ -594,7 +604,10 @@ async function withRetry(fn, options = {}) {
 
       // Add jitter to prevent thundering herd
       const jitter = Math.random() * 0.3 * delay;
-      const actualDelay = delay + jitter;
+      const backoffDelay = delay + jitter;
+      const actualDelay = retryAfterMs === null
+        ? backoffDelay
+        : Math.max(retryAfterMs, Math.min(backoffDelay, maxDelay));
 
       const retryReason = secondaryRateLimit
         ? 'secondary rate limit'

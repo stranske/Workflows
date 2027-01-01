@@ -143,6 +143,15 @@ test('sortFailedJobsForLogProcessing prioritizes diagnostic jobs over summary', 
   assert.ok(isSummaryJobName('summary'));
 });
 
+for (const name of ['gate-summary', 'Gate / gate-summary', 'Gate / reusable checks / summary']) {
+  test(`recognizes and deprioritizes the Gate aggregator ${name}`, () => {
+    const summary = { name };
+    const rootCause = { name: 'unit tests' };
+    assert.equal(isSummaryJobName(summary.name), true);
+    assert.deepEqual(sortFailedJobsForLogProcessing([summary, rootCause]), [rootCause, summary]);
+  });
+}
+
 test('sortFailingJobDetailsForAppendix lists excerpted jobs first', () => {
   const withExcerpt = decorateFailingJobDetail(['- lint (failure)'], {
     logText: readFixture('format-check.log'),

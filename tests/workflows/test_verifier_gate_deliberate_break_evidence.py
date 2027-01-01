@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTEXT_JS = ROOT / ".github/scripts/agents_verifier_context.js"
@@ -26,35 +29,13 @@ process.stdout.write(JSON.stringify(
 ));
 """
 
-_ACCEPTANCE_WITH_DELIBERATE_BREAK_CRITERION = [
-    "## Acceptance Criteria\n"
-    "- [ ] Deliberate-break → revert: `pytest tests/foo.py::test_bar` fails under break.\n"
-    "<!-- deliberate-break: test=tests/foo.py::test_bar "
-    "test-file=tests/foo.py break-file=src/x.py -->\n"
-]
 
-_EXPECTED_GATE_DELIBERATE_BREAK_BINDINGS = [
-    {
-        "artifact_family": "gate-deliberate-break",
-        "artifact_name": "gate-deliberate-break",
-        "artifact_filename": "gate-deliberate-break.json",
-        "workflow_path": ".github/workflows/pr-00-gate.yml",
-        "job_id": "test-quality",
-        "required": True,
-    }
-]
-
-
-def _collector_bindings(
-    acceptance_sections: list[str],
-    *,
-    context_js: Path = CONTEXT_JS,
-) -> list[dict]:
+def _collector_bindings(acceptance_sections: list[str]) -> list[dict]:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node required")
     completed = subprocess.run(
-        [node, "-e", _NODE, str(context_js)],
+        [node, "-e", _NODE, str(CONTEXT_JS)],
         input=json.dumps(acceptance_sections),
         capture_output=True,
         text=True,
@@ -65,33 +46,99 @@ def _collector_bindings(
 
 
 def test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present() -> None:
-    bindings = _collector_bindings(_ACCEPTANCE_WITH_DELIBERATE_BREAK_CRITERION)
-    assert bindings == _EXPECTED_GATE_DELIBERATE_BREAK_BINDINGS
+    acceptance = [
+        "## Acceptance Criteria\n"
+        "- [ ] Deliberate-break → revert: `pytest tests/foo.py::test_bar` fails under break.\n"
+        "<!-- deliberate-break: test=tests/foo.py::test_bar "
+        "test-file=tests/foo.py break-file=src/x.py -->\n"
+    ]
+    bindings = _collector_bindings(acceptance)
+    assert bindings == [
+        {
+            "artifact_family": "gate-deliberate-break",
+            "artifact_name": "gate-deliberate-break",
+            "artifact_filename": "gate-deliberate-break.json",
+            "workflow_path": ".github/workflows/pr-00-gate.yml",
+            "job_id": "test-quality",
+            "required": True,
+        }
+    ]
+
+
+_NAMED_TEST = (
+    "tests/workflows/test_verifier_gate_deliberate_break_evidence.py::"
+    "test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present"
+)
+_TEMPLATE_SCRIPTS = ROOT / "templates/consumer-repo/.github/scripts"
+_REGISTRATION = "    return runClassifier(classifierArgv, acceptance);\n"
+
+
+def _run_named_test(repo: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", _NAMED_TEST],
+        capture_output=True,
+        text=True,
+        cwd=repo,
+        env={**os.environ, "PYTEST_ADDOPTS": ""},
+        check=False,
+    )
 
 
 def test_deliberate_break_skipping_gate_deliberate_break_bindings_fails_named_test(
     tmp_path: Path,
 ) -> None:
-    """Acceptance for #6868: skipping Gate deliberate-break registration must fail binding checks."""
-    stub_js = tmp_path / "stub_agents_verifier_context.js"
-    stub_js.write_text(
-        "function resolveGateDeliberateBreakBindings() { return []; }\n"
-        "function buildGateContextSourceObligations(acceptanceCriteriaTexts) {\n"
-        "  return resolveGateDeliberateBreakBindings(acceptanceCriteriaTexts);\n"
-        "}\n"
-        "module.exports = { buildGateContextSourceObligations };\n",
-        encoding="utf-8",
-    )
-    with pytest.raises(AssertionError):
-        assert (
-            _collector_bindings(_ACCEPTANCE_WITH_DELIBERATE_BREAK_CRITERION, context_js=stub_js)
-            == _EXPECTED_GATE_DELIBERATE_BREAK_BINDINGS
-        )
+    """Disabling only the registration in the real consumer collector fails the named test."""
+    if shutil.which("node") is None:
+        pytest.skip("node required")
+    # The module keeps its relative imports and the classifier it runs.
+    shutil.copytree(_TEMPLATE_SCRIPTS, tmp_path / ".github/scripts")
+    for relative in (
+        "scripts/check_deliberate_break.py",
+        "scripts/verifier/gate_deliberate_break_evidence.py",
+        "tests/workflows/test_verifier_gate_deliberate_break_evidence.py",
+    ):
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / relative, target)
+    module = tmp_path / ".github/scripts/agents_verifier_context.js"
+    original = module.read_text(encoding="utf-8")
+    assert original.count(_REGISTRATION) == 1
 
-    assert (
-        _collector_bindings(_ACCEPTANCE_WITH_DELIBERATE_BREAK_CRITERION)
-        == _EXPECTED_GATE_DELIBERATE_BREAK_BINDINGS
-    )
+    module.write_text(original.replace(_REGISTRATION, "    return [];\n"), encoding="utf-8")
+    broken = _run_named_test(tmp_path)
+    assert broken.returncode == 1, broken.stdout + broken.stderr
+    assert "assert bindings == [" in broken.stdout
+    assert "AssertionError: assert [] == [" in broken.stdout
+    assert "1 failed" in broken.stdout
+
+    module.write_text(original, encoding="utf-8")
+    restored = _run_named_test(tmp_path)
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    assert "1 passed" in restored.stdout
+
+
+@pytest.mark.parametrize(
+    "workflow",
+    [
+        ".github/workflows/pr-00-gate.yml",
+        "templates/consumer-repo/.github/workflows/pr-00-gate.yml",
+    ],
+)
+def test_gate_uploads_deliberate_break_report_only_for_an_emitted_verdict(workflow: str) -> None:
+    """A step that failed before the checker ran leaves no verdict and no file to upload."""
+    job = yaml.safe_load((ROOT / workflow).read_text(encoding="utf-8"))["jobs"]["test-quality"]
+    (upload,) = [
+        step
+        for step in job["steps"]
+        if (step.get("with") or {}).get("name") == "gate-deliberate-break"
+    ]
+    condition = upload["if"].strip().removeprefix("${{").removesuffix("}}")
+    clauses = {" ".join(clause.split()) for clause in condition.split("&&")}
+    assert clauses == {
+        "always()",
+        "steps.deliberate_break.outputs.verdict != ''",
+        "steps.deliberate_break.outputs.verdict != 'SKIPPED'",
+    }
 
 
 def _binding_failure_case(case: dict) -> str | None:
