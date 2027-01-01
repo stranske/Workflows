@@ -25,6 +25,7 @@ from tests.workflows.github_scripts.consumer_primary_runtime_mypy import (
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MANIFEST_PATH = REPO_ROOT / ".github" / "sync-manifest.yml"
 TRIP_PLANNER = "stranske/trip-planner"
+TRIP_PLANNER_REQUIRES_PYTHON = ">=3.15,<3.16"
 
 
 @pytest.fixture(scope="module")
@@ -143,7 +144,9 @@ def test_black_format_matches_pre_commit_gate(
     python = primary_runtime_python_with_black()
     if python is None:
         pytest.skip("Python 3.14+ with black required for primary-runtime black check")
-    workspace = write_consumer_black_workspace(tmp_path, trip_planner_shipment_sources)
+    workspace = write_consumer_black_workspace(
+        tmp_path, trip_planner_shipment_sources, requires_python=TRIP_PLANNER_REQUIRES_PYTHON
+    )
     completed = run_consumer_black_check(workspace, python)
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
@@ -157,7 +160,9 @@ def test_trip_planner_gate_evidence_passes_black(
         pytest.skip("Python 3.14+ with black required for primary-runtime black check")
     target = "scripts/verifier/gate_deliberate_break_evidence.py"
     workspace = write_consumer_black_workspace(
-        tmp_path, {target: trip_planner_shipment_sources[target]}
+        tmp_path,
+        {target: trip_planner_shipment_sources[target]},
+        requires_python=TRIP_PLANNER_REQUIRES_PYTHON,
     )
     completed = run_consumer_black_check(workspace, python)
     assert completed.returncode == 0, completed.stdout + completed.stderr
@@ -182,6 +187,7 @@ def test_trip_planner_gate_evidence_rejects_original_multi_except(
     workspace = write_consumer_black_workspace(
         tmp_path,
         {target: trip_planner_shipment_sources[target]},
+        requires_python=TRIP_PLANNER_REQUIRES_PYTHON,
         mutate=restore_original_handler,
     )
     completed = run_consumer_black_check(workspace, python)
