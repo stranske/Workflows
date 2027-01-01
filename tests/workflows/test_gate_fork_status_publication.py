@@ -380,6 +380,9 @@ def test_a_status_from_an_earlier_attempt_does_not_stand_for_the_rerun(same_repo
             status_created_at="2027-01-01T00:30:00Z",
         )
         assert [write["state"] for write in before["writes"]] == ["success"], before
+        assert [
+            (receipt["gate_run_attempt"], receipt["status_id"]) for receipt in before["receipts"]
+        ] == [(2, 123)], before
     during = _publish_scenario(
         same_repo=same_repo,
         bound_state="success",
@@ -387,6 +390,7 @@ def test_a_status_from_an_earlier_attempt_does_not_stand_for_the_rerun(same_repo
         status_created_at="2027-01-01T01:10:00Z",
     )
     assert during["writes"] == [], during
+    assert during["receipts"] == [], during
 
 
 def test_a_rerun_in_progress_replaces_the_earlier_green_status_on_a_fork():

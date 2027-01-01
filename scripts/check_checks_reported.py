@@ -1770,9 +1770,8 @@ def collect(
                 evidence.one("apps/github-actions"),
                 evidence.one("users/github-actions[bot]"),
             )
-            if not status_provenance and (pr.get("head", {}).get("repo") or {}).get(
-                "full_name"
-            ) not in {None, repo}:
+            # The default-branch publisher also recovers missing same-repository statuses.
+            if not status_provenance:
                 fork_publishers = collect_fork_publishers(evidence, repo, statuses)
                 status_provenance = gate_status_provenance(
                     repo,
