@@ -14,8 +14,35 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTEXT_JS = ROOT / ".github/scripts/agents_verifier_context.js"
+TEMPLATE_CONTEXT_PATH = Path("templates/consumer-repo/.github/scripts/agents_verifier_context.js")
 
-_NODE = """
+_NODE_COLLECT = """
+const {fetchVerifierEvidence} = require(process.argv[1]);
+const acceptance = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const head = 'a'.repeat(40);
+const emptyComments = async () => ({ data: [] });
+const emptyRuns = async () => ({ data: { total_count: 0, workflow_runs: [] } });
+const github = { rest: {
+  actions: { listWorkflowRuns: emptyRuns, listWorkflowRunsForRepo: emptyRuns },
+  issues: { listComments: emptyComments },
+  pulls: { listReviewComments: emptyComments, listReviews: emptyComments },
+  repos: { getContent: async () => ({ data: {
+    encoding: 'base64',
+    content: Buffer.from('        name: gate-deliberate-break\\n').toString('base64'),
+  } }) },
+} };
+fetchVerifierEvidence({
+  github, owner: 'octo', repo: 'product', pullNumber: 1,
+  evidenceTexts: acceptance, pullRequestBody: acceptance.join('\\n'),
+  associatedCommitShas: [head], pullRequest: { base: { sha: 'b'.repeat(40) }, head: { sha: head } },
+  requiredEvidenceChannels: new Set(['comments']),
+}).then(evidence => process.stdout.write(JSON.stringify(evidence))).catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
+"""
+
+_NODE_CLASSIFY = """
 const {buildGateContextSourceObligations}=require(process.argv[1]);
 const acceptance=JSON.parse(require('fs').readFileSync(0,'utf8'));
 process.stdout.write(JSON.stringify(buildGateContextSourceObligations(acceptance)));
@@ -30,19 +57,23 @@ process.stdout.write(JSON.stringify(
 """
 
 
-def _collector_bindings(acceptance_sections: list[str]) -> list[dict]:
+def _run_collector_script(script: str, payload: object, context_js: Path = CONTEXT_JS):
     node = shutil.which("node")
     if node is None:
         pytest.skip("node required")
     completed = subprocess.run(
-        [node, "-e", _NODE, str(CONTEXT_JS)],
-        input=json.dumps(acceptance_sections),
+        [node, "-e", script, str(context_js)],
+        input=json.dumps(payload),
         capture_output=True,
         text=True,
         cwd=ROOT,
         check=True,
     )
     return json.loads(completed.stdout)
+
+
+def _collector_bindings(acceptance_sections: list[str]) -> list[dict]:
+    return _run_collector_script(_NODE_CLASSIFY, acceptance_sections)
 
 
 def test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present() -> None:
@@ -52,7 +83,8 @@ def test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present() ->
         "<!-- deliberate-break: test=tests/foo.py::test_bar "
         "test-file=tests/foo.py break-file=src/x.py -->\n"
     ]
-    bindings = _collector_bindings(acceptance)
+    evidence = _run_collector_script(_NODE_COLLECT, acceptance, ROOT / TEMPLATE_CONTEXT_PATH)
+    bindings = evidence["diagnostics"].get("gate_context_sources", [])
     assert bindings == [
         {
             "artifact_family": "gate-deliberate-break",
@@ -63,14 +95,23 @@ def test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present() ->
             "required": True,
         }
     ]
+    assert any(
+        failure["kind"] == "gate_deliberate_break"
+        and failure["artifact_family"] == "gate-deliberate-break"
+        and failure["required_material"] is True
+        for failure in evidence["diagnostics"]["failures"]
+    )
+    assert evidence["artifacts"]["status"] == "unavailable"
+    assert evidence["artifacts"]["complete"] is False
 
 
 _NAMED_TEST = (
     "tests/workflows/test_verifier_gate_deliberate_break_evidence.py::"
     "test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present"
 )
-_TEMPLATE_SCRIPTS = ROOT / "templates/consumer-repo/.github/scripts"
-_REGISTRATION = "    return runClassifier(classifierArgv, acceptance);\n"
+_REGISTRATION = (
+    "  const gateBindingsResolved = resolveGateDeliberateBreakBindings(evidenceTexts);\n"
+)
 
 
 def _run_named_test(repo: Path) -> subprocess.CompletedProcess[str]:
@@ -91,7 +132,7 @@ def test_deliberate_break_skipping_gate_deliberate_break_bindings_fails_named_te
     if shutil.which("node") is None:
         pytest.skip("node required")
     # The module keeps its relative imports and the classifier it runs.
-    shutil.copytree(_TEMPLATE_SCRIPTS, tmp_path / ".github/scripts")
+    shutil.copytree(ROOT / TEMPLATE_CONTEXT_PATH.parent, tmp_path / TEMPLATE_CONTEXT_PATH.parent)
     for relative in (
         "scripts/check_deliberate_break.py",
         "scripts/verifier/gate_deliberate_break_evidence.py",
@@ -100,11 +141,13 @@ def test_deliberate_break_skipping_gate_deliberate_break_bindings_fails_named_te
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / relative, target)
-    module = tmp_path / ".github/scripts/agents_verifier_context.js"
+    module = tmp_path / TEMPLATE_CONTEXT_PATH
     original = module.read_text(encoding="utf-8")
     assert original.count(_REGISTRATION) == 1
 
-    module.write_text(original.replace(_REGISTRATION, "    return [];\n"), encoding="utf-8")
+    module.write_text(
+        original.replace(_REGISTRATION, "  const gateBindingsResolved = [];\n"), encoding="utf-8"
+    )
     broken = _run_named_test(tmp_path)
     assert broken.returncode == 1, broken.stdout + broken.stderr
     assert "assert bindings == [" in broken.stdout
@@ -142,18 +185,7 @@ def test_gate_uploads_deliberate_break_report_only_for_an_emitted_verdict(workfl
 
 
 def _binding_failure_case(case: dict) -> str | None:
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node required")
-    completed = subprocess.run(
-        [node, "-e", _NODE_BINDING, str(CONTEXT_JS)],
-        input=json.dumps(case),
-        capture_output=True,
-        text=True,
-        cwd=ROOT,
-        check=True,
-    )
-    return json.loads(completed.stdout)
+    return _run_collector_script(_NODE_BINDING, case)
 
 
 def test_gate_deliberate_break_artifact_rejects_mismatched_pr_and_head() -> None:
