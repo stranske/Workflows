@@ -428,7 +428,7 @@ def test_codex_saves_work_when_the_pull_request_closes_before_the_push(
         return
     assert result.returncode == 0, f"stderr:\n{result.stderr}\nstdout:\n{result.stdout}"
     assert outputs["artifact"] == "blocked-delivery-1-1"
-    assert "::warning::The pull request closed before the push" in result.stdout
+    assert "blocking=publication_skipped drainable=blocked_delivery_artifact" in result.stdout
     bundle = ctx["runner_temp"] / "codex-blocked-delivery/commits.bundle"
     restored = tmp_path / "restored"
     _git(tmp_path, "clone", "-q", str(ctx["remote"]), str(restored))
