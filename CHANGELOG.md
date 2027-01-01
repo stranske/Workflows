@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.71.0](https://github.com/stranske/Workflows/compare/v1.70.27...v1.71.0) (2027-01-01)
+
+
+### Features
+
+* **maint-71:** file findings on source files instead of blocking deliveries ([#6961](https://github.com/stranske/Workflows/issues/6961)) ([8ecf2c4](https://github.com/stranske/Workflows/commit/8ecf2c4d29c151233137566fd5bbc51b7fb9e002))
+
+
+### Bug Fixes
+
+* **gate-pending:** run the placeholder only where the verdict is published again ([#6963](https://github.com/stranske/Workflows/issues/6963)) ([22b1f12](https://github.com/stranske/Workflows/commit/22b1f12246ed0cdb7045147c3b7a5f311ca08187))
+
 ## [1.70.27](https://github.com/stranske/Workflows/compare/v1.70.26...v1.70.27) (2027-01-01)
 
 
