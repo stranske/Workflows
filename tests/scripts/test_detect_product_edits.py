@@ -997,6 +997,10 @@ def test_maint_68_replaces_recorded_program_conflict(
     ("scenario", "exit_code", "message"),
     [
         ("match", 0, "detect(): not_edited"),
+        ("auto-match", 0, "detect(): not_edited"),
+        ("auto-no-commit", 1, "No commit found for tools/resolve_mypy_pin.py"),
+        ("auto-no-pr", 1, "Could not identify a single merged PR"),
+        ("auto-ambiguous-pr", 1, "Could not identify a single merged PR"),
         ("unmerged-sync", 1, "must be a Maint 68 sync PR merged into main"),
         ("unrelated-pr", 1, "must be a Maint 68 sync PR merged into main"),
         ("missing-sync-path", 1, "did not change tools/resolve_mypy_pin.py"),
@@ -1034,11 +1038,34 @@ def test_verify_trip_planner_mypy_pin(
     consumer_main_path = f"{consumer_path}?ref=main"
     merge_sha = "ab" * 20
     main_sha = "cd" * 20
+    file_commit = "fe" * 20
+    branches_path = "repos/stranske/trip-planner/branches/main"
+    commits_path = "repos/stranske/trip-planner/commits"
+    associated_prs_path = f"{commits_path}/{file_commit}/pulls"
     comparison_path = f"repos/stranske/trip-planner/compare/{merge_sha}...{main_sha}?per_page=1"
     requested_paths: list[str] = []
 
     def github_api(path: str, *args: str) -> bytes:
         requested_paths.append(path)
+        if path == commits_path:
+            assert args == (
+                "--method",
+                "GET",
+                "-f",
+                f"sha={main_sha}",
+                "-f",
+                f"path={source}",
+                "-f",
+                "per_page=1",
+                "--jq",
+                ".[0].sha // empty",
+            )
+            return b"" if scenario == "auto-no-commit" else file_commit.encode()
+        if path == associated_prs_path:
+            assert args == ("--paginate", "--jq", ".[] | select(.merged_at != null) | .number")
+            if scenario == "auto-no-pr":
+                return b""
+            return b"123\n124\n" if scenario == "auto-ambiguous-pr" else b"123\n"
         if path == pr_path:
             return json.dumps(
                 {
@@ -1068,7 +1095,7 @@ def test_verify_trip_planner_mypy_pin(
         if path == consumer_main_path:
             assert args == ("--jq", ".sha")
             return b"0" * len(source_blob) if scenario == "consumer-changed" else source_blob
-        if path == "repos/stranske/trip-planner/branches/main":
+        if path == branches_path:
             assert args == ("--jq", ".commit.sha")
             return b"\n" if scenario == "missing-main" else f"{main_sha}\n".encode()
         if path == comparison_path:
@@ -1084,11 +1111,22 @@ def test_verify_trip_planner_mypy_pin(
 
     monkeypatch.setattr(verify_mypy_pin, "_github_api", github_api)
 
-    assert verify_mypy_pin.main(["--workflows", str(repo), "--sync-pr", "123"]) == exit_code
+    args = ["--workflows", str(repo)]
+    if not scenario.startswith("auto-"):
+        args.extend(["--sync-pr", "123"])
+    assert verify_mypy_pin.main(args) == exit_code
     output = capsys.readouterr()
     assert message in output.out + output.err
-    assert requested_paths[0] == pr_path
-    if scenario in {"match", "source-changed", "consumer-changed"}:
+    assert requested_paths[0] == branches_path
+    if scenario == "auto-no-commit":
+        assert requested_paths == [branches_path, commits_path]
+    elif scenario in {"auto-no-pr", "auto-ambiguous-pr"}:
+        assert requested_paths == [branches_path, commits_path, associated_prs_path]
+    elif scenario == "auto-match":
+        assert requested_paths[:4] == [branches_path, commits_path, associated_prs_path, pr_path]
+    elif scenario != "missing-main":
+        assert requested_paths[1] == pr_path
+    if scenario in {"match", "auto-match", "source-changed", "consumer-changed"}:
         assert requested_paths[requested_paths.index(comparison_path) + 1] == (
             f"{consumer_path}?ref={main_sha}"
         )
@@ -1103,9 +1141,10 @@ def test_verify_trip_planner_mypy_pin(
     else:
         assert f"{consumer_path}?ref={main_sha}" not in requested_paths
     assert ("diff exit status: 0" in output.out) == (
-        scenario in {"match", "shallow-checkout", "source-changed", "consumer-changed"}
+        scenario
+        in {"match", "auto-match", "shallow-checkout", "source-changed", "consumer-changed"}
     )
-    assert ("detect():" in output.out) == (scenario in {"match", "shallow-checkout"})
+    assert ("detect():" in output.out) == (scenario in {"match", "auto-match", "shallow-checkout"})
 
 
 def test_python_except_bracket_style_difference_is_copied(tmp_path: Path) -> None:
