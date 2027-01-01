@@ -439,6 +439,40 @@ def test_every_receiver_gets_the_placeholder() -> None:
     assert [repo for repo in repos if manifest_skip_reason(entry, repo)] == []
 
 
+def test_sync_delivers_the_publisher_with_the_placeholder() -> None:
+    from scripts.consumer_sync.consumer_delivery_digest import render_payload
+    from scripts.list_registered_consumer_repos import extract_repos
+
+    publisher = ".github/workflows/pr-00-gate-fork-status.yml"
+    files = render_payload(REPO_ROOT, extract_repos(MAINT68))["files"]
+
+    unpaired_receivers = [
+        repo
+        for repo, targets in files.items()
+        if PENDING_WORKFLOW_TARGET in targets
+        and (publisher not in targets or targets[publisher]["create_only"])
+    ]
+    assert unpaired_receivers == []
+
+
+def test_placeholder_source_delta_selects_the_publisher_and_its_helper() -> None:
+    from scripts.scope_consumer_sync_plan import select_plan
+    from scripts.sync_manifest_compiler import compile_manifest
+
+    plan = compile_manifest(REPO_ROOT / ".github/sync-manifest.yml", repo_root=REPO_ROOT)
+    _, evidence = select_plan(
+        plan.to_plan(),
+        mode="source-delta",
+        changed_paths=[PENDING_WORKFLOW.relative_to(REPO_ROOT).as_posix()],
+        base_sha="a" * 40,
+        source_commit="b" * 40,
+    )
+    assert evidence["dependency_targets"] == [
+        ".github/scripts/gate-fork-status-publication.js",
+        ".github/workflows/pr-00-gate-fork-status.yml",
+    ]
+
+
 def test_an_undisturbed_placeholder_warns_about_nothing() -> None:
     warnings: list[str] = []
     placeholder = {**_verdict("pending", "Gate has not reported yet"), "target_url": None}
