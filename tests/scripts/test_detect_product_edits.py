@@ -771,7 +771,7 @@ def test_maint_68_replaces_recorded_program_conflict(
     target = consumer_root / source
     target.parent.mkdir(parents=True)
     target.write_text(product_text, encoding="utf-8")
-    _git(consumer_root, "init", "-q")
+    _git(consumer_root, "init", "-q", "-b", "main")
     _git(consumer_root, "config", "user.name", "test")
     _git(consumer_root, "config", "user.email", "test@example.invalid")
     _git(consumer_root, "add", source)
@@ -918,7 +918,9 @@ def test_maint_68_replaces_recorded_program_conflict(
 
     def read_published_file() -> None:
         published_file.write_bytes(
-            subprocess.check_output(["git", "-C", str(consumer_root), "show", f"HEAD:{source}"])
+            subprocess.check_output(
+                ["git", "-C", str(consumer_root), "show", f"refs/heads/main:{source}"]
+            )
         )
 
     def compare_published_file() -> subprocess.CompletedProcess[str]:
@@ -945,13 +947,17 @@ def test_maint_68_replaces_recorded_program_conflict(
         )
         return json.loads(result.stdout)
 
-    # A prepared sync replacement leaves the published consumer file edited until delivery.
+    # A sync PR commit leaves the default branch edited until the replacement lands.
+    _git(consumer_root, "switch", "--detach")
     _git(consumer_root, "add", "--", source)
+    _git(consumer_root, "commit", "-qm", "sync replacement")
+    sync_head = _git(consumer_root, "rev-parse", "HEAD").strip()
     read_published_file()
     assert compare_published_file().returncode == 1
     assert detect_published_file()["status"] == dpe.EDITED
 
-    _git(consumer_root, "commit", "-qm", "sync replacement")
+    _git(consumer_root, "switch", "main")
+    _git(consumer_root, "merge", "--ff-only", sync_head)
     read_published_file()
     comparison = compare_published_file()
     assert comparison.returncode == 0, comparison.stdout + comparison.stderr
