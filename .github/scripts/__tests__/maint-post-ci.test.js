@@ -1196,7 +1196,7 @@ test('upsertGateBlockerComment removes anchored comment when Gate is green', asy
     notice: message => notices.push(message),
   };
   const github = {
-    paginate: async () => [{ id: 55, body: '<!-- gate-blocker: pr=5 head=abc --> stale' }],
+    paginate: async () => [{ id: 55, user: { type: 'Bot' }, body: '<!-- gate-blocker: pr=5 head=abc --> stale' }],
     rest: {
       pulls: {
         get: async () => ({ data: { number: 5, head: { sha: 'abc123' } } }),
@@ -1234,6 +1234,7 @@ test('upsertGateBlockerComment preserves newer failing commit blocker when delay
     paginate: async () => [
       {
         id: 88,
+        user: { type: 'Bot', login: 'agents-workflows-bot[bot]' },
         body: `<!-- gate-blocker: pr=5 head=${newHead.slice(0, 12)} -->\n## Why this pull request is not merged\n- Python CI failed`,
       },
     ],
@@ -1288,6 +1289,7 @@ test('upsertGateBlockerComment clears a previous-head blocker when current head 
   const github = {
     paginate: async () => [{
       id: 61,
+      user: { type: 'Bot', login: 'agents-workflows-bot[bot]' },
       body: `<!-- gate-blocker: pr=5 head=${olderHead.slice(0, 12)} -->\n## Why this pull request is not merged`,
     }],
     rest: {
@@ -1323,10 +1325,12 @@ test('upsertGateBlockerComment clears stale and current-head blockers without ma
     paginate: async () => [
       {
         id: 10,
+        user: { type: 'Bot', login: 'agents-workflows-bot[bot]' },
         body: `<!-- gate-blocker: pr=5 head=${staleHead.slice(0, 12)} -->\nstale blocker`,
       },
       {
         id: 11,
+        user: { type: 'Bot', login: 'agents-workflows-bot[bot]' },
         body: `<!-- gate-blocker: pr=5 head=${headSha.slice(0, 12)} -->\nstale blocker`,
       },
     ],
@@ -1365,6 +1369,7 @@ test('upsertGateBlockerComment keeps a newer head blocker when an older Gate suc
   const github = {
     paginate: async () => [{
       id: 99,
+      user: { type: 'Bot', login: 'agents-workflows-bot[bot]' },
       body: `<!-- gate-blocker: pr=5 head=${newerHead.slice(0, 12)} -->\n## Why this pull request is not merged`,
     }],
     rest: {
@@ -1399,6 +1404,7 @@ test('prepareGateBlockerPublish and upsertGateBlockerComment skip delayed older 
     id: 100,
     run_attempt: 1,
     workflow_id: 44,
+    path: '.github/workflows/pr-00-gate.yml',
     status: 'completed',
     conclusion: 'success',
     head_sha: oldHead,
@@ -1417,6 +1423,7 @@ test('prepareGateBlockerPublish and upsertGateBlockerComment skip delayed older 
         return [
           {
             id: 91,
+            user: { type: 'Bot', login: 'agents-workflows-bot[bot]' },
             body: `<!-- gate-blocker: pr=5 head=${newHead.slice(0, 12)} -->\n## Why this pull request is not merged\n- pytest failed`,
           },
         ];
@@ -1473,8 +1480,8 @@ test('upsertGateBlockerComment deletes only matching PR blocker when live head r
   const deleted = [];
   const github = {
     paginate: async () => [
-      { id: 10, body: '<!-- gate-blocker: pr=99 head=cccccccccccc -->\nquoted from another PR' },
-      { id: 55, body: `<!-- gate-blocker: pr=5 head=${oldHead.slice(0, 12)} -->\n## Why this pull request is not merged` },
+      { id: 10, user: { type: 'Bot' }, body: '<!-- gate-blocker: pr=99 head=cccccccccccc -->\nquoted from another PR' },
+      { id: 55, user: { type: 'Bot' }, body: `<!-- gate-blocker: pr=5 head=${oldHead.slice(0, 12)} -->\n## Why this pull request is not merged` },
     ],
     rest: {
       pulls: {
@@ -1504,7 +1511,7 @@ test('upsertGateBlockerComment skips delete when a newer Gate run supersedes the
   const deleted = [];
   const github = {
     paginate: async () => [
-      { id: 55, body: `<!-- gate-blocker: pr=5 head=${sameHead.slice(0, 12)} -->\n## Why this pull request is not merged` },
+      { id: 55, user: { type: 'Bot' }, body: `<!-- gate-blocker: pr=5 head=${sameHead.slice(0, 12)} -->\n## Why this pull request is not merged` },
     ],
     rest: {
       pulls: {
@@ -1563,7 +1570,7 @@ test('upsertGateBlockerComment skips stale failing update and fails closed when 
   };
   const staleGithub = {
     paginate: async () => [
-      { id: 77, body: `<!-- gate-blocker: pr=5 head=${newHead.slice(0, 12)} -->\n## Why this pull request is not merged` },
+      { id: 77, user: { type: 'Bot' }, body: `<!-- gate-blocker: pr=5 head=${newHead.slice(0, 12)} -->\n## Why this pull request is not merged` },
     ],
     rest: {
       pulls: {
@@ -1588,7 +1595,7 @@ test('upsertGateBlockerComment skips stale failing update and fails closed when 
 
   const failingLookupGithub = {
     paginate: async () => [
-      { id: 77, body: `<!-- gate-blocker: pr=5 head=${newHead.slice(0, 12)} -->\n## Why this pull request is not merged` },
+      { id: 77, user: { type: 'Bot' }, body: `<!-- gate-blocker: pr=5 head=${newHead.slice(0, 12)} -->\n## Why this pull request is not merged` },
     ],
     rest: {
       pulls: {
@@ -1622,6 +1629,7 @@ test('upsertGateBlockerComment updates anchored comment when blocker body presen
     paginate: async () => [
       {
         id: 77,
+        user: { type: 'Bot', login: 'agents-workflows-bot[bot]' },
         body: `<!-- gate-blocker: pr=5 head=${headSha.slice(0, 12)} -->\nold body`,
       },
     ],
@@ -1731,4 +1739,126 @@ test('blocker facts name a closing PR only when GitHub records it as the closer'
     assert.equal('closed_by_pr' in issue, false);
   }
   assert.equal((await facts(closedBy('o/r'), 'open')).calls.length, 0);
+});
+
+const blockerComment = (id, user, prefix = '') => ({
+  id,
+  user,
+  body: `${prefix}<!-- gate-blocker: pr=5 head=${'a'.repeat(12)} -->\n## Why this pull request is not merged\n- old`,
+});
+const BLOCKER_BOT = { type: 'Bot', login: 'agents-workflows-bot[bot]' };
+const BLOCKER_HUMAN = { type: 'User', login: 'someone' };
+
+async function publishBlocker(comments, body) {
+  const calls = { deleted: [], updated: [], created: 0 };
+  const github = {
+    paginate: async () => comments,
+    rest: {
+      pulls: { get: async () => ({ data: { number: 5, head: { sha: 'a'.repeat(40) } } }) },
+      issues: {
+        listComments() {},
+        deleteComment: async ({ comment_id }) => { calls.deleted.push(comment_id); },
+        updateComment: async ({ comment_id }) => { calls.updated.push(comment_id); },
+        createComment: async () => { calls.created += 1; },
+      },
+    },
+  };
+  await upsertGateBlockerComment({
+    github, core: createCore(), prNumber: 5, headSha: 'a'.repeat(40), body,
+    context: { repo: { owner: 'octo', repo: 'demo' }, payload: {} },
+  });
+  return calls;
+}
+
+test('a comment that only quotes the blocker marker is never deleted or replaced', async () => {
+  const quotes = [
+    blockerComment(1, BLOCKER_HUMAN),
+    blockerComment(2, BLOCKER_HUMAN, 'The bot says:\n'),
+    blockerComment(3, BLOCKER_BOT, 'Review note:\n'),
+    blockerComment(4, undefined),
+  ];
+  assert.deepEqual((await publishBlocker([...quotes, blockerComment(9, BLOCKER_BOT)], '')).deleted, [9]);
+  const body = '## Why this pull request is not merged\n- Python CI failed';
+  assert.deepEqual((await publishBlocker([...quotes, blockerComment(9, BLOCKER_BOT)], body)).updated, [9]);
+  const onlyQuotes = await publishBlocker(quotes, body);
+  assert.deepEqual(onlyQuotes, { deleted: [], updated: [], created: 1 });
+});
+
+test('a run from another workflow named Gate publishes no blocker facts', async () => {
+  const head = 'a'.repeat(40);
+  const publish = async source => {
+    const core = createCore();
+    const run = {
+      ...source, id: 100, run_attempt: 1, workflow_id: 44, name: 'Gate', status: 'completed',
+      conclusion: 'success', head_sha: head, head_branch: 'feat/demo',
+      pull_requests: [{ number: 5, head: { sha: head } }],
+    };
+    const github = {
+      paginate: async () => [],
+      rest: {
+        actions: {
+          listJobsForWorkflowRunAttempt() {},
+          getWorkflowRun: async () => ({ data: run }),
+          listWorkflowRuns: async () => ({ data: { workflow_runs: [run] } }),
+        },
+        pulls: {
+          get: async () => ({ data: { number: 5, head: { sha: head, ref: 'feat/demo' }, body: '' } }),
+          listFiles: async () => ({ data: [] }),
+        },
+        repos: { getCombinedStatusForRef: async () => ({ data: { statuses: [] } }) },
+        checks: { listForRef() {} },
+      },
+    };
+    await prepareGateBlockerPublish({
+      github, core,
+      context: { eventName: 'workflow_run', repo: { owner: 'octo', repo: 'demo' }, payload: { workflow_run: run } },
+    });
+    return core.outputs;
+  };
+  assert.equal((await publish({ path: '.github/workflows/pr-00-gate.yml' })).head_sha, head);
+  for (const source of [{ path: '.github/workflows/other.yml' }, {}]) {
+    const outputs = await publish(source);
+    assert.equal(outputs.head_sha, '');
+    assert.equal(outputs.pr_number, '');
+  }
+});
+
+test('a failed optional read leaves that fact unread instead of stopping the report', async () => {
+  const gone = async () => { throw new Error('Not Found'); };
+  const read = (listFiles, get) => collectBlockerFacts({
+    github: { rest: { pulls: { listFiles }, issues: { get } } },
+    owner: 'o', repo: 'r', core: createCore(), pull: { number: 7, body: 'Closes #5', head: { ref: 'x' } },
+  });
+  const noIssue = await read(async () => ({ data: [{ filename: 'a.py' }] }), gone);
+  assert.deepEqual(noIssue.pr_files, ['a.py']);
+  assert.deepEqual(noIssue.source_issue, { read: false, reason: 'source issue #5 could not be read' });
+  const noFiles = await read(gone, async () => ({ data: { state: 'open' } }));
+  assert.equal(noFiles.pr_files, null);
+  assert.equal(noFiles.source_issue.state, 'open');
+});
+
+test('every page of PR files counts against the blocker API budget', async () => {
+  const read = async (total, apiBudget) => {
+    let calls = 0;
+    const facts = await collectBlockerFacts({
+      github: {
+        rest: {
+          pulls: {
+            listFiles: async ({ page, per_page }) => {
+              calls += 1;
+              const left = Math.max(0, total - (page - 1) * per_page);
+              return { data: Array.from({ length: Math.min(per_page, left) }, (_, i) => ({ filename: `f${page}-${i}` })) };
+            },
+          },
+          issues: { get: async () => { calls += 1; return { data: { state: 'open' } }; } },
+        },
+      },
+      owner: 'o', repo: 'r', core: createCore(), apiBudget,
+      pull: { number: 7, body: 'Closes #5', head: { ref: 'x' } },
+    });
+    return { calls, files: facts.pr_files?.length ?? null, state: facts.source_issue.state };
+  };
+  assert.deepEqual(await read(250, 18), { calls: 4, files: 250, state: 'open' });
+  assert.deepEqual(await read(1900, 18), { calls: 17, files: null, state: 'open' });
+  assert.deepEqual(await read(250, 4), { calls: 3, files: null, state: 'open' });
 });

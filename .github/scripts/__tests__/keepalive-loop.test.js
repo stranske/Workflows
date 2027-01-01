@@ -12781,3 +12781,26 @@ test('a task that names a folder is not ticked by a file of the same name elsewh
   );
   assert.ok(configTaskBareName, 'Task naming config.md should match change in docs/config.md');
 });
+
+test('workflow conflict hand-off compares the branch the PR targets', async () => {
+  const { mainChangedWorkflowFilesSinceMergeBase } = require('../keepalive_loop');
+  const changedBy = { main: ['.github/workflows/ci.yml'], release: ['src/app.py'] };
+  const github = {
+    rest: {
+      repos: {
+        async compareCommits({ base, head }) {
+          return base === 'pr-head'
+            ? { data: { merge_base_commit: { sha: 'merge-base' } } }
+            : { data: { files: changedBy[head].map(filename => ({ filename })) } };
+        },
+      },
+    },
+  };
+  const context = { repo: { owner: 'o', repo: 'r' }, payload: {} };
+  const changed = ref => mainChangedWorkflowFilesSinceMergeBase(github, context, {
+    head: { sha: 'pr-head' }, base: { ref, repo: { default_branch: 'main' } },
+  });
+  assert.equal(await changed('release'), false);
+  assert.equal(await changed('main'), true);
+  assert.equal(await changed(undefined), true);
+});

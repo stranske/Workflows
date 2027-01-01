@@ -37,6 +37,7 @@ const BLOCKER_API_CALL_BUDGET = 18;
 const MAX_JOB_LOG_BYTES = 8 * 1024 * 1024;
 const GATE_BLOCKER_ANCHOR = /<!--\s*gate-blocker:([^>]*)-->/i;
 const GATE_BLOCKER_FALLBACK = '<!-- gate-blocker:';
+const GATE_WORKFLOW_PATH = '.github/workflows/pr-00-gate.yml';
 
 function coreRecordingOutputs(core) {
   const recorded = {};
@@ -171,7 +172,13 @@ async function collectBlockerFacts({
       return null;
     }
     calls += 1;
-    return fn();
+    try {
+      return await fn();
+    } catch (error) {
+      // These facts only add detail. A failed read must not stop the blocker report.
+      core.warning(`Blocker facts could not read ${label}: ${error?.message || error}`);
+      return null;
+    }
   };
 
   const facts = { pr_files: null, source_issue: { read: false, reason: 'not read' } };
@@ -180,13 +187,26 @@ async function collectBlockerFacts({
     return facts;
   }
 
-  const files = await nextCall('PR files', () => github.paginate(github.rest.pulls.listFiles, {
-    owner,
-    repo,
-    pull_number: pull.number,
-    per_page: 100,
-  }));
-  if (Array.isArray(files)) {
+  // Each page is one API call. Keep two calls for the source issue, and leave the list unread
+  // rather than incomplete when it does not fit.
+  let files = [];
+  for (let page = 1; files; page += 1) {
+    if (page > 1 && calls >= budget - 2) {
+      core.warning(`Blocker facts left the PR file list unread: more than ${page - 1} pages.`);
+      files = null;
+      break;
+    }
+    const response = await nextCall('PR files', () => github.rest.pulls.listFiles({
+      owner, repo, pull_number: pull.number, per_page: 100, page,
+    }));
+    if (!Array.isArray(response?.data)) {
+      files = null;
+      break;
+    }
+    files.push(...response.data);
+    if (response.data.length < 100) break;
+  }
+  if (files) {
     facts.pr_files = files
       .map(file => (typeof file?.filename === 'string' ? file.filename : ''))
       .filter(Boolean);
@@ -205,6 +225,7 @@ async function collectBlockerFacts({
     return data;
   });
   if (!issue) {
+    facts.source_issue = { read: false, reason: `source issue #${issueNumber} could not be read` };
     return facts;
   }
 
@@ -242,6 +263,24 @@ async function collectBlockerFacts({
     facts.source_issue.closed_by_pr = closer.number;
   }
   return facts;
+}
+
+// Accounts that publish through the workflow's tokens without being a GitHub App.
+const BLOCKER_PUBLISHER_LOGINS = new Set(['stranske', 'stranske-automation-bot']);
+
+/** True for a blocker comment this workflow published, not one that only quotes the marker. */
+function isPublishedGateBlocker(comment) {
+  const body = String(comment?.body || '').trimStart();
+  const meta = extractAnchoredMetadata(body, GATE_BLOCKER_ANCHOR);
+  if (!meta || !body.startsWith(meta.raw)) return false;
+  return comment.user?.type === 'Bot'
+    || BLOCKER_PUBLISHER_LOGINS.has(String(comment.user?.login || '').toLowerCase());
+}
+
+/** True when the completed run is the Gate workflow itself, not another one named `Gate`. */
+function isCanonicalGateRun(workflowRun, workflow) {
+  const path = String(workflowRun?.path || workflow?.path || '').split('@')[0];
+  return path === GATE_WORKFLOW_PATH;
 }
 
 async function verifyGateBlockerApplicability({
@@ -366,6 +405,11 @@ async function prepareGateBlockerPublish({ github: rawGithub, context, core }) {
   }
 
   const workflowRun = context.payload.workflow_run || {};
+  if (!isCanonicalGateRun(workflowRun, context.payload.workflow)) {
+    core.warning(`Run ${workflowRun.id || 'unknown'} is not from ${GATE_WORKFLOW_PATH}; skipping gate blocker facts.`);
+    clearGateBlockerOutputs(core, 'not the canonical Gate workflow');
+    return;
+  }
   const gateConclusion = String(workflowRun.conclusion || '').toLowerCase();
   const tracked = trackedGateContext(context, workflowRun);
   process.env.BLOCKER_MAX_JOB_LOGS = String(MAX_BLOCKER_JOB_LOGS);
@@ -484,7 +528,7 @@ async function upsertGateBlockerComment({ github: rawGithub, context, core, prNu
       per_page: 100,
     });
     const blockerComments = (comments || []).filter(comment => {
-      if (!comment?.id) return false;
+      if (!comment?.id || !isPublishedGateBlocker(comment)) return false;
       const meta = extractAnchoredMetadata(comment?.body, GATE_BLOCKER_ANCHOR);
       if (!meta) return false;
       if (meta.pr && Number(meta.pr) !== pr) return false;
@@ -541,6 +585,7 @@ async function upsertGateBlockerComment({ github: rawGithub, context, core, prNu
     body: `${marker}\n${text}\n`,
     anchorPattern: GATE_BLOCKER_ANCHOR,
     fallbackMarker: `${GATE_BLOCKER_FALLBACK} pr=${pr} `,
+    isOwnComment: isPublishedGateBlocker,
   });
 }
 
