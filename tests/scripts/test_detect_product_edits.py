@@ -998,6 +998,8 @@ def test_maint_68_replaces_recorded_program_conflict(
     [
         ("match", 0, "detect(): not_edited"),
         ("newer-main-copy", 0, "detect(): not_edited"),
+        ("remote-only-source", 0, "detect(): not_edited"),
+        ("source-download-failed", 1, "Verification failed"),
         ("auto-match", 0, "detect(): not_edited"),
         ("auto-no-commit", 1, "No commit found for tools/resolve_mypy_pin.py"),
         ("auto-no-pr", 1, "Could not identify a single merged PR"),
@@ -1036,7 +1038,11 @@ def test_verify_trip_planner_mypy_pin(
     source_ref = (
         "HEAD^" if scenario in {"newer-main-copy", "merge-matches-only-current-main"} else "HEAD"
     )
-    source_commit = _git(repo, "rev-parse", source_ref).strip()
+    source_commit = (
+        "ac" * 20
+        if scenario == "remote-only-source"
+        else _git(repo, "rev-parse", source_ref).strip()
+    )
     if scenario == "shallow-checkout":
         _git(tmp_path, "clone", "--depth", "1", repo.as_uri(), "shallow")
         repo = tmp_path / "shallow"
@@ -1047,6 +1053,7 @@ def test_verify_trip_planner_mypy_pin(
     issue_path = "repos/stranske/Workflows/issues/6878"
     consumer_path = f"repos/stranske/trip-planner/contents/{source}"
     source_main_path = f"repos/stranske/Workflows/contents/{source}?ref=main"
+    sync_source_path = f"repos/stranske/Workflows/contents/{source}?ref={source_commit}"
     consumer_main_path = f"{consumer_path}?ref=main"
     merge_sha = "ab" * 20
     main_sha = "cd" * 20
@@ -1139,6 +1146,10 @@ def test_verify_trip_planner_mypy_pin(
             assert args == ("--jq", ".merge_base_commit.sha")
             return b"ef" * 20 if scenario == "sync-outside-main" else f"{merge_sha}\n".encode()
         assert args == ("-H", "Accept: application/vnd.github.raw")
+        if path == sync_source_path:
+            if scenario == "source-download-failed":
+                raise subprocess.CalledProcessError(1, ["gh", "api"])
+            return earlier if source_ref == "HEAD^" else published
         if path == f"{consumer_path}?ref={merge_sha}":
             return earlier if scenario in {"wrong-merge-copy", "newer-main-copy"} else published
         assert path == f"{consumer_path}?ref={main_sha}"
@@ -1169,7 +1180,17 @@ def test_verify_trip_planner_mypy_pin(
         assert requested_paths[-1] == f"{pr_path}/files"
     elif scenario == "wrong-sync-run":
         assert requested_paths[-1] == run_path
-    if scenario in {"match", "newer-main-copy", "auto-match", "source-changed", "consumer-changed"}:
+    elif scenario == "source-download-failed":
+        assert requested_paths[-1] == sync_source_path
+    if scenario in {
+        "match",
+        "newer-main-copy",
+        "remote-only-source",
+        "auto-match",
+        "source-changed",
+        "consumer-changed",
+    }:
+        assert sync_source_path in requested_paths
         assert requested_paths[requested_paths.index(comparison_path) + 1] == (
             f"{consumer_path}?ref={main_sha}"
         )
@@ -1189,6 +1210,7 @@ def test_verify_trip_planner_mypy_pin(
         in {
             "match",
             "newer-main-copy",
+            "remote-only-source",
             "auto-match",
             "shallow-checkout",
             "source-changed",
@@ -1196,7 +1218,8 @@ def test_verify_trip_planner_mypy_pin(
         }
     )
     assert ("detect():" in output.out) == (
-        scenario in {"match", "newer-main-copy", "auto-match", "shallow-checkout"}
+        scenario
+        in {"match", "newer-main-copy", "remote-only-source", "auto-match", "shallow-checkout"}
     )
 
 

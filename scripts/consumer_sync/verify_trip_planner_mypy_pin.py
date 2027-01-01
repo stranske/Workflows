@@ -143,7 +143,7 @@ def main(argv: list[str] | None = None) -> int:
 
         expected = subprocess.check_output([*git, "show", local_blob.decode("ascii")])
         consumer_path = f"repos/{CONSUMER}/contents/{SOURCE}"
-        sync_source = subprocess.check_output([*git, "show", f"{source_commit}:{SOURCE}"])
+        sync_source = _github_api(f"repos/{WORKFLOWS}/contents/{SOURCE}?ref={source_commit}", *RAW)
         if _github_api(f"{consumer_path}?ref={merge_sha}", *RAW) != sync_source:
             raise ValueError(f"{CONSUMER}#{sync_pr} did not install the Workflows copy")
         comparison_path = f"repos/{CONSUMER}/compare/{merge_sha}...{main_sha}"
