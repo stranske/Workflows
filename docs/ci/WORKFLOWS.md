@@ -167,16 +167,18 @@ to check its current name, version and triggers.
 changes in consumer PRs according to the [sync manifest](../../.github/sync-manifest.yml).
 **Managed** entries can update an existing file. **Create-only** entries seed an
 absent file and the receiver owns its existing copy. The manifest expressly keeps
-the `stranske/Template` copies of Gate, Gate Fork Status Publisher and CI aligned,
-and skips both Gate files for the custom Gate in Manager-Database. The repository
-owns `.github/workflows/autofix-versions.env` and its coverage baseline. The
-shared `.github/workflows/ci-python-versions.env` is managed.
+the `stranske/Template` copies of Gate and CI aligned. Manager-Database owns its
+custom Gate and receives the managed Gate Fork Status Publisher. See the
+[publisher rollout](../keepalive/FORK_GATE_STATUS_PUBLICATION.md#validation-and-rollout)
+for deployment and verification. The receiver owns
+`.github/workflows/autofix-versions.env` and its coverage baseline. The shared
+`.github/workflows/ci-python-versions.env` is managed.
 
 | Actions name | Consumer template file | Delivery | Purpose |
 | --- | --- | --- | --- |
 | Agents PR Event Hub | [`agents-80-pr-event-hub.yml`](../../templates/consumer-repo/.github/workflows/agents-80-pr-event-hub.yml) | Managed | Routes PR metadata updates, bot review threads and issue-only verifier follow-ups in consolidated mode. |
 | Agents Gate Followups | [`agents-81-gate-followups.yml`](../../templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml) | Managed | Evaluates keepalive and agent repairs after Gate, handles eligible PR wakeups and dispatches selected workers. |
-| Agents Gate Pending | [`agents-gate-pending.yml`](../../templates/consumer-repo/.github/workflows/agents-gate-pending.yml) | Managed | On `pull_request_target`, posts a pending `Gate / gate` commit status on the PR head when Gate has not reported yet so branch protection and bots see a wait state before Gate starts. It never writes a verdict. The Gate overwrites it when it finishes; if the Gate reported in the same second and is hidden, [`pr-00-gate-fork-status.yml`](../../templates/consumer-repo/.github/workflows/pr-00-gate-fork-status.yml) publishes the verdict of the finished run again. Manager-Database lacks that workflow and the copy in Manager-Diagnostics skips same-repository runs (31 December 2026): there, rerun the Gate run that the warning of this job names. |
+| Agents Gate Pending | [`agents-gate-pending.yml`](../../templates/consumer-repo/.github/workflows/agents-gate-pending.yml) | Managed | On `pull_request_target`, posts a pending `Gate / gate` commit status on the PR head when Gate has not reported yet so branch protection and bots see a wait state before Gate starts. It never writes a verdict. The Gate overwrites it when it finishes; if the Gate reported in the same second and is hidden, [`pr-00-gate-fork-status.yml`](../../templates/consumer-repo/.github/workflows/pr-00-gate-fork-status.yml) publishes the verdict of the finished run again. If a receiver still has an older payload and a head is stranded in pending, rerun the Gate run named in the placeholder warning. |
 | Duplicate Detection | [`agents-dedup.yml`](../../templates/consumer-repo/.github/workflows/agents-dedup.yml) | Managed | Finds similar open issues and reports likely duplicates. |
 | Agents Guard Fork Status Publisher | [`agents-guard-fork-status.yml`](../../templates/consumer-repo/.github/workflows/agents-guard-fork-status.yml) | Managed | Publishes the Guard commit status for the verified fork PR head and run attempt. |
 | Health 45 Agents Guard | [`agents-guard.yml`](../../templates/consumer-repo/.github/workflows/agents-guard.yml) | Managed | Enforces agent routing registry and protected workflow policy on PRs. |
@@ -200,7 +202,7 @@ shared `.github/workflows/ci-python-versions.env` is managed.
 | Maint 87 Docs Drift Fix Agent | [`maint-87-docs-drift-fix-agent.yml`](../../templates/consumer-repo/.github/workflows/maint-87-docs-drift-fix-agent.yml) | Managed | Reports documentation drift weekly and files the worst page's repair issue, one open repair at a time. |
 | Maint 94 Interop Refresh Pins | [`maint-94-interop-refresh-pins.yml`](../../templates/consumer-repo/.github/workflows/maint-94-interop-refresh-pins.yml) | Managed | Refreshes pinned upstream interop fixtures at upstream main and opens one compatibility pull request per reader. |
 | Maint Coverage Guard | [`maint-coverage-guard.yml`](../../templates/consumer-repo/.github/workflows/maint-coverage-guard.yml) | Managed | Checks Gate coverage against a repository-owned baseline and tracks breaches and recovery. |
-| Gate Fork Status Publisher | [`pr-00-gate-fork-status.yml`](../../templates/consumer-repo/.github/workflows/pr-00-gate-fork-status.yml) | Create-only | Publishes the Gate commit status for the verified fork PR head and run attempt. |
+| Gate Fork Status Publisher | [`pr-00-gate-fork-status.yml`](../../templates/consumer-repo/.github/workflows/pr-00-gate-fork-status.yml) | Managed | Publishes the Gate commit status for the verified PR head and run attempt on fork and same-repository Gate completions. |
 | Gate | [`pr-00-gate.yml`](../../templates/consumer-repo/.github/workflows/pr-00-gate.yml) | Create-only | Runs PR CI and publishes the aggregate summary and status under the receiver's policy. |
 | PR 46 Dependency Repair Contract | [`pr-46-dependency-repair-contract.yml`](../../templates/consumer-repo/.github/workflows/pr-46-dependency-repair-contract.yml) | Managed | Checks bot ownership and agent promotion provenance on dependency PRs. |
 | Reusable PR Context Fetcher | [`reusable-pr-context.yml`](../../templates/consumer-repo/.github/workflows/reusable-pr-context.yml) | Managed | Exposes PR metadata and check context to callers via `workflow_call`. |
