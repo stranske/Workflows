@@ -77,6 +77,7 @@ def workflow_uploads_artifact(source: str, artifact_name: str) -> bool | None:
     """Recognize a named upload step, or return None if the workflow is unreadable."""
     import yaml
 
+    unreadable_workflow_errors = (yaml.YAMLError, AttributeError, KeyError, TypeError)
     try:
         workflow = yaml.safe_load(source)
         for job in workflow["jobs"].values():
@@ -87,7 +88,7 @@ def workflow_uploads_artifact(source: str, artifact_name: str) -> bool | None:
                     and step.get("with", {}).get("name") == artifact_name
                 ):
                     return True
-    except (yaml.YAMLError, AttributeError, KeyError, TypeError):
+    except unreadable_workflow_errors:
         return None
     return False
 
