@@ -110,23 +110,22 @@ jobs:
         run: python3 -m pip install --user --break-system-packages "$(grep -E '^pydantic==' requirements.txt)"
 
       - name: Run JavaScript tests
-        timeout-minutes: 6
+        timeout-minutes: 5
         run: |
           # GitHub runs this with `bash -eo pipefail`; the watchdog must survive
           # pgrep finding no child (an async hang), so errexit is off here.
           set +e -uo pipefail
           # Bounded so a hung test file fails fast and is NAMED instead of
           # holding the job open silently (PR #4639: two Gate runs hung 9-21 min
-          # behind an orphaned `unzip`). Sized from measured runs (2026-12): the
-          # full suite is ~2.5m locally and agents-verifier-context.test.js can
-          # exceed 3m on slower runners; keep a margin below step timeout.
+          # behind an orphaned `unzip`). Sized from measured runs: the whole
+          # suite takes 15-23s and the longest single test or suite 3.5s.
           #  - --test-timeout fails a hung async test by name.
           #  - It cannot fire for a test blocked inside execFileSync (a hung
           #    unzip/python3/git child freezes that file's event loop and Node
           #    reports nothing). The watchdog names each test file still
           #    running at the deadline and the child process it is waiting on.
           #  - Step timeout-minutes is the last backstop.
-          deadline=300
+          deadline=180
           # setsid: the runner leads its own process group, so cleanup also
           # reaches descendants re-parented away from it (an orphaned unzip).
           setsid node --test --test-timeout=60000 .github/scripts/__tests__/*.test.js &

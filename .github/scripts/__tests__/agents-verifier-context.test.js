@@ -5,8 +5,28 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { execFileSync } = require('child_process');
+const childProcess = require('child_process');
+const { execFileSync } = childProcess;
 const { createHash } = require('crypto');
+
+const evidenceClassifier = path.resolve(
+  __dirname,
+  '../../../scripts/verifier/classify_collector_required_channels.py',
+);
+const classifierOutputs = new Map();
+
+// Reuse successful results for identical fixture inputs. Explicit overrides
+// still exercise the classifier subprocess in both implementations.
+test.mock.method(childProcess, 'execFileSync', (command, args, options) => {
+  if (process.env.VERIFIER_EVIDENCE_CLASSIFIER || args?.length !== 1 || args[0] !== evidenceClassifier) {
+    return execFileSync(command, args, options);
+  }
+  const key = JSON.stringify([command, options]);
+  if (!classifierOutputs.has(key)) {
+    classifierOutputs.set(key, execFileSync(command, args, options));
+  }
+  return classifierOutputs.get(key);
+});
 
 const {
   buildVerifierContext: buildVerifierContextImpl,
@@ -1937,10 +1957,7 @@ test('fetchVerifierEvidence and buildVerifierContext keep artifact API URL citat
       `${label}: unrelated SHA outage should not be marked required_material once cited artifact is resolved`,
     );
 
-    const classifierCmd = `${process.env.PYTHON || 'python3'} ${path.resolve(
-      __dirname,
-      '../../../scripts/verifier/classify_collector_required_channels.py',
-    )}`;
+    const classifierCmd = `${process.env.PYTHON || 'python3'} ${evidenceClassifier}`;
     await withEnv('VERIFIER_EVIDENCE_CLASSIFIER', classifierCmd, async () => {
       const { core, result } = await buildEvidenceContext(
         {
