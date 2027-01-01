@@ -10,12 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ".github/workflows/pr-00-gate.yml"
 
 
-@pytest.mark.parametrize("tree", ["", "templates/consumer-repo"], ids=["root", "consumer"])
-@pytest.mark.parametrize(
-    ("verdict", "should_upload"),
-    [("", False), ("SKIPPED", False), ("PASS", True), ("FAIL_BROKEN", True)],
-)
-def test_gate_deliberate_break_artifact_upload(tree, verdict, should_upload):
+def _evaluate_artifact_upload(tree: str, verdict: str) -> str:
     workflow = yaml.safe_load((ROOT / tree / WORKFLOW).read_text(encoding="utf-8"))
     upload = next(
         step
@@ -40,4 +35,16 @@ console.log(evaluate(steps, () => true));
         capture_output=True,
         text=True,
     )
-    assert result.stdout.strip() == str(should_upload).lower(), f"upload for verdict {verdict!r}"
+    return result.stdout.strip()
+
+
+@pytest.mark.parametrize("tree", ["", "templates/consumer-repo"], ids=["root", "consumer"])
+@pytest.mark.parametrize("verdict", ["", "SKIPPED"], ids=["empty", "skipped"])
+def test_gate_skips_artifact_without_verdict(tree: str, verdict: str) -> None:
+    assert _evaluate_artifact_upload(tree, verdict) == "false"
+
+
+@pytest.mark.parametrize("tree", ["", "templates/consumer-repo"], ids=["root", "consumer"])
+@pytest.mark.parametrize("verdict", ["PASS", "FAIL_BROKEN"])
+def test_gate_uploads_artifact_with_verdict(tree: str, verdict: str) -> None:
+    assert _evaluate_artifact_upload(tree, verdict) == "true"
