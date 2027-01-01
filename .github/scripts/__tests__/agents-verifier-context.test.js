@@ -14,10 +14,12 @@ const evidenceClassifier = path.resolve(
   '../../../scripts/verifier/classify_collector_required_channels.py',
 );
 const classifierOutputs = new Map();
+const classifierReplies = new Map();
 
-// Reuse successful results for identical fixture inputs. Explicit overrides
-// still exercise the classifier subprocess in both implementations.
+// Reuse successful results for identical fixture inputs. Tests can supply a
+// synthetic reply or use an explicit override that exercises the subprocess.
 test.mock.method(childProcess, 'execFileSync', (command, args, options) => {
+  if (classifierReplies.has(command)) return classifierReplies.get(command);
   if (process.env.VERIFIER_EVIDENCE_CLASSIFIER || args?.length !== 1 || args[0] !== evidenceClassifier) {
     return execFileSync(command, args, options);
   }
@@ -39,6 +41,9 @@ const {
   summarizeDiff,
   buildContextSourceCoverage,
   fullDiffArtifactBytes,
+  buildGateContextSourceObligations,
+  GATE_DELIBERATE_BREAK_CONTEXT_SOURCES,
+  resolveRequiredEvidenceChannels,
 } = require('../agents_verifier_context.js');
 
 const fixturesDir = path.join(__dirname, 'fixtures');
@@ -7908,6 +7913,79 @@ test('a selected artifact from an older run of the pull request is labelled as o
   assert.match(text, /Older run of this pull request — not current-revision proof/);
 });
 
+function withClassifierOutput(t, env, callback) {
+  const command = `test-classifier-${t.name.replace(/\W+/g, '-')}`;
+  t.after(() => classifierReplies.delete(command));
+  return withEnv(env, command, () => callback(stdout => classifierReplies.set(command, stdout)));
+}
+
+test('the Gate classifier reports empty stdout as unavailable', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  await withClassifierOutput(t, 'VERIFIER_GATE_DELIBERATE_BREAK_CLASSIFIER', stdout => {
+    const acceptance = ['Check the Gate deliberate-break result.'];
+    for (const empty of ['', ' \n\t']) {
+      stdout(empty);
+      assert.throws(() => buildGateContextSourceObligations(acceptance), /binding classification unavailable/);
+    }
+    stdout('[]');
+    assert.deepEqual(buildGateContextSourceObligations(acceptance), []);
+    stdout('');
+    assert.deepEqual(buildGateContextSourceObligations(acceptance), []);
+  });
+});
+
+test('the collector recovers a required Gate artifact binding after empty classifier stdout', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  await withClassifierOutput(t, 'VERIFIER_GATE_DELIBERATE_BREAK_CLASSIFIER', async stdout => {
+    const binding = { ...GATE_DELIBERATE_BREAK_CONTEXT_SOURCES[0], required: true };
+    const collect = () => fetchVerifierEvidence({
+      github: buildGithubStub(), core: buildCore(), owner: 'octo', repo: 'workflows',
+      pullNumber: 700, pullRequestBody: '',
+      evidenceTexts: ['<!-- deliberate-break: test=tests/test_a.py::test_b test-file=tests/test_a.py break-file=src/x.py -->'],
+    });
+    stdout('');
+    const first = await collect();
+    stdout(JSON.stringify([binding]));
+    const second = await collect();
+    assert.deepEqual(second.diagnostics.gate_context_sources, [binding]);
+    assert.ok(second.diagnostics.failures.some(failure =>
+      failure.kind === 'gate_deliberate_break' && failure.required_material));
+    assert.equal(first.artifacts.status, 'unavailable');
+    assert.ok(first.diagnostics.failures.some(failure =>
+      failure.kind === 'gate_context_classification' && failure.required_material));
+  });
+});
+
+test('the evidence classifier retries after a JSON object and recovers the required body channel', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  await withClassifierOutput(t, 'VERIFIER_EVIDENCE_CLASSIFIER', stdout => {
+    const core = buildCore();
+    const acceptance = ['Evidence must be included in the PR body.'];
+    stdout('{}');
+    assert.deepEqual([...resolveRequiredEvidenceChannels(acceptance, core)], ['comments', 'artifacts']);
+    stdout('["body"]');
+    assert.deepEqual([...resolveRequiredEvidenceChannels(acceptance, core)], ['body']);
+  });
+});
+
+test('the classifiers reject invalid array entries before caching the result', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const acceptance = ['Evidence must be included in the PR body.'];
+  await withClassifierOutput(t, 'VERIFIER_GATE_DELIBERATE_BREAK_CLASSIFIER', stdout => {
+    stdout('[{}]');
+    assert.throws(() => buildGateContextSourceObligations(acceptance), /binding classification unavailable/);
+    stdout('[]');
+    assert.deepEqual(buildGateContextSourceObligations(acceptance), []);
+  });
+  await withClassifierOutput(t, 'VERIFIER_EVIDENCE_CLASSIFIER', stdout => {
+    const core = buildCore();
+    stdout('["unknown"]');
+    assert.deepEqual([...resolveRequiredEvidenceChannels(acceptance, core)], ['comments', 'artifacts']);
+    stdout('["body"]');
+    assert.deepEqual([...resolveRequiredEvidenceChannels(acceptance, core)], ['body']);
+  });
+});
+
 test('the evidence classifier runs once per question and is asked again after a failure', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'classifier-once-'));
   const calls = path.join(dir, 'calls');
@@ -7920,7 +7998,7 @@ test('the evidence classifier runs once per question and is asked again after a 
     if (call === 2) { console.log('not JSON'); process.exit(0); }
     console.log('["body"]');
   `);
-  const {resolveRequiredEvidenceChannels: ask} = require('../agents_verifier_context.js');
+  const ask = resolveRequiredEvidenceChannels;
   const count = () => fs.readFileSync(calls, 'utf8').length;
   const quiet = {warning: () => {}};
   try {

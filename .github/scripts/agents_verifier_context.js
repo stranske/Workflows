@@ -229,22 +229,27 @@ const GATE_DELIBERATE_BREAK_CONTEXT_SOURCES = Object.freeze([
   }),
 ]);
 
-const classifierAnswers = new Map();
+const gateClassifierAnswers = new Map();
+const evidenceClassifierAnswers = new Map();
+const EVIDENCE_CHANNELS = new Set(['overall', 'comments', 'artifacts', 'body']);
 
 // The classifiers only read their input, so the same question gets the same answer. Starting Python
-// for each repeat took 135 of the 157 seconds of this file's tests. A failed call or an unreadable
-// answer is never remembered.
-function runClassifier(argv, input) {
+// for each repeat took 135 of the 157 seconds of this file's tests. Cache only validated answers.
+function runClassifier(cache, argv, input, isValidEntry) {
   const key = JSON.stringify([argv, process.env.PATH, input]);
-  if (!classifierAnswers.has(key)) {
-    const [python, ...args] = argv;
-    const out = String(execFileSync(python, args, {
-      cwd: WORKFLOWS_REPO_ROOT, input, encoding: 'utf8', timeout: 30000,
-    }) || '[]').trim();
-    JSON.parse(out);
-    classifierAnswers.set(key, out);
+  if (cache.has(key)) return JSON.parse(cache.get(key));
+
+  const [command, ...args] = argv;
+  const out = execFileSync(command, args, {
+    cwd: WORKFLOWS_REPO_ROOT, input, encoding: 'utf8', timeout: 30000,
+  }).trim();
+  if (!out) throw new Error('Classifier returned no output');
+  const answer = JSON.parse(out);
+  if (!Array.isArray(answer) || !answer.every(isValidEntry)) {
+    throw new Error('Classifier returned an invalid result array');
   }
-  return JSON.parse(classifierAnswers.get(key));
+  cache.set(key, out);
+  return answer;
 }
 
 const GATE_DELIBERATE_BREAK_BINDINGS_UNAVAILABLE = {__gateBindingsUnavailable: true};
@@ -261,7 +266,9 @@ function resolveGateDeliberateBreakBindings(acceptanceTexts) {
     ? classifierCmd
     : [process.env.PYTHON || 'python3', classifierScript];
   try {
-    return runClassifier(classifierArgv, acceptance);
+    return runClassifier(gateClassifierAnswers, classifierArgv, acceptance, binding =>
+      binding?.required === true && GATE_DELIBERATE_BREAK_CONTEXT_SOURCES.some(source =>
+        Object.entries(source).every(([field, value]) => binding[field] === value)));
   } catch (error) {
     const message = `Verifier Gate deliberate-break binding classification unavailable: ${error?.message || error}`;
     console.warn(message);
@@ -340,7 +347,8 @@ function resolveRequiredEvidenceChannels(acceptanceTexts, core) {
     ? classifierCmd
     : [process.env.PYTHON || 'python3', classifierScript];
   try {
-    const parsed = new Set(runClassifier(classifierArgv, acceptance));
+    const parsed = new Set(runClassifier(evidenceClassifierAnswers, classifierArgv, acceptance,
+      channel => EVIDENCE_CHANNELS.has(channel)));
     return parsed.size ? parsed : new Set(['comments', 'artifacts']);
   } catch (error) {
     const message = `Verifier required evidence channel classification unavailable: ${error?.message || error}`;
