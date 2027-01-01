@@ -310,10 +310,10 @@ def test_retained_matched_comparison_meets_the_acceptance_contract():
     module = load_compare()
     summary = module["validate_retained"](ROOT)
     comparison = summary["comparison"]
-    assert comparison["baseline_nodes"] == 413
-    assert comparison["candidate_nodes"] == 421
-    assert comparison["baseline_pass"] == 413
-    assert comparison["candidate_pass"] == 421
+    assert comparison["baseline_nodes"] == 415
+    assert comparison["candidate_nodes"] == 423
+    assert comparison["baseline_pass"] == 415
+    assert comparison["candidate_pass"] == 423
     assert len(comparison["added_nodes"]) == 8
     assert comparison["added_outcomes"] == ["passed"] * 8
     assert comparison["removed_nodes"] == []

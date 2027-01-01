@@ -809,71 +809,66 @@ test('acceptanceGatePlan leaves prose-only criteria unchanged when no runnable g
   assert.equal(plan.markdown, issueBody);
 });
 
-test('task appendix resolves #6672 legacy node-only acceptance to pytest deliberate-break', async () => {
-  const legacyLine =
-    '- [ ] Recorded transcript shows `node --test --test-name-pattern="script text in a cancelled Gate log is not a rate limit" .github/scripts/__tests__/keepalive-loop.test.js` passes on `main`, fails under the deliberate break, and passes after restore.';
-  const pr = {
-    number: 6679,
-    head: { sha: 'gate-head' },
-    body: `Closes #6672
-### Acceptance Criteria
-${legacyLine}`,
-  };
-  const legacySections = {
-    tasks: '- [x] Baseline node test.\n- [x] Deliberate break and restore.',
-    acceptance: legacyLine,
-  };
-  const deterministicGates = {
-    markdown: `## Acceptance Criteria\n${legacyLine}`,
-    commands: [
-      {
-        index: 0,
-        command:
-          'node --test --test-name-pattern="script text in a cancelled Gate log is not a rate limit" .github/scripts/__tests__/keepalive-loop.test.js',
-      },
-    ],
-    total: 1,
-    passed: 0,
-    results: [],
-    head_sha: pr.head.sha,
-    source_hash: 'legacy-node',
-    complete: false,
-  };
-  const appendixSections = await resolveAppendixAcceptanceSections(
-    legacySections,
-    deterministicGates,
-    pr,
-  );
-  const appendix = buildTaskAppendix(
-    appendixSections,
-    { total: 2, checked: 2, unchecked: 0 },
-    {},
-  );
-  assert.match(appendix, /test_issue_6672_named_test_passes_after_restoring_line_level_scan/);
-  assert.doesNotMatch(appendix, /passes on `main`, fails under the deliberate break/);
-});
+test('keepalive acceptance resolution respects explicit commands', async (t) => {
+  const execFileSpy = t.mock.method(require('node:child_process'), 'execFile');
+  // Reload so keepalive captures the spy while still invoking the real Python helper.
+  const modulePath = require.resolve('../keepalive_loop.js');
+  const cachedModule = require.cache[modulePath];
+  delete require.cache[modulePath];
+  const keepalive = require(modulePath);
+  require.cache[modulePath] = cachedModule;
 
-test('acceptanceGatePlan upgrades legacy issue #6672 node-only gate to pytest deliberate-break', async () => {
-  const issueBody = `## Acceptance Criteria
-- [ ] Recorded transcript shows \`node --test --test-name-pattern="script text in a cancelled Gate log is not a rate limit" .github/scripts/__tests__/keepalive-loop.test.js\` passes on \`main\`, fails under the deliberate break, and passes after restore.
-`;
-  const pr = {
-    number: 6679,
-    head: { sha: 'gate-head' },
-    body: 'Closes #6672',
-  };
-  const github = buildGithubStub({ pr });
-  github.rest.issues.get = async ({ issue_number }) => {
-    assert.equal(issue_number, 6672);
-    return { data: { body: issueBody } };
-  };
-  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
-  assert.equal(plan.total, 1);
-  assert.match(
-    plan.commands[0].command,
-    /test_issue_6672_named_test_passes_after_restoring_line_level_scan/,
-  );
-  assert.doesNotMatch(plan.commands[0].command, /^node --test/);
+  const namedTest = 'script text in a cancelled Gate log is not a rate limit';
+  const command = `node --test --test-name-pattern="${namedTest}" .github/scripts/__tests__/keepalive-loop.test.js`;
+  const explicitCriterion = `- [ ] Run \`${command}\`.`;
+  // #6672 has a registered issue resolver that would replace this legacy wording.
+  const legacyCriterion = `- [ ] Recorded transcript shows the named test (${namedTest}) fails under a deliberate break and passes after restore.`;
+  const cases = [
+    { name: 'explicit commands alone', issue: 42, acceptance: explicitCriterion, resolves: false },
+    {
+      name: 'explicit commands with issue-based criteria',
+      issue: 6672,
+      acceptance: `${explicitCriterion}\n${legacyCriterion}`,
+      resolves: false,
+    },
+    { name: 'issue-based criteria alone', issue: 6672, acceptance: legacyCriterion, resolves: true },
+  ];
+
+  for (const { name, issue, acceptance, resolves } of cases) {
+    await t.test(name, async (caseTest) => {
+      const markdown = `## Acceptance Criteria\n${acceptance}`;
+      const pr = { number: 6912, head: { sha: 'gate-head' }, body: `Closes #${issue}` };
+      const github = buildGithubStub({ pr });
+      const context = buildContext(pr.number);
+
+      execFileSpy.mock.resetCalls();
+      const plan = await keepalive.acceptanceGatePlan({ github, context, pr, markdown });
+      const planResolverCalls = execFileSpy.mock.calls.filter(({ arguments: [, args] }) =>
+        args.includes('--resolve-markdown'),
+      ).length;
+
+      execFileSpy.mock.resetCalls();
+      const appendix = await keepalive.resolveAppendixAcceptanceSections({ acceptance }, null, pr);
+      const appendixResolverCalls = execFileSpy.mock.calls.filter(({ arguments: [, args] }) =>
+        args.includes('--resolve-markdown'),
+      ).length;
+
+      caseTest.diagnostic(`issue resolver calls: plan=${planResolverCalls}, appendix=${appendixResolverCalls}`);
+      assert.deepEqual(
+        { plan: planResolverCalls, appendix: appendixResolverCalls },
+        { plan: Number(resolves), appendix: Number(resolves) },
+      );
+      assert.equal(plan.total, 1);
+      if (resolves) {
+        assert.match(plan.commands[0].command, /test_issue_6672_named_test_passes_after_restoring_line_level_scan/);
+        assert.match(appendix.acceptance, /test_issue_6672_named_test_passes_after_restoring_line_level_scan/);
+      } else {
+        assert.equal(plan.commands[0].command, command);
+        assert.equal(plan.markdown, markdown);
+        assert.equal(appendix.acceptance, acceptance);
+      }
+    });
+  }
 });
 
 test('acceptanceGatePlan loads pytest gates for legacy issue #6614 acceptance prose', async () => {

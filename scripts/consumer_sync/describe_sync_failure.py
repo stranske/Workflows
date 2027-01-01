@@ -427,14 +427,29 @@ def _log_text_by_step_time(
     """Return the failed step's block, or ``None`` when the log or step has no timestamps.
 
     The jobs API only reports whole seconds, so neighbouring steps can share the window.
-    Steps that ran earlier but started in the same second are skipped by count, and the
-    first remaining block with an ``##[error]`` line belongs to the failed step.
+    Steps that ran earlier but started in the same second are skipped by count.
     """
     started = str(steps[failed_idx].get("started_at") or "")[:_SECOND_LENGTH]
     completed = str(steps[failed_idx].get("completed_at") or "")[:_SECOND_LENGTH]
     blocks = _split_log_into_step_blocks(log_text)
     if not started or not completed or not any(block[-1][0] for block in blocks):
         return None
+
+    if failed_idx + 1 < len(steps):
+        next_step = steps[failed_idx + 1]
+        next_started = str(next_step.get("started_at") or "")[:_SECOND_LENGTH]
+        if started <= next_started <= completed and str(next_step.get("name")).startswith(
+            "Upload "
+        ):
+            # Inner steps of a failed composite can also announce themselves in this
+            # second. Match the upload action's header before cutting off its output.
+            for index, block in enumerate(blocks):
+                second, header = block[0]
+                if second == next_started and _clean_log_line(header).startswith(
+                    "##[group]Run actions/upload-artifact@"
+                ):
+                    blocks = blocks[:index]
+                    break
 
     same_second = sum(
         str(step.get("started_at") or "").startswith(started) and step.get("name") != "Set up job"

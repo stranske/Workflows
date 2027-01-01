@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.71.1](https://github.com/stranske/Workflows/compare/v1.71.0...v1.71.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **autofix:** recognize Gate summary job variants ([#6966](https://github.com/stranske/Workflows/issues/6966)) ([#6989](https://github.com/stranske/Workflows/issues/6989)) ([aa24d26](https://github.com/stranske/Workflows/commit/aa24d2626f1bb76dad853e2b415c50dec710e7b9))
+* **gate-pending:** deliver the placeholder to every receiver again ([#6997](https://github.com/stranske/Workflows/issues/6997)) ([9a131c7](https://github.com/stranske/Workflows/commit/9a131c7129452baf80154153cf0d1897ca420a44))
+* **maint-82:** file source findings on the timer, where a held plan cannot stop it ([#6982](https://github.com/stranske/Workflows/issues/6982)) ([b244536](https://github.com/stranske/Workflows/commit/b244536e024d412ff1913c9b6cb30a889cb8ce5f))
+* **retry:** honor Retry-After for secondary throttling ([#6988](https://github.com/stranske/Workflows/issues/6988)) ([8d48c26](https://github.com/stranske/Workflows/commit/8d48c265b2e06098d5140b2d1b42b0011546e95c))
+* **verifier:** count unlabelled runs, ignore older Gate proof, limit cited lookups ([#6968](https://github.com/stranske/Workflows/issues/6968)) ([10dead2](https://github.com/stranske/Workflows/commit/10dead2d898982a43bd093e808a9f4a16259e7a9))
+
 ## [1.71.0](https://github.com/stranske/Workflows/compare/v1.70.27...v1.71.0) (2027-01-01)
 
 
