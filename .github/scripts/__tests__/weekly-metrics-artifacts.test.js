@@ -1083,38 +1083,6 @@ test('computeWindowLastPage does not collapse when a stale tail widens first-pag
   );
 });
 
-test('computeWindowLastPage ignores an isolated close pair when estimating density', () => {
-  const selectionWindowMs = NOW - 7 * 24 * 60 * 60 * 1000;
-  const hourMs = 60 * 60 * 1000;
-  const pageOneArtifacts = Array.from({ length: 100 }, (_, index) => {
-    if (index === 0) {
-      return artifact(1, 'agents-autofix-metrics', new Date(NOW).toISOString());
-    }
-    if (index === 1) {
-      return artifact(
-        2,
-        'agents-autofix-metrics',
-        new Date(NOW - 1000).toISOString()
-      );
-    }
-    return artifact(
-      index + 1,
-      'agents-autofix-metrics',
-      new Date(NOW - index * hourMs).toISOString()
-    );
-  });
-  const windowLastPage = computeWindowLastPage({
-    firstPageArtifacts: pageOneArtifacts,
-    totalCount: 1000,
-    perPage: 100,
-    selectionWindowMs,
-  });
-  assert.ok(
-    windowLastPage < 5,
-    `expected median-gap density to avoid overshooting the window, got ${windowLastPage}`
-  );
-});
-
 function autofixPageWithLongTail(artifactsPerTimestamp = 1) {
   return Array.from({ length: 100 }, (_, index) => {
     const ageMinutes = index === 99 ? 48 * 60 : Math.floor(index / artifactsPerTimestamp) * 15;
@@ -1126,7 +1094,7 @@ function autofixPageWithLongTail(artifactsPerTimestamp = 1) {
   });
 }
 
-test('computeWindowLastPage reaches page 7 when span-only extrapolation stops at page 4', () => {
+test('F1 uses the median gap to reach page 7 on a long-tailed first page', () => {
   const selectionWindowMs = NOW - 7 * 24 * 60 * 60 * 1000;
   const firstPageArtifacts = autofixPageWithLongTail();
   const newestMs = Date.parse(firstPageArtifacts[0].created_at);
@@ -1134,6 +1102,17 @@ test('computeWindowLastPage reaches page 7 when span-only extrapolation stops at
   const spanOnlyLastPage = Math.ceil((newestMs - selectionWindowMs) / (newestMs - oldestMs));
 
   assert.equal(spanOnlyLastPage, 4);
+  assert.equal(
+    computeWindowLastPage({ firstPageArtifacts, totalCount: 2500, perPage: 100, selectionWindowMs }),
+    7
+  );
+});
+
+test('computeWindowLastPage still reaches page 7 with a single one-second gap on the long-tailed page', () => {
+  const selectionWindowMs = NOW - 7 * 24 * 60 * 60 * 1000;
+  const firstPageArtifacts = autofixPageWithLongTail();
+  firstPageArtifacts[1] = artifact(2, 'agents-autofix-metrics', new Date(NOW - 1000).toISOString());
+
   assert.equal(
     computeWindowLastPage({ firstPageArtifacts, totalCount: 2500, perPage: 100, selectionWindowMs }),
     7
