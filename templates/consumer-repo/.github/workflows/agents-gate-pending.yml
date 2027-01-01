@@ -27,8 +27,11 @@ concurrency:
 jobs:
   pending:
     name: Placeholder Gate status
-    # For a fork, pr-00-gate-fork-status.yml writes pending and the verdict itself.
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    # For a fork, pr-00-gate-fork-status.yml writes pending and the verdict itself. For another
+    # base than the default branch it publishes nothing, so nothing would lift a late placeholder.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == github.event.repository.default_branch
     # The queue of pr-00-gate-fork-status.yml for this head: a publisher started while this job
     # runs waits for it, then replaces a placeholder that covered the verdict. The group is on the
     # job, so a skipped run (a fork) never takes a place in that queue.
