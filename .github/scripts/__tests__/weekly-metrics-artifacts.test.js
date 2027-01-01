@@ -1115,9 +1115,9 @@ test('computeWindowLastPage ignores an isolated close pair when estimating densi
   );
 });
 
-function autofixPageWithLongTail() {
+function autofixPageWithLongTail(artifactsPerTimestamp = 1) {
   return Array.from({ length: 100 }, (_, index) => {
-    const ageMinutes = index === 99 ? 48 * 60 : index * 15;
+    const ageMinutes = index === 99 ? 48 * 60 : Math.floor(index / artifactsPerTimestamp) * 15;
     return artifact(
       index + 1,
       'agents-autofix-metrics',
@@ -1134,6 +1134,17 @@ test('computeWindowLastPage reaches page 7 when span-only extrapolation stops at
   const spanOnlyLastPage = Math.ceil((newestMs - selectionWindowMs) / (newestMs - oldestMs));
 
   assert.equal(spanOnlyLastPage, 4);
+  assert.equal(
+    computeWindowLastPage({ firstPageArtifacts, totalCount: 2500, perPage: 100, selectionWindowMs }),
+    7
+  );
+});
+
+test('computeWindowLastPage still reaches page 7 when most artifacts share timestamps', () => {
+  // Three uploads per timestamp make zero-length gaps the majority of the page.
+  const firstPageArtifacts = autofixPageWithLongTail(3);
+  const selectionWindowMs = NOW - 7 * 24 * 60 * 60 * 1000;
+
   assert.equal(
     computeWindowLastPage({ firstPageArtifacts, totalCount: 2500, perPage: 100, selectionWindowMs }),
     7
