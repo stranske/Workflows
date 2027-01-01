@@ -1005,6 +1005,8 @@ def test_maint_68_replaces_recorded_program_conflict(
         ("sync-outside-main", 1, "main does not contain sync PR #123"),
         ("extra-newline", 1, "diff exit status: 1"),
         ("stale-source", 1, "Workflows origin/main is stale"),
+        ("source-changed", 1, "stranske/Workflows main changed"),
+        ("consumer-changed", 1, "stranske/trip-planner main changed"),
         ("download-failed", 1, "Verification failed"),
         ("shallow-checkout", 1, "detect(): unknown (shallow checkout)"),
     ],
@@ -1028,6 +1030,8 @@ def test_verify_trip_planner_mypy_pin(
     source_blob = _git(repo, "rev-parse", f"origin/main:{source}").strip().encode()
     pr_path = "repos/stranske/trip-planner/pulls/123"
     consumer_path = f"repos/stranske/trip-planner/contents/{source}"
+    source_main_path = f"repos/stranske/Workflows/contents/{source}?ref=main"
+    consumer_main_path = f"{consumer_path}?ref=main"
     merge_sha = "ab" * 20
     main_sha = "cd" * 20
     comparison_path = f"repos/stranske/trip-planner/compare/{merge_sha}...{main_sha}?per_page=1"
@@ -1054,9 +1058,16 @@ def test_verify_trip_planner_mypy_pin(
         if path == f"{pr_path}/files":
             assert args == ("--paginate", "--jq", ".[].filename")
             return b"README.md\n" if scenario == "missing-sync-path" else source.encode() + b"\n"
-        if path == f"repos/stranske/Workflows/contents/{source}?ref=main":
+        if path == source_main_path:
             assert args == ("--jq", ".sha")
-            return b"0" * len(source_blob) if scenario == "stale-source" else source_blob
+            if scenario == "stale-source" or (
+                scenario == "source-changed" and requested_paths.count(path) == 2
+            ):
+                return b"0" * len(source_blob)
+            return source_blob
+        if path == consumer_main_path:
+            assert args == ("--jq", ".sha")
+            return b"0" * len(source_blob) if scenario == "consumer-changed" else source_blob
         if path == "repos/stranske/trip-planner/branches/main":
             assert args == ("--jq", ".commit.sha")
             return b"\n" if scenario == "missing-main" else f"{main_sha}\n".encode()
@@ -1077,12 +1088,23 @@ def test_verify_trip_planner_mypy_pin(
     output = capsys.readouterr()
     assert message in output.out + output.err
     assert requested_paths[0] == pr_path
-    if scenario in {"match", "extra-newline", "download-failed", "shallow-checkout"}:
+    if scenario in {"match", "source-changed", "consumer-changed"}:
+        assert requested_paths[requested_paths.index(comparison_path) + 1] == (
+            f"{consumer_path}?ref={main_sha}"
+        )
+        rechecks = [source_main_path]
+        if scenario != "source-changed":
+            rechecks.append(consumer_main_path)
+        assert requested_paths[-len(rechecks) :] == rechecks
+        assert f"Checking stranske/trip-planner main at {main_sha}" in output.out
+    elif scenario in {"extra-newline", "download-failed", "shallow-checkout"}:
         assert requested_paths[-2:] == [comparison_path, f"{consumer_path}?ref={main_sha}"]
         assert f"Checking stranske/trip-planner main at {main_sha}" in output.out
     else:
         assert f"{consumer_path}?ref={main_sha}" not in requested_paths
-    assert ("diff exit status: 0" in output.out) == (scenario in {"match", "shallow-checkout"})
+    assert ("diff exit status: 0" in output.out) == (
+        scenario in {"match", "shallow-checkout", "source-changed", "consumer-changed"}
+    )
     assert ("detect():" in output.out) == (scenario in {"match", "shallow-checkout"})
 
 

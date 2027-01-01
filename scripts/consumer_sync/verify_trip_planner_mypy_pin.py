@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from scripts.consumer_sync import detect_product_edits
 
 SOURCE = "tools/resolve_mypy_pin.py"
+WORKFLOWS = "stranske/Workflows"
 CONSUMER = "stranske/trip-planner"
 SYNC_BRANCHES = {"sync/workflows-candidate", "sync/workflows-delivery"}
 RAW = ("-H", "Accept: application/vnd.github.raw")
@@ -19,6 +20,10 @@ RAW = ("-H", "Accept: application/vnd.github.raw")
 
 def _github_api(path: str, *args: str) -> bytes:
     return subprocess.check_output(["gh", "api", path, *args])
+
+
+def _main_blob(repo: str) -> bytes:
+    return _github_api(f"repos/{repo}/contents/{SOURCE}?ref=main", "--jq", ".sha").strip()
 
 
 def _sync_merge_sha(number: int) -> str:
@@ -50,10 +55,7 @@ def main(argv: list[str] | None = None) -> int:
         local_blob = subprocess.check_output(
             [*git, "rev-parse", "--verify", f"origin/main:{SOURCE}"]
         ).strip()
-        live_blob = _github_api(
-            f"repos/stranske/Workflows/contents/{SOURCE}?ref=main", "--jq", ".sha"
-        ).strip()
-        if local_blob != live_blob:
+        if local_blob != _main_blob(WORKFLOWS):
             print(
                 f"Workflows origin/main is stale for {SOURCE}. Fetch origin/main first.",
                 file=sys.stderr,
@@ -93,6 +95,12 @@ def main(argv: list[str] | None = None) -> int:
                 return comparison.returncode
 
             result = detect_product_edits.detect(args.workflows, SOURCE, consumer_file)
+
+        # The checks use snapshots. Confirm the published files still match them.
+        if result.status == detect_product_edits.NOT_EDITED:
+            for repo in (WORKFLOWS, CONSUMER):
+                if _main_blob(repo) != local_blob:
+                    raise ValueError(f"{repo} main changed {SOURCE} during verification")
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"Verification failed: {exc}", file=sys.stderr)
         return 1
