@@ -152,6 +152,8 @@ def resolution_matches_main(name: str) -> bool:
     if tip is None:
         return False
     path = Path(name)
+    if not path.exists():
+        return not git("ls-tree", "--full-tree", "-z", tip, "--", name)
     if not path.is_file():
         return False
     show = subprocess.run(
