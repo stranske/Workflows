@@ -1284,7 +1284,9 @@ def test_consumer_schema_fails_closed_without_required_format(
 @pytest.mark.parametrize("valid_timestamp", [False, True], ids=["invalid", "valid"])
 def test_consumer_mirror_enforces_catalog_timestamp(valid_timestamp, package, monkeypatch) -> None:
     if not package:
-        monkeypatch.delitem(vrc.FormatChecker.checkers, "date-time")
+        monkeypatch.delitem(vrc.FormatChecker.checkers, "date-time", raising=False)
+    elif "date-time" not in vrc.FormatChecker.checkers:
+        pytest.skip("rfc3339-validator is not installed")
     document = json.loads((FIXTURES / "valid_document_mirror.json").read_text())
     if not valid_timestamp:
         document["created_at"] = "not-a-timestamp"
