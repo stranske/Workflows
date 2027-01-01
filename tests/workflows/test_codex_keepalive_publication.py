@@ -93,6 +93,21 @@ def publisher(tmp_path):
               shift 2
               exec "$REAL_PYTHON" -IS "$HTTP_REPLAY" "$@"
             fi
+            case "$1" in
+              *push_agent_changes.py)
+                shift
+                for arg in "$@"; do
+                  if [ "$arg" = assert-open-target-pr ]; then
+                    case "${STATE:-open}" in
+                      closed) exit 78 ;;
+                      open) exit 0 ;;
+                      *) exit 79 ;;
+                    esac
+                  fi
+                done
+                exec "$REAL_PYTHON" "$PUSH_AGENT_CHANGES" "$@"
+                ;;
+            esac
             exec "$REAL_GIT" add tracked.txt
         """,
     }
@@ -168,6 +183,7 @@ exec(compile(sys.stdin.read(), "<publisher>", "exec"))
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "REAL_GIT": GIT,
         "REAL_PYTHON": str(Path(sys.executable).resolve()),
+        "PUSH_AGENT_CHANGES": str(ROOT / "scripts/push_agent_changes.py"),
         "CODEX_API_CLIENT": base64.b64encode(
             (ROOT / "scripts/api_client.py").read_bytes()
         ).decode(),
@@ -185,7 +201,17 @@ exec(compile(sys.stdin.read(), "<publisher>", "exec"))
         "HEAD_REF": "topic",
         "HEAD_REPO": REPO,
         "PR_HEAD": head,
+        "START_SHA": head,
+        "RECOVERY_ARTIFACT": "codex-blocked-delivery-1-1",
+        "BLOCKED_DELIVERY_DIR": "codex-blocked-delivery",
+        "RUNNER_TEMP": str(tmp_path / "runner-temp"),
     }
+    # The hosted job checks this repository out under .workflows-lib.
+    library = local / ".workflows-lib/scripts"
+    library.mkdir(parents=True)
+    (library / "runner_lib").symlink_to(ROOT / "scripts/runner_lib")
+    with (local / ".git/info/exclude").open("a", encoding="utf-8") as exclude:
+        exclude.write("\n.workflows-lib\n")
     return worker, final, local, bare, patch, env, calls, outputs
 
 
@@ -203,6 +229,13 @@ def run_final(publisher):
     )
 
 
+def assert_work_saved(env, outputs):
+    """A closed pull request gets no push, so the commit must be in the uploaded folder."""
+    assert outputs["artifact"] == env["RECOVERY_ARTIFACT"]
+    bundle = Path(env["RUNNER_TEMP"]) / env["BLOCKED_DELIVERY_DIR"] / "commits.bundle"
+    assert bundle.is_file()
+
+
 @pytest.mark.parametrize("work", ["staged-work", "existing-commit", "artifact-and-commit"])
 def test_closed_pr_refuses_final_publication(publisher, work):
     _, final, local, bare, patch, env, _, _ = publisher
@@ -218,6 +251,7 @@ def test_closed_pr_refuses_final_publication(publisher, work):
     result, calls, outputs = run_final(publisher)
     assert result.returncode == 0, result.stderr
     assert calls == ["read"], "closed PR must make zero Git push attempts"
+    assert_work_saved(env, outputs)
     assert outputs["changes-made"] == "false"
     assert outputs["commit-sha"] == ""
 
@@ -231,7 +265,7 @@ def test_closed_pr_refuses_final_publication(publisher, work):
         ("unauthorized", REPO, "keepalive", "5232", ["read"]),
         ("redirect", REPO, "keepalive", "5232", ["read"]),
         ("unknown", REPO, "keepalive", "5232", ["read"]),
-        ("closed", REPO, "autofix", "5232", ["push"]),
+        ("closed", REPO, "autofix", "5232", []),
         ("closed", REPO, "keepalive", "", ["push"]),
     ],
     ids=[
@@ -253,7 +287,12 @@ def test_publication_matches_open_target(publisher, state, head_repo, mode, pr_n
     result, calls, outputs = run_final(publisher)
     assert calls == expected
     published = "push" in calls
-    assert result.returncode == (0 if published else 1), result.stderr
+    if published or (mode == "autofix" and state == "closed"):
+        assert result.returncode == 0, result.stderr
+        if not published:
+            assert_work_saved(env, outputs)
+    else:
+        assert result.returncode != 0, result.stderr
     assert outputs["changes-made"] == str(published).lower()
     expected_sha = git(local, "rev-parse", "HEAD") if published else ""
     assert outputs["commit-sha"] == expected_sha
@@ -296,6 +335,7 @@ def test_closed_pr_with_conflicting_existing_commit_skips_publication(publisher,
     assert result.returncode == 0, result.stderr
     assert calls == ["read"]
     assert outputs["changes-made"] == "false"
+    assert_work_saved(env, outputs)
     assert outputs["commit-sha"] == ""
 
 
@@ -464,3 +504,70 @@ def test_final_publisher_definition_or_result_missing_fails_closed(publisher, br
     assert not calls
     assert outputs["changes-made"] == "false"
     assert outputs["commit-sha"] == ""
+
+
+@pytest.mark.parametrize("remote_advanced", [True, False], ids=["diverged", "fast-forward"])
+def test_post_filter_preserves_agent_merge_commit_and_merge_only_edits(publisher, remote_advanced):
+    _, final, local, bare, patch, env, _, _ = publisher
+    env["PUSH_CODEX_BRANCH"] = final["env"]["PUSH_CODEX_BRANCH"]
+    base_head = env["PR_HEAD"]
+
+    remote_head = base_head
+    if remote_advanced:
+        (local / "teammate.txt").write_text("concurrent change\n")
+        git(local, "add", "teammate.txt")
+        git(local, "commit", "-qm", "concurrent change")
+        remote_head = git(local, "rev-parse", "HEAD")
+        git(local, "push", "-q", str(bare), "HEAD:refs/heads/topic")
+        env["PR_HEAD"] = remote_head
+        git(local, "reset", "--hard", "-q", base_head)
+
+    git(local, "checkout", "-qb", "side", base_head)
+    (local / "side.txt").write_text("side branch work\n")
+    git(local, "add", "side.txt")
+    git(local, "commit", "-qm", "side branch commit")
+
+    git(local, "checkout", "-q", "topic")
+    git(local, "merge", "--no-ff", "--no-commit", "side")
+    (local / "merge_only.txt").write_text("merge-only edit\n")
+    patch.write_text("base\nmerge-only resolution\n")
+    git(local, "add", "merge_only.txt", "tracked.txt")
+    git(local, "commit", "-qm", "agent merge with merge-only edits")
+    merge_sha = git(local, "rev-parse", "HEAD")
+    assert len(git(local, "rev-list", "--parents", "-n1", merge_sha).split()) == 3
+
+    # Trigger the post-filter path: only a workflow artifact remains uncommitted.
+    (local / "codex-session.jsonl").write_text("local artifact\n")
+
+    result, calls, outputs = run_final(publisher)
+    assert result.returncode == 0, result.stderr
+    assert "::notice::No non-artifact changes to commit after filtering." in result.stdout
+    assert calls == ["read", "push"]
+    assert outputs["changes-made"] == "true"
+
+    pushed = git(bare, "rev-parse", "refs/heads/topic")
+    assert pushed == outputs["commit-sha"]
+    assert (
+        subprocess.run(
+            [GIT, "merge-base", "--is-ancestor", merge_sha, pushed],
+            cwd=bare,
+            capture_output=True,
+        ).returncode
+        == 0
+    ), "agent-created merge commit was dropped during sync before publish"
+    assert len(git(bare, "rev-list", "--parents", "-n1", merge_sha).split()) == 3
+    assert (
+        subprocess.run(
+            [GIT, "merge-base", "--is-ancestor", remote_head, pushed],
+            cwd=bare,
+            capture_output=True,
+        ).returncode
+        == 0
+    )
+    assert git(bare, "show", f"{pushed}:merge_only.txt") == "merge-only edit"
+    assert git(bare, "show", f"{pushed}:tracked.txt") == "base\nmerge-only resolution"
+    assert git(bare, "show", f"{pushed}:side.txt") == "side branch work"
+    if remote_advanced:
+        assert git(bare, "show", f"{pushed}:teammate.txt") == "concurrent change"
+    else:
+        assert pushed == merge_sha

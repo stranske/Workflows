@@ -11,8 +11,18 @@ from pathlib import Path
 
 import pytest
 from scripts.runner_lib import acceptance_gate
-from scripts.runner_lib.acceptance_gate import Command, extract_commands, run
+from scripts.runner_lib.acceptance_gate import (
+    Command,
+    extract_commands,
+    resolve_acceptance_markdown,
+    run,
+)
 
+from tests.scripts.test_issue_6358_acceptance_gates import (
+    DELIBERATE_BREAK_GATE,
+    ISSUE_6358_LEGACY_ACCEPTANCE_CRITERIA,
+    MONTHLY_EXTEND_GATE,
+)
 from tests.workflows.node_tap import assert_named_node_test
 
 
@@ -195,6 +205,7 @@ def test_stop_condition_refuses_failing_gate():
         [
             "node",
             "--test",
+            "--test-isolation=none",
             "--test-reporter=tap",
             f"--test-name-pattern=^{re.escape(test_name)}$",
             ".github/scripts/__tests__/keepalive-loop.test.js",
@@ -747,3 +758,19 @@ def test_nested_bullets_belong_to_their_top_level_criterion():
         Command(0, "pytest tests/nested.py"),
         Command(1, "pytest tests/second.py"),
     ]
+
+
+def test_resolve_acceptance_markdown_uses_issue_gate_module_for_legacy_prose() -> None:
+    issue_body = (
+        f"## Scope\nMonthly extend pick.\n{ISSUE_6358_LEGACY_ACCEPTANCE_CRITERIA.strip()}\n"
+    )
+    resolved = resolve_acceptance_markdown(issue_body, 6358)
+    assert extract_commands(resolved) == [
+        Command(0, MONTHLY_EXTEND_GATE),
+        Command(1, DELIBERATE_BREAK_GATE),
+    ]
+
+
+def test_resolve_acceptance_markdown_leaves_runnable_prose_unchanged() -> None:
+    markdown = "## Acceptance Criteria\n- [ ] `pytest tests/test_gate.py` passes.\n"
+    assert resolve_acceptance_markdown(markdown, 6358) == markdown

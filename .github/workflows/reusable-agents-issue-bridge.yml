@@ -74,6 +74,12 @@ concurrency:
 
 jobs:
   bridge:
+    # The author of the issue decides, whatever the caller checked before (docs/LABELS.md, "Whose
+    # issues start agent work"). A start by hand carries no issue and needs write access.
+    if: >-
+      !github.event.issue ||
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association) ||
+      contains(fromJSON('["github-actions[bot]","agents-workflows-bot[bot]","stranske-keepalive[bot]","renovate[bot]","dependabot[bot]"]'), github.event.issue.user.login)
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -1914,3 +1920,22 @@ jobs:
       # Disabled: keepalive now runs exclusively via the orchestrator sweep to avoid
       # duplicate nudges from workflow dispatches.
       # - name: Dispatch Agents Orchestrator (keepalive sync)
+
+  not_started:
+    name: Say why no agent started
+    needs: bridge
+    if: ${{ always() && needs.bridge.result == 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Write the reason to the run summary
+        env:
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          {
+            echo "## No agent started for issue #${ISSUE_NUMBER}"
+            echo ""
+            echo "Its author is not a member, a collaborator or a fleet app, and a label does not change that."
+            echo "To start an agent, run the issue intake workflow by hand with this issue number."
+          } >> "$GITHUB_STEP_SUMMARY"

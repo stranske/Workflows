@@ -71,7 +71,7 @@ for (const [copy, policy] of [
       generated_at: now,
       capacity_schema: 'orchestrator.route-weights-capacity/v1',
       capacity: {
-        claude: { state: 'shed' },
+        gemini: { state: 'shed' },
         cursor: { state: 'exhausted' },
         codex: { state: 'ok' },
       },
@@ -80,7 +80,7 @@ for (const [copy, policy] of [
           evidence_ok: true,
           ranking: [
             { agent: 'codex', posterior: 0.62 },
-            { agent: 'claude', posterior: 0.88 },
+            { agent: 'gemini', posterior: 0.88 },
             { agent: 'cursor', posterior: 0.76 },
           ],
         },
@@ -134,21 +134,27 @@ for (const [copy, policy] of [
       });
     }
 
-    for (const state of ['shed', 'exhausted', 'unknown']) {
-      test(`${copy}: ${schema} published ${state} capacity overrides ranking ok hints`, async () => {
+    for (const [topAgent, state] of [
+      ['gemini', 'shed'],
+      ['claude', 'exhausted'],
+      ['claude', 'rate_limited'],
+      ['claude', 'missing_credentials'],
+      ['claude', 'unknown'],
+    ]) {
+      test(`${copy}: ${schema} published ${state} capacity overrides ranking ok hints (${topAgent})`, async () => {
         const document = {
           schema,
           generated_at: now,
           capacity_schema: 'orchestrator.route-weights-capacity/v1',
           capacity: {
-            claude: { state, window: '5h+weekly', observed_at: 1792152000 },
+            [topAgent]: { state, window: '5h+weekly', observed_at: 1792152000 },
             cursor: { state: 'ok', window: 'monthly', observed_at: 1792152000 },
           },
           task_types: {
             implement: {
               evidence_ok: true,
               ranking: [
-                { agent: 'claude', posterior: 0.88, pool_state: 'ok' },
+                { agent: topAgent, posterior: 0.88, pool_state: 'ok' },
                 { agent: 'cursor', posterior: 0.76 },
               ],
             },
@@ -270,21 +276,21 @@ test('ok pools -> highest posterior wins', () => {
   assert.equal(v1Decision.poolState, 'ok');
 });
 
-test('top pool shed -> next agent', () => {
+test('intake skips shed pools and selects the next available agent', () => {
   const routeWeights = {
     schema: 'orchestrator.route-weights/v2',
     generated_at: now,
     capacity: {
+      cursor: { state: 'shed', window: 'monthly', observed_at: 1792152000 },
       claude: { state: 'shed', window: '5h', observed_at: 1792152000 },
-      cursor: { state: 'ok', window: '5h', observed_at: 1792152000 },
       codex: { state: 'ok', window: '5h', observed_at: 1792152000 },
     },
     task_types: {
       implement: {
         evidence_ok: true,
         ranking: [
-          { agent: 'claude', posterior: 0.88, n_obs: 35 },
-          { agent: 'cursor', posterior: 0.76, n_obs: 30 },
+          { agent: 'cursor', posterior: 0.88, n_obs: 35 },
+          { agent: 'claude', posterior: 0.76, n_obs: 30 },
           { agent: 'codex', posterior: 0.62, n_obs: 40 },
         ],
       },
@@ -292,8 +298,8 @@ test('top pool shed -> next agent', () => {
   };
 
   const decision = chooseAgentForIntake('implement', routeWeights, mockRegistryAgents, { now });
-  assert.equal(decision.agent, 'cursor');
-  assert.equal(decision.posterior, 0.76);
+  assert.equal(decision.agent, 'codex');
+  assert.equal(decision.posterior, 0.62);
   assert.equal(decision.poolState, 'ok');
   assert.equal(decision.delegationSource, 'route_weights');
 });
@@ -496,7 +502,7 @@ for (const workflow of workflows) {
     assert.deepEqual(result.infos.filter(line => line.startsWith('route-weights:')), [STUB_FRESH_LINE]);
   });
 
-  for (const state of ['ok', 'shed', 'exhausted']) {
+  for (const state of ['ok', 'warn', 'shed', 'exhausted']) {
     test(`${file}: ${state} top pool selects and summarizes the eligible default`, async () => {
       const result = await executeStep(workflow, {
         input: '  ',
@@ -511,14 +517,16 @@ for (const workflow of workflows) {
           ] } },
         },
       });
-      const selected = state === 'ok' ? 'codex' : 'claude';
-      const posterior = state === 'ok' ? '0.95' : '0.8';
+      const codexAvailable = state === 'ok' || state === 'warn';
+      const selected = codexAvailable ? 'codex' : 'claude';
+      const posterior = codexAvailable ? '0.95' : '0.8';
+      const reportedPoolState = codexAvailable ? state : 'ok';
       assert.equal(result.outputs[output], selected);
       assert.equal(result.fetches, 1);
       assert.deepEqual(result.failures, []);
       assert.deepEqual(result.warnings, []);
       assert.equal(result.summaryWrites, 1);
-      assert.deepEqual(result.summaryTables[0][1], [selected, posterior, 'ok', selected, STUB_FRESH_LINE]);
+      assert.deepEqual(result.summaryTables[0][1], [selected, posterior, reportedPoolState, selected, STUB_FRESH_LINE]);
     });
   }
 

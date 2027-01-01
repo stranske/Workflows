@@ -79,6 +79,20 @@ function gateSubject({ payload, repository, run, attempt, workflow }) {
   const associations = [event, run, attempt].map(row => row.pull_requests);
   if (associations.every(rows => Array.isArray(rows) && rows.length === 0)) return null;
   if (associations.some(rows => !Array.isArray(rows) || rows.length !== 1)) {
+    // One view lost its association while another still names a single PR, as happens
+    // when the PR merges between the event and the API reads. Keep the named
+    // association as an anchor for the commit lookup.
+    const named = associations.filter(rows => Array.isArray(rows) && rows.length === 1);
+    if (associations.every(rows => Array.isArray(rows) && rows.length <= 1) && named.length > 0) {
+      const [pr] = named[0];
+      if (named.every(([row]) => (
+        row?.number === pr?.number && row?.head?.sha === event.head_sha
+        && row.head.ref === event.head_branch && row.head.repo?.id === repository.id
+        && row.base?.repo?.id === repository.id && row.base.ref === repository.default_branch
+      ))) {
+        return { finishedCheck: prNumber(pr.number), head: event.head_sha };
+      }
+    }
     throw new Error('Native Gate run does not identify exactly one pull request');
   }
   const number = prNumber(associations[0][0].number);
@@ -138,6 +152,7 @@ async function hasRoutingEdit(events, { start, end }) {
 
 async function resolveTargets({
   context, getRun, getAttempt, getWorkflow, loadPull, listPulls, listOpenPullsByHead, listTimeline, manual,
+  listPullsForCommit, log = console.log,
 }) {
   const { eventName, payload, ref } = context;
   const repository = payload.repository;
@@ -206,6 +221,15 @@ async function resolveTargets({
     }
   } else {
     throw new Error('Unsupported PR 46 event');
+  }
+  if (request.finishedCheck) {
+    const pulls = await listPullsForCommit(request.head);
+    if (Array.isArray(pulls) && pulls.every(pull => pull?.state === 'closed')
+        && pulls.some(pull => pull.number === request.finishedCheck)) {
+      log(`Native Gate run ends: every PR for head ${request.head} is merged or closed.`);
+      return [];
+    }
+    throw new Error('Native Gate run does not identify exactly one pull request');
   }
   pr ??= await loadPull(request.number);
   if (eventName === 'workflow_run' && obsoleteGateSubject(pr, repository, request)) return [];

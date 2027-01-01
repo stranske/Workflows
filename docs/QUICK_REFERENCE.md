@@ -9,44 +9,16 @@ page and those disagree, **they win.**
 
 ## Pause and resume
 
-There are **three pause spellings with different scopes — they are not
-interchangeable.** Pick by scope first. Full detail:
-[`ops/PAUSE_RESUME_RUNBOOK.md`](ops/PAUSE_RESUME_RUNBOOK.md).
-
-| Scope | Label | How to pause | How to resume |
-|-------|-------|--------------|---------------|
-| **One PR** (canonical) | `agents:paused` | Add the label to the PR | Remove the label; next Gate/keepalive event resumes |
-| One PR (legacy alias) | `agents:pause` | Add to the PR | See trap below — do not just remove |
-
-> **Former repository-wide pause (`keepalive:paused`).** Agents 70 used the
-> existence of this repository label to pause keepalive. Restoring an equivalent
-> repository control remains open. See the
-> [Pause/Resume Runbook](ops/PAUSE_RESUME_RUNBOOK.md#former-repository-wide-pause-keepalivepaused).
-
-> **Legacy `agents:pause` trap.** `agents:pause` is a legacy alias still honored
-> by `keepalive_loop.js` and the PR-health checks (but **not** by
-> `keepalive_gate.js`, which only checks `agents:paused`). If a PR already carries
-> `agents:pause`, either leave it until the blocker clears or **replace** it with
-> `agents:paused` in the same operation — removing it by itself can resume
-> keepalive unexpectedly. Use `agents:paused` for all new pauses.
-
-**Other holds (not "pause" labels but stop work):**
+Use `agents:paused` to block new hosted keepalive and autofix work on one PR.
+The runbook covers [legacy label migration](ops/PAUSE_RESUME_RUNBOOK.md#legacy-alias-agentspause),
+[pausing hosted workflows across a repository](ops/PAUSE_RESUME_RUNBOOK.md#repository-wide-pause-disable-agent-workflows),
+and the [resume checklist](ops/PAUSE_RESUME_RUNBOOK.md#resume-checklist).
 
 - `agents:max-runs:0` — explicit per-PR hold; prevents any keepalive dispatch.
 - `needs-human` — independently confirmed authority blocker on an issue/PR.
   Automation failure, ambiguity, exhausted retries, and design choices are not
   sufficient; the record must name the exact human action and evidence.
 - `agents:auto-pilot-pause` — format-guard hold on an issue whose body does not validate; the opener lane rewrites the body and clears it. (The name is from the retired Auto-Pilot.)
-
-**Resume checklist** (from the runbook):
-
-1. Remove the relevant pause control.
-2. Confirm no durable blocker remains (`needs-human`, `agent:needs-attention`).
-3. Confirm the PR still has one concrete `agent:<name>` label **and**
-   `agents:keepalive`.
-4. For an immediate retry, use the [recovery route for the PR's topology](LABELS.md#agentretry).
-   Otherwise the next eligible Gate or Keepalive event can resume work.
-5. Record why work resumed in the PR/issue.
 
 ---
 
@@ -69,24 +41,14 @@ complete. It runs in two complementary ways:
   dispatch decision of its own and honors
   `agents:paused` / `needs-human` / `agents:max-runs:0`.
 
-**Activation guardrails** (all must hold, per
-[`keepalive/GoalsAndPlumbing.md`](keepalive/GoalsAndPlumbing.md)):
+Ordinary work rounds require an eligible agent route, a passing Gate for the PR
+head, and unchecked work. See the [activation guardrails](keepalive/GoalsAndPlumbing.md#1-activation-guardrails)
+for bounded Gate repair and retry paths.
 
-1. PR carries an `agent:*` label (e.g. `agent:codex`, `agent:claude`).
-2. Gate for the current head SHA completed **successfully**.
-3. The PR body's Automated Status Summary has **unchecked tasks**.
-
-On a healthy Workflows PR, adding `agent:retry` invokes a forced retry and
-attempts recovery-label cleanup. In a consolidated consumer the label records a
-request. To force the retry there, dispatch `agents-81-gate-followups.yml` with
-`pr_number` and `force_retry=true`, then check whether stale recovery labels
-remain. See the [label contract](LABELS.md#agentretry).
-
-Each non-transient run/fix failure adds `agent:retry` and explicitly dispatches
-a bounded retry while the failure threshold remains. At the threshold (default
-3), keepalive pauses that strategy; the hourly sweep owns the next recovery
-review. A possible access or
-authority boundary adds `agent:needs-attention` and an immediately due
+Use the [retry route for the PR's repository](LABELS.md#agentretry) to request a
+forced retry. For automatic retries and failure thresholds, see the
+[keepalive controls](keepalive/GoalsAndPlumbing.md#4-pause--stop-controls).
+A possible access or authority boundary adds `agent:needs-attention` and an immediately due
 independent challenge; the hourly sweep reads that state and passes its exact
 boundary fingerprint into a current-state recheck while ordinary sweep traffic
 remains non-forced. Every scheduled sweep wakeup bypasses state debounce so a
@@ -131,7 +93,7 @@ Canonical definitions: [`LABELS.md`](LABELS.md).
 |-------|--------------|
 | `agent:codex` / `agent:claude` | Route the issue/PR to that agent runner |
 | `agent:auto` | Delegate routing to the auto-delegation policy (capacity-stuck recovery) |
-| `agent:retry` | Forces a retry in Workflows; records a recovery request in consolidated consumers |
+| `agent:retry` | Requests a bounded keepalive retry in Workflows and in consolidated consumers when `agents:keepalive` is present; non-consolidated consumers use [Gate Followups dispatch](LABELS.md#agentretry) |
 | `agents:keepalive` | Enable the keepalive loop on a PR |
 | `agents:paused` | Pause keepalive on one PR (canonical) |
 | `agents:max-runs:<K>` | Cap keepalive rounds; `:0` is an explicit hold |

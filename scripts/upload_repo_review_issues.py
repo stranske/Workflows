@@ -20,19 +20,57 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 try:
+    from scripts.repo_review_evaluator import (
+        PRIORITY_ORDER,
+        candidate_is_deadlock_derived,
+        candidate_priority,
+    )
     from scripts.repo_review_publication.issue_quality import (
         issue_body_quality_errors,
+        markdown_section,
         review_evidence_trace_errors,
     )
 except ModuleNotFoundError:  # pragma: no cover - supports direct script execution.
-    from repo_review_publication.issue_quality import (  # type: ignore[no-redef]
-        issue_body_quality_errors,
-        review_evidence_trace_errors,
-    )
+    try:
+        from repo_review_evaluator import (  # type: ignore[no-redef]
+            PRIORITY_ORDER,
+            candidate_is_deadlock_derived,
+            candidate_priority,
+        )
+        from repo_review_publication.issue_quality import (  # type: ignore[no-redef]
+            issue_body_quality_errors,
+            markdown_section,
+            review_evidence_trace_errors,
+        )
+    except ModuleNotFoundError:  # pragma: no cover - module not available
+        # Module not available in this environment; functions will be None
+        PRIORITY_ORDER = None
+        candidate_is_deadlock_derived = None
+        candidate_priority = None
+        issue_body_quality_errors = None
+        markdown_section = None
+        review_evidence_trace_errors = None
+
+
+# Import repo_review_improvements separately to isolate its fallback.
+# This ensures repo_review_evaluator and issue_quality symbols are never silently
+# set to None just because repo_review_improvements is missing.
+try:
+    from scripts.repo_review_improvements import record_extend_pick, resolve_extend_pick
+except ModuleNotFoundError:  # pragma: no cover - supports direct script execution.
+    try:
+        from repo_review_improvements import (  # type: ignore[no-redef]
+            record_extend_pick,
+            resolve_extend_pick,
+        )
+    except ModuleNotFoundError:  # pragma: no cover - module not available
+        record_extend_pick = None
+        resolve_extend_pick = None
 
 LABELS = {
     "repo-review-approved": {
@@ -57,6 +95,11 @@ LABELS = {
     },
 }
 ORCHESTRATOR_MIRROR = Path.home() / ".codex" / "orchestrator-mirror"
+DEFAULT_PRODUCT_SESSIONS_STATE = Path("docs/reports/repo-review/product-sessions.json")
+TOP_UP_ORIGIN_APPROVED = "approved_queue"
+TOP_UP_ORIGIN_SESSION = "product_session"
+PRODUCT_SESSION_SOURCE = "product-user-session"
+SESSION_TOP_UP_MAX_AGE_DAYS = 28
 
 SEMANTIC_DUPLICATE_LABEL = "repo-review-approved"
 SEMANTIC_DUPLICATE_THRESHOLD = 0.20
@@ -164,7 +207,11 @@ def load_queue(path: Path) -> list[dict[str, Any]]:
     issues = data.get("issues", [])
     if not isinstance(issues, list):
         raise ValueError(f"{path} does not contain an issues list")
-    loaded = [issue for issue in issues if isinstance(issue, dict)]
+    loaded = [
+        issue
+        for issue in issues
+        if isinstance(issue, dict) and issue.get("scope") != "extend" and "extend_id" not in issue
+    ]
     validate_issue_queue(loaded)
     return loaded
 
@@ -263,8 +310,60 @@ def fetch_open_issues(repo: str, prefix: list[str]) -> list[dict[str, Any]]:
     return json.loads(result.stdout or "[]")
 
 
+def fetch_top_up_issues(repo: str, prefix: list[str]) -> list[dict[str, Any]]:
+    """Keep recent closed matches and fetch every open issue for the cap."""
+    issues_by_number = {
+        issue["number"]: issue
+        for issue in fetch_open_issues(repo, prefix)
+        if issue["state"] == "CLOSED"
+    }
+    result = run_command_with_retry(
+        gh_command(
+            prefix,
+            "api",
+            f"repos/{repo}/issues?state=open&per_page=100",
+            "--paginate",
+            "--slurp",
+        ),
+        label=f"open-issue-list[{repo}]",
+    )
+    for page in json.loads(result.stdout):
+        for issue in page:
+            if "pull_request" not in issue:
+                issues_by_number[issue["number"]] = dict(issue, url=issue["html_url"])
+    return list(issues_by_number.values())
+
+
 def issue_labels(issue: dict[str, Any]) -> set[str]:
-    return {str(label.get("name")) for label in issue.get("labels", []) if isinstance(label, dict)}
+    names: set[str] = set()
+    for label in issue.get("labels", []):
+        if isinstance(label, dict):
+            name = label.get("name")
+            if name:
+                names.add(str(name))
+        elif isinstance(label, str) and label:
+            names.add(label)
+    return names
+
+
+_REPRODUCED_CLOSED_ISSUE_RE = re.compile(r"#(\d+)")
+
+
+def _reproduced_closed_issue_number(candidate: dict[str, Any]) -> int | None:
+    ref = candidate.get("reproduced_after_closed_issue")
+    if not ref:
+        return None
+    match = _REPRODUCED_CLOSED_ISSUE_RE.search(str(ref))
+    return int(match.group(1)) if match else None
+
+
+def _existing_issues_for_session_semantic(
+    candidate: dict[str, Any], existing_issues: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    exempt = _reproduced_closed_issue_number(candidate)
+    if exempt is None:
+        return existing_issues
+    return [issue for issue in existing_issues if int(issue.get("number") or -1) != exempt]
 
 
 def duplicate_tokens(text: str) -> set[str]:
@@ -276,6 +375,17 @@ def duplicate_tokens(text: str) -> set[str]:
 
 
 def duplicate_text(issue: dict[str, Any]) -> str:
+    title = str(issue.get("title") or "")
+    body = str(issue.get("body") or "")
+    if issue.get("source") == PRODUCT_SESSION_SOURCE or PRODUCT_SESSION_SOURCE in issue_labels(
+        issue
+    ):
+        # The opening Scope paragraph is the confirmed fault statement in both the
+        # queue and GitHub. The rest includes instructions shared by every session item.
+        scope = markdown_section(body, "## Scope") if markdown_section is not None else ""
+        statement = re.split(r"\n\s*\n", scope, maxsplit=1)[0]
+        return f"{title}\n{statement}"
+
     trace = issue.get("review_evidence_trace") if isinstance(issue, dict) else None
     trace_text = ""
     if isinstance(trace, dict):
@@ -285,13 +395,7 @@ def duplicate_text(issue: dict[str, Any]) -> str:
             for value in [trace.get(key)]
             if value
         )
-    return "\n".join(
-        [
-            str(issue.get("title") or ""),
-            str(issue.get("body") or ""),
-            trace_text,
-        ]
-    )
+    return "\n".join([title, body, trace_text])
 
 
 def duplicate_similarity(candidate: dict[str, Any], existing: dict[str, Any]) -> float:
@@ -300,6 +404,271 @@ def duplicate_similarity(candidate: dict[str, Any], existing: dict[str, Any]) ->
     if not candidate_tokens or not existing_tokens:
         return 0.0
     return len(candidate_tokens & existing_tokens) / len(candidate_tokens | existing_tokens)
+
+
+def load_top_up_config(feedback_path: Path) -> dict[str, Any]:
+    data = json.loads(feedback_path.read_text(encoding="utf-8"))
+    top_up = data.get("top_up")
+    if not isinstance(top_up, dict):
+        raise ValueError("feedback config is missing a top_up block")
+    target = top_up.get("target")
+    repos = top_up.get("repositories")
+    if not isinstance(target, int) or target < 0:
+        raise ValueError("top_up.target must be a non-negative integer")
+    if not isinstance(repos, list) or not repos:
+        raise ValueError("top_up.repositories must be a non-empty list")
+    return {
+        "target": target,
+        # Duplicate slugs would plan the same repository's slots twice.
+        "repositories": list(dict.fromkeys(str(repo) for repo in repos)),
+    }
+
+
+def count_open_repo_review_markers(existing_issues: list[dict[str, Any]]) -> int:
+    """Count open issues that embed a repo-review-item marker."""
+    count = 0
+    for issue in existing_issues:
+        state = str(issue.get("state") or "OPEN").upper()
+        if state != "OPEN":
+            continue
+        if ITEM_MARKER_RE.search(str(issue.get("body") or "")):
+            count += 1
+    return count
+
+
+_TASK_PATH_SPAN = re.compile(r"`([^`\n]+)`")
+_TASK_UNQUOTED_PATH = re.compile(
+    r"(?<![\w./-])((?:\./)?(?:[\w.-]+/)+[\w.-]+|[\w.-]+\.[A-Za-z0-9]+)(?![\w./-])"
+)
+_TASK_LINE_SUFFIX = re.compile(r":\d+(?:-\d+)?$")
+_TASK_NODE_SUFFIX = re.compile(r"::.+$")
+_TASK_PATHISH_EXT = (
+    ".py",
+    ".js",
+    ".ts",
+    ".tsx",
+    ".jsx",
+    ".sh",
+    ".rb",
+    ".go",
+    ".rs",
+    ".java",
+    ".yml",
+    ".yaml",
+    ".json",
+    ".toml",
+    ".ini",
+    ".cfg",
+    ".md",
+    ".sql",
+    ".html",
+    ".css",
+    ".xml",
+    ".txt",
+    ".lock",
+    ".env",
+)
+
+
+def _normalise_task_path(raw: str) -> str | None:
+    candidate = _TASK_NODE_SUFFIX.sub("", raw.strip())
+    candidate = _TASK_LINE_SUFFIX.sub("", candidate)
+    if candidate.startswith("./"):
+        candidate = candidate[2:]
+    if not candidate or " " in candidate:
+        return None
+    if candidate.startswith("/") or any(part == ".." for part in candidate.split("/")):
+        return None
+    if "://" in candidate or candidate.startswith(("-", "@", "#", "$")):
+        return None
+    if any(char in candidate for char in "*?<>|"):
+        return None
+    if "/" not in candidate and not candidate.endswith(_TASK_PATHISH_EXT):
+        return None
+    return candidate
+
+
+def _task_paths_from_body(body: str) -> list[str]:
+    paths: list[str] = []
+    in_tasks = False
+    for line in body.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            in_tasks = stripped.lower().startswith("## tasks")
+            continue
+        if not in_tasks or not re.search(r"\[\s\]", stripped):
+            continue
+        seen: set[str] = set()
+        for match in _TASK_PATH_SPAN.finditer(stripped):
+            if (path := _normalise_task_path(match.group(1))) and path not in seen:
+                seen.add(path)
+                paths.append(path)
+        for match in _TASK_UNQUOTED_PATH.finditer(stripped):
+            if (path := _normalise_task_path(match.group(1))) and path not in seen:
+                seen.add(path)
+                paths.append(path)
+    return paths
+
+
+def _path_is_docs_tests_or_md(path: str) -> bool:
+    normalized = path.replace("\\", "/").lstrip("./")
+    if normalized.endswith(".md"):
+        return True
+    return normalized.startswith("tests/") or normalized.startswith("docs/")
+
+
+def tasks_name_only_docs_tests_or_md(body: str) -> bool:
+    paths = _task_paths_from_body(body)
+    if not paths:
+        return False
+    return all(_path_is_docs_tests_or_md(path) for path in paths)
+
+
+def top_up_item_eligible(issue: dict[str, Any], priority: str) -> bool:
+    """Apply top-up exclusion rules before filing."""
+    if priority == "low":
+        return False
+    if str(issue.get("candidate_scope") or "").strip().lower() == "audit":
+        return False
+    if candidate_is_deadlock_derived(issue):
+        return False
+    return not tasks_name_only_docs_tests_or_md(str(issue.get("body") or ""))
+
+
+def format_top_up_repo_line(
+    repo: str,
+    *,
+    open_count: int,
+    target: int,
+    filed_now: int,
+    agreed_left: int,
+    session_filed: int = 0,
+    session_left: int = 0,
+) -> str:
+    base: str
+    if agreed_left == 0:
+        base = (
+            f"{repo}: open={open_count} target={target} filed_now={filed_now}; "
+            "0 agreed items left to file"
+        )
+    else:
+        base = (
+            f"{repo}: open={open_count} target={target} filed_now={filed_now} "
+            f"agreed_left={agreed_left}"
+        )
+    if session_filed or session_left:
+        base += f"; session_filed={session_filed} session_left={session_left}"
+    return base
+
+
+def _parse_iso_date(value: Any) -> date | None:
+    if not value:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        return None
+
+
+def load_product_session_top_up_items(
+    state_path: Path,
+    *,
+    today: date,
+    allowed_repos: set[str],
+    max_age_days: int = SESSION_TOP_UP_MAX_AGE_DAYS,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Return eligible session queue items and skip notices for stdout."""
+    if not state_path.is_file():
+        return [], []
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"product-sessions unreadable ({state_path}): {exc}")
+        return [], []
+
+    notices: list[str] = []
+    enriched: list[dict[str, Any]] = []
+    seen_queues: set[str] = set()
+    for attempt in state.get("attempts") or []:
+        if not isinstance(attempt, dict) or attempt.get("result") != "finished":
+            continue
+        queue_file = attempt.get("queue_file")
+        if not queue_file:
+            continue
+        queue_path = Path(str(queue_file))
+        queue_key = str(queue_path.resolve() if queue_path.is_file() else queue_path)
+        if queue_key in seen_queues:
+            continue
+        seen_queues.add(queue_key)
+        attempt_date = _parse_iso_date(attempt.get("date"))
+        try:
+            queue_payload = json.loads(queue_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        session_date = _parse_iso_date(queue_payload.get("session_date")) or attempt_date
+        queue_issues = queue_payload.get("issues", [])
+        if not isinstance(queue_issues, list):
+            continue
+        for raw in queue_issues:
+            if not isinstance(raw, dict):
+                continue
+            repo = str(raw.get("repo", ""))
+            title = str(raw.get("title", ""))
+            if not repo or not title:
+                continue
+            if repo not in allowed_repos:
+                notices.append(f"{repo}: {title}: product not in top_up.repositories")
+                continue
+            if session_date is None:
+                continue
+            age = (today - session_date).days
+            if age > max_age_days:
+                notices.append(f"{repo}: {title}: too old")
+                continue
+            priority = candidate_priority(raw)
+            if not top_up_item_eligible(raw, priority):
+                continue
+            labels = [label for label in raw.get("labels", []) if not label.startswith("priority:")]
+            enriched.append(
+                dict(
+                    raw,
+                    priority=priority,
+                    priority_rank=PRIORITY_ORDER[priority],
+                    labels=[*labels, f"priority:{priority}"],
+                    top_up_origin=TOP_UP_ORIGIN_SESSION,
+                    top_up_source_path=queue_path.resolve(),
+                    top_up_session_date=session_date,
+                )
+            )
+    return enriched, notices
+
+
+def merge_top_up_issue_sources(
+    approved: list[dict[str, Any]],
+    session_items: list[dict[str, Any]],
+    *,
+    approved_queue_path: Path,
+) -> list[dict[str, Any]]:
+    """Combine approved and session candidates with origin metadata for ordering."""
+    combined: list[dict[str, Any]] = []
+    for issue in approved:
+        priority = candidate_priority(issue)
+        labels = [label for label in issue.get("labels", []) if not label.startswith("priority:")]
+        combined.append(
+            dict(
+                issue,
+                priority=priority,
+                priority_rank=PRIORITY_ORDER[priority],
+                labels=[*labels, f"priority:{priority}"],
+                top_up_origin=TOP_UP_ORIGIN_APPROVED,
+                top_up_source_path=approved_queue_path.resolve(),
+            )
+        )
+    combined.extend(session_items)
+    return combined
 
 
 def find_semantic_duplicate(
@@ -663,6 +1032,227 @@ def record_authoring_delivery(receipt: dict[str, Any], index: int, url: str) -> 
     )
 
 
+def _top_up_sort_key(item: dict[str, Any]) -> tuple[int, int, int]:
+    session_first = 0 if item.get("top_up_origin") == TOP_UP_ORIGIN_SESSION else 1
+    return (item["priority_rank"], session_first, int(item.get("candidate_index", 0)))
+
+
+def _session_involved_semantic_duplicate(
+    candidate: dict[str, Any],
+    existing_issues: list[dict[str, Any]],
+    selected_this_run: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    from_session = candidate.get("top_up_origin") == TOP_UP_ORIGIN_SESSION
+    semantic_pool = _existing_issues_for_session_semantic(candidate, existing_issues)
+    semantic_existing = find_semantic_duplicate(candidate, semantic_pool)
+    if semantic_existing and from_session:
+        return semantic_existing
+    for picked in selected_this_run:
+        if not find_semantic_duplicate(candidate, [picked]):
+            continue
+        if from_session or picked.get("top_up_origin") == TOP_UP_ORIGIN_SESSION:
+            return picked
+    return None
+
+
+def upload_top_up_issues(
+    issues: list[dict[str, Any]],
+    *,
+    prefix: list[str],
+    apply: bool,
+    top_up: dict[str, Any],
+    ledger_path: Path | None = None,
+    queue_path: Path | None = None,
+    source_cycle: str = "top-up",
+    authoring_dir: Path | None = None,
+    session_skip_notices: list[str] | None = None,
+) -> dict[str, Any]:
+    """File approved and session items for configured repositories up to the open-issue target."""
+    try:
+        from scripts.repo_review_publication.approval_ledger import (
+            finding_id,
+            prepare_top_up_filing,
+            record_prepared_top_up_filing,
+        )
+    except ModuleNotFoundError:  # pragma: no cover
+        from repo_review_publication.approval_ledger import (  # type: ignore[no-redef]
+            finding_id,
+            prepare_top_up_filing,
+            record_prepared_top_up_filing,
+        )
+
+    target = int(top_up["target"])
+    repo_list = list(top_up["repositories"])
+    validate_issue_queue(issues)
+    by_repo: dict[str, list[dict[str, Any]]] = {repo: [] for repo in repo_list}
+    for issue in issues:
+        repo = str(issue.get("repo", ""))
+        if repo not in by_repo:
+            continue
+        if issue.get("top_up_origin") == TOP_UP_ORIGIN_SESSION:
+            if issue.get("priority") and issue.get("priority_rank") is not None:
+                by_repo[repo].append(issue)
+            continue
+        priority = candidate_priority(issue)
+        if not top_up_item_eligible(issue, priority):
+            continue
+        labels = [label for label in issue.get("labels", []) if not label.startswith("priority:")]
+        by_repo[repo].append(
+            dict(
+                issue,
+                priority=priority,
+                priority_rank=PRIORITY_ORDER[priority],
+                labels=[*labels, f"priority:{priority}"],
+                top_up_origin=TOP_UP_ORIGIN_APPROVED,
+                top_up_source_path=(
+                    issue.get("top_up_source_path")
+                    or (queue_path.resolve() if queue_path else None)
+                ),
+            )
+        )
+
+    summary: dict[str, Any] = {
+        "mode": "top-up",
+        "apply": apply,
+        "target": target,
+        "created": [],
+        "skipped_duplicates": [],
+        "would_create": [],
+        "repo_lines": [],
+        "semantic_reports": [],
+    }
+    pending: list[dict[str, Any]] = []
+    pending_filings: list[tuple[str, dict[str, Any]]] = []
+    labels_by_repo: dict[str, list[str]] = {}
+    for notice in session_skip_notices or []:
+        print(notice)
+
+    for repo in repo_list:
+        eligible = sorted(by_repo[repo], key=_top_up_sort_key)
+        existing_issues = fetch_top_up_issues(repo, prefix)
+        open_count = count_open_repo_review_markers(existing_issues)
+        existing_by_title = {item.get("title"): item for item in existing_issues}
+        slots = max(0, target - open_count)
+        selected = 0
+        agreed_left = 0
+        session_filed = 0
+        session_left = sum(
+            1 for item in eligible if item.get("top_up_origin") == TOP_UP_ORIGIN_SESSION
+        )
+        selected_this_run: list[dict[str, Any]] = []
+        if apply and slots:
+            labels_by_repo[repo] = sorted(
+                {label for issue in eligible for label in issue.get("labels", [])}
+            )
+
+        for issue in eligible:
+            title = str(issue["title"])
+            from_session = issue.get("top_up_origin") == TOP_UP_ORIGIN_SESSION
+            existing = find_marker_duplicate(issue, existing_issues) or existing_by_title.get(title)
+            if existing:
+                summary["skipped_duplicates"].append(
+                    {
+                        "repo": repo,
+                        "title": title,
+                        "number": existing.get("number"),
+                        "url": existing.get("url"),
+                    }
+                )
+                if from_session:
+                    session_left -= 1
+                continue
+            session_semantic = _session_involved_semantic_duplicate(
+                issue, existing_issues, selected_this_run
+            )
+            if session_semantic:
+                print(f"{repo}: {title}: duplicate")
+                if from_session:
+                    session_left -= 1
+                else:
+                    agreed_left += 1
+                continue
+            if selected >= slots:
+                if from_session:
+                    print(f"{repo}: {title}: no free place")
+                    session_left -= 1
+                else:
+                    agreed_left += 1
+                continue
+            semantic = find_semantic_duplicate(issue, existing_issues)
+            if semantic:
+                report = (
+                    f"semantic-duplicate: candidate={title!r} existing={semantic.get('title')!r}"
+                )
+                summary["semantic_reports"].append(report)
+                print(report)
+            if apply:
+                source_path = issue.get("top_up_source_path")
+                if source_path:
+                    identity = finding_id(repo, title)
+                    filing = prepare_top_up_filing(
+                        identity=identity,
+                        source_queue_path=Path(source_path),
+                        source_cycle=source_cycle,
+                        authority="repo-review top-up upload",
+                        source_origin=issue["top_up_origin"],
+                    )
+                    pending_filings.append((identity, filing))
+                elif ledger_path is not None:
+                    raise ValueError(f"Top-up filing requires a source queue for {repo}: {title}")
+                pending.append(issue)
+            else:
+                summary["would_create"].append({"repo": repo, "title": title})
+                if not from_session:
+                    agreed_left += 1
+            selected += 1
+            if from_session:
+                if apply:
+                    session_filed += 1
+                session_left -= 1
+            selected_this_run.append(issue)
+            synthetic = {
+                "title": title,
+                "body": body_with_item_marker(repo, title, str(issue["body"])),
+                "labels": [{"name": label} for label in issue["labels"]],
+                "review_evidence_trace": issue.get("review_evidence_trace"),
+                "top_up_origin": issue.get("top_up_origin"),
+            }
+            existing_issues.append(synthetic)
+            existing_by_title[title] = synthetic
+
+        line = format_top_up_repo_line(
+            repo,
+            open_count=open_count,
+            target=target,
+            filed_now=selected if apply else 0,
+            agreed_left=agreed_left,
+            session_filed=session_filed,
+            session_left=session_left,
+        )
+        summary["repo_lines"].append(line)
+
+    for repo, labels in labels_by_repo.items():
+        ensure_labels(repo, labels, prefix)
+    if pending and apply:
+        authored, receipt = author_issue_batch(
+            pending, output_root=authoring_dir or Path("docs/reports/repo-review/prompt-authoring")
+        )
+        summary["authoring"] = receipt
+        for index, issue in enumerate(authored):
+            url = create_issue(issue, prefix)
+            summary["created"].append({"repo": issue["repo"], "title": issue["title"], "url": url})
+            if ledger_path is not None:
+                identity, filing = pending_filings[index]
+                record_prepared_top_up_filing(
+                    ledger_path, identity=identity, issue_url=url, filing=filing
+                )
+                summary["ledger_updated"] = True
+            record_authoring_delivery(receipt, index, url)
+    for line in summary["repo_lines"]:
+        print(line)
+    return summary
+
+
 def upload_issues(
     issues: list[dict[str, Any]],
     *,
@@ -791,13 +1381,46 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--authoring-dir", type=Path, help="Retain optional role bodies and failure manifests here."
     )
+    parser.add_argument(
+        "--feedback",
+        type=Path,
+        default=Path("config/repo_review_feedback.json"),
+        help="Feedback config (top_up block) for --top-up mode.",
+    )
+    parser.add_argument(
+        "--ledger",
+        type=Path,
+        help="Approval ledger for --top-up --apply (default: approval-ledger.json beside the queue).",
+    )
+    parser.add_argument(
+        "--product-sessions",
+        type=Path,
+        help=(
+            "Product session state for --top-up "
+            "(default: docs/reports/repo-review/product-sessions.json)."
+        ),
+    )
+    parser.add_argument(
+        "--top-up",
+        action="store_true",
+        help="Top up open repo-review issues per config/repo_review_feedback.json top_up.",
+    )
     parser.add_argument("--apply", action="store_true", help="Create/edit issues on GitHub.")
+    parser.add_argument("--extend-pick", metavar="ID", help="Upload only this monthly proposal.")
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
+    extend_pick = getattr(args, "extend_pick", None)
+    improvements = args.queue.with_name("improvements.json")
     try:
+        if extend_pick is not None and resolve_extend_pick is None:
+            raise RuntimeError(
+                "--extend-pick requires repo_review_improvements module to be available"
+            )
+        if extend_pick is not None and args.top_up:
+            raise ValueError("cannot pass both --extend-pick and --top-up")
         metadata = json.loads(args.queue.read_text(encoding="utf-8"))
         hold = metadata.get("intake_hold", {})
         if not isinstance(hold, dict):
@@ -810,17 +1433,66 @@ def main() -> int:
             raise ValueError("Owner intake hold active; upload refused before any GitHub mutation")
         if args.apply and metadata.get("approval_scope_conflicts"):
             raise ValueError("Unresolved approved scope conflicts; reconcile before upload")
-        issues = load_queue(args.queue)
-    except ValueError as exc:
+        if extend_pick is not None:
+            picked_issue = resolve_extend_pick(improvements, extend_pick, date.today())
+            issues = [picked_issue]
+            if args.repo and picked_issue["repo"] not in args.repo:
+                raise ValueError(f"{extend_pick} is outside the requested repository filter")
+            validate_issue_queue(issues)
+            summary = upload_issues(
+                issues,
+                prefix=shlex.split(args.gh_prefix),
+                apply=args.apply,
+                repo_filter=set(args.repo) if args.repo else None,
+                authoring_dir=getattr(args, "authoring_dir", None),
+            )
+            if args.apply and (summary["created"] or summary["skipped_duplicates"]):
+                record_extend_pick(improvements, extend_pick)
+        else:
+            issues = load_queue(args.queue)
+            if args.top_up:
+                top_up = load_top_up_config(args.feedback)
+                if args.repo:
+                    allowed = set(args.repo)
+                    top_up = {
+                        **top_up,
+                        "repositories": [
+                            repo for repo in top_up["repositories"] if repo in allowed
+                        ],
+                    }
+                sessions_path = args.product_sessions or DEFAULT_PRODUCT_SESSIONS_STATE
+                session_items, session_notices = load_product_session_top_up_items(
+                    sessions_path,
+                    today=date.today(),
+                    allowed_repos=set(top_up["repositories"]),
+                )
+                combined = merge_top_up_issue_sources(
+                    issues,
+                    session_items,
+                    approved_queue_path=args.queue,
+                )
+                summary = upload_top_up_issues(
+                    combined,
+                    prefix=shlex.split(args.gh_prefix),
+                    apply=args.apply,
+                    top_up=top_up,
+                    ledger_path=args.ledger or args.queue.with_name("approval-ledger.json"),
+                    queue_path=args.queue,
+                    source_cycle=str(metadata.get("generated_on") or "top-up"),
+                    authoring_dir=getattr(args, "authoring_dir", None),
+                    session_skip_notices=session_notices,
+                )
+            else:
+                summary = upload_issues(
+                    issues,
+                    prefix=shlex.split(args.gh_prefix),
+                    apply=args.apply,
+                    repo_filter=set(args.repo) if args.repo else None,
+                    authoring_dir=getattr(args, "authoring_dir", None),
+                )
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    summary = upload_issues(
-        issues,
-        prefix=shlex.split(args.gh_prefix),
-        apply=args.apply,
-        repo_filter=set(args.repo) if args.repo else None,
-        authoring_dir=getattr(args, "authoring_dir", None),
-    )
     print(json.dumps(summary, indent=2))
     return 0
 

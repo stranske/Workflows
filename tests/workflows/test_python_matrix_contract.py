@@ -21,6 +21,7 @@ GATES = (
 ENV = Path(".github/workflows/ci-python-versions.env")
 REUSABLE = Path(".github/workflows/reusable-10-ci-python.yml")
 VERSIONS = {"3.13", "3.14"}
+GATE_VERSIONS = VERSIONS | {"3.15"}
 
 
 def _load(path: Path) -> dict:
@@ -46,7 +47,7 @@ def test_gate_matrix_and_workload(path: Path) -> None:
     gate = _load(path)["jobs"]["python-ci"]
     inputs = gate["with"]
     versions = json.loads(inputs["python-versions"])
-    assert len(versions) == 2 and set(versions) == VERSIONS, f"{path}: matrix={versions}"
+    assert len(versions) == 3 and set(versions) == GATE_VERSIONS, f"{path}: matrix={versions}"
     assert inputs["primary-python-version"] == "3.14", str(path)
     assert inputs["coverage-python-version"] == "3.14", str(path)
     assert inputs.get("changed-files-json", "[]") == "[]", f"{path}: keep full-suite selection"

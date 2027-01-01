@@ -661,6 +661,122 @@ test('fallback dispatch failure retains rerun refusal and prints both failures',
   assert.ok(api.logs.includes('seal: stranske/Ready#4104 gate request failed: 404 dispatch denied'));
 });
 
+test('a Gate that ended in startup_failure asks for a base refresh', async t => {
+  // Real Pension-Data#1171 run 51906120512: attempt 50 ended startup_failure,
+  // leaving no resolver job, so freshness was "unproven" on every later pass.
+  const { PASSING_GATE_MAX_ATTEMPT, GATE_BASE_REFRESH_STATUS } = require('../consumer_sync/maint71_merge_sync_prs');
+  const api = sealedGateHarness(t);
+  api.state.runs = [{ ...api.run, id: 51906120512, run_attempt: 50, conclusion: 'startup_failure',
+    run_started_at: '2026-10-17T10:00:00Z' }];
+  api.state.jobs = [];
+  const result = await requestSealedGate(api.args);
+  assert.equal(GATE_BASE_REFRESH_STATUS, 'base_refresh_required');
+  assert.equal(result.mode, 'failed');
+  assert.equal(result.status, GATE_BASE_REFRESH_STATUS);
+  assert.notEqual(result.status, 'unknown');
+  assert.equal(result.run_id, 51906120512);
+  assert.equal(result.attempt, 50);
+  assert.equal(result.max_attempt, PASSING_GATE_MAX_ATTEMPT);
+  assert.equal(result.drainable, 0);
+  assert.equal(api.reruns.length, 0, 'a startup_failure is never re-run on the same head');
+  assert.equal(api.dispatches.length, 0);
+  assert.ok(api.logs.includes(`seal: stranske/Ready#4104 gate run=51906120512 conclusion=startup_failure `
+    + `attempt=50/${PASSING_GATE_MAX_ATTEMPT} drainable=0`));
+  // An early startup_failure also has no resolver; it asks for the refresh too.
+  api.state.runs = [{ ...api.run, run_attempt: 1, conclusion: 'startup_failure' }];
+  assert.equal((await requestSealedGate(api.args)).status, GATE_BASE_REFRESH_STATUS);
+  assert.equal(api.reruns.length, 0);
+});
+
+test('a passing Gate re-run on one head is bounded and the bound asks for a base refresh', async t => {
+  const { PASSING_GATE_MAX_ATTEMPT, CANCELLED_GATE_MAX_ATTEMPT: cancelledBound, GATE_BASE_REFRESH_STATUS }
+    = require('../consumer_sync/maint71_merge_sync_prs');
+  assert.ok(PASSING_GATE_MAX_ATTEMPT > cancelledBound && PASSING_GATE_MAX_ATTEMPT < 50);
+  const api = sealedGateHarness(t);
+  // A pre-seal success below the bound is re-run once to evaluate the new seal.
+  api.state.runs = [{ ...api.run, conclusion: 'success', run_attempt: PASSING_GATE_MAX_ATTEMPT - 1,
+    run_started_at: '2026-10-17T10:00:00Z' }];
+  api.state.jobs = [{ id: 1, name: 'resolve Gate PR context', head_sha: api.run.head_sha,
+    run_attempt: PASSING_GATE_MAX_ATTEMPT - 1, status: 'completed', conclusion: 'success',
+    started_at: '2026-10-17T10:00:00Z', completed_at: '2026-10-17T10:00:00Z' }];
+  assert.equal((await requestSealedGate(api.args)).mode, 'rerun');
+  assert.ok(api.logs.includes(`seal: stranske/Ready#4104 gate run=4105 conclusion=success `
+    + `attempt=${PASSING_GATE_MAX_ATTEMPT - 1}/${PASSING_GATE_MAX_ATTEMPT} drainable=1`));
+  // At the bound, no rerun: the refresh's new head resets the count.
+  api.state.runs[0].run_attempt = PASSING_GATE_MAX_ATTEMPT;
+  api.state.jobs[0].run_attempt = PASSING_GATE_MAX_ATTEMPT;
+  const result = await requestSealedGate(api.args);
+  assert.equal(result.status, GATE_BASE_REFRESH_STATUS);
+  assert.equal(result.drainable, 0);
+  assert.equal(api.reruns.length, 1);
+  assert.ok(api.logs.includes(`seal: stranske/Ready#4104 gate run=4105 conclusion=success `
+    + `attempt=${PASSING_GATE_MAX_ATTEMPT}/${PASSING_GATE_MAX_ATTEMPT} drainable=0`));
+  // A Gate that already evaluated the current seal is accepted, never refreshed.
+  api.state.runs[0].run_started_at = '2026-10-17T11:00:01Z';
+  api.state.jobs[0].started_at = '2026-10-17T11:00:01Z';
+  api.state.jobs[0].completed_at = '2026-10-17T11:00:01Z';
+  assert.deepEqual(await requestSealedGate(api.args), { mode: 'existing', run_id: 4105 });
+});
+
+test('base_refresh_required status dispatches forced restage once with context', async t => {
+  const { PASSING_GATE_MAX_ATTEMPT, GATE_BASE_REFRESH_STATUS } = require('../consumer_sync/maint71_merge_sync_prs');
+  const api = sealedGateHarness(t);
+  api.args.context = { repo: { owner: 'stranske', repo: 'Workflows' },
+    payload: { repository: { default_branch: 'main' } } };
+  const { formatDeliveryRecord } = require('../sync_pr_lease_contract');
+  let body = formatDeliveryRecord({ source_commit: 'a'.repeat(40), plan_id: 'sha256:plan',
+    durable_issue_url: 'https://github.com/stranske/Workflows/issues/4117', generation: 'gen',
+    repository: 'stranske/Ready', desired_tree_hash: 'tree', lease_expires_at: '2026-10-20T00:00:00Z' });
+  const forced = [], writes = [], comments = [];
+  const baseRetry = api.args.withRetry;
+  api.args.withRetry = (callback, config) => baseRetry(client => {
+    const actions = client.rest.actions;
+    const list = actions.listWorkflowRuns;
+    const dispatch = actions.createWorkflowDispatch;
+    actions.getWorkflowRun = async () => ({ data: { status: 'in_progress' } });
+    actions.listWorkflowRuns = params => params.workflow_id === 'maint-68-sync-consumer-repos.yml'
+      ? { data: { workflow_runs: [{ id: 5001, event: 'workflow_dispatch', head_branch: 'main',
+        created_at: new Date().toISOString(), display_title: 'Maint 68 canary source=abc candidates=stranske/Ready dry=false' }] } }
+      : list(params);
+    actions.createWorkflowDispatch = params => {
+      if (params.workflow_id !== 'maint-68-sync-consumer-repos.yml') return dispatch(params);
+      forced.push(params);
+      return { status: 204 };
+    };
+    client.rest.pulls = {
+      get: async () => ({ data: { state: 'open', head: { sha: api.args.pr.head.sha }, body } }),
+    };
+    client.rest.users = { getAuthenticated: async () => ({ data: { login: 'stranske' } }) };
+    client.rest.issues = {
+      listComments: async () => ({ data: comments }),
+      createComment: async params => { comments.push({ body: params.body, user: { login: 'stranske' } }); writes.push(params); return { data: {} }; },
+    };
+    client.rest.repos = { getCommit: async () => ({ data: { commit: {
+      verification: { verified: true, reason: 'valid' },
+      message: `Plan scope: source-delta\nScope base SHA: ${'b'.repeat(40)}\n`,
+    } } }) };
+    return callback(client);
+  });
+  api.state.runs = [{ ...api.run, conclusion: 'success', run_attempt: PASSING_GATE_MAX_ATTEMPT,
+    run_started_at: '2026-10-17T10:00:00Z' }];
+  api.state.jobs = [{ id: 1, name: 'resolve Gate PR context', head_sha: api.run.head_sha,
+    run_attempt: PASSING_GATE_MAX_ATTEMPT, status: 'completed', conclusion: 'success',
+    started_at: '2026-10-17T10:00:00Z', completed_at: '2026-10-17T10:00:00Z' }];
+  const result = await requestSealedGate(api.args);
+  assert.equal(result.status, GATE_BASE_REFRESH_STATUS);
+  assert.deepEqual(result.forced_restage, { state: 'requested', run_id: 5001, head_sha: 'd'.repeat(40) });
+  assert.equal(forced.length, 1);
+  assert.equal(forced[0].inputs.force, 'true');
+  assert.equal(forced[0].inputs.repos, 'stranske/Ready');
+  assert.equal(forced[0].inputs.phase, 'canary');
+  assert.equal(forced[0].inputs.scope_head_sha, 'a'.repeat(40));
+  assert.equal(forced[0].inputs.scope_base_sha, 'b'.repeat(40));
+  assert.ok(api.logs.includes(`seal: stranske/Ready#4104 gate run=4105 conclusion=success attempt=${PASSING_GATE_MAX_ATTEMPT}/${PASSING_GATE_MAX_ATTEMPT} drainable=0`));
+  assert.ok(api.logs.includes('seal: stranske/Ready#4104 rerun refused; forced restage requested run=5001'));
+  assert.equal((await requestSealedGate(api.args)).forced_restage.state, 'already-requested');
+  assert.equal(forced.length, 1);
+});
+
 test('missing PR Gate uses dispatch fallback; unreadable history fails closed', async t => {
   const api = sealedGateHarness(t);
   api.state.lookupError = true;
@@ -1298,7 +1414,7 @@ test('review routing finds the latest source PR behind direct commits across his
   assert.equal(api.comments.length, 1, 'the PR comment must still be deduplicated on retry');
 });
 
-async function assertExecutorCanaryRefresh(t, state, { refreshDispatchStatus, overlappingBlockers = false, guardRecovery = false } = {}) {
+async function assertExecutorCanaryRefresh(t, state, { refreshDispatchStatus, overlappingBlockers = false, guardRecovery = false, keptProductEdit = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `maint71-${state}-canary-`));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const repository = require('../../../config/consumer_sync_canaries.json').canaries[0].repo;
@@ -1346,6 +1462,12 @@ async function assertExecutorCanaryRefresh(t, state, { refreshDispatchStatus, ov
       lease_expires_at: '2099-01-01T00:00:00Z', delivery_state: neverSealed ? 'staging' : reviewRecovery ? 'reviewing' : sealRecovery ? 'sealed' : preseal ? 'staging' : 'sealed',
       sealed_at: neverSealed ? '' : observed, sealed_head_sha: neverSealed ? '' : sealRecovery && !alreadySealed ? 'f'.repeat(40) : head, review_started_at: neverSealed ? '' : reviewStarted,
     }) };
+  if (keptProductEdit) {
+    candidate.body += '\n\n### Product edits kept or merged\n\n'
+      + '| Product | File | Action | Last product commit |\n'
+      + '| --- | --- | --- | --- |\n'
+      + `| ${repository} | \`scripts/shared.js\` | kept | \`${head}\` |\n`;
+  }
   const reruns = [], dispatches = [], updates = [], summaries = [], failures = [], merges = [], tipReads = [];
   const gateReads = [], labelWrites = [];
   const github = { rest: {
@@ -1770,6 +1892,15 @@ for (const refreshDispatchStatus of [undefined, 403]) {
 for (const state of ['seal_never_staging', 'seal_never_real_failure', 'seal_never_rerun_refused', 'seal_already_rerun_refused', 'seal_mismatch', 'seal_real_failure', 'seal_already_current', 'seal_already_delivery', 'seal_already_behind', 'seal_already_green', 'seal_already_422', 'seal_already_404', 'seal_review_settled', 'seal_review_wait', 'seal_review_threads', 'seal_drained']) {
   test(`seal recovery ${state} preserves real check blockers`, async (t) => assertExecutorCanaryRefresh(t, state));
 }
+
+test('kept product edits do not block integration staging', async (t) =>
+  assertExecutorCanaryRefresh(t, 'preseal_gate', { keptProductEdit: true }));
+
+test('kept product edits do not block sealing after reviewer settlement', async (t) =>
+  assertExecutorCanaryRefresh(t, 'seal_review_settled', { keptProductEdit: true }));
+
+test('kept product edits do not block final promotion', async (t) =>
+  assertExecutorCanaryRefresh(t, 'aged_green', { keptProductEdit: true }));
 
 test('exact pre-seal Gate failure advances only to the existing seal lifecycle', async (t) =>
   assertExecutorCanaryRefresh(t, 'preseal_gate'));
@@ -3620,6 +3751,27 @@ test('promotion hold names each missing canary and whether its Gate drain is in 
     status: 'checks_failed' }]), [{ repo: 'stranske/Template', drainable: false, state: 'checks_failed' }]);
   assert.deepEqual(missingCanaryDrains(canaries, [...evidence, { ...evidence[0], repo: 'stranske/Template' }], []), [],
     'a fully evidenced set has nothing missing');
+});
+
+test('a plan with a missing canary is not sealed for promotion', () => {
+  const { buildCanaryPromotionEvidence } = require('../consumer_sync/maint71_merge_sync_prs');
+  const planId = `sha256:${'a'.repeat(64)}`;
+  const sourceCommit = 'b'.repeat(40);
+  const expectedCanaries = ['stranske/Ready', 'stranske/Travel-Plan-Permission'];
+  const built = buildCanaryPromotionEvidence([{
+    repo: 'stranske/Ready',
+    plan_id: planId,
+    plan_scope: 'full',
+    scope_base_sha: '',
+    source_commit: sourceCommit,
+    head_sha: 'c'.repeat(40),
+    pr: 1,
+    evidence_source: 'open-candidate',
+    required_check_state: 'success',
+    active_review_thread_count: 0,
+  }], expectedCanaries);
+  assert.equal(built.ok, false);
+  assert.match(built.errors.join(','), /missing_canary_evidence:stranske\/Travel-Plan-Permission/);
 });
 
 for (const state of ['producer_success_red', 'producer_success_staging']) {
@@ -5548,7 +5700,7 @@ test('canary review routing resolves synced directory files and skips consumer-o
   const { parseManifestSyncedSourceEntries } = require('../consumer_sync/sync_pr_merge_contract');
   const manifestEntries = parseManifestSyncedSourceEntries(`
 scripts:
-  - source: overrides/pr46-legacy
+  - source: overrides/sample-pilot
     source_tree: template
     target: .github/workflows
     is_directory: true

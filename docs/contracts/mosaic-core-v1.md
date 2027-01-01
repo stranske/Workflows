@@ -36,7 +36,8 @@ serialization. Consumers must not treat a changed value as the same fact.
 
 A Discrepancy carries the same join coordinates, including optional `period`.
 Its `fact_ids` are unique and nonempty. An optional `statements` array holds one
-object per producer, each with `producer`, `as_of`, `unit`, `values` (the statement's
+object per compared statement (one per producer, or several for a producer whose
+same-date statements disagree), each with `producer`, `as_of`, `unit`, `values` (the statement's
 values in step order) and `fact_ids` (the facts those values came from, in the same
 order); every id in a statement's `fact_ids` also appears in the record's `fact_ids`.
 `numeric_delta`, `sign_conflict`, and `narrative_conflict` require at least two
@@ -71,12 +72,61 @@ and `entity_ref: fund:synthetic_alpha` joins the synthetic fact fixture. The
 Doc-Lineage `fact_key_map` artifact maps each `variable_id` to its original
 `ontology_key` and `entity_ref`; it does not infer or silently rewrite identity.
 
+### Canonical discrepancy identity
+
+A discrepancy ID is injective compact JSON of `[fact_key, entity_ref, period_key]`.
+The canonical period key is `["quarter", year, quarter]` using the shared
+`period_chronology_key` normalizer, or `["raw", exact_label]` for unsupported
+periods. For example, `2025Q1`, `2025-Q1`, and `Q1 2025` all yield
+`["performance.irr","fund:alpha",["quarter",2025,1]]` for the same fact key and
+entity. Quarter aliases and input permutations therefore identify the same
+discrepancy; unsupported labels remain distinct and retain their exact text,
+including whitespace and characters requiring JSON escaping. The display `period`
+is the lexicographically smallest original label in its group and does not define
+identity. Values and evidence IDs retain their pairwise associations in input order.
+
+Compatibility: IDs previously serialized the first raw period label. Persisted
+review state or links keyed to those IDs need explicit migration/recomputation
+from the original fact group; old IDs are not silently treated as equivalent.
+Thresholds, grouping rules and thesis verdicts are unchanged.
+
+### Evidence references
+
 `primary_evidence_id` and `evidence_ids` reference separately validated
 `evidence-object/v1` records. Importers must verify reference existence, the
 fact/claim associations, and primary-document locators. This single-record
 schema cannot enforce cross-artifact referential integrity. Preserve evidence
 `method`, a present `excerpt` (text or explicit null), and page locators for
 paginated sources; an evidence ID alone is not proof of a navigable source.
+
+### Importer latest-statement comparison (manager-mosaic)
+
+The generic join above requires the same normalized `period` on both sides. An
+absent period is not a wildcard, so two facts with the same `fact_key` and
+`entity_ref` but different reporting dates are not a generic discrepancy pair.
+
+`mosaic-import` applies a separate, documented rule for management-fee
+statements: it groups tracked variables by `(entity_ref, ontology_key)`, keeps
+each producer's latest statement by greatest `as_of` (ties break on
+`document_id`), and compares those latest value lists pairwise. That comparison
+does **not** require matching `as_of` dates.
+
+Two comparison modes drive discrepancy output:
+
+| Mode | When it applies | Example |
+| --- | --- | --- |
+| `same_date` | Compared latest statements share the same `as_of` | Two producers both report 1.75% vs 1.25% on 2025-02-26. |
+| `cross_date` | Compared latest statements use different `as_of` dates | One producer reports on 2025-02-26 and another on 2025-01-23. |
+
+Unequal comparable statements are flagged under the modes where the numeric
+comparison fails. A single `numeric_delta` discrepancy lists `comparison_bases`
+with `same_date`, `cross_date`, or both, and carries each producer's original
+`as_of`, values, and linked fact IDs. The render-store thesis names the mode
+(for example, `Sources differ in cross-date comparisons.`). Equal latest
+statements agree across dates and do not emit a numeric discrepancy solely
+because the dates differ. Different `entity_ref` values or different
+`ontology_key` values are never compared; a single import batch must not mix
+unrelated funds.
 
 ## Manifest and delivery
 
@@ -95,13 +145,11 @@ contract delivery. No template-owned duplicate schema is maintained.
 Declare `mosaic-core/v1` in an active consumer registry entry's `ingests` list
 and pass one record to `scripts/validate_run_contract.py`. The production
 validator checks all four record types and enforces `checked_at` date-time
-format. In a consumer checkout, install the standalone validator dependencies
-explicitly: `python -m pip install jsonschema rfc3339-validator rfc3986-validator`.
-The consumer's `.[dev]` extra does not necessarily include them. The Workflows
-source development environment and reusable backplane conformance workflow
-provide these dependencies separately. The RFC 3339 checker is required, not
-an optional validation step. Existing satellite schema validation behavior is
-unchanged.
+format. Date-times are always checked. The validator applies the RFC 3339 rule
+itself when `rfc3339-validator` is not installed, so a consumer checkout needs
+only `jsonschema` for this contract. The consumer's `.[dev]` extra does not
+necessarily include it: `python -m pip install jsonschema`. Existing satellite
+schema validation behavior is unchanged.
 
 ## Workflows source validation evidence
 

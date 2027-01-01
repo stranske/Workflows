@@ -188,16 +188,45 @@ function isRateLimitError(error) {
   return Number.isFinite(remaining) && remaining <= 0;
 }
 
+function parseRetryAfterMs(headers) {
+  const trimmed = String(headers['retry-after'] ?? '').trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (/^\d+$/.test(trimmed)) {
+    return Number(trimmed) * 1000;
+  }
+  const retryAt = Date.parse(trimmed);
+  return Number.isFinite(retryAt) ? Math.max(0, retryAt - Date.now()) : null;
+}
+
 function isSecondaryRateLimitError(error) {
   if (!error) {
     return false;
   }
   const status = error.status || error?.response?.status;
-  if (status !== 403) {
+  if (status !== 403 && status !== 429) {
     return false;
   }
-  const message = String(error.message || error?.response?.data?.message || '').toLowerCase();
-  return message.includes('secondary rate limit') || message.includes('abuse');
+  const message = [error.message, error?.response?.data?.message]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  if (message.includes('secondary rate limit') || message.includes('abuse')) {
+    return true;
+  }
+  if (status === 429) {
+    const headers = normaliseHeaders(error?.response?.headers || error?.headers);
+    const remaining = parseInt(headers['x-ratelimit-remaining'], 10);
+    if (Number.isFinite(remaining) && remaining > 0) {
+      return true;
+    }
+    const isPrimaryExhausted = Number.isFinite(remaining) && remaining <= 0;
+    if (!isPrimaryExhausted && !message.includes('api rate limit exceeded') && parseRetryAfterMs(headers) !== null) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isIntegrationPermissionError(error) {
@@ -352,6 +381,7 @@ async function withRetry(fn, options = {}) {
   let lastError;
   let currentGithub = github;
   let currentTokenSource = tokenSource;
+  const exhaustedSources = new Set();
   const octokitFactory = resolveOctokitFactory({ github, getOctokit, Octokit });
 
   async function switchToken(reason) {
@@ -366,7 +396,7 @@ async function withRetry(fn, options = {}) {
         capabilities,
         preferredType,
         preferredSource,
-        excludeSources: currentTokenSource ? [currentTokenSource] : [],
+        excludeSources: [...exhaustedSources],
         task,
         minRemaining,
         rateResource,
@@ -481,8 +511,13 @@ async function withRetry(fn, options = {}) {
 
       // Switch tokens on primary rate limit exhaustion
       if (rateLimitError && !secondaryRateLimit) {
+        if (currentTokenSource) {
+          exhaustedSources.add(currentTokenSource);
+        }
         const switched = await switchToken('primary');
         if (switched) {
+          // Token rotation is not a backoff retry; do not consume an attempt.
+          attempt--;
           continue;
         }
         // Primary rate limit exhausted and no alternative token found -> FAIL FAST
@@ -544,6 +579,19 @@ async function withRetry(fn, options = {}) {
         throw error;
       }
 
+      const retryAfterMs = secondaryRateLimit ? parseRetryAfterMs(headers) : null;
+      if (retryAfterMs !== null && retryAfterMs > maxDelay) {
+        logWithCore(core, 'warning',
+          `Secondary rate limit requested a ${retryAfterMs}ms wait, exceeding maxDelay (${maxDelay}ms).`);
+        recordRateLimitIncident(error, options, {
+          task,
+          tokenSource: currentTokenSource,
+          errorCategory: 'secondary_rate_limit',
+          reroute: 'bounded_backoff_exhausted',
+        });
+        throw error;
+      }
+
       // Calculate delay with exponential backoff
       const baseDelay = secondaryRateLimit
         ? initialDelay * 2  // Secondary rate limits need longer delays
@@ -556,7 +604,10 @@ async function withRetry(fn, options = {}) {
 
       // Add jitter to prevent thundering herd
       const jitter = Math.random() * 0.3 * delay;
-      const actualDelay = delay + jitter;
+      const backoffDelay = delay + jitter;
+      const actualDelay = retryAfterMs === null
+        ? backoffDelay
+        : Math.max(retryAfterMs, Math.min(backoffDelay, maxDelay));
 
       const retryReason = secondaryRateLimit
         ? 'secondary rate limit'

@@ -594,6 +594,59 @@ def test_text_pins_skip_comments_and_marked_lines() -> None:
     assert cmp.collect_text_pins("x: gemini-4-argon\n", "x.yml", "api")[0].provider == "google"
 
 
+def test_corpus_trial_ref_rejects_detached_head(monkeypatch) -> None:
+    monkeypatch.delenv("GITHUB_HEAD_REF", raising=False)
+    monkeypatch.delenv("GITHUB_REF_NAME", raising=False)
+
+    def fake_run(cmd, **kwargs):  # noqa: ARG001
+        if cmd[:3] == ["git", "rev-parse", "--abbrev-ref"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="HEAD\n")
+        return subprocess.CompletedProcess(cmd, 1)
+
+    monkeypatch.setattr(cmp.subprocess, "run", fake_run)
+    assert cmp._corpus_trial_ref() == "<branch-or-tag>"
+
+
+def test_corpus_trial_ref_uses_github_ref_name(monkeypatch) -> None:
+    monkeypatch.delenv("GITHUB_HEAD_REF", raising=False)
+    monkeypatch.setenv("GITHUB_REF_NAME", "orch/issue-6490")
+    assert cmp._corpus_trial_ref() == "orch/issue-6490"
+
+
+def test_corpus_trial_ref_git_unavailable(monkeypatch) -> None:
+    monkeypatch.delenv("GITHUB_HEAD_REF", raising=False)
+    monkeypatch.delenv("GITHUB_REF_NAME", raising=False)
+
+    def boom(*_a, **_k):
+        raise OSError("git missing")
+
+    monkeypatch.setattr(cmp.subprocess, "run", boom)
+    assert cmp._corpus_trial_ref() == "<branch-or-tag>"
+
+
+def test_selection_corpus_operator_hints_empty_without_selection_items() -> None:
+    assert cmp.selection_corpus_operator_hints([{"kind": "file", "successor": "x"}]) == []
+
+
+def test_selection_corpus_operator_hints_include_dispatch_runbook(monkeypatch) -> None:
+    monkeypatch.setenv("GITHUB_HEAD_REF", "orch/issue-6490")
+    stale = [
+        {
+            "kind": "selection",
+            "provider": "anthropic",
+            "successor": "claude-sonnet-5-6",
+            "location": "config/model_registry.json:selections[1].model_id",
+        }
+    ]
+    lines = cmp.selection_corpus_operator_hints(stale)
+    joined = "\n".join(lines)
+    assert "verifier_corpus_trial_status.py" in joined
+    assert "dispatch_verifier_corpus_trial.py" in joined
+    assert "--ref orch/issue-6490" in joined
+    assert "anthropic:claude-sonnet-5-6" in joined
+    assert "--print-runbook" in joined
+
+
 def test_screen_list_incumbent_follows_the_selection_not_its_own_task() -> None:
     """A paired-screen list must name the incumbent; only the selection pin reports it stale."""
     screen = "scripts/model_eval/run_model_eval_cli_screen.py"
@@ -735,7 +788,7 @@ def test_real_manifest_leaves_create_only_slots_to_the_consumer() -> None:
     manifest = yaml.safe_load((REPO_ROOT / ".github" / "sync-manifest.yml").read_text())
     files, _ = cmp.manifest_synced_paths(manifest, "stranske/Counter_Risk")
     assert "config/llm_slots.json" not in files
-    assert "scripts/langchain/pr_verifier.py" in files
+    assert "scripts/langchain/verifier_config.py" in files
 
 
 def _write(path: Path, text: str) -> None:
@@ -798,6 +851,44 @@ def test_fleet_pins_are_checked_and_every_unknown_is_reported(tmp_path: Path) ->
     assert fleet["repos"]["stranske/Beta"]["read"] is False
     assert fleet["repos_not_read"] == ["stranske/Beta"]
     assert fleet["summary"] == ("fleet: 1 stale of 2 pins in 1 of 2 repos read; 3 declaration gaps")
+
+
+def test_fleet_json_literals_beside_a_structured_pin_are_checked(tmp_path: Path) -> None:
+    """One pin with a provider must not hide the other model ids in the same JSON file (#6725)."""
+    slots = {
+        "slots": [{"provider": "openai", "model": "gpt-5.4-mini", "why": "was gpt-4o-mini"}],
+        "default": {"model": "gpt-4o-mini"},
+        "fallbacks": ["gpt-5.4-mini", "claude-haiku-4-5"],
+        "limits": {"gpt-4o-mini": 5},
+        "notes": {"model": "gpt-4o-mini"},  # an object is not prose
+        "prices": {"gpt-4o-mini": "model-pin: not-a-pin (listing)"},
+        "backup": {"provider": "github-models", "model": "gpt-4o-mini"},
+    }
+    _write(tmp_path / "Alpha" / "config" / "llm_slots.json", json.dumps(slots))
+    config = {
+        "schema": cmp.FLEET_SCHEMA,
+        "repos": {"stranske/Alpha": {"pin_sources": {"config/llm_slots.json": "api"}}},
+    }
+    fleet = cmp.evaluate_fleet(tmp_path, config, {}, _FLEET_REGISTRY, _FLEET_DISCOVERY)
+    alpha = fleet["repos"]["stranske/Alpha"]
+    # Maint 77 closes the repository's issue only at zero stale pins.
+    assert alpha["stale_count"] == 4
+    assert sorted((item["location"], item["successor"]) for item in alpha["stale"]) == [
+        ("config/llm_slots.json:default.model", "gpt-5.4-mini"),
+        ("config/llm_slots.json:fallbacks[1]", "claude-haiku-5-5"),
+        ("config/llm_slots.json:limits.gpt-4o-mini", "gpt-5.4-mini"),
+        ("config/llm_slots.json:notes.model", "gpt-5.4-mini"),
+    ]
+    # The structured pin is counted once; the one with no catalog here stays unchecked.
+    assert alpha["pins_checked"] == 6
+    assert [item["provider"] for item in alpha["unchecked"]] == ["github-models"]
+
+
+def test_fleet_json_that_does_not_parse_is_read_as_text(tmp_path: Path) -> None:
+    _write(tmp_path / "bad.json", '{"model": "gpt-4o-mini",\n')
+    pins, missing = cmp.collect_fleet_pins(tmp_path, {"bad.json": "api"})
+    assert missing == []
+    assert [(pin.path, pin.model_id) for pin in pins] == [("L1", "gpt-4o-mini")]
 
 
 def test_drained_fleet_prints_zero_and_closes_nothing_it_did_not_read(tmp_path: Path) -> None:

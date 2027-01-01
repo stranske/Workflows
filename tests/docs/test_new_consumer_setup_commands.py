@@ -24,8 +24,11 @@ _GH_FIELD_RE = re.compile(r'-f\s+(\w+)=(?:"([^"]*)"|(\S+))')
 def _maint68_dry_run_command_block(text: str) -> str:
     marker = 'gh workflow run "Maint 68 Sync Consumer Repos"'
     start = text.index(marker)
-    end = text.index("```", start)
-    return text[start:end]
+    lines = text[start:].splitlines()
+    for index, line in enumerate(lines):
+        if not line.endswith("\\"):
+            return "\n".join(lines[: index + 1])
+    raise ValueError("unterminated Maint 68 command")
 
 
 def _parse_gh_fields(block: str) -> dict[str, str]:
@@ -35,7 +38,7 @@ def _parse_gh_fields(block: str) -> dict[str, str]:
     return fields
 
 
-def _compiled_plan() -> dict:
+def _compiled_plan(output_path: Path) -> dict:
     subprocess.check_call(
         [
             sys.executable,
@@ -43,11 +46,11 @@ def _compiled_plan() -> dict:
             "--manifest",
             str(MANIFEST),
             "--output-json",
-            "/tmp/plan.json",
+            str(output_path),
         ],
         cwd=ROOT,
     )
-    return json.loads(Path("/tmp/plan.json").read_text(encoding="utf-8"))
+    return json.loads(output_path.read_text(encoding="utf-8"))
 
 
 def _documented_helper_paths(text: str) -> list[str]:
@@ -57,7 +60,7 @@ def _documented_helper_paths(text: str) -> list[str]:
     return re.findall(r"at `(scripts/[^`]+|tools/[^`]+)`", section)
 
 
-def test_documented_sync_command_is_accepted() -> None:
+def test_documented_sync_command_is_accepted(tmp_path: Path) -> None:
     checklist = CHECKLIST.read_text(encoding="utf-8")
     block = _maint68_dry_run_command_block(checklist)
     fields = _parse_gh_fields(block)
@@ -66,12 +69,11 @@ def test_documented_sync_command_is_accepted() -> None:
     repos = [repo.strip() for repo in repos_raw.split(",") if repo.strip()]
     assert repos == [EXAMPLE_REPO]
 
-    phase = fields["phase"]
-    assert phase == "preview"
+    phase = fields.get("phase", "canary")  # Maint 68's workflow_dispatch default.
 
     registered = extract_repos(MAINT_68)
     canaries = json.loads(CANARY_CONFIG.read_text(encoding="utf-8"))["canaries"]
-    plan = _compiled_plan()
+    plan = _compiled_plan(tmp_path / "plan.json")
 
     result = select_phase(
         plan,
@@ -80,11 +82,13 @@ def test_documented_sync_command_is_accepted() -> None:
         canaries=canaries,
         selected_repos=repos,
     )
-    assert result["phase"] == phase
+    assert result["phase"] == "preview"
     prospective_repos = {row["repo"] for row in result["prospective_diffs"]}
     assert repos[0] in prospective_repos
 
-    helper_paths = _documented_helper_paths(checklist)
+
+def test_documented_helper_paths_exist() -> None:
+    helper_paths = _documented_helper_paths(CHECKLIST.read_text(encoding="utf-8"))
     assert helper_paths == [
         "scripts/sync_test_dependencies.py",
         "tools/resolve_mypy_pin.py",

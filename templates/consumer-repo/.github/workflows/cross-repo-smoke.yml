@@ -13,9 +13,6 @@
 # Public dependency checkouts can use the read-only job token.
 # For a private dependency, provide CROSS_REPO_TOKEN with read access to that repo.
 #
-# NOTE: Do NOT add a top-level 'permissions:' block here. It causes startup_failure
-# when calling reusable workflows. The reusable workflow defines its own permissions.
-
 name: Cross-Repo Smoke
 
 on:
@@ -24,6 +21,9 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   cross-repo-smoke:

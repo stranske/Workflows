@@ -571,18 +571,27 @@ jobs:
         run: python3 -m pip install --quiet pyyaml==6.0.4
 
       - name: Clone fleet repositories
-        # The fleet repositories are public, so a shallow clone needs no token. One that does
-        # not clone is reported by the pin check as not read, never as current.
+        # Fleet repositories include private repos (such as stranske/Counter_Risk), so authenticate
+        # with OWNER_PR_PAT via a credential helper (never embedding the token in the clone URL).
+        # One that still does not clone is reported by the pin check as not read, never as current.
+        env:
+          GH_TOKEN: ${{ secrets.OWNER_PR_PAT }}
+          GIT_TERMINAL_PROMPT: "0"
         run: |
           set -euo pipefail
           mkdir fleet
           staging=$(mktemp -d fleet-clones.XXXXXX)
           trap 'rm -rf -- "$staging"' EXIT
+          git_auth_args=()
+          if [ -n "${GH_TOKEN:-}" ]; then
+            credential_helper="!f() { echo \"username=x-access-token\"; echo \"password=\$GH_TOKEN\"; }; f"
+            git_auth_args=(-c "credential.helper=$credential_helper")
+          fi
           python3 -c "import json; print('\n'.join(json.load(open('config/fleet_model_pins.json'))['repos']))" > fleet-repos.txt
           repos=()
           pids=()
           while read -r repo; do
-            git clone --quiet --depth 1 --single-branch "https://github.com/${repo}.git" "$staging/${repo#*/}" &
+            git "${git_auth_args[@]}" clone --quiet --depth 1 --single-branch "https://github.com/${repo}.git" "$staging/${repo#*/}" &
             pids+=("$!")
             repos+=("$repo")
           done < fleet-repos.txt
@@ -630,6 +639,7 @@ jobs:
           {
             echo "stale=$stale"
             echo "issue_items=$issue_items"
+            echo "catalogs_not_read=$not_read"
             echo "summary=$summary; $fleet_summary"
           } >> "$GITHUB_OUTPUT"
           {
@@ -649,6 +659,7 @@ jobs:
           # model but are not in config/fleet_model_pins.json): both are work for this issue.
           ISSUE_ITEMS: ${{ steps.pins.outputs.issue_items }}
           PIN_SUMMARY: ${{ steps.pins.outputs.summary }}
+          CATALOGS_NOT_READ: ${{ steps.pins.outputs.catalogs_not_read }}
         run: |
           TITLE="Move pinned models to current catalog versions"
           EXISTING=$(gh issue list --search "$TITLE in:title" --state open \
@@ -664,6 +675,10 @@ jobs:
                 --body-file pin-issue-body.md
               echo "::warning::Opened pinned-models issue ($PIN_SUMMARY)"
             fi
+          elif [ -n "$EXISTING" ] && [ -n "$CATALOGS_NOT_READ" ]; then
+            # Zero stale pins is not a finding when a catalog was not read. The next run that
+            # reads every catalog closes the issue.
+            echo "::warning::Left pinned-models issue #$EXISTING open: API catalog not read this run for $CATALOGS_NOT_READ ($PIN_SUMMARY)"
           elif [ -n "$EXISTING" ]; then
             gh issue close "$EXISTING" \
               --comment "Closed automatically by Maint 77: \`$PIN_SUMMARY\`."

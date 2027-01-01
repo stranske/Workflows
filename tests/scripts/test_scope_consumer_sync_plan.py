@@ -9,6 +9,7 @@ import pytest
 from scripts.scope_consumer_sync_plan import (
     PlanScopeError,
     changed_paths_for_range,
+    extend_changed_paths_for_upstream_holds,
     select_plan,
 )
 from scripts.sync_manifest_compiler import compile_manifest
@@ -62,6 +63,28 @@ def plan() -> dict[str, object]:
             }
         ],
     }
+
+
+def test_extend_changed_paths_adds_resolved_sources_for_upstream_holds() -> None:
+    root = Path(__file__).resolve().parents[2]
+    full_plan = compile_manifest(root / ".github/sync-manifest.yml").to_plan()
+    merged, extra = extend_changed_paths_for_upstream_holds(
+        full_plan,
+        ["README.md"],
+        ["scripts/check_deliberate_break.py"],
+    )
+    assert extra == ["scripts/check_deliberate_break.py"]
+    assert "scripts/check_deliberate_break.py" in merged
+    assert "README.md" in merged
+
+    scoped, evidence = select_plan(
+        full_plan,
+        mode="source-delta",
+        changed_paths=merged,
+        base_sha="1" * 40,
+        source_commit="2" * 40,
+    )
+    assert "scripts/check_deliberate_break.py" in evidence["selected_targets"]
 
 
 def test_source_delta_selects_only_changed_manifest_sources() -> None:

@@ -1,6 +1,6 @@
 {
   "argv": [
-    "/opt/anaconda3/bin/ruff",
+    "/opt/hostedtoolcache/Python/3.14.11/x64/bin/ruff",
     "check",
     "docs/evidence/issue-3743/shebang-rejection/capture_acceptance_run.py",
     "docs/evidence/issue-3743/shebang-rejection/capture_validation_run.py",
@@ -18,7 +18,7 @@
     "tests/scripts/test_shebang_rejection_replay.py",
     "tests/scripts/test_shebang_rejection_validation_run.py"
   ],
-  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__4472__closer",
+  "cwd": "/home/runner/work/Workflows/Workflows",
   "attempt": 1,
   "limit_seconds": 180,
   "env_overrides": {},
@@ -26,5 +26,5 @@
   "stdout": "All checks passed!\n",
   "stderr": "",
   "stopped": null,
-  "duration_seconds": 0.077
+  "duration_seconds": 0.013
 }

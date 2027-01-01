@@ -363,6 +363,14 @@ def test_sync_fanout_is_canary_gated_and_promotion_is_plan_bound() -> None:
         "needs.prepare.outputs.cadence_allowed != 'false' }}"
     )
     assert "scope_consumer_sync_plan.py" in source
+    assert prepare["permissions"] == {"contents": "read", "issues": "read"}
+    manifest_step = next(
+        step
+        for step in prepare["steps"]
+        if step.get("name") == "Select full or exact source-delta plan"
+    )
+    assert manifest_step["env"]["GH_TOKEN"] == "${{ secrets.GITHUB_TOKEN }}"
+    assert "upstream_held_sources" in source
     assert "Validate immutable source reachability" in source
     assert 'git merge-base --is-ancestor "$SOURCE_COMMIT" "$GITHUB_SHA"' in source
     assert "Consumer-sync plan ID: $PLAN_ID" in source
@@ -795,14 +803,13 @@ TREND_TESTED_REMOVAL_SKIP_TARGETS = {
     ".github/scripts/checkout_source.js": "checkout_source.test.js",
     ".github/scripts/agents_belt_scan.js": "agents-belt-scan.test.js",
     ".github/scripts/agents_pr_meta_keepalive.js": "agents-pr-meta-keepalive.test.js",
-    ".github/scripts/keepalive_worker_gate.js": "keepalive-worker-gate.test.js",
 }
 
 
 def test_trend_tested_helpers_skip_removal_while_other_consumers_retire_them() -> None:
     """Regression for Workflows#5527 / Trend_Model_Project#6265:
     Trend_Model_Project retains receiver-owned `.github/scripts/__tests__` suites
-    that require these four helpers at file scope. Each helper must stay out of
+    that require these three helpers at file scope. Each helper must stay out of
     copy-synced sections, remain in `removals:` for other consumers, and skip
     `stranske/Trend_Model_Project` with an explicit test-suite citation."""
     manifest = _load_manifest()
@@ -906,6 +913,7 @@ def _run_maint68_detect_and_apply(
     workdir.mkdir(parents=True, exist_ok=True)
     (workdir / "manifest.json").write_text(json.dumps(plan), encoding="utf-8")
     (workdir / "workflows").symlink_to(REPO_ROOT, target_is_directory=True)
+    (workdir / ".product-edit-tools").symlink_to(REPO_ROOT, target_is_directory=True)
     consumer = workdir / "consumer"
     consumer.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=consumer, check=True)
@@ -1006,11 +1014,15 @@ def test_maint68_detect_and_apply_preserves_trip_planner_python_315_pins(
         assert target not in tp_targets
         assert f"- {target}:" in tp_summary
 
+    template_seeded = {
+        ".github/workflows/backplane-conformance.yml": template_backplane,
+        ".github/workflows/ci-python-versions.env": "CI_PYTHON_VERSIONS=3.14\nCI_PYTHON_VERSION=3.14\n",
+    }
     tpl_consumer, tpl_targets, _ = _run_maint68_detect_and_apply(
         tmp_path / "template",
         plan=plan,
         repo="stranske/Template",
-        consumer_files=seeded_files,
+        consumer_files=template_seeded,
     )
     tpl_backplane = yaml.safe_load(
         (tpl_consumer / ".github" / "workflows" / "backplane-conformance.yml").read_text(

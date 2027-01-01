@@ -46,8 +46,10 @@ Known exceptions, kept on purpose or tracked:
 
 For current keepalive terminal records, use [Agents Weekly Metrics](../.github/workflows/agents-weekly-metrics.yml),
 which summarizes them with [the weekly collector](../scripts/aggregate_agent_metrics.py).
-For older iteration logs that the retired dashboard supported, run this from a full Workflows checkout
-to recover the CLI, its helpers and its unit tests in a scratch directory.
+keepalive_metrics_dashboard.py is not in the current tree. For older
+iteration logs that the retired dashboard supported, run this from a full
+Workflows checkout to recover the CLI, its helpers and its unit tests in a
+scratch directory.
 
 ```sh
 recovery_dir="$(mktemp -d)"
@@ -145,6 +147,9 @@ tracked stub is removed. Any subdirectories still require their own table rows.
 | `scripts/repo_review_publication/` | Repo-review publication helpers |
 | `scripts/runner_lib/` | Runner library (acceptance gate) |
 | `scripts/verifier/` | Verifier research and replay CLIs |
+| `sync-core/` | sync-core lane checkout helpers exercised from Gate tests |
+| `sync-core/sync_core/` | Handoff-issue identity helpers for Workflows reopen decisions |
+| `sync-core/tests/` | Tests for `sync-core/` (run with `pytest` from the package root) |
 | `templates/` | Material distributed to other repositories |
 | `templates/consumer-repo/` | Consumer template, delivered through the sync manifest |
 | `templates/integration-repo/` | Integration project that exercises shared CI (Maint 62, Maint 69 to WIT) |

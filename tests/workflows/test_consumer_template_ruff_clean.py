@@ -221,14 +221,7 @@ def test_origin_main_shipment_passes_consumer_ruff(tmp_path: Path) -> None:
 
 def test_issue_5811_pre_fix_check_deliberate_break_fails_consumer_ruff(tmp_path: Path) -> None:
     """Pre-fix shipment from git reproduces Deliverable-Render#196 lint-ruff; fixed tree passes."""
-    pre_fix = subprocess.run(
-        ["git", "show", f"{_ISSUE_5811_PRE_FIX_PARENT}:scripts/check_deliberate_break.py"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=60,
-    ).stdout
+    pre_fix = _git_show_file(_ISSUE_5811_PRE_FIX_PARENT, "scripts/check_deliberate_break.py")
     assert "_subpsubpImpoOSEr_ERRORS" in pre_fix
     target = tmp_path / "check_deliberate_break.py"
     target.write_text(pre_fix, encoding="utf-8")
@@ -263,7 +256,6 @@ SYNCED_SCRIPTS_WITH_ERROR_TUPLES = [
     "scripts/check_docs_drift.py",
     "scripts/docs_drift_fix_agent.py",
     "scripts/langchain/issue_pr_context.py",
-    "scripts/langchain/progress_reviewer.py",
     "scripts/ledger_validate.py",
     "scripts/runner_lib/core.py",
     "scripts/sync_status_file_ignores.py",

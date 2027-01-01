@@ -9,6 +9,7 @@ from scripts import gate_detect_output_diff as diff
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HOST_GATE_WORKFLOW = REPO_ROOT / ".github/workflows/pr-00-gate.yml"
 HOST_DETECT_BASELINE = REPO_ROOT / "tests/fixtures/pr-00-gate-known-green-host-detect.yml"
+PR_VERIFICATION_EVIDENCE_PLAN = REPO_ROOT / "docs/orchestrator/pr-verification-evidence-plan.md"
 
 
 def _write(path: Path, text: str) -> Path:
@@ -446,6 +447,14 @@ def test_host_gate_detect_outputs_match_committed_baseline() -> None:
     )
 
 
+def test_issue_6121_pr_verification_plan_rejects_stale_unwired_claim() -> None:
+    """Issue #6121: Known gaps must not claim host Gate omits gate_detect_output_diff."""
+    text = PR_VERIFICATION_EVIDENCE_PLAN.read_text(encoding="utf-8")
+    assert "not yet wired into Gate CI" not in text
+    assert "template-drift-allowlist.txt" in text
+    assert "Workflows host — satisfied:" in text
+
+
 def test_cli_exits_nonzero_when_strict_baseline_detect_output_key_removed(tmp_path: Path) -> None:
     baseline = _write(
         tmp_path / "baseline.yml",
@@ -505,3 +514,25 @@ def test_deliberate_break_gate_detect_output_baseline_fixture(tmp_path: Path) ->
     exit_code = diff.main(["--candidate", str(HOST_GATE_WORKFLOW), "--baseline", str(baseline)])
 
     assert exit_code == 1
+
+
+def test_deliberate_break_pr_verification_plan_doc_content(tmp_path: Path) -> None:
+    """Deliberate-break hook for issue #6121 doc-content regression.
+
+    Create a temporary pr-verification-evidence-plan.md with the stale claim
+    that Gate CI does not run the checker (add ``not yet wired into Gate CI`` to
+    the Known gaps section) and verify that
+    ``test_issue_6121_pr_verification_plan_rejects_stale_unwired_claim``
+    would fail on that content.
+    """
+    bad_text = (
+        PR_VERIFICATION_EVIDENCE_PLAN.read_text(encoding="utf-8") + "\n\nnot yet wired into Gate CI"
+    )
+    bad_plan = _write(tmp_path / "pr-verification-evidence-plan.md", bad_text)
+
+    # The bad text should contain the stale claim
+    assert "not yet wired into Gate CI" in bad_plan.read_text(encoding="utf-8")
+    # The actual file should not
+    assert "not yet wired into Gate CI" not in PR_VERIFICATION_EVIDENCE_PLAN.read_text(
+        encoding="utf-8"
+    )

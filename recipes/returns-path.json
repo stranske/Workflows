@@ -85,12 +85,12 @@
     {
       "step": "deliverable-render",
       "file": "return-statistics.html",
-      "contains": "Annual return: 31.03%"
+      "contains": "Annual return, 1 year, net of fees, USD: 31.03%"
     },
     {
       "step": "deliverable-render",
       "file": "return-statistics.html",
-      "contains": "Maximum drawdown: 5.70%"
+      "contains": "Maximum drawdown, 1 year, net of fees, USD: 5.70%"
     },
     {
       "step": "deliverable-render",

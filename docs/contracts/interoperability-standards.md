@@ -105,10 +105,11 @@ not the join key. Two join rules follow from the dictionary entry:
 strings to be identical, Inv-Man-Intake and Counter_Risk use dates, Doc-Lineage writes no period for a fee
 (measured 2026-12-02). An agreement dated 2024 and an update dated 2026 would never be compared today.
 
-**A6. Returns.** *Checked, Stage 2.* A return is a decimal fraction for one period (0.01 means 1%), with
-`return_basis` of `net` or `gross` and a `currency`. A value is annualised only when its term says so.
+**A6. Returns.** *Checked, Stage 2.* A return, and every statistic computed from returns, carries `return_basis`
+and `currency`.
 
-**A7. Annualisation.** *Checked, Stage 2, by the vectors in F4.* Periods per year come from the frequency: D 252,
+**A7. Annualisation.** *Checked, Stage 2, by the vectors in F4.* A window shorter than one year is never
+annualised; its return is cumulative (GIPS 2020). Periods per year come from the frequency: D 252,
 W 52, M 12, Q 4, A 1, and the output records the frequency used. *Evidence:* Manager-Database fixes four periods
 a year in code, Inv-Man-Intake fixes twelve; the same 24 numbers give an annual return of 7.98% in two
 repositories and 2.59% in a third (measured 2026-12-02).
@@ -169,6 +170,8 @@ is used.
 | `risk.value_at_risk` | the (1 − level) quantile of r, linear interpolation, as a signed return | — |
 | `risk.cvar` | mean of the returns at or below that quantile | Portable-Alpha uses the lower quantile and a strict tail |
 | `conc.hhi` | sum of squared weights, weights being absolute exposures scaled to sum to 1 | Pension-Data does not rescale |
+
+`perf.annual_volatility` uses the sample deviation (N − 1), as Morningstar does; GIPS allows N or N − 1.
 
 Sign rule: a quantity named as a loss (drawdown) is a positive size; a quantity defined as a return (value at
 risk, conditional value at risk) keeps the sign of the return. The dictionary entry states the sign, so no reader
@@ -394,8 +397,9 @@ it and still carries its own PDF decoder for UK filings (`adapters/uk.py:139`).
 
 **F1. Reference run.** *Checked.* Each producer has one reference-run entry point that builds a run folder from
 committed sample input in under two minutes: an installed command or a Python module. The synced conformance job
-looks for `scripts/emit_reference_run.sh` today; that name stays valid as a one-line wrapper for CI. CI runs the
-reference run on every change to exported code. *Evidence:* three producers have one today; all eight commands
+(`.github/workflows/backplane-conformance.yml`) invokes an executable scripts/emit_reference_run.sh when present;
+that conventional name stays valid as a one-line wrapper for CI. CI runs the reference run on every change to
+exported code. *Evidence:* three producers have one today; all eight commands
 measured finish in under 20 seconds.
 
 **F2. Producer self-check.** *Checked.* CI runs the shared validator on the reference run: run record, manifest,
@@ -405,11 +409,18 @@ each product against its profile, terms in the dictionary, identifiers against t
 **F3. Join test in the reader.** *Checked.* The reader's CI checks out the producer at a pinned commit, runs the
 producer's reference run in its own environment, runs the reader's own code on the result and asserts a stated,
 non-empty result (for example "one fact group holds values from two sources"). The pin is a commit hash in a
-file. A scheduled job in Workflows opens a pull request that raises the pin when the producer's `main` moves, so
-a producer change shows up as a failing pull request in the reader. That job does not exist yet and is part of
-the first path. *Evidence:* Travel-Plan-Permission already tests against trip-planner at a pinned commit and the
-job passes on `main`, but its pin is raised by hand and the fleet's dependency bot has no rule for such files.
-Among the investment tools, every cross-repository test uses data written by hand in the reading repository.
+file. The pin-raising scheduled job is `maint-94-interop-refresh-pins.yml` in Workflows (Maint 94). Workflows
+delivers it through `.github/sync-manifest.yml` to the readers `stranske/Deliverable-Render` and
+`stranske/Manager-Mosaic`; each runs it on a weekly schedule, refreshes pinned upstream run folders at upstream
+`main`, and opens or updates one compatibility pull request per reader when those pins drift, so a producer
+change shows up as a failing pull request in the reader. What is delivered and scheduled today is the workflow
+file, the weekly run, upstream run-folder regeneration, and compatibility pull request open or update.
+*Evidence:* Travel-Plan-Permission already tests against
+trip-planner at a pinned commit and the join passes on `main`; among readers with a pinned producer join,
+`stranske/Travel-Plan-Permission` still raises that pin by hand and the fleet's dependency bot has no rule for
+such files, while `stranske/Deliverable-Render` and `stranske/Manager-Mosaic` rely on Maint 94 instead of hand
+updates. Among the investment tools, every cross-repository test uses data written by hand in the reading
+repository.
 
 **F4. Conformance vectors.** *Checked, Stage 2.* Workflows holds input series and expected values for each A14
 metric and each B3 name. Each repository's CI runs its own functions on them through a small adapter in its
@@ -534,7 +545,6 @@ names it (A3). Candidates are not counted in the status file.
 | `fees.performance_fee_rate` | ratio | Manager-Mosaic `fees.performance_fee_rate` |
 | `fees.hurdle_rate` | ratio per year | Manager-Mosaic `fees.hurdle_rate` |
 | `operations.aum` | money | Inv-Man-Intake `operations.aum` |
-| `perf.net_return_1y` | ratio | Inv-Man-Intake `performance.net_return_1y` |
 | `perf.irr`, `perf.tvpi`, `perf.dpi`, `perf.moic` | ratio; multiples | Manager-Mosaic registry |
 | `actuarial.discount_rate` | ratio per year | Pension-Data `discount_rate` in family `actuarial` |
 | `actuarial.employee_contribution_rate`, `actuarial.employer_contribution_rate` | ratio | Pension-Data |
@@ -542,6 +552,9 @@ names it (A3). Candidates are not counted in the status file.
 | `funded.funded_ratio` | ratio | Pension-Data |
 | `funded.actuarial_accrued_liability`, `funded.actuarial_value_of_assets` | money | Pension-Data `aal_usd`, `ava_usd` |
 | The `perf.`, `risk.` and `conc.` metrics of A14 | as in A14 | Trend, Portable-Alpha, Inv-Man-Intake, Manager-Database, Pension-Data, Counter_Risk |
+
+Trailing returns of 1, 3, 5 and 10 years are `perf.annual_return` facts whose window is given by
+`window_start` and `window_end`; a term name never carries a window or a basis.
 
 ## Appendix B — Record fields
 

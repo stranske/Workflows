@@ -484,8 +484,10 @@ jobs:
           root = Path(sys.argv[1])
           known = (
               "coverage/runtimes/3.14/coverage.json",
+              "coverage/runtimes/3.15/coverage.json",
               "coverage/runtimes/3.13/coverage.json",
               "artifacts/coverage/runtimes/3.14/coverage.json",
+              "artifacts/coverage/runtimes/3.15/coverage.json",
               "artifacts/coverage/runtimes/3.13/coverage.json",
               "gate-coverage.json",
               "coverage.json",

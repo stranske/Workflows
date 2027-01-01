@@ -18,10 +18,55 @@ from pathlib import Path
 import pytest
 import yaml
 from scripts import api_client, sync_pr_named_gate
-from scripts import sync_core_trip_planner_backplane_finding as tp2098_classifier
 from scripts.consumer_sync.classify_sync_core_handoff import _is_sync_core_handoff
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+TP2098_EMIT_REFERENCE_RUN_VIOLATION = (
+    "emit-reference-run Python (3, 14) violates requires-python '>=3.15,<3.16'"
+)
+TP2098_BACKPLANE_TEST_NODE = "tests/test_backplane_conformance_python.py::test_emit_reference_run_python_satisfies_requires_python"
+
+
+def _normalize_job_log(log_text: str) -> str:
+    return _ANSI_ESCAPE_RE.sub("", log_text)
+
+
+def reports_trip_planner_python_315_backplane_finding(log_text: str) -> bool:
+    normalized = _normalize_job_log(log_text)
+    return TP2098_EMIT_REFERENCE_RUN_VIOLATION in normalized or (
+        TP2098_BACKPLANE_TEST_NODE in normalized and "AssertionError" in normalized
+    )
+
+
+class _Tp2098Classifier:
+    @staticmethod
+    def reports_trip_planner_python_315_backplane_finding(log_text: str) -> bool:
+        return reports_trip_planner_python_315_backplane_finding(log_text)
+
+    @staticmethod
+    def main(argv: list[str] | None = None) -> int:
+        import argparse
+
+        parser = argparse.ArgumentParser()
+        parser.add_argument("log_path", type=Path)
+        args = parser.parse_args(argv)
+        if str(args.log_path) == "-":
+            log_text = sys.stdin.read()
+        else:
+            log_text = args.log_path.read_text(encoding="utf-8")
+        if reports_trip_planner_python_315_backplane_finding(log_text):
+            print(
+                "still-reported: trip-planner#2098 Python CI / python 3.15 backplane pin finding",
+                file=sys.stderr,
+            )
+            return 1
+        print("cleared: trip-planner backplane python 3.15 finding absent")
+        return 0
+
+
+tp2098_classifier = _Tp2098Classifier()
 
 TRIP_PLANNER = "stranske/trip-planner"
 TRIP_PLANNER_PR = 2098
@@ -428,6 +473,7 @@ def test_tp2098_classifier_cli_stdin_clears_green(monkeypatch, capsys) -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.requires_network
 def test_live_tp2098_named_gate_matches_acceptance_state() -> None:
     gate = fetch_tp2098_python_315_gate()
     if gate.post_merge_acceptance_met:
@@ -445,6 +491,7 @@ def test_live_tp2098_named_gate_matches_acceptance_state() -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.requires_network
 def test_live_tp2098_sync_core_clearance_matches_named_gate() -> None:
     gate = fetch_tp2098_python_315_gate()
     classifies_cleared = not sync_core_should_report_tp2098_finding(gate)

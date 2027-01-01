@@ -1779,3 +1779,110 @@ def test_single_blocked_override_is_consumed_before_next_provider(
     assert resolved is not None
     assert (resolved.provider, resolved.model) == (client.PROVIDER_ANTHROPIC, "claude-safe")
     assert resolved.client.kwargs["model"] == "claude-safe"
+
+
+def _modelless_then_claude_slots() -> list[llm_registry.SlotDefinition]:
+    return [
+        llm_registry.SlotDefinition(
+            name="slot1", provider=langchain_client.PROVIDER_OPENAI, model=""
+        ),
+        llm_registry.SlotDefinition(
+            name="slot2", provider=langchain_client.PROVIDER_ANTHROPIC, model="claude-safe"
+        ),
+    ]
+
+
+def _guard_openai_builder(monkeypatch: pytest.MonkeyPatch) -> list:
+    attempts: list = []
+
+    def record(*args, **kwargs):
+        attempts.append(kwargs.get("model"))
+        raise AssertionError("a slot without a resolved model must not be built")
+
+    monkeypatch.setattr(langchain_client, "_build_openai_client", record)
+    return attempts
+
+
+@pytest.mark.parametrize("override", [None, "gpt-blocked"])
+def test_auto_select_skips_slot_without_resolved_model(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, override: str | None
+) -> None:
+    """A slot whose model resolves empty is skipped; the next slot serves the client.
+
+    With a blocked override the override is consumed on the first slot, which then
+    falls back to its own (empty) model and must still be skipped rather than built.
+    """
+    _install_fake_langchain_openai(monkeypatch)
+    fake_anthropic = _install_fake_langchain_anthropic(monkeypatch)
+    _clear_client_environment(monkeypatch)
+    monkeypatch.setenv(
+        langchain_client.ENV_MODEL_REGISTRY_CONFIG, str(_blocked_override_registry(tmp_path))
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "oa-token")
+    monkeypatch.setenv(langchain_client.ENV_ANTHROPIC_KEY, "claude-token")
+    monkeypatch.setattr(langchain_client, "_resolve_slots", _modelless_then_claude_slots)
+    attempts = _guard_openai_builder(monkeypatch)
+
+    resolved = langchain_client.build_chat_client(model=override)
+
+    assert attempts == []
+    assert resolved is not None
+    assert (resolved.provider, resolved.model) == (
+        langchain_client.PROVIDER_ANTHROPIC,
+        "claude-safe",
+    )
+    assert isinstance(resolved.client, fake_anthropic)
+    assert resolved.client.kwargs["model"] == "claude-safe"
+
+
+def test_paired_auto_select_skips_slot_without_resolved_model(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """build_chat_clients drops a model-less slot with a warning and keeps the next one."""
+    _install_fake_langchain_openai(monkeypatch)
+    fake_anthropic = _install_fake_langchain_anthropic(monkeypatch)
+    _clear_client_environment(monkeypatch)
+    monkeypatch.setenv(
+        langchain_client.ENV_MODEL_REGISTRY_CONFIG, str(_blocked_override_registry(tmp_path))
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "oa-token")
+    monkeypatch.setenv(langchain_client.ENV_ANTHROPIC_KEY, "claude-token")
+    monkeypatch.setattr(langchain_client, "_resolve_slots", _modelless_then_claude_slots)
+    attempts = _guard_openai_builder(monkeypatch)
+
+    with caplog.at_level("WARNING", logger=langchain_client.logger.name):
+        clients = langchain_client.build_chat_clients()
+
+    assert attempts == []
+    assert [(client.provider, client.model) for client in clients] == [
+        (langchain_client.PROVIDER_ANTHROPIC, "claude-safe")
+    ]
+    assert isinstance(clients[0].client, fake_anthropic)
+    assert "Skipping LLM slot without a resolved model: slot1" in caplog.text
+
+
+def test_paired_blocked_override_on_modelless_slot_is_consumed_then_skipped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A blocked model1 on a model-less first slot is refused, and the slot is skipped."""
+    _install_fake_langchain_openai(monkeypatch)
+    _install_fake_langchain_anthropic(monkeypatch)
+    _clear_client_environment(monkeypatch)
+    monkeypatch.setenv(
+        langchain_client.ENV_MODEL_REGISTRY_CONFIG, str(_blocked_override_registry(tmp_path))
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "oa-token")
+    monkeypatch.setenv(langchain_client.ENV_ANTHROPIC_KEY, "claude-token")
+    monkeypatch.setattr(langchain_client, "_resolve_slots", _modelless_then_claude_slots)
+    attempts = _guard_openai_builder(monkeypatch)
+
+    with caplog.at_level("WARNING", logger=langchain_client.logger.name):
+        clients = langchain_client.build_chat_clients(model1="gpt-blocked")
+
+    assert attempts == []
+    # The refused override is not retried on Claude; the slot's reviewed model is used.
+    assert [(client.provider, client.model) for client in clients] == [
+        (langchain_client.PROVIDER_ANTHROPIC, "claude-safe")
+    ]
+    assert "Skipping blocked LLM model override: openai/gpt-blocked" in caplog.text
+    assert "Skipping LLM slot without a resolved model: slot1" in caplog.text

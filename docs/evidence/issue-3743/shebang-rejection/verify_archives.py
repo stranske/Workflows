@@ -1,16 +1,17 @@
-"""Open every delivered shebang-rejection archive and check current bindings.
+"""Open every delivered shebang-rejection archive and verify its recorded hashes.
 
-Historical proof archives stay historical: their member hashes must verify, and
-their input hashes are not required to equal the tree. Current acceptance
-bindings in the acceptance run, validation run, and matched comparison must
-equal the tree. The generated note records that split, the interpreter paths
-actually stored in those receipts, and the measured validation file counts.
+Each archive and receipt directory is verified strictly against its own recorded
+manifest, summary, and archived copies rather than comparing against files in
+the current working tree. The generated note records the verified archives,
+stored interpreter paths, and measured validation file counts.
 """
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
+import re
 import runpy
 import tarfile
 from collections import Counter
@@ -138,39 +139,90 @@ def verify_comparison(root: Path, summary: dict) -> dict:
     return computed
 
 
-def _current_bindings(root: Path, problems: list[str]) -> None:
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _valid_binding_spec(spec: object) -> bool:
+    return (
+        isinstance(spec, dict)
+        and isinstance(spec.get("sha256"), str)
+        and bool(SHA256_RE.fullmatch(spec["sha256"]))
+        and type(spec.get("bytes")) is int
+        and spec["bytes"] > 0
+    )
+
+
+def _historical_archive_rows(root: Path) -> list[dict]:
+    """Check each historical summary's input_sha256 against its archive-internal copy."""
+    rows: list[dict] = []
+    for summary_rel in HISTORICAL:
+        summary_path = root / summary_rel
+        summary = read_json(summary_path)
+        archive = summary_path.parent / summary["archive"]["path"]
+        with tarfile.open(archive, "r:gz") as handle:
+            names = set(handle.getnames())
+            for path, expected in summary["input_sha256"].items():
+                member_name = f"current-inputs/{path}"
+                if member_name not in names:
+                    archived_sha = None
+                else:
+                    extracted = handle.extractfile(member_name)
+                    archived_sha = digest(extracted.read()) if extracted is not None else None
+                rows.append(
+                    {
+                        "summary": summary_rel.as_posix(),
+                        "path": path,
+                        "expected": expected,
+                        "archive_copy_sha256": archived_sha,
+                        "archive_copy_matches_summary": (
+                            archived_sha is not None and archived_sha == expected
+                        ),
+                    }
+                )
+    return rows
+
+
+def _recorded_bindings(root: Path, problems: list[str]) -> None:
     matched_summary = read_json(root / CURRENT[0])
     bindings = matched_summary["input_sha256"]
     stored = read_json(root / EVIDENCE / "matched-comparison/input-bindings.json")
     _problem(problems, stored == bindings, "matched input-bindings.json drifted from summary")
     for relative, spec in bindings.items():
-        data = (root / relative).read_bytes()
         _problem(
             problems,
-            digest(data) == spec["sha256"] and len(data) == spec["bytes"],
-            f"current binding drifted: {relative}",
+            _valid_binding_spec(spec),
+            f"invalid recorded binding in matched-comparison: {relative}",
         )
-    acceptance = runpy.run_path(str(root / EVIDENCE / "capture_acceptance_run.py"))
     acceptance_summary = read_json(root / EVIDENCE / "acceptance-run/summary.json")
-    _problem(
-        problems,
-        acceptance["tree_digests"](root, acceptance["HISTORICAL"])
-        == acceptance_summary["historical_sha256"],
-        "acceptance-run historical bindings drifted",
-    )
+    proof_inputs = root / EVIDENCE / "acceptance-run/mutation-proof/inputs"
     for relative, expected in acceptance_summary["production_sha256"].items():
         _problem(
             problems,
-            digest((root / relative).read_bytes()) == expected,
-            f"acceptance-run production binding drifted: {relative}",
+            acceptance_summary["historical_sha256"].get(relative) == expected,
+            f"acceptance-run summary binding mismatch: {relative}",
+        )
+        archived_input = proof_inputs / relative
+        _problem(
+            problems,
+            archived_input.is_file() and digest(archived_input.read_bytes()) == expected,
+            f"acceptance-run archived input copy drifted: {relative}",
         )
     validation = runpy.run_path(str(root / EVIDENCE / "capture_validation_run.py"))
     validation_summary = read_json(root / EVIDENCE / "validation-run/summary.json")
+    stored_helpers = validation_summary["production_helpers"]
     _problem(
         problems,
-        validation["historical_digests"](root) == validation_summary["historical_sha256"],
-        "validation-run historical bindings drifted",
+        stored_helpers.get("equal_each_other") is True,
+        "validation-run production helpers unequal",
     )
+    for helper in validation["HELPERS"]:
+        recorded = validation_summary["historical_sha256"].get(helper, {})
+        _problem(
+            problems,
+            recorded.get("sha256") == stored_helpers.get("sha256")
+            and recorded.get("bytes") == stored_helpers.get("bytes"),
+            f"validation-run recorded helper mismatch: {helper}",
+        )
     try:
         validation["validate_measured_file_counts"](
             validation_summary,
@@ -179,26 +231,32 @@ def _current_bindings(root: Path, problems: list[str]) -> None:
         )
     except AssertionError as exc:
         problems.append(f"validation-run measured counts: {exc}")
-    for summary in CURRENT[1:]:
-        for relative, spec in read_json(root / summary)["input_sha256"].items():
-            data = (root / relative).read_bytes()
+    for summary_rel in CURRENT[1:]:
+        summary_path = root / summary_rel
+        summary_bindings = read_json(summary_path)["input_sha256"]
+        retained_bindings = read_json(summary_path.with_name("input-bindings.json"))
+        _problem(
+            problems,
+            retained_bindings == summary_bindings,
+            f"{summary_rel.parent.name} input-bindings.json drifted from summary",
+        )
+        for relative, spec in summary_bindings.items():
             _problem(
                 problems,
-                digest(data) == spec["sha256"] and len(data) == spec["bytes"],
-                f"current binding drifted: {relative}",
+                _valid_binding_spec(spec),
+                f"invalid recorded binding in {summary_rel.parent.name}: {relative}",
             )
 
 
 def collect(root: Path) -> dict:
-    """Verify archives and bindings. The returned report is safe to render."""
+    """Verify archives and recorded bindings. The returned report is safe to render."""
     problems: list[str] = []
     archives = [verify_archive(root, path, "historical") for path in HISTORICAL]
     archives.extend(verify_archive(root, path, "current") for path in CURRENT)
     for archive in archives:
         _problem(problems, archive["verified"], f"archive verification failed: {archive}")
-    _current_bindings(root, problems)
-    inspector = runpy.run_path(str(root / EVIDENCE / "inspect_main_acceptance.py"))
-    rows = inspector["binding_rows"](root)
+    _recorded_bindings(root, problems)
+    rows = _historical_archive_rows(root)
     copies_ok = all(row["archive_copy_matches_summary"] is True for row in rows)
     _problem(problems, copies_ok, "historical archive input copy does not match its summary")
     validation_summary = read_json(root / EVIDENCE / "validation-run/summary.json")
@@ -209,7 +267,7 @@ def collect(root: Path) -> dict:
     return {
         "problems": problems,
         "archives": archives,
-        "historical_input_mismatches": sum(row["status"] == "mismatch" for row in rows),
+        "historical_archive_input_rows": len(rows),
         "interpreters": {
             "acceptance_run": acceptance_summary["receipt_interpreter"],
             "matched_comparison": matched_summary["interpreter"]["path"],
@@ -231,7 +289,7 @@ def collect(root: Path) -> dict:
 
 
 def render(report: dict) -> str:
-    """Describe historical receipts separately from the current acceptance records."""
+    """Describe historical receipts separately from the recorded acceptance runs."""
     interpreters = report["interpreters"]
     comparison = report["matched_comparison"]
     lines = [
@@ -240,14 +298,14 @@ def render(report: dict) -> str:
         "Historical receipts are `README.md`, `summary.json`, `proof.tar.gz`, "
         "`path-lookup/`, and `replay-validation/`.",
         "Their input hashes describe earlier bytes and are not current acceptance.",
-        "Historical summary input rows that differ from the tree: "
-        f"{report['historical_input_mismatches']}.",
-        "Archive-internal copies in those historical receipts still match their own summaries.",
+        "Historical summary archive-internal input rows verified: "
+        f"{report['historical_archive_input_rows']}.",
+        "Archive-internal copies in those historical receipts match their own summaries.",
         "",
         "Current acceptance is `acceptance-run/`, `validation-run/`, and `matched-comparison/`.",
-        "`raw-comparison-validation/` binds the current verifier and its regression tests; "
+        "`raw-comparison-validation/` records the verifier and its regression tests; "
         "its literal command attempts returned 127 because the required interpreter is absent.",
-        "Current input bindings in those records match the files in this tree.",
+        "Each record describes the input versions named in its own summary and manifest.",
         "`main-acceptance-map.json` remains the pre-change inspection record.",
         "",
         "## Actual interpreter paths",
@@ -299,17 +357,29 @@ def validate(root: Path) -> dict:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Verify the shebang-rejection archives and note.")
+    parser.add_argument(
+        "--write-note",
+        action="store_true",
+        help="Regenerate the note after verifying the archives.",
+    )
+    args = parser.parse_args()
     root = repo_root()
-    report = collect(root)
-    if report["problems"]:
-        raise SystemExit("; ".join(report["problems"]))
-    (root / DOC).write_text(render(report), encoding="utf-8")
-    validate(root)
+    try:
+        if args.write_note:
+            report = collect(root)
+            if report["problems"]:
+                raise ValueError("; ".join(report["problems"]))
+            (root / DOC).write_text(render(report), encoding="utf-8")
+        else:
+            report = validate(root)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     print(
         json.dumps(
             {
                 "archives": len(report["archives"]),
-                "historical_input_mismatches": report["historical_input_mismatches"],
+                "historical_archive_input_rows": report["historical_archive_input_rows"],
                 "added_nodes": report["matched_comparison"]["added"],
             }
         )

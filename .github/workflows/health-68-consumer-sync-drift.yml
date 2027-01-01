@@ -67,12 +67,30 @@ jobs:
       - name: Checkout Workflows repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Full history is required so check_consumer_sync_drift.py can resolve the
+          # oldest undelivered source-change commit timestamp per drifted file.
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Setup API client
         uses: ./.github/actions/setup-api-client
         with:
+          # Named inputs only (see #3185). Cross-repo reads need exported PAT/app tokens.
           github_token: ${{ github.token }}
+          service_bot_pat: ${{ secrets.SERVICE_BOT_PAT }}
+          actions_bot_pat: ${{ secrets.ACTIONS_BOT_PAT }}
+          owner_pr_pat: ${{ secrets.OWNER_PR_PAT }}
+          agents_automation_pat: ${{ secrets.AGENTS_AUTOMATION_PAT }}
+          workflows_app_id: ${{ secrets.WORKFLOWS_APP_ID }}
+          workflows_app_private_key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+          keepalive_app_id: ${{ secrets.KEEPALIVE_APP_ID }}
+          keepalive_app_private_key: ${{ secrets.KEEPALIVE_APP_PRIVATE_KEY }}
+          gh_app_id: ${{ secrets.GH_APP_ID }}
+          gh_app_private_key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          app_1_id: ${{ secrets.APP_1_ID }}
+          app_1_private_key: ${{ secrets.APP_1_PRIVATE_KEY }}
+          app_2_id: ${{ secrets.APP_2_ID }}
+          app_2_private_key: ${{ secrets.APP_2_PRIVATE_KEY }}
 
       - name: Setup Python
         uses: actions/setup-python@v7
@@ -105,6 +123,8 @@ jobs:
           python3 scripts/consumer_sync/check_consumer_sync_drift.py \
             --write-deliveries artifacts/maint-68-deliveries.json
 
+      # Health 71 reads the success of "Record completed comparison" (below) to treat a
+      # finished drift comparison as operational even when this step exits 1 (#6800).
       - name: Compare consumer repos to templates
         id: compare
         env:
@@ -123,6 +143,10 @@ jobs:
             --repos "$repos_input" \
             --summary "$GITHUB_STEP_SUMMARY" \
             --report-json "$CONSUMER_SYNC_DRIFT_REPORT_JSON"
+
+      - name: Record completed comparison
+        if: ${{ !cancelled() && steps.compare.outputs.comparison_complete == 'true' }}
+        run: echo 'comparison completed'
 
       - name: Save the uncovered clock
         if: >-
@@ -318,6 +342,74 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: health-68-publish-drift-rate-limit-incidents
+          path: artifacts/rate-limit-incidents.ndjson
+          if-no-files-found: ignore
+          retention-days: 14
+
+  canary-stuck-delivery:
+    name: Reconcile canary stuck-delivery alert
+    needs: check-drift
+    if: >-
+      ${{ always() && inputs.repos == '' &&
+          needs.check-drift.outputs.compared == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout Workflows repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup API client
+        uses: ./.github/actions/setup-api-client
+        with:
+          github_token: ${{ github.token }}
+
+      - name: Download drift report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: consumer-sync-drift-report
+          path: artifacts
+
+      - name: Open, update, or close canary stuck-delivery issue
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const fs = require('fs');
+            const { reconcileCanaryStuckIssue } = require(
+              './.github/scripts/consumer_sync/consumer_sync_canary_stuck_issue.js'
+            );
+            const retryHelperPath = './.github/scripts/github-api-with-retry.js';
+            const retryHelpers = fs.existsSync(retryHelperPath)
+              ? require(retryHelperPath)
+              : { withRetry: (fn) => fn(github) };
+            const { withRetry } = retryHelpers;
+            const reportPath = 'artifacts/consumer-sync-drift-report.json';
+            if (!fs.existsSync(reportPath)) {
+              core.warning(
+                'consumer-sync-drift-report.json missing; skipping canary stuck-delivery reconciliation.',
+              );
+              return;
+            }
+            const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+            const runUrl = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}` +
+              `/actions/runs/${process.env.GITHUB_RUN_ID}`;
+            await reconcileCanaryStuckIssue({
+              github,
+              context,
+              core,
+              report,
+              withRetry,
+              runUrl,
+            });
+
+      - name: Upload rate limit incidents
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: health-68-canary-stuck-delivery-rate-limit-incidents
           path: artifacts/rate-limit-incidents.ndjson
           if-no-files-found: ignore
           retention-days: 14

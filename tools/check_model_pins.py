@@ -26,7 +26,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -105,7 +107,6 @@ TEXT_PIN_SOURCES: dict[str, str] = {
     ".github/workflows/agents-issue-optimizer.yml": "api",
     "templates/consumer-repo/.github/workflows/agents-issue-optimizer.yml": "api",
     "scripts/langchain/followup_issue_generator.py": "api",
-    "scripts/langchain/progress_reviewer.py": "api",
     "scripts/verifier/run_verify_paired.py": "api",
     ".github/workflows/reusable-agents-verifier.yml": "cli",
     ".github/workflows/agents-autofix-loop.yml": "cli",
@@ -150,6 +151,9 @@ NOT_PIN_SOURCES: dict[str, str] = {
     "scripts/langchain/pr_verifier.py": "ids in help-text and docstring examples",
     "scripts/model_eval/run_model_eval_api_confirm.py": "an id-prefix guard, not a selection",
     "tools/langchain_client.py": "per-model API quirks keyed on ids, not a selection",
+    "tools/apply_verifier_corpus_registry_promotion.py": "ids in operator CLI help and docstring examples",
+    "tools/verifier_corpus_fetch_run.py": "ids in operator CLI help and docstring examples",
+    "tools/verifier_corpus_trial_status.py": "ids in operator CLI help and docstring examples",
 }
 
 _YAML_KEY_RE = re.compile(r"^([^:#]+?):(?:\s+(.*))?$")
@@ -564,6 +568,62 @@ def collect_json_config_pins(
     return pins
 
 
+# JSON has no comments, so prose sits under these keys: an id there explains a decision and
+# selects nothing. Every other string and key naming a model is read as a pin.
+JSON_PROSE_KEYS = frozenset(
+    {"about", "comment", "description", "note", "notes", "purpose", "reason", "why"}
+)
+
+
+def collect_json_literal_pins(
+    payload: Any, file_label: str, pathway: str, checked_paths: set[str], path: str = ""
+) -> list[PinnedModel]:
+    """Model ids in JSON keys and strings that `collect_json_config_pins` did not return.
+
+    `checked_paths` holds the paths it did return: those keep the provider the file names, which
+    may be one with no catalog here. A string carrying NOT_A_PIN_MARKER is skipped, and so is a
+    key whose value is such a string.
+    """
+    pins: list[PinnedModel] = []
+
+    def add(text: str, where: str) -> None:
+        for model_id in dict.fromkeys(MODEL_ID_IN_TEXT_RE.findall(text)):
+            pins.append(
+                PinnedModel(
+                    file=file_label,
+                    path=where.lstrip("."),
+                    provider=_provider_of_id(model_id, pathway),
+                    model_id=model_id,
+                    kind="literal_pin",
+                    pathway=pathway,
+                )
+            )
+
+    if isinstance(payload, dict):
+        for key, value in payload.items():
+            lines = value if isinstance(value, list) else [value]
+            if key.lower() in JSON_PROSE_KEYS and all(isinstance(line, str) for line in lines):
+                continue
+            child = f"{path}.{key}"
+            if not (isinstance(value, str) and NOT_A_PIN_MARKER in value):
+                add(key, child)
+            pins.extend(collect_json_literal_pins(value, file_label, pathway, checked_paths, child))
+    elif isinstance(payload, list):
+        for idx, value in enumerate(payload):
+            pins.extend(
+                collect_json_literal_pins(
+                    value, file_label, pathway, checked_paths, f"{path}[{idx}]"
+                )
+            )
+    elif (
+        isinstance(payload, str)
+        and NOT_A_PIN_MARKER not in payload
+        and path.lstrip(".") not in checked_paths
+    ):
+        add(payload, path)
+    return pins
+
+
 def _code_part(line: str, suffix: str) -> str:
     """The line without its comment, so prose in comments is not read as a pin."""
     if suffix in {".js", ".mjs", ".cjs", ".ts"}:
@@ -754,13 +814,18 @@ def collect_fleet_pins(
             missing.append(rel)
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
-        found: list[PinnedModel] = []
         if path.suffix == ".json":
             try:
-                found = collect_json_config_pins(json.loads(text), rel, pathway)
+                payload = json.loads(text)
             except json.JSONDecodeError:
-                found = []
-        pins.extend(found or collect_text_pins(text, rel, pathway))
+                pass  # Not parseable: read it as text below rather than reporting no pins.
+            else:
+                found = collect_json_config_pins(payload, rel, pathway)
+                checked = {pin.path for pin in found}
+                pins.extend(found)
+                pins.extend(collect_json_literal_pins(payload, rel, pathway, checked))
+                continue
+        pins.extend(collect_text_pins(text, rel, pathway))
     return pins, missing
 
 
@@ -1338,6 +1403,58 @@ def render_fleet_issue_body(repo: str, report: dict[str, Any], entry: dict[str, 
     return "\n".join(lines)
 
 
+def _corpus_trial_ref() -> str:
+    """Best-effort ref for Maint 89 corpus dispatch hints (PR branch or current branch)."""
+    head = (os.environ.get("GITHUB_HEAD_REF") or "").strip()
+    if head:
+        return head
+    ref_name = (os.environ.get("GITHUB_REF_NAME") or "").strip()
+    if ref_name:
+        return ref_name
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return "<branch-or-tag>"
+    ref = (proc.stdout or "").strip()
+    if not ref or ref == "HEAD":
+        return ref_name or "<branch-or-tag>"
+    return ref
+
+
+def selection_corpus_operator_hints(stale_items: list[dict[str, Any]]) -> list[str]:
+    """Lines for stdout when a registry selection pin needs a verifier corpus trial first."""
+    selection_items = [
+        item for item in stale_items if item.get("kind") == "selection" and item.get("successor")
+    ]
+    if not selection_items:
+        return []
+    ref = _corpus_trial_ref()
+    lines: list[str] = []
+    for item in selection_items:
+        successor = item.get("successor")
+        provider = str(item.get("provider") or "").strip().lower() or "anthropic"
+        candidates = f"{provider}:{successor}"
+        location = item.get("location", "selection")
+        lines.extend(
+            [
+                "",
+                f"OPERATOR: verifier corpus trial required before updating {location}.",
+                "  Check dispatch vs session-adjudication progress:",
+                f"    python3 tools/verifier_corpus_trial_status.py --ref {ref} "
+                f"--candidate {candidates}",
+                "  Dispatch and session-adjudication runbook:",
+                f"    python3 tools/dispatch_verifier_corpus_trial.py --ref {ref} "
+                f"--candidates {candidates} --print-runbook",
+            ]
+        )
+    return lines
+
+
 def render_declaration_tasks(fleet: dict[str, Any]) -> list[str]:
     """Workflows-issue tasks for fleet files and repos the declaration does not account for."""
     tasks: list[str] = []
@@ -1531,6 +1648,8 @@ def main(argv: list[str] | None = None) -> int:
         for rel in report["missing_sources"]:
             print(f"MISSING declared pin source {rel}: its pins are not checked")
         print(report["summary"])
+        for line in selection_corpus_operator_hints(report["stale"]):
+            print(line)
         if fleet_report:
             for repo, repo_report in fleet_report["repos"].items():
                 for item in repo_report.get("stale") or []:

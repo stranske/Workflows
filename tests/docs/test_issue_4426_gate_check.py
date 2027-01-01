@@ -25,9 +25,9 @@ def test_gate_workflow_matches_recorded_coverage_command() -> None:
     gate_expected = (
         "uses: ./.github/workflows/reusable-10-ci-python.yml",
         "coverage-python-version: '3.14'",
-        'python-versions: \'["3.13", "3.14"]\'',
+        'python-versions: \'["3.13", "3.14", "3.15"]\'',
         "pytest-workers: '4'",
-        'marker: "not quarantine and not slow"',
+        'marker: "not quarantine and not slow and not requires_network"',
         # Since Workflows#3904 the coverage call ignores the three verifier grammar
         # suites, which python-ci-grammar runs without coverage.
         'pytest_args: "-n auto --dist load --ignore=tests/scripts/pr_verifier/test_pr_verifier_',
@@ -63,9 +63,9 @@ def test_gate_workflow_matches_recorded_coverage_command() -> None:
     assert _present(gate, gate_expected) == (
         "uses: ./.github/workflows/reusable-10-ci-python.yml",
         "coverage-python-version: '3.14'",
-        'python-versions: \'["3.13", "3.14"]\'',
+        'python-versions: \'["3.13", "3.14", "3.15"]\'',
         "pytest-workers: '4'",
-        'marker: "not quarantine and not slow"',
+        'marker: "not quarantine and not slow and not requires_network"',
         'pytest_args: "-n auto --dist load --ignore=tests/scripts/pr_verifier/test_pr_verifier_',
         "coverage-min: '70'",
         "artifact-prefix: 'gate-'",

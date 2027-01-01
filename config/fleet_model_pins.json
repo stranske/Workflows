@@ -23,7 +23,9 @@
       "pin_sources": {
         "config/llm_slots.json": "api"
       },
-      "not_pin_sources": {},
+      "not_pin_sources": {
+        "scripts/langchain/progress_reviewer.py": "retired keepalive progress-review auxiliary script; names a default model but keepalive no longer dispatches that job"
+      },
       "not_pin_prefixes": {}
     },
     "stranske/Doc-Lineage": {
@@ -33,18 +35,24 @@
       "not_pin_prefixes": {
         "docs/evidence/": "evidence records of past runs; they name the models those runs used"
       },
-      "not_pin_sources": {}
+      "not_pin_sources": {
+        "scripts/langchain/progress_reviewer.py": "retired keepalive progress-review auxiliary script; names a default model but keepalive no longer dispatches that job"
+      }
     },
     "stranske/Fine-Art-Archive": {
       "pin_sources": {
         "config/llm_slots.json": "api"
       },
-      "not_pin_sources": {},
+      "not_pin_sources": {
+        "scripts/langchain/progress_reviewer.py": "retired keepalive progress-review auxiliary script; names a default model but keepalive no longer dispatches that job"
+      },
       "not_pin_prefixes": {}
     },
     "stranske/Inv-Man-Intake": {
       "pin_sources": {},
-      "not_pin_sources": {},
+      "not_pin_sources": {
+        "scripts/langchain/progress_reviewer.py": "retired keepalive progress-review auxiliary script; names a default model but keepalive no longer dispatches that job"
+      },
       "not_pin_prefixes": {}
     },
     "stranske/Manager-Database": {
@@ -56,7 +64,17 @@
         "chains/filing_summary.py": "prefixes of models that reject a forced tool choice: a capability list, not a choice of model",
         "chains/holdings_analysis.py": "prefixes of models that reject a forced tool choice: a capability list, not a choice of model",
         "llm/client.py": "prefix tests that pick request options per model family, not a choice of model",
-        "llm/cost_tracking.py": "price table keyed by model id; add the new id when a pin moves"
+        "llm/cost_tracking.py": "price table keyed by model id; add the new id when a pin moves",
+        "scripts/langchain/progress_reviewer.py": "retired keepalive progress-review auxiliary script; names a default model but keepalive no longer dispatches that job"
+      },
+      "not_pin_prefixes": {}
+    },
+    "stranske/Manager-Diagnostics": {
+      "pin_sources": {
+        "config/llm_slots.json": "api"
+      },
+      "not_pin_sources": {
+        "scripts/langchain/progress_reviewer.py": "retired keepalive progress-review auxiliary script; names a default model but keepalive no longer dispatches that job"
       },
       "not_pin_prefixes": {}
     },
@@ -64,7 +82,9 @@
       "pin_sources": {
         "config/llm_slots.json": "api"
       },
-      "not_pin_sources": {},
+      "not_pin_sources": {
+        "scripts/langchain/progress_reviewer.py": "retired keepalive progress-review auxiliary script; names a default model but keepalive no longer dispatches that job"
+      },
       "not_pin_prefixes": {}
     },
     "stranske/Pension-Data": {
@@ -72,7 +92,9 @@
         "config/llm_slots.json": "api",
         "src/pension_data/langchain/foundation.py": "api"
       },
-      "not_pin_sources": {},
+      "not_pin_sources": {
+        "scripts/langchain/progress_reviewer.py": "retired keepalive progress-review auxiliary script; names a default model but keepalive no longer dispatches that job"
+      },
       "not_pin_prefixes": {}
     },
     "stranske/Portable-Alpha-Extension-Model": {
@@ -84,7 +106,9 @@
       "not_pin_prefixes": {
         "docs/evidence/": "evidence records of past runs; they name the models those runs used"
       },
-      "not_pin_sources": {}
+      "not_pin_sources": {
+        "scripts/langchain/progress_reviewer.py": "retired keepalive progress-review auxiliary script; names a default model but keepalive no longer dispatches that job"
+      }
     },
     "stranske/Ready": {
       "pin_sources": {
@@ -93,13 +117,17 @@
       "not_pin_prefixes": {
         "research-program/artifacts/": "research-program records (audits, sweeps, readiness evidence) of past runs"
       },
-      "not_pin_sources": {}
+      "not_pin_sources": {
+        "scripts/langchain/progress_reviewer.py": "retired keepalive progress-review auxiliary script; names a default model but keepalive no longer dispatches that job"
+      }
     },
     "stranske/Travel-Plan-Permission": {
       "pin_sources": {
         "config/llm_slots.json": "api"
       },
-      "not_pin_sources": {},
+      "not_pin_sources": {
+        "scripts/langchain/progress_reviewer.py": "retired keepalive progress-review auxiliary script; names a default model but keepalive no longer dispatches that job"
+      },
       "not_pin_prefixes": {}
     },
     "stranske/Trend_Model_Project": {
@@ -113,7 +141,8 @@
       },
       "not_pin_sources": {
         "src/trend/cli.py": "help-text example of the --model flag",
-        "src/trend_analysis/llm/chain.py": "prefixes of models that reject a forced tool choice: a capability list, not a choice of model"
+        "src/trend_analysis/llm/chain.py": "prefixes of models that reject a forced tool choice: a capability list, not a choice of model",
+        "scripts/langchain/progress_reviewer.py": "retired keepalive progress-review auxiliary script; names a default model but keepalive no longer dispatches that job"
       },
       "not_pin_prefixes": {}
     },
@@ -125,7 +154,8 @@
         "src/lms/llm/config.py": "api"
       },
       "not_pin_sources": {
-        "src/lms/llm/providers.py": "price table and capability set keyed by model id; add the new id when a pin moves"
+        "src/lms/llm/providers.py": "price table and capability set keyed by model id; add the new id when a pin moves",
+        "scripts/langchain/progress_reviewer.py": "retired keepalive progress-review auxiliary script; names a default model but keepalive no longer dispatches that job"
       },
       "not_pin_prefixes": {}
     },
@@ -134,7 +164,9 @@
         "config/llm_slots.json": "api",
         "scripts/generate_segments.py": "api"
       },
-      "not_pin_sources": {},
+      "not_pin_sources": {
+        "scripts/langchain/progress_reviewer.py": "retired keepalive progress-review auxiliary script; names a default model but keepalive no longer dispatches that job"
+      },
       "not_pin_prefixes": {}
     }
   },

@@ -59,8 +59,9 @@ Path: `<output_dir>/round2/<repo_safe>/turn-<N>/<agent>.json`
 - **`agent`**: `codex` or `claude` (or `pilot-*` for pre-cron pilots).
 - **`repo`**: must match the round-1 findings.
 - **`turn`**: integer 1–3.
-- **`marks`** (array, required): one mark per round-1 candidate from BOTH agents. Length must equal `total_round1_candidates_across_both_agents`.
+- **`marks`** (array, required): one mark per round-1 candidate from BOTH agents, INCLUDING any `extend_proposal`. Length must equal `total_round1_candidates_across_both_agents` where `total_round1_candidates_across_both_agents = sum(candidate_count for each agent in round1_sources)`. Each agent's `candidate_count` includes regular candidates plus one if `extend_proposal` is present.
 - **Each mark** must have `source_agent`, `candidate_index`, `mark` (enum), and a non-empty `reason`. `agree-merge` requires `merge_proposal`; `disagree-revise` requires `revision_proposal`. `disagree-drop` reasons must cite a file ref, test ref, open issue, or PR.
+- **Extend proposals**: When a round-1 output contains `extend_proposal`, it is treated as candidate index N+1 for that agent (where N is the length of the `candidates` array). Agents MUST mark the extend proposal with the same reason and proposal rules as ordinary candidates. An extend proposal is confirmed only when the other agent (cross-family) also marks it with `agree-keep`.
 - **`own_candidates_revisions`** (array, may be empty): revisions to your own round-1 candidates triggered by reading the other agent's findings.
 - **`meta_candidate_proposal`** (object, required): set `proposed: false` if no pattern. If `proposed: true`, all fields below are required.
 
@@ -110,6 +111,29 @@ Written by the runner after all turns complete. Schema:
       "body": "Optional agent-ready body."
     }
   ],
+  "extend_candidates": [
+    {
+      "title": "...",
+      "gap": "...",
+      "required_change": "...",
+      "product_contract": "docs/PRODUCT_CONTRACT.md:123",
+      "closest_code": "path/to/file.py:456",
+      "searches": ["..."],
+      "live_check": {"input": "...", "expected_output": "..."},
+      "strongest_objection": "...",
+      "tasks": [...],
+      "acceptance_criteria": [...],
+      "non_goals": [...],
+      "priority": "high|normal|low",
+      "confidence": "high|medium|low",
+      "scope": "extend",
+      "origin": {
+        "source_agent": "codex|claude",
+        "round1_index": N+1,
+        "merged_from": null
+      }
+    }
+  ],
   "deadlocked_candidates": [
     {
       "title": "...",
@@ -140,8 +164,9 @@ Written by the runner after all turns complete. Schema:
 ### Converged-set requirements
 
 - **`converged_candidates`** uses the round-1 candidate schema (with one extra `origin` field) PLUS the new `scope` enum. `scope: fix` is the default; `scope: audit` is reserved for meta-candidates.
+- **`extend_candidates`** (optional): confirmed extend proposals that received cross-family `agree-keep` marks. Uses the `scope: "extend"` schema with required fields: `product_contract`, `closest_code`, `searches`, `live_check`, `strongest_objection`. Each candidate has `origin.round1_index = N+1` where N is the length of the `candidates` array from the proposing agent's round-1 output.
 - **`deadlocked_candidates`** carry both agents' positions inline. Surfaced to the human packet under "Deadlocked candidates", never silently dropped.
 - **`dropped_candidates`** preserves a record of explicit drops so the human packet can show what BOTH agents agreed shouldn't ship and why.
 - **`meta_candidate`** is `null` if neither agent proposed a pattern OR if the proposal was deadlocked. When set, it carries the same shape as a converged candidate with `scope: "audit"` and `origin.source_agent: "merged"`.
 
-The evaluator's `load_round2_converged(output_dir, repo)` returns this object; the packet rendering treats `converged_candidates + meta_candidate` as the candidate set, and surfaces `deadlocked_candidates` in a separate section.
+The evaluator's `load_round2_converged(output_dir, repo)` returns this object; the packet rendering treats `converged_candidates + meta_candidate + extend_candidates` as the candidate set, and surfaces `deadlocked_candidates` in a separate section.

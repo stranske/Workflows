@@ -54,20 +54,21 @@ def _write_round1_findings(
     repo: str,
     agent: str,
     candidates: list[dict[str, object]],
+    extend_proposal: dict[str, object] | None = None,
 ) -> None:
     safe = repo.replace("/", "__")
     path = output_dir / "round1" / agent / safe / "findings.json"
     path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "agent": agent,
+        "repo": repo,
+        "candidates": candidates,
+        "no_new_work_justification": "",
+    }
+    if extend_proposal is not None:
+        payload["extend_proposal"] = extend_proposal
     path.write_text(
-        json.dumps(
-            {
-                "agent": agent,
-                "repo": repo,
-                "candidates": candidates,
-                "no_new_work_justification": "",
-            }
-        )
-        + "\n",
+        json.dumps(payload) + "\n",
         encoding="utf-8",
     )
 
@@ -95,28 +96,29 @@ def _write_prior_converged(
     output_dir: Path,
     repo: str,
     candidates: list[dict[str, object]],
+    extend_candidates: list[dict[str, object]] | None = None,
 ) -> None:
     safe = repo.replace("/", "__")
     path = output_dir / "archive" / "2026-05-01" / "round2" / safe / "converged.json"
     path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "schema_version": "v1",
+        "repo": repo,
+        "turns_completed": 1,
+        "round1_sources": [],
+        "converged_candidates": candidates,
+        "deadlocked_candidates": [],
+        "dropped_candidates": [],
+        "meta_candidate": None,
+        "meta_status": "absent",
+        "deadlocked_meta": None,
+        "no_new_work_justifications": [],
+        "negotiation_log": [],
+    }
+    if extend_candidates is not None:
+        payload["extend_candidates"] = extend_candidates
     path.write_text(
-        json.dumps(
-            {
-                "schema_version": "v1",
-                "repo": repo,
-                "turns_completed": 1,
-                "round1_sources": [],
-                "converged_candidates": candidates,
-                "deadlocked_candidates": [],
-                "dropped_candidates": [],
-                "meta_candidate": None,
-                "meta_status": "absent",
-                "deadlocked_meta": None,
-                "no_new_work_justifications": [],
-                "negotiation_log": [],
-            }
-        )
-        + "\n",
+        json.dumps(payload) + "\n",
         encoding="utf-8",
     )
 
@@ -137,6 +139,90 @@ def test_should_skip_cycle_when_round1_fingerprint_matches_prior_cycle(tmp_path:
 
     assert should_skip is True
     assert "fingerprint matches prior cycle" in reason
+
+
+def test_should_skip_cycle_fires_false_when_extend_proposal_differs(tmp_path: Path) -> None:
+    repo = "stranske/Example"
+    output_dir = tmp_path / "repo-review"
+    prior_candidates = [_candidate("Codex candidate"), _candidate("Claude candidate")]
+    _write_prior_converged(output_dir, repo, prior_candidates)
+    _write_round1_findings(output_dir, repo, "codex", [prior_candidates[0]])
+    _write_round1_findings(
+        output_dir,
+        repo,
+        "claude",
+        [prior_candidates[1]],
+        extend_proposal={
+            "title": "New extend proposal",
+            "gap": "A new gap for extension",
+            "design_refs": ["docs/design.md"],
+        },
+    )
+
+    should_skip, reason = coordinator.should_skip_cycle(
+        output_dir,
+        repo,
+        ["codex", "claude"],
+    )
+
+    assert should_skip is False
+    assert "differs from prior cycle" in reason
+
+
+def test_coordinate_repo_runs_round2_on_extend_due_when_fingerprint_matches_prior_extend(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Monthly extend re-review must reach round 2 even when title/gap/design ref match."""
+    repo = "stranske/Example"
+    output_dir = tmp_path / "repo-review"
+    prior_extend = _valid_extend_candidate()
+    repair_candidates = [_candidate("Codex candidate"), _candidate("Claude candidate")]
+    _write_prior_converged(output_dir, repo, repair_candidates, extend_candidates=[prior_extend])
+    monthly_proposal = {
+        "title": prior_extend["title"],
+        "gap": prior_extend["gap"],
+        "design_refs": prior_extend["design_refs"],
+        "live_check": {
+            "input": "Exposure 50, limit 100",
+            "expected_output": "Headroom 50",
+        },
+    }
+    seen_steps: list[str] = []
+
+    def fake_run_subprocess(cmd, *, cwd, log_path, name, timeout):
+        seen_steps.append(name)
+        if name == "round-1":
+            _write_round1_findings(output_dir, repo, "codex", [repair_candidates[0]])
+            _write_round1_findings(
+                output_dir, repo, "claude", [repair_candidates[1]], monthly_proposal
+            )
+        return coordinator.StepResult(name=name, succeeded=True, duration_seconds=0.01)
+
+    monkeypatch.setattr(coordinator, "run_subprocess", fake_run_subprocess)
+
+    _write_round1_findings(output_dir, repo, "codex", [repair_candidates[0]])
+    _write_round1_findings(output_dir, repo, "claude", [repair_candidates[1]], monthly_proposal)
+    should_skip, _ = coordinator.should_skip_cycle(output_dir, repo, ["codex", "claude"])
+    assert should_skip is True
+
+    report = coordinator.coordinate_repo(
+        repo=repo,
+        output_dir=output_dir,
+        workflows_steward_root=tmp_path,
+        registry_path=tmp_path / "config" / "repo_review_registry.json",
+        agents=["codex", "claude"],
+        log_dir=output_dir / "logs" / "coordinator",
+        round1_timeout=30,
+        round2_timeout=30,
+        max_turns=3,
+        skip_gate_enabled=True,
+        extend_due=True,
+    )
+
+    assert "round-2" in seen_steps
+    assert report["skip_gate_fired"] is False
+    assert report["round2"] is not None
+    assert report["round2"]["succeeded"] is True
 
 
 def test_coordinate_repo_writes_skip_converged_and_round2_state(
@@ -186,6 +272,86 @@ def test_write_skip_converged_keeps_schema_valid_round1_sources(tmp_path: Path) 
     payload = json.loads(path.read_text(encoding="utf-8"))
 
     assert [source["agent"] for source in payload["round1_sources"]] == ["claude", "codex"]
+    assert coordinator.validate_converged_set(payload, expected_repo=repo) == []
+
+
+def _valid_extend_candidate() -> dict[str, object]:
+    """Return a valid extend candidate that passes schema validation."""
+    return {
+        "scope": "extend",
+        "title": "Expose remaining capacity below exposure limits",
+        "gap": "The calculator discards exposures below the limit before preparing its report.",
+        "current_state": "Each exposure is already compared with its configured limit.",
+        "required_change": "Show remaining capacity for exposures below their configured limits.",
+        "product_contract": "docs/PRODUCT_CONTRACT.md:12",
+        "closest_code": "src/exposure.py:40",
+        "searches": ["rg -n 'headroom|remaining_capacity' src (no matches)"],
+        "live_check": {"input": "Exposure 80, limit 100", "expected_output": "Headroom 20"},
+        "strongest_objection": "Displaying headroom may encourage users to treat limits as targets.",
+        "design_refs": ["docs/PRODUCT_CONTRACT.md:12"],
+        "implementation_refs": ["src/exposure.py:40"],
+        "test_refs": ["tests/test_exposure.py:10"],
+        "non_goals": ["Keep the existing breach alerts and limit calculation."],
+        "tasks": [
+            "Retain each result below its limit.",
+            "Calculate remaining capacity from existing inputs.",
+            "Expose capacity in the current report.",
+            "Check the report with a recorded exposure.",
+        ],
+        "acceptance_criteria": [
+            "A below-limit exposure shows its remaining capacity.",
+            "The current breach report still displays exceeded limits.",
+            "The report ties capacity to its exposure input.",
+        ],
+        "priority": "high",
+        "confidence": "high",
+    }
+
+
+def test_write_skip_converged_preserves_extend_proposals(tmp_path: Path) -> None:
+    repo = "stranske/Example"
+    output_dir = tmp_path / "repo-review"
+    # Confirmed extend candidate from prior cycle (cross-family confirmed)
+    confirmed_extend = _valid_extend_candidate()
+    # Write prior converged with confirmed extend_candidates
+    _write_prior_converged(output_dir, repo, [], extend_candidates=[confirmed_extend])
+    # Write current round1 findings with raw extend_proposal (should be ignored)
+    raw_proposal = {
+        "title": "Raw extend proposal",
+        "gap": "A raw gap for extension",
+        "design_refs": ["docs/design.md"],
+    }
+    _write_round1_findings(output_dir, repo, "codex", [], raw_proposal)
+    _write_round1_findings(output_dir, repo, "claude", [], raw_proposal)
+
+    path = coordinator.write_skip_converged(output_dir, repo, "fingerprint unchanged")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+
+    # Should preserve at most one confirmed extend_candidates from prior, not raw round-1 proposals
+    assert len(payload["extend_candidates"]) == 1
+    assert payload["extend_candidates"][0] == confirmed_extend
+    # Verify it passes schema validation
+    assert coordinator.validate_converged_set(payload, expected_repo=repo) == []
+
+
+def test_write_skip_converged_without_prior_extend_candidates(tmp_path: Path) -> None:
+    repo = "stranske/Example"
+    output_dir = tmp_path / "repo-review"
+    # Write prior converged without extend_candidates
+    _write_prior_converged(output_dir, repo, [])
+    # Write current round1 findings with raw extend_proposal
+    raw_proposal = {
+        "title": "Raw extend proposal",
+        "gap": "A raw gap for extension",
+        "design_refs": ["docs/design.md"],
+    }
+    _write_round1_findings(output_dir, repo, "codex", [], raw_proposal)
+
+    path = coordinator.write_skip_converged(output_dir, repo, "fingerprint unchanged")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+
+    # Should have empty extend_candidates since prior had none
+    assert len(payload["extend_candidates"]) == 0
     assert coordinator.validate_converged_set(payload, expected_repo=repo) == []
 
 
@@ -326,6 +492,7 @@ repos:
     assert rc == 0
     call_names = [name for name, _timeout in calls]
     assert call_names == [
+        "user-review-report",
         "preflight",
         "scorecard-scan",
         "final-evaluator",
@@ -333,6 +500,7 @@ repos:
         "docs-drift-scan",
         "notify",
     ]
+    assert dict(calls)["user-review-report"] == 600
     assert dict(calls)["docs-drift-scan"] == 2100
     assert dict(calls)["backlog-scan"] == 300
     assert dict(calls)["scorecard-scan"] == 300
@@ -1202,6 +1370,7 @@ def test_run_writes_failure_marker_after_head_drift_restart_exhaustion(
 
     assert coordinator.run(args) == 1
     assert calls == [
+        "user-review-report",
         "round-1",
         "round-2",
         "body-writer",
@@ -2672,3 +2841,129 @@ def test_run_skips_auto_archive_for_focused_diagnostic_repos(
     )
     assert coordinator.run(args) == 0
     assert "focused diagnostic run" in capsys.readouterr().out
+
+
+def test_run_product_user_sessions_timeout_uses_process_group_termination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import signal
+    import subprocess
+    from unittest.mock import MagicMock
+
+    script = tmp_path / "scripts" / "product_user_session.py"
+    script.parent.mkdir(parents=True)
+    script.write_text("# stub\n", encoding="utf-8")
+    config = tmp_path / "config" / "product_user_sessions.json"
+    config.parent.mkdir(parents=True)
+    config.write_text("{}", encoding="utf-8")
+    registry = tmp_path / "config" / "repo_review_registry.json"
+    registry.write_text("{}", encoding="utf-8")
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+
+    monkeypatch.setattr(coordinator, "PRODUCT_USER_SESSIONS_TIMEOUT_SECONDS", 1)
+    monkeypatch.setattr(coordinator, "PRODUCT_USER_SESSIONS_TERM_GRACE_SECONDS", 2)
+
+    mock_proc = MagicMock()
+    mock_proc.pid = 4242
+    mock_proc.poll.return_value = None
+    mock_proc.wait.side_effect = [
+        subprocess.TimeoutExpired(cmd=["python"], timeout=1),
+        None,
+    ]
+    mock_proc.returncode = -15
+
+    popen_calls: list[dict[str, object]] = []
+    killpg_calls: list[tuple[int, int]] = []
+
+    def fake_popen(_cmd, **kwargs):
+        popen_calls.append(kwargs)
+        return mock_proc
+
+    monkeypatch.setattr(coordinator.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(coordinator.os, "getpgid", lambda _pid: 4242)
+
+    def capture_killpg(pgid: int, sig: int) -> None:
+        killpg_calls.append((pgid, sig))
+
+    monkeypatch.setattr(coordinator.os, "killpg", capture_killpg)
+
+    args = SimpleNamespace(
+        repos=None,
+        output_dir=str(output_dir),
+        registry=str(registry),
+        agents=None,
+    )
+    result = coordinator.run_product_user_sessions(args)
+    assert result is not None
+    assert result.succeeded is False
+    assert "timed out after 1s" in result.notes
+    assert popen_calls and popen_calls[0].get("start_new_session") is True
+    assert killpg_calls == [(4242, signal.SIGTERM)]
+
+
+def test_deliberate_break_coordinator_timeout_without_killpg_fails_regression(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Acceptance for #6536: SIGTERM-only teardown must fail the coordinator regression."""
+
+    import contextlib
+    import signal
+    import subprocess
+    from unittest.mock import MagicMock
+
+    def broken_terminate(proc: subprocess.Popen[bytes], *, term_grace_seconds: int) -> bool:
+        with contextlib.suppress(ProcessLookupError, OSError):
+            proc.send_signal(signal.SIGTERM)
+        proc.wait(timeout=term_grace_seconds)
+        return False
+
+    monkeypatch.setattr(coordinator, "_terminate_subprocess_group", broken_terminate)
+
+    script = tmp_path / "scripts" / "product_user_session.py"
+    script.parent.mkdir(parents=True)
+    script.write_text("# stub\n", encoding="utf-8")
+    config = tmp_path / "config" / "product_user_sessions.json"
+    config.parent.mkdir(parents=True)
+    config.write_text("{}", encoding="utf-8")
+    registry = tmp_path / "config" / "repo_review_registry.json"
+    registry.write_text("{}", encoding="utf-8")
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+
+    monkeypatch.setattr(coordinator, "PRODUCT_USER_SESSIONS_TIMEOUT_SECONDS", 1)
+    monkeypatch.setattr(coordinator, "PRODUCT_USER_SESSIONS_TERM_GRACE_SECONDS", 2)
+
+    mock_proc = MagicMock()
+    mock_proc.pid = 4242
+    mock_proc.poll.return_value = None
+    mock_proc.wait.side_effect = [
+        subprocess.TimeoutExpired(cmd=["python"], timeout=1),
+        None,
+    ]
+    mock_proc.returncode = -15
+
+    popen_calls: list[dict[str, object]] = []
+    killpg_calls: list[tuple[int, int]] = []
+
+    def fake_popen(_cmd, **kwargs):
+        popen_calls.append(kwargs)
+        return mock_proc
+
+    monkeypatch.setattr(coordinator.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(coordinator.os, "getpgid", lambda _pid: 4242)
+
+    def capture_killpg(pgid: int, sig: int) -> None:
+        killpg_calls.append((pgid, sig))
+
+    monkeypatch.setattr(coordinator.os, "killpg", capture_killpg)
+
+    args = SimpleNamespace(
+        repos=None,
+        output_dir=str(output_dir),
+        registry=str(registry),
+        agents=None,
+    )
+    coordinator.run_product_user_sessions(args)
+    with pytest.raises(AssertionError):
+        assert killpg_calls == [(4242, signal.SIGTERM)]

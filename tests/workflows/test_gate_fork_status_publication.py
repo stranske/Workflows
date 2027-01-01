@@ -41,6 +41,8 @@ def _publish_scenario(
     final_run=None,
     same_repo=False,
     replay=False,
+    bound_state: str | None = None,
+    hidden_by_placeholder=False,
     summary_name="summary",
     base_ref="main",
     status_read_drift=None,
@@ -48,6 +50,9 @@ def _publish_scenario(
     pull_requests=None,
     open_prs=None,
     pr=None,
+    run_fields=None,
+    status_created_at=None,
+    extra_jobs=(),
 ):
     if pr is None:
         pr = {
@@ -71,6 +76,7 @@ def _publish_scenario(
         "conclusion": "success",
         "html_url": "https://example.test/runs/9",
         "pull_requests": [{"number": 4}] if pull_requests is None else pull_requests,
+        **(run_fields or {}),
     }
     scenario = {
         "initialRun": initial_run,
@@ -81,15 +87,27 @@ def _publish_scenario(
             [
                 {
                     "context": "Gate / gate",
-                    "state": "success",
+                    "state": bound_state if bound_state is not None else "success",
                     "target_url": "https://example.test/runs/9",
+                    "created_at": status_created_at,
                 }
             ]
-            if replay
+            if replay or bound_state is not None
             else []
         ),
         "statusReadDrift": status_read_drift,
     }
+    if hidden_by_placeholder:
+        # Newest first, as GitHub lists them. The placeholder names no run.
+        scenario["statuses"].insert(
+            0,
+            {
+                "context": "Gate / gate",
+                "state": "pending",
+                "description": "Gate has not reported yet",
+                "target_url": None,
+            },
+        )
     source = f"""
 const helper = require({json.dumps(str(HELPER))});
 const scenario = {json.dumps(scenario)};
@@ -108,7 +126,8 @@ const github = {{
     actions: {{
       getWorkflowRun: async () => ({{data: runReads++ === 0 ? scenario.initialRun : currentRun}}),
       getWorkflow: endpoint({{id: 7, path: '.github/workflows/pr-00-gate.yml'}}),
-      listJobsForWorkflowRunAttempt: endpoint([{{name: {json.dumps(summary_name)}, status: 'completed', conclusion: 'success'}}]),
+      listJobsForWorkflowRunAttempt: endpoint([{{name: {json.dumps(summary_name)}, status: 'completed', conclusion: 'success'}},
+        ...{json.dumps(list(extra_jobs))}]),
       listWorkflowRuns: async () => ({{data: statusRead && scenario.statusReadDrift === 'newer-run'
         ? [scenario.initialRun, {{...scenario.initialRun, id: 10, run_number: 6}}]
         : [scenario.initialRun]}}),
@@ -176,7 +195,8 @@ def test_fork_gate_status_publisher_has_trusted_minimal_permissions():
     ):
         assert dependency in source
     helper = HELPER.read_text(encoding="utf-8")
-    assert "is not from a fork; the Gate summary remains its status writer" in helper
+    assert "deferred publication waits for completion" in helper
+    assert "publishBoundCommitStatus" in helper
     assert "createTokenAwareRetry" in helper
     assert "env: {}" in helper
     assert "maxRetries: 0" in helper
@@ -284,27 +304,403 @@ def test_fork_gate_status_revalidates_after_status_pagination(replay, drift, mes
     assert outcome["writes"] == []
 
 
-def test_fork_gate_status_skips_same_repo_and_reuses_identical_status():
-    same_repo = _publish_scenario(same_repo=True)
-    assert same_repo["result"] == {
-        "state": "skipped",
-        "description": "Same-repository PR",
-    }
-    assert same_repo["writes"] == []
+def test_fork_gate_status_deferred_same_repo_publishes_missing_status():
+    missing = _publish_scenario(same_repo=True)
+    assert missing["result"]["state"] == "success"
+    assert len(missing["writes"]) == 1
+    assert missing["writes"][0]["sha"] == "abc"
 
-    replay = _publish_scenario(replay=True)
-    assert replay["result"]["state"] == "success"
-    assert replay["writes"] == []
+    bound = _publish_scenario(same_repo=True, replay=True)
+    assert bound["result"]["state"] == "success"
+    assert bound["writes"] == []
+
+    fork_replay = _publish_scenario(replay=True)
+    assert fork_replay["result"]["state"] == "success"
+    assert fork_replay["writes"] == []
+
+
+def test_fork_gate_status_upgrades_pending_status_bound_to_same_run_url():
+    """In-progress fork publication uses the run URL; completion must not replay-suppress."""
+    outcome = _publish_scenario(bound_state="pending")
+    assert outcome["result"]["state"] == "success"
+    assert len(outcome["writes"]) == 1
+    assert outcome["writes"][0]["state"] == "success"
+    assert outcome["writes"][0]["target_url"] == "https://example.test/runs/9"
+
+
+def test_fork_gate_status_replaces_terminal_status_bound_to_same_run_url():
+    """A rerun keeps the run URL; its changed final verdict must not replay-suppress."""
+    for stale_state in ("failure", "error"):
+        outcome = _publish_scenario(bound_state=stale_state)
+        assert outcome["result"]["state"] == "success", outcome
+        assert len(outcome["writes"]) == 1, outcome
+        assert outcome["writes"][0]["state"] == "success", outcome
+
+
+def test_same_repo_leaves_bound_status_alone_when_state_differs_from_final_verdict():
+    for differing_state in ("failure", "error"):
+        outcome = _publish_scenario(same_repo=True, bound_state=differing_state)
+        assert outcome["result"]["state"] == "success", outcome
+        assert outcome["writes"] == [], outcome
+
+
+@pytest.mark.parametrize("conclusion", ["success", "failure"])
+def test_same_repo_replaces_a_fallback_pending_of_a_finished_run(conclusion):
+    """The Gate falls back to pending without a verdict; nothing else would replace it."""
+    outcome = _publish_scenario(
+        same_repo=True, bound_state="pending", run_fields={"conclusion": conclusion}
+    )
+    assert [write["state"] for write in outcome["writes"]] == [conclusion], outcome
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"run_fields": {"conclusion": "cancelled"}},
+        {
+            "run_fields": {"conclusion": "failure"},
+            "extra_jobs": [{"name": "test", "status": "completed", "conclusion": "cancelled"}],
+        },
+    ],
+)
+def test_same_repo_keeps_the_pending_of_a_cancelled_run_that_awaits_a_rerun(case):
+    outcome = _publish_scenario(same_repo=True, bound_state="pending", **case)
+    assert outcome["writes"] == [], outcome
+
+
+@pytest.mark.parametrize("same_repo", [False, True])
+def test_a_status_from_an_earlier_attempt_does_not_stand_for_the_rerun(same_repo):
+    """A rerun keeps the run ID and URL, so only the status time tells the attempts apart."""
+    rerun = {"run_attempt": 2, "run_started_at": "2027-01-01T01:00:00Z"}
+    for stale_state in ("failure", "success"):
+        before = _publish_scenario(
+            same_repo=same_repo,
+            bound_state=stale_state,
+            run_fields=rerun,
+            status_created_at="2027-01-01T00:30:00Z",
+        )
+        assert [write["state"] for write in before["writes"]] == ["success"], before
+    during = _publish_scenario(
+        same_repo=same_repo,
+        bound_state="success",
+        run_fields=rerun,
+        status_created_at="2027-01-01T01:10:00Z",
+    )
+    assert during["writes"] == [], during
+
+
+def test_a_rerun_in_progress_replaces_the_earlier_green_status_on_a_fork():
+    outcome = _publish_scenario(
+        bound_state="success",
+        run_fields={
+            "run_attempt": 2,
+            "run_started_at": "2027-01-01T01:00:00Z",
+            "status": "in_progress",
+            "conclusion": None,
+        },
+        status_created_at="2027-01-01T00:30:00Z",
+    )
+    assert [write["state"] for write in outcome["writes"]] == ["pending"], outcome
+
+
+def test_a_verdict_hidden_by_the_pending_placeholder_is_published_again():
+    """This is what clears the placeholder of agents-gate-pending.yml (#6573)."""
+    outcome = _publish_scenario(same_repo=True, replay=True, hidden_by_placeholder=True)
+    assert [(write["state"], write["target_url"]) for write in outcome["writes"]] == [
+        ("success", "https://example.test/runs/9")
+    ], outcome
+
+
+def test_publish_bound_commit_status_revalidates_after_rate_limit_wait():
+    source = f"""
+const helper = require({json.dumps(str(HELPER))});
+let attempts = 0;
+let validations = 0;
+const failures = [];
+const rateLimit = Object.assign(new Error('API rate limit exceeded'), {{
+  status: 403,
+  response: {{ headers: {{ 'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 2) }} }},
+}});
+const retry = {{
+  withRetry: async (fn) => {{
+    attempts += 1;
+    if (attempts === 1) throw rateLimit;
+    return fn({{ rest: {{ repos: {{ createCommitStatus: async params => ({{data: {{id: 7, ...params}}}}) }} }} }});
+  }},
+}};
+const core = {{ warning() {{}}, setFailed(msg) {{ failures.push(String(msg)); }} }};
+const params = {{
+  owner: 'stranske', repo: 'Workflows', sha: 'abc', state: 'success',
+  context: 'Gate / gate', description: 'ok', target_url: 'https://example.test/runs/9',
+}};
+(async () => {{
+  try {{
+    await helper.publishBoundCommitStatus({{
+      retry, core, params,
+      validationFn: async () => {{
+        validations += 1;
+        throw new Error('Gate run 9 was superseded by 10');
+      }},
+    }});
+    process.stdout.write(JSON.stringify({{error: 'expected validation failure'}}));
+  }} catch (error) {{
+    process.stdout.write(JSON.stringify({{error: error.message, attempts, validations, failures}}));
+  }}
+}})();
+"""
+    completed = subprocess.run(["node", "-e", source], check=True, capture_output=True, text=True)
+    outcome = json.loads(completed.stdout)
+    assert outcome["error"] == "Gate run 9 was superseded by 10"
+    assert outcome["attempts"] == 1
+    assert outcome["validations"] == 1
+    assert len(outcome["failures"]) == 1
+    assert "aborted after quota reset wait" in outcome["failures"][0]
+
+
+def test_fork_gate_status_same_repo_workflow_change_preserves_and_publishes_success():
+    """Same-repo PRs modifying workflow/script controls must not be overwritten with error."""
+    jobs = [{"name": "summary", "status": "completed", "conclusion": "success"}]
+    source = f"""
+const helper = require({json.dumps(str(HELPER))});
+const run = {{
+  id: 9,
+  workflow_id: 7,
+  event: 'pull_request',
+  name: 'Gate',
+  repository: {{id: 1}},
+  head_repository: {{id: 1}},
+  head_sha: 'abc',
+  run_attempt: 1,
+  run_number: 5,
+  status: 'completed',
+  conclusion: 'success',
+  html_url: 'https://example.test/runs/9',
+  pull_requests: [{{number: 4}}],
+}};
+const pr = {{
+  number: 4,
+  state: 'open',
+  changed_files: 1,
+  base: {{repo: {{id: 1}}, ref: 'main'}},
+  head: {{repo: {{id: 1}}, sha: 'abc'}},
+}};
+async function runCase(existingStatuses) {{
+  process.env.GITHUB_RUN_ATTEMPT = '2';
+  const writes = [];
+  let listFilesCalls = 0;
+  const github = {{
+    paginate: async (method, params) => (await method(params)).data,
+    rest: {{
+      actions: {{
+        getWorkflowRun: async () => ({{data: run}}),
+        getWorkflow: async () => ({{data: {{id: 7, path: '.github/workflows/pr-00-gate.yml'}}}}),
+        listJobsForWorkflowRunAttempt: async () => ({{data: {json.dumps(jobs)}}}),
+        listWorkflowRuns: async () => ({{data: [run]}}),
+      }},
+      pulls: {{
+        get: async () => ({{data: pr}}),
+        list: async () => ({{data: [pr]}}),
+        listFiles: async () => {{
+          listFilesCalls += 1;
+          return {{data: [{{filename: '.github/workflows/pr-00-gate.yml', status: 'modified'}}]}};
+        }},
+      }},
+      repos: {{
+        listCommitStatusesForRef: async () => ({{data: existingStatuses}}),
+        createCommitStatus: async params => {{
+          writes.push(params);
+          return {{data: {{...params, id: 123}}}};
+        }},
+      }},
+    }},
+  }};
+  const core = {{info() {{}}, warning() {{}}, notice() {{}}, setFailed() {{}}}};
+  const result = await helper.publishGateForkStatus({{
+    github,
+    core,
+    context: {{
+      repo: {{owner: 'stranske', repo: 'Workflows'}},
+      runId: 99,
+      payload: {{workflow_run: {{id: 9}}, repository: {{id: 1, default_branch: 'main'}}}},
+    }},
+  }});
+  return {{result, writes, listFilesCalls}};
+}}
+(async () => {{
+  const missing = await runCase([]);
+  const existing = await runCase([{{
+    context: 'Gate / gate',
+    state: 'success',
+    target_url: 'https://example.test/runs/9',
+  }}]);
+  const direct = helper.publicationState({{
+    run: {{status: 'completed', conclusion: 'success'}},
+    jobs: {json.dumps(jobs)},
+    changedFiles: ['.github/workflows/pr-00-gate.yml'],
+    sameRepository: true,
+  }});
+  process.stdout.write(JSON.stringify({{missing, existing, direct}}));
+}})();
+"""
+    completed = subprocess.run(["node", "-e", source], check=True, capture_output=True, text=True)
+    outcome = json.loads(completed.stdout)
+    assert outcome["direct"]["state"] == "success"
+    assert outcome["missing"]["result"]["state"] == "success"
+    assert len(outcome["missing"]["writes"]) == 1
+    assert outcome["missing"]["writes"][0]["state"] == "success"
+    assert outcome["missing"]["listFilesCalls"] == 0
+    assert outcome["existing"]["result"]["state"] == "success"
+    assert outcome["existing"]["writes"] == []
+
+
+def test_fork_gate_status_waits_once_for_quota_reset_on_reads_and_skips_if_published_during_wait():
+    """Quota wait covers reads, skips duplicate writes after sleep, and fails red after one wait."""
+    source = f"""
+const helper = require({json.dumps(str(HELPER))});
+const run = {{
+  id: 9,
+  workflow_id: 7,
+  event: 'pull_request',
+  name: 'Gate',
+  repository: {{id: 1}},
+  head_repository: {{id: 1}},
+  head_sha: 'abc',
+  run_attempt: 1,
+  run_number: 5,
+  status: 'completed',
+  conclusion: 'success',
+  html_url: 'https://example.test/runs/9',
+  pull_requests: [{{number: 4}}],
+}};
+const pr = {{
+  number: 4,
+  state: 'open',
+  changed_files: 1,
+  base: {{repo: {{id: 1}}, ref: 'main'}},
+  head: {{repo: {{id: 1}}, sha: 'abc'}},
+}};
+function rateLimitError() {{
+  return Object.assign(new Error('API rate limit exceeded'), {{
+    status: 403,
+    response: {{
+      headers: {{
+        'x-ratelimit-remaining': '0',
+        'x-ratelimit-reset': String(Math.floor(Date.now() / 1000)),
+      }},
+    }},
+  }});
+}}
+async function runScenario(mode) {{
+  process.env.GITHUB_RUN_ATTEMPT = '2';
+  let runReads = 0;
+  let statusReads = 0;
+  let writeAttempts = 0;
+  const writes = [];
+  const warnings = [];
+  const failures = [];
+  const github = {{
+    paginate: async (method, params) => (await method(params)).data,
+    rest: {{
+      actions: {{
+        getWorkflowRun: async () => {{
+          runReads += 1;
+          if (mode === 'read-rate-limit-then-ok' && runReads === 1) throw rateLimitError();
+          if (mode === 'always-rate-limited') throw rateLimitError();
+          return {{data: run}};
+        }},
+        getWorkflow: async () => ({{data: {{id: 7, path: '.github/workflows/pr-00-gate.yml'}}}}),
+        listJobsForWorkflowRunAttempt: async () => ({{
+          data: [{{name: 'summary', status: 'completed', conclusion: 'success'}}],
+        }}),
+        listWorkflowRuns: async () => ({{data: [run]}}),
+      }},
+      pulls: {{
+        get: async () => ({{data: pr}}),
+        list: async () => ({{data: [pr]}}),
+        listFiles: async () => ({{data: [{{filename: 'src/app.js', status: 'modified'}}]}}),
+      }},
+      repos: {{
+        listCommitStatusesForRef: async () => {{
+          statusReads += 1;
+          if (mode === 'published-during-write-wait' && statusReads >= 2) {{
+            return {{data: [{{
+              context: 'Gate / gate',
+              state: 'success',
+              target_url: 'https://example.test/runs/9',
+            }}]}};
+          }}
+          return {{data: []}};
+        }},
+        createCommitStatus: async params => {{
+          writeAttempts += 1;
+          if (mode === 'published-during-write-wait' && writeAttempts === 1) {{
+            throw rateLimitError();
+          }}
+          writes.push(params);
+          return {{data: {{...params, id: 123}}}};
+        }},
+      }},
+    }},
+  }};
+  const core = {{
+    info() {{}},
+    warning(msg) {{ warnings.push(String(msg)); }},
+    notice() {{}},
+    error() {{}},
+    setFailed(msg) {{ failures.push(String(msg)); }},
+  }};
+  try {{
+    const result = await helper.publishGateForkStatus({{
+      github,
+      core,
+      context: {{
+        repo: {{owner: 'stranske', repo: 'Workflows'}},
+        runId: 99,
+        payload: {{workflow_run: {{id: 9}}, repository: {{id: 1, default_branch: 'main'}}}},
+      }},
+    }});
+    return {{result, writes, writeAttempts, runReads, warnings, failures}};
+  }} catch (error) {{
+    return {{error: error.message, writes, writeAttempts, runReads, warnings, failures}};
+  }}
+}}
+(async () => {{
+  const readRecovered = await runScenario('read-rate-limit-then-ok');
+  const skippedAfterWait = await runScenario('published-during-write-wait');
+  const stillLimited = await runScenario('always-rate-limited');
+  process.stdout.write(JSON.stringify({{readRecovered, skippedAfterWait, stillLimited}}));
+}})();
+"""
+    completed = subprocess.run(["node", "-e", source], check=True, capture_output=True, text=True)
+    outcome = json.loads(completed.stdout)
+
+    recovered = outcome["readRecovered"]
+    assert recovered["result"]["state"] == "success", recovered
+    assert len(recovered["writes"]) == 1, recovered
+    assert any("waiting" in warning for warning in recovered["warnings"]), recovered
+    assert recovered["failures"] == [], recovered
+
+    skipped = outcome["skippedAfterWait"]
+    assert skipped["result"]["state"] == "success", skipped
+    assert skipped["writeAttempts"] == 1, skipped
+    assert skipped["writes"] == [], skipped
+    assert skipped["failures"] == [], skipped
+
+    failed = outcome["stillLimited"]
+    assert failed["error"] == "API rate limit exceeded", failed
+    assert failed["runReads"] == 2, failed
+    assert len(failed["failures"]) == 1, failed
+    assert "still rate limited after quota reset wait" in failed["failures"][0], failed
 
 
 def test_fork_gate_status_skips_same_repo_when_no_matching_pr_head():
     outcome = _publish_scenario(same_repo=True, pull_requests=[], open_prs=[])
     assert outcome["result"] == {
         "state": "skipped",
-        "description": "Same-repository PR",
+        "description": "No open PR at Gate head",
     }
     assert outcome["writes"] == []
-    assert outcome["prReads"] == []
+    assert outcome["prReads"] == ["list"]
 
 
 def test_fork_gate_status_skips_when_zero_open_prs_match_head_sha():

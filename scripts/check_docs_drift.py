@@ -81,6 +81,8 @@ def _mentioned_workflow_filenames(text: str, root_workflows: set[str] | None = N
     filenames: set[str] = set()
     for match in WORKFLOW_TOKEN_RE.finditer(text):
         token = match.group(1)
+        if token.startswith("n.") and match.start(1) > 0 and text[match.start(1) - 1] == "\\":
+            token = token[1:]
         if "/" in token:
             if not _is_root_workflow_path(token):
                 continue
@@ -91,11 +93,8 @@ def _mentioned_workflow_filenames(text: str, root_workflows: set[str] | None = N
                 continue
         elif not _is_bare_workflow_reference(text, match, root_workflows):
             continue
-        if token.startswith("n.") and match.start(1) > 0 and text[match.start(1) - 1] == "\\":
-            token = token[2:]
         filename = PurePosixPath(token).name
-        if filename.startswith("."):
-            filename = filename[1:]
+        filename = filename.removeprefix(".")
         if filename.endswith(WORKFLOW_SUFFIXES) and filename not in WORKFLOW_SUFFIXES:
             filenames.add(filename)
     return filenames
@@ -215,7 +214,6 @@ def _numbered_list_block_bounds(text: str, offset: int) -> tuple[int, int] | Non
     if re.match(r"^\d+\.\s", current_line):
         block_start = line_start
     else:
-        block_start = line_start
         pos = line_start
         while pos > content_start:
             prev_nl = text.rfind("\n", content_start, pos - 1)
@@ -225,9 +223,10 @@ def _numbered_list_block_bounds(text: str, offset: int) -> tuple[int, int] | Non
                 block_start = prev_start
                 break
             if prev_line.strip() == "":
-                break
-            block_start = prev_start
+                return None
             pos = prev_start
+        else:
+            return None
 
     block_end = section_end
     pos = line_end + 1

@@ -1,5 +1,8 @@
 'use strict';
 
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
@@ -9,6 +12,10 @@ const {
   mergeCampaignNoChangeEvidence,
   buildMarkdownSummary,
   buildSyncRunReport,
+  classifyRepositoryOutcomes,
+  findMissingResults,
+  loadSyncResultArtifactsFromDir,
+  PENDING_UPSTREAM_ISSUE_UPSERTS,
   summarizeResults,
 } = require('../consumer_sync/sync_run_contract');
 
@@ -181,6 +188,31 @@ test('mergeCampaignNoChangeEvidence dedupes overlapping canary and delivery rows
   assert.equal(ready.head_sha, 'c'.repeat(40));
 });
 
+test('loadSyncResultArtifactsFromDir skips the pending upstream upsert queue file', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'consumer-sync-results-'));
+  fs.writeFileSync(
+    path.join(dir, PENDING_UPSTREAM_ISSUE_UPSERTS),
+    '[]\n',
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(dir, 'stranske-Ready.json'),
+    `${JSON.stringify({ repo: 'stranske/Ready', status: 'no_changes' })}\n`,
+    'utf8',
+  );
+
+  const results = loadSyncResultArtifactsFromDir(dir, { fs, path });
+  assert.equal(results.length, 1);
+  assert.equal(results[0].repo, 'stranske/Ready');
+
+  const report = buildSyncRunReport({
+    results,
+    targetRepos: ['stranske/Ready'],
+    resultsExpected: true,
+  });
+  assert.equal(report.summary.error, 0);
+});
+
 test('summarizeResults counts known statuses and buckets unknown as error', () => {
   assert.deepEqual(
     summarizeResults([
@@ -200,6 +232,7 @@ test('summarizeResults counts known statuses and buckets unknown as error', () =
       create_pr_failed: 0,
       sync_failed: 0,
       label_failed: 0,
+      product_edit_hold: 0,
       error: 1,
     },
   );
@@ -239,8 +272,60 @@ test('buildSyncRunReport publishes the sync branch contract', () => {
     create_pr_failed: 0,
     sync_failed: 0,
     label_failed: 0,
+    product_edit_hold: 0,
     error: 0,
   });
+});
+
+test('partial delivery keeps delivered and failed repositories separate for handover', () => {
+  const report = buildSyncRunReport({
+    targetRepos: ['stranske/Ready', 'stranske/Orchestrator'],
+    results: [
+      { repo: 'stranske/Ready', status: 'created_pr' },
+      { repo: 'stranske/Orchestrator', status: 'sync_failed' },
+    ],
+  });
+  assert.deepEqual(report.delivered_repositories, ['stranske/Ready']);
+  assert.deepEqual(report.failed_repositories, ['stranske/Orchestrator']);
+  assert.equal(report.has_delivered_repositories, true);
+  const markdown = buildMarkdownSummary(report);
+  assert.match(markdown, /Failed repositories \(1\)[\s\S]*- stranske\/Orchestrator/);
+  assert.match(markdown, /Delivered repositories \(1\)[\s\S]*- stranske\/Ready/);
+  assert.deepEqual(
+    classifyRepositoryOutcomes([], ['stranske/Lost']),
+    { delivered_repositories: [], failed_repositories: ['stranske/Lost'] },
+  );
+});
+
+test('targets without a result are reported', () => {
+  const report = buildSyncRunReport({
+    targetRepos: ['stranske/Ready', 'stranske/Lost'],
+    results: [{ repo: 'stranske/Ready', status: 'no_changes' }],
+  });
+
+  assert.deepEqual(report.missing_results, ['stranske/Lost']);
+  assert.match(buildMarkdownSummary(report), /Missing results \(1\)[\s\S]*- stranske\/Lost/);
+});
+
+test('missing results compare repo names case-insensitively and ignore empty targets', () => {
+  assert.deepEqual(
+    findMissingResults([{ repo: 'Stranske/Ready' }], ['stranske/ready', 'stranske/ready']),
+    [],
+  );
+  assert.deepEqual(findMissingResults([], []), []);
+  assert.deepEqual(
+    buildSyncRunReport({ targetRepos: ['stranske/Ready'], results: [] }).missing_results,
+    ['stranske/Ready'],
+  );
+});
+
+test('missing results are not reported when the sync job was skipped on purpose', () => {
+  const report = buildSyncRunReport({
+    targetRepos: ['stranske/Ready'],
+    results: [],
+    resultsExpected: false,
+  });
+  assert.deepEqual(report.missing_results, []);
 });
 
 test('buildMarkdownSummary names the report artifact and non-zero statuses', () => {
@@ -256,4 +341,48 @@ test('buildMarkdownSummary names the report artifact and non-zero statuses', () 
   assert.match(markdown, /sync\/workflows-91c0e7663c12/);
   assert.match(markdown, /\| created_pr \| 1 \|/);
   assert.match(markdown, /consumer-sync-run-report/);
+});
+
+test('a product-edit hold is counted on its own and is never no-change evidence (#6134)', () => {
+  const planId = `sha256:${'a'.repeat(64)}`;
+  const sourceCommit = 'b'.repeat(40);
+  const held = {
+    repo: 'stranske/Held', status: 'product_edit_hold', plan_id: planId,
+    plan_scope: 'full', scope_base_sha: '', source_commit: sourceCommit,
+    consumer_head_sha: 'c'.repeat(40),
+    product_edits: [{ source: 'docs/x.md', target: 'docs/x.md', action: 'kept' }],
+  };
+  const delivery = buildNoChangeEvidence({
+    expectedRepositories: ['stranske/Held'], planId, planScope: 'full', sourceCommit, results: [held],
+  });
+  const canary = buildNoChangeCanaryEvidence({
+    expectedCanaries: ['stranske/Held'], planId, planScope: 'full', sourceCommit, results: [held],
+  });
+  assert.deepEqual(delivery.evidence.results, []);
+  assert.deepEqual(canary.evidence.results, []);
+  const counts = summarizeResults([held]);
+  assert.equal(counts.product_edit_hold, 1);
+  assert.equal(counts.no_changes, 0);
+  assert.equal(counts.error, 0);
+});
+
+test('keptProductEditsInSyncBody finds held rows in the Maint 68 PR summary (#6134)', () => {
+  const { keptProductEditsInSyncBody } = require('../consumer_sync/sync_run_contract');
+  const body = [
+    '## Sync Summary',
+    '',
+    '### Product edits kept or merged',
+    '',
+    '| Product | File | Action | Last product commit |',
+    '| --- | --- | --- | --- |',
+    '| stranske/Held | `docs/x.md` | kept | `abc` |',
+    '| stranske/Held | `docs/y.md` | merged | `def` |',
+    '',
+    '### Files Updated',
+    '- readme: example',
+  ].join('\n');
+  assert.deepEqual(keptProductEditsInSyncBody(body), [
+    '| stranske/Held | `docs/x.md` | kept | `abc` |',
+  ]);
+  assert.deepEqual(keptProductEditsInSyncBody('no product-edit section'), []);
 });

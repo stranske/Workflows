@@ -12,12 +12,41 @@ const PREVIEW_UPLOAD = 'Upload no-impact source delta evidence';
 const PREVIEW_PROOF = 'Qualify exact default heads, dependencies and required checks';
 const PREVIEW_ADMISSION = 'Require exact default-branch no-impact preview';
 const PREVIEW_WORKFLOWS = new Set([
+  // Write sync result artifact records skipped sync and job failures as sync_failed (#6428).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '88c3028ee3b0756812c5ab7c0f947de228016445fe4540bb4f57ef16205d32f0',
+  // Partial sync failures still hand off to Maint 71 when any repository delivered (#6428).
+  // Summary outputs and continue-delivery gating only; preview admission, source resolution,
+  // read-only jobs, and artifact publication are unchanged.
+  '76b231c6fd0d04fe999e63f9fdfa54f161752a8d7f12c481bc34d417f803a2e3',
+  // Maint 68 reconciles and reports product edits and upstream issues (#6134).
+  '29c05dec3cc795a800688efc087469e72b124bb82a2ecabbfc9a02cf3e738274',
+  // The prepare checkout also includes .github/codex, from the same immutable source commit, so the
+  // manifest compiler can read the user_review.md prompt (#6223). Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '57b30c4fd6359a39bf7a6dd7e84fe1b07f32319ec91eef0eb8b0d9dc4f612030',
+  // The writer-active warning (#6238) merged with Guard-slot diagnostics (#6048) and missing-result reporting; leaves preview admission and publication intact.
+  '511040404b21f594dab30c3a845c00b475340fc2befafc53e1dbc20426368faf',
+  // The writer-active warning (#6238) merged with Guard-slot diagnostics (#6048); leaves preview admission and publication intact.
+  '345573c0f0df74151ea9b7ca1d3b39ce6e24a3eb2706566176e90b5a2800d183',
+  '63fc175f63fce871798e07ba8667607e136f2b1a333673257038860bba553b14',
+  // Missing result reporting is confined to the summary job, which previews skip.
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '1db5e40d51786e1e8eeab0c2d894de33a1efd7bd17511b72883dfbe29b803f0a',
+  // Guard-slot and PR-number failure diagnostics (#6048).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '31128b569a559f5915bcf3a0ae7585e9acebfbc30214423e5df652cca00acdc7',
   // Twice-weekly Mon/Thu cadence schedule and urgent_reason guard (#6076).
   // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
   '4abcb23882ec80d3f1301947c572a7e0ee40cdd2bab6583f1585e39b8ba39656',
+  // Registers stranske/Manager-Diagnostics in REGISTERED_CONSUMER_REPOS (#6119).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '31f5cba18459c795be8664363a6363f5abc408011441c9a3393bbf976d4279b2',
   // Fleet-wide full-scope refresh digest and narrowed non-canary stand-in delivery handoff (#6024).
   // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
   'd8d214357c4c433928579bdcc211ca2fcbb7b599a84587ea4a82edf47b0362c0',
+  // Register stranske/Manager-Diagnostics as a consumer repository (#6246).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '5e19baeedad95f1ae999fa985f25724a4cfec5201b409a082511d91e9a544e3b',
   // actions/create-github-app-token digest-only refresh (Renovate #5973 / v3.5.0 acaece7).
   // Preview admission, source resolution, and artifact publication are unchanged.
   '9d1717b82f01f09fd5167fc59eecdbf57ac90e2b6991825eaa045d4a2758bbba',
@@ -25,6 +54,40 @@ const PREVIEW_WORKFLOWS = new Set([
   '56b974ad898c5e8109055cbe215177bdc190f6f5f2afcde9d820ece0122dcddf',
   '2c9cfa30a1732f9180a8fbfc90685b5cc2b0c8d2253d35165890abf70e1e6799',
   '5044309ccf14389e33be6f3a30832a1ceea526eab65798cc8663d1266aaf6082',
+  // Pin health-check writes to native workflow token (issue #6429).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  'aa8348c30db62030a46506beaff4a2e6a919aaf90d37695ffd38c8fec9b3f16f',
+  // Report failed job step, error excerpt, and failed repositories in notify-failure (issue #6515).
+  // Failure-notification job only; preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '05588b0f2cefd9512515f3b54f9a87c0df6b9b9c6c802249ede4b0bd286ef623',
+  // Write sync result artifact records pre-sync failures as sync_failed, not no_changes (issue #6553).
+  // Per-repo Sync result writer only; preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '330f0a24f584112fcf2391d7e7653c5cad17e4352ce167c106ec31c4538171c9',
+  // Product-edit reconciliation: replaced conflicts, co-kept require/import deps, upstream routing (#6453)
+  // merged with notify-failure diagnostics (#6515) and pre-sync sync_failed result writer (#6553).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  'e6908fbb0603933b252101fa444dc55b94af0ac74cc05d8fd66d8f9be1b4ee84',
+  // Product-edit reconciliation (#6453) on the merged Maint 68 workflow tree after syncing main (#6428).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '101dd2196be9d02a6d639af148a47cef0346bfbdaed407974292bcfc3a7b6cc3',
+  // Pre-replacement upstream acknowledgement write, co-kept dependency reporting, and actual upstream failure details (#6453 closer repair).
+  // Sync/summary jobs only; preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  'e4a82c30c2433e76a98d56d19fa77327d29bfe79b3e9697667b7e0a334d6cdad',
+  // Pre-acknowledge replacement during co-keep discovery so refused writes hold deps (#6453 closer repair P2).
+  // Sync/summary jobs only; preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  'f199999a6e6c1edeaefcb344b2cf600ef0863b1dca62ea4f3c12b08bd1929ec3',
+  // Persist failed upstream issue-body upserts across summary runs (#6846).
+  // Summary job cache restore/save only; preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '7dae841bd86590f210270431c62d9b12676cf3df6904abebb8b7e8893cef9048',
+  // Scope pending-queue cache per run attempt and exclude the queue from sync run report (#6581, #6846).
+  // Summary job cache restore/save and report reader only; preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '1233a34c2c06694bf2693a811eb05ce3f7c81016a2e25af55631a339',
+  // Skip pending-upsert cache restore/save on preview and force dry-run for summary reconciliation (#6846).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '5d51dadefbad7b2112a970e71660f4420ecd3a5173a89d72277dd3158aa64edf',
+  // Prepare job grants issues:read and GH_TOKEN so source-delta plans union upstream program holds (#6764).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '483b778288228378f5b4953e54053707427cd790343c921dc5ff6ab53e186487',
 ]);
 const PREPARE = 'Prepare sync from manifest';
 const UPLOAD = 'Upload plan and prospective-diff evidence';
@@ -120,6 +183,23 @@ function proveEmptyCanaryProjection({ workflow, config, phase, plan, entry, conf
 // initial validation. An inserted checkout/effect step must not preserve this
 // positive exclusion proof merely by leaving the initial checks unchanged.
 const SOURCE_WORKFLOWS = new Set([
+  // Write sync result artifact records skipped sync and job failures as sync_failed (#6428).
+  // Immutable source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '88c3028ee3b0756812c5ab7c0f947de228016445fe4540bb4f57ef16205d32f0',
+  // Partial sync failures still hand off to Maint 71 when any repository delivered (#6428).
+  // Summary run-report outputs, failure naming, and continue-delivery gating only; immutable source
+  // resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '76b231c6fd0d04fe999e63f9fdfa54f161752a8d7f12c481bc34d417f803a2e3',
+  // Maint 68 reconciles and reports product edits and upstream issues (#6134).
+  '29c05dec3cc795a800688efc087469e72b124bb82a2ecabbfc9a02cf3e738274',
+  // The prepare checkout also includes .github/codex, from the same immutable source commit, so the
+  // manifest compiler can read the user_review.md prompt (#6223). Source resolution, validation, scoped authorization, and plan publication are unchanged.
+  '57b30c4fd6359a39bf7a6dd7e84fe1b07f32319ec91eef0eb8b0d9dc4f612030',
+  // The writer-active warning (#6238) merged with Guard-slot diagnostics (#6048) and missing-result reporting; leaves scoped source binding and authorization intact.
+  '511040404b21f594dab30c3a845c00b475340fc2befafc53e1dbc20426368faf',
+  // The writer-active warning (#6238) merged with Guard-slot diagnostics (#6048); leaves scoped source binding and authorization intact.
+  '345573c0f0df74151ea9b7ca1d3b39ce6e24a3eb2706566176e90b5a2800d183',
+  '63fc175f63fce871798e07ba8667607e136f2b1a333673257038860bba553b14',
   // The Guard shipment adds a promotion check; the frozen-source canary inputs are preserved.
   '56b974ad898c5e8109055cbe215177bdc190f6f5f2afcde9d820ece0122dcddf',
   '2c9cfa30a1732f9180a8fbfc90685b5cc2b0c8d2253d35165890abf70e1e6799',
@@ -188,6 +268,52 @@ const SOURCE_WORKFLOWS = new Set([
   // Twice-weekly Mon/Thu cadence schedule and urgent_reason guard (#6076).
   // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
   '4abcb23882ec80d3f1301947c572a7e0ee40cdd2bab6583f1585e39b8ba39656',
+  // Registers stranske/Manager-Diagnostics in REGISTERED_CONSUMER_REPOS (#6119).
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '31f5cba18459c795be8664363a6363f5abc408011441c9a3393bbf976d4279b2',
+  // Register stranske/Manager-Diagnostics as a consumer repository (#6246).
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '5e19baeedad95f1ae999fa985f25724a4cfec5201b409a082511d91e9a544e3b',
+  // Guard-slot and PR-number failure diagnostics (#6048).
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '31128b569a559f5915bcf3a0ae7585e9acebfbc30214423e5df652cca00acdc7',
+  // The summary job reports missing result names and fails after publishing its report.
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '1db5e40d51786e1e8eeab0c2d894de33a1efd7bd17511b72883dfbe29b803f0a',
+  // Pin health-check writes to native workflow token (issue #6429).
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  'aa8348c30db62030a46506beaff4a2e6a919aaf90d37695ffd38c8fec9b3f16f',
+  // Report failed job step, error excerpt, and failed repositories in notify-failure (issue #6515).
+  // Failure-notification job only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '05588b0f2cefd9512515f3b54f9a87c0df6b9b9c6c802249ede4b0bd286ef623',
+  // Write sync result artifact records pre-sync failures as sync_failed, not no_changes (issue #6553).
+  // Per-repo Sync result writer only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '330f0a24f584112fcf2391d7e7653c5cad17e4352ce167c106ec31c4538171c9',
+  // Product-edit reconciliation: replaced conflicts, co-kept require/import deps, upstream routing (#6453)
+  // merged with notify-failure diagnostics (#6515) and pre-sync sync_failed result writer (#6553).
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  'e6908fbb0603933b252101fa444dc55b94af0ac74cc05d8fd66d8f9be1b4ee84',
+  // Product-edit reconciliation (#6453) on the merged Maint 68 workflow tree after syncing main (#6428).
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '101dd2196be9d02a6d639af148a47cef0346bfbdaed407974292bcfc3a7b6cc3',
+  // Pre-replacement upstream acknowledgement write, co-kept dependency reporting, and actual upstream failure details (#6453 closer repair).
+  // Sync/summary jobs only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  'e4a82c30c2433e76a98d56d19fa77327d29bfe79b3e9697667b7e0a334d6cdad',
+  // Pre-acknowledge replacement during co-keep discovery so refused writes hold deps (#6453 closer repair P2).
+  // Sync/summary jobs only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  'f199999a6e6c1edeaefcb344b2cf600ef0863b1dca62ea4f3c12b08bd1929ec3',
+  // Persist failed upstream issue-body upserts across summary runs (#6846).
+  // Summary job cache restore/save only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '7dae841bd86590f210270431c62d9b12676cf3df6904abebb8b7e8893cef9048',
+  // Scope pending-queue cache per run attempt and exclude the queue from sync run report (#6581, #6846).
+  // Summary job cache restore/save and report reader only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '1233a34c2c06694bf2693a811eb05ce3f7c81016a2e25af55631a339',
+  // Skip pending-upsert cache restore/save on preview and force dry-run for summary reconciliation (#6846).
+  // Summary job cache restore/save and reconciliation inputs only; source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '5d51dadefbad7b2112a970e71660f4420ecd3a5173a89d72277dd3158aa64edf',
+  // Prepare job grants issues:read and GH_TOKEN so source-delta plans union upstream program holds (#6764).
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '483b778288228378f5b4953e54053707427cd790343c921dc5ff6ab53e186487',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates, noImpactPreview = false }) {

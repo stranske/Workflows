@@ -79,7 +79,7 @@ GATE = re.compile(
     r"|\bcurl\b|\bHTTP [1-5]\d\d\b"
     r"|\b(?:API|endpoint|request|response)\s+(?:returns?|responds with)\s+[1-5]\d\d(?:\s+status)?\b"
     r"|\bsmoke\b|\bverif\w*)",
-    re.I,
+    re.IGNORECASE,
 )
 BANNED_ADJECTIVES = (
     "clean",
@@ -119,16 +119,16 @@ def _concrete_span(span: str) -> bool:
     span = span.strip().rstrip(".,;:!?")
     if not span:
         return False
-    if re.fullmatch(_TASK_CATEGORY, span, re.I):
+    if re.fullmatch(_TASK_CATEGORY, span, re.IGNORECASE):
         return False
     # Bare lowercase English words (`bugs`, `later`) are not actionable targets.
     if re.fullmatch(r"[a-z]{2,24}", span):
         return False
     if "/" in span or span.startswith("."):
         return True
-    if re.fullmatch(_TASK_KNOWN_BASENAME, span, re.I):
+    if re.fullmatch(_TASK_KNOWN_BASENAME, span, re.IGNORECASE):
         return True
-    if re.fullmatch(rf"[\w.-]+\.(?:{_TASK_EXTENSION})", span, re.I):
+    if re.fullmatch(rf"[\w.-]+\.(?:{_TASK_EXTENSION})", span, re.IGNORECASE):
         return True
     if "_" in span or "." in span:
         return True
@@ -141,7 +141,7 @@ def _concrete_span(span: str) -> bool:
 def _task_has_concrete_target(item: str) -> bool:
     """True when a task checkbox names a file, path, symbol, config, job, or command."""
     # Category word must be followed by a concrete identifier (not "file handling").
-    for match in re.finditer(rf"\b{_TASK_CATEGORY}\s+(`[^`]+`|[^\s]+)", item, re.I):
+    for match in re.finditer(rf"\b{_TASK_CATEGORY}\s+(`[^`]+`|[^\s]+)", item, re.IGNORECASE):
         token = match.group(1)
         span = token[1:-1] if token.startswith("`") and token.endswith("`") else token.strip("'\"")
         # A quoted identifier immediately following an explicit target category
@@ -151,7 +151,7 @@ def _task_has_concrete_target(item: str) -> bool:
             token.startswith("`")
             and token.endswith("`")
             and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", span)
-            and not re.fullmatch(_TASK_CATEGORY, span, re.I)
+            and not re.fullmatch(_TASK_CATEGORY, span, re.IGNORECASE)
         ):
             return True
         if _concrete_span(span):
@@ -175,16 +175,16 @@ def _task_has_concrete_target(item: str) -> bool:
             continue
         if _concrete_span(token):
             return True
-    if re.search(rf"(?:^|[\s])({_TASK_KNOWN_BASENAME})\b", item, re.I):
+    if re.search(rf"(?:^|[\s])({_TASK_KNOWN_BASENAME})\b", item, re.IGNORECASE):
         return True
-    if re.search(rf"(?:^|[\s])([\w.-]+\.(?:{_TASK_EXTENSION}))\b", item, re.I):
+    if re.search(rf"(?:^|[\s])([\w.-]+\.(?:{_TASK_EXTENSION}))\b", item, re.IGNORECASE):
         return True
     # Unquoted path with a directory separator (src/main.go, .github/workflows/x.yml).
     if re.search(r"(?:^|[\s])((?:\./)?[\w.-]+(?:/[\w./-]+)+)", item):
         return True
     # Command names in prose ("make the UI better", "go improve it") are not
     # concrete targets. Require a command-shaped invocation instead.
-    return re.search(rf"(?:^|[\s`]){_TASK_COMMAND}", item, re.I) is not None
+    return re.search(rf"(?:^|[\s`]){_TASK_COMMAND}", item, re.IGNORECASE) is not None
 
 
 # --- Addressability ---------------------------------------------------------
@@ -253,6 +253,11 @@ _PATHISH_EXT = (
     ".txt",
     ".lock",
     ".env",
+    ".c",
+    ".cc",
+    ".cpp",
+    ".h",
+    ".hpp",
 )
 # Below this many citations the sample is too small to conclude "wrong repo" —
 # a single path in a prose aside must not fail an otherwise sound issue.
@@ -278,12 +283,56 @@ def _guide_path(repo_root: Path | None) -> str:
     return _CONSUMER_GUIDE.as_posix()
 
 
-def _normalise_cited_path(raw: str) -> str | None:
+_KNOWN_TOP_LEVEL_DIRS = {
+    "src",
+    "lib",
+    "app",
+    "apps",
+    "packages",
+    "pkg",
+    "docs",
+    "doc",
+    "tests",
+    "test",
+    "scripts",
+    "templates",
+    "template",
+    "config",
+    "configs",
+    ".github",
+    ".gitlab",
+    "bin",
+    "cmd",
+    "tools",
+    "agents",
+    "evidence",
+    "recipes",
+    "renovate-presets",
+    "workflows",
+}
+
+
+def _has_matching_top_level_dir(first: str, repo_root: Path | None) -> bool:
+    if first in _KNOWN_TOP_LEVEL_DIRS:
+        return True
+    if repo_root is None:
+        # Without a checkout there is no directory to match against. Falling
+        # back to the process working directory made citation results depend
+        # on where the caller happened to run (repo root in CI, a temp dir
+        # under pytest-xdist), so the same body could cite different paths.
+        return False
+    try:
+        return (repo_root / first).is_dir()
+    except OSError:
+        return False
+
+
+def _normalise_cited_path(raw: str, repo_root: Path | None = None) -> str | None:
     """Return a safe repo-relative citation, or None for non-path text."""
     candidate = _NODE_SUFFIX.sub("", raw.strip())
     candidate = _LINE_SUFFIX.sub("", candidate)
-    if candidate.startswith("./"):
-        candidate = candidate[2:]
+    candidate = candidate.strip("'\"")
+    candidate = candidate.removeprefix("./")
     if not candidate or " " in candidate:
         return None
     if candidate.startswith("/") or any(part == ".." for part in candidate.split("/")):
@@ -294,13 +343,31 @@ def _normalise_cited_path(raw: str) -> str | None:
         return None
     if any(ch in candidate for ch in "*?<>|"):  # globs and placeholders
         return None
+    if "..." in candidate:
+        return None
+    candidate = candidate.rstrip(".,;:!?")
+    if "@" in candidate:
+        base = candidate.partition("@")[0]
+        if "/" in base:
+            return None
     if "/" not in candidate and not candidate.endswith(_PATHISH_EXT):
         return None
+    segments = candidate.split("/")
+    if len(segments) == 2:
+        first, second = segments
+        # A dot alone is not a file extension: repository names such as
+        # `stranske/Workflows.github.io` carry one too. Only a recognised
+        # path extension (or a matching top-level directory) makes a
+        # two-segment token a cited file instead of an owner/name pair.
+        if not second.lower().endswith(_PATHISH_EXT) and not _has_matching_top_level_dir(
+            first, repo_root
+        ):
+            return None
     return candidate
 
 
 def _task_items(body: str) -> list[str]:
-    return re.findall(r"^\s*[-*]\s*\[[ xX]\]\s*(.+)$", body or "", re.M)
+    return re.findall(r"^\s*[-*]\s*\[[ xX]\]\s*(.+)$", body or "", re.MULTILINE)
 
 
 def _candidate_matches(text: str) -> list[tuple[int, int, str]]:
@@ -316,24 +383,24 @@ _EXPLICIT_CREATE_PREFIX = re.compile(
     r"\b(?:create|add|introduce|scaffold|generate|write)\s+"
     r"(?:(?:a|the)\s+)?(?:new\s+)?(?:(?:files?|directories|directory|folders?)\s+)?"
     r"(?:at\s+|named\s+)?$",
-    re.I,
+    re.IGNORECASE,
 )
 
 
-def _cited_paths(body: str) -> list[str]:
+def _cited_paths(body: str, repo_root: Path | None = None) -> list[str]:
     """Safe repo-relative citations, including unquoted task paths."""
     seen: dict[str, None] = {}
     for raw in _PATH_SPAN.findall(body or ""):
-        if candidate := _normalise_cited_path(raw):
+        if candidate := _normalise_cited_path(raw, repo_root):
             seen.setdefault(candidate, None)
     for item in _task_items(body):
         for raw in _UNQUOTED_PATH.findall(item):
-            if candidate := _normalise_cited_path(raw):
+            if candidate := _normalise_cited_path(raw, repo_root):
                 seen.setdefault(candidate, None)
     return list(seen)
 
 
-def _created_paths(body: str) -> set[str]:
+def _created_paths(body: str, repo_root: Path | None = None) -> set[str]:
     """Paths explicitly created by a task are not pre-existing evidence."""
     created: set[str] = set()
     for item in _task_items(body):
@@ -341,7 +408,7 @@ def _created_paths(body: str) -> set[str]:
         previous_end = 0
         seen_in_item: set[str] = set()
         for start, end, raw in _candidate_matches(item):
-            candidate = _normalise_cited_path(raw)
+            candidate = _normalise_cited_path(raw, repo_root)
             if candidate is None or candidate in seen_in_item:
                 continue
             seen_in_item.add(candidate)
@@ -354,7 +421,7 @@ def _created_paths(body: str) -> set[str]:
             elif creation_chain:
                 separator = item[previous_end:start]
                 creation_chain = bool(
-                    re.fullmatch(r"\s*(?:[,;]\s*)?(?:(?:and|or)\s+)?", separator, re.I)
+                    re.fullmatch(r"\s*(?:[,;]\s*)?(?:(?:and|or)\s+)?", separator, re.IGNORECASE)
                 )
             if creation_chain:
                 created.add(candidate)
@@ -388,7 +455,7 @@ def _resolve_citations(body: str, repo_root: Path) -> tuple[list[str], list[str]
     roots = _search_roots(repo_root)
     resolved: list[str] = []
     unresolved: list[str] = []
-    for candidate in _cited_paths(body):
+    for candidate in _cited_paths(body, repo_root):
         found = any((root / candidate).exists() for root in roots)
         (resolved if found else unresolved).append(candidate)
     return resolved, unresolved
@@ -563,7 +630,7 @@ def validate(body: str, repo_root: Path | None = None) -> Report:
         task_items = re.findall(
             r"^\s*[-*]\s*\[[ xX]\]\s*(.+)$",
             _without_fenced_code(_section_text(body, tasks_at)),
-            re.M,
+            re.MULTILINE,
         )
         if not task_items:
             report.problems.append(
@@ -601,9 +668,13 @@ def validate(body: str, repo_root: Path | None = None) -> Report:
         # The measurable exit-status idiom "exits clean" is allowed, but only
         # that phrase is exempt: another subjective use of "clean" in the same
         # criterion must remain visible to the adjective check.
-        adjective_prose = re.sub(r"\b(?:exit|exits|exited)\s+clean\b", "", prose, flags=re.I)
+        adjective_prose = re.sub(
+            r"\b(?:exit|exits|exited)\s+clean\b", "", prose, flags=re.IGNORECASE
+        )
         hits = [
-            word for word in BANNED_ADJECTIVES if re.search(rf"\b{word}\b", adjective_prose, re.I)
+            word
+            for word in BANNED_ADJECTIVES
+            if re.search(rf"\b{word}\b", adjective_prose, re.IGNORECASE)
         ]
         if hits:
             report.problems.append(
@@ -613,7 +684,9 @@ def validate(body: str, repo_root: Path | None = None) -> Report:
             )
     if repo_root is not None:
         resolved, unresolved = _resolve_citations(body, repo_root)
-        unresolved_evidence = [path for path in unresolved if path not in _created_paths(body)]
+        unresolved_evidence = [
+            path for path in unresolved if path not in _created_paths(body, repo_root)
+        ]
         cited = len(resolved) + len(unresolved_evidence)
         if cited >= _MIN_CITATIONS_TO_JUDGE and not resolved:
             report.problems.append(
@@ -669,7 +742,7 @@ _WRAPPING_FENCE_RE = re.compile(
 )
 
 
-_PROMPT_TAG_RE = re.compile(r"</?\s*(?:issue_body|validator_report)\b[^>]*>", re.I)
+_PROMPT_TAG_RE = re.compile(r"</?\s*(?:issue_body|validator_report)\b[^>]*>", re.IGNORECASE)
 
 
 def rewrite_prompt(body: str, report: Report) -> str:

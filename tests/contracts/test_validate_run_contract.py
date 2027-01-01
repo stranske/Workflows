@@ -1,8 +1,9 @@
 """P0.2/P0.3 acceptance: validate_run_contract.py behavior over fixtures.
 
-Asserts the valid fixtures pass, each invalid fixture fails, the opt-in skip
-(absent / candidate participant) returns success, and the consumer role
-validates only its ingested schema. Fails today against an empty tree.
+Asserts the valid fixtures pass, each invalid fixture fails, the opt-in
+skip (absent / candidate participant) returns success, and the consumer
+role validates only its ingested schema. Fails today against an empty
+tree.
 """
 
 from __future__ import annotations
@@ -10,17 +11,23 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
+import re
 import subprocess
 import sys
+from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError
+from jsonschema.exceptions import SchemaError, ValidationError
+from referencing.jsonschema import DRAFT202012
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 SCHEMA_DIR = ROOT / "docs" / "contracts" / "schemas"
 FIXTURES = ROOT / "tests" / "fixtures" / "backplane"
+INTEROP_FIXTURES = FIXTURES.parent / "interop_self_check"
 REGISTRY = ROOT / "config" / "backplane_participants.json"
 VALIDATOR = ROOT / "scripts" / "validate_run_contract.py"
 
@@ -65,8 +72,37 @@ def test_valid_run_with_manifest_conforms() -> None:
     assert report.role == "producer"
 
 
+@pytest.mark.parametrize("record,field", [("envelope", "recorded_at"), ("manifest", "created_at")])
+@pytest.mark.parametrize(
+    "zone", ["", "Z", "-04:00", "+05:30"], ids=["missing", "utc", "negative", "positive"]
+)
+def test_run_with_manifest_requires_timestamp_zone(record: str, field: str, zone: str) -> None:
+    mod = _import_validator()
+    records = {
+        "envelope": json.loads((FIXTURES / "valid_run.json").read_text()),
+        "manifest": json.loads((FIXTURES / "valid_manifest.json").read_text()),
+    }
+    records[record][field] = f"2026-05-29T18:00:00{zone}"
+
+    report = mod.validate_envelope(
+        envelope=records["envelope"],
+        manifest=records["manifest"],
+        schema_dir=SCHEMA_DIR,
+        registry=_registry(),
+        repo=PRODUCER_REPO,
+    )
+
+    assert not report.skipped
+    if zone:
+        assert report.conformant, report.violations
+    else:
+        assert not report.conformant
+        assert any(v.path == field and "date-time" in v.message for v in report.violations)
+
+
 def test_cli_enforces_opt_in_manifest_evidence_closure(tmp_path: Path, capsys) -> None:
-    """The CLI supplies run_json context required by the evidence-file policy."""
+    """The CLI supplies run_json context required by the evidence-file
+    policy."""
     mod = _import_validator()
     evidence = {
         "schema_version": "evidence-object/v1",
@@ -183,8 +219,71 @@ def test_tracked_variable_cli_needs_no_participant_context(fixture, expected, ca
         assert "1 file(s) conform" in output.out
 
 
+@pytest.mark.parametrize("schema_has_format", [True, False], ids=["bundled", "without-format"])
+@pytest.mark.parametrize(
+    "field,value,accepted",
+    [
+        ("as_of", "2024-02-30", False),
+        ("as_of", "2026-04-31", False),
+        ("as_of", "2024-02-29", True),
+        ("period_end", "2024-02-30", False),
+        ("period_end", "2026-04-31", False),
+        ("period_end", "2024-02-29", True),
+    ],
+)
+def test_tracked_variable_rejects_impossible_calendar_dates(
+    field: str, value: str, accepted: bool, schema_has_format: bool, tmp_path: Path, capsys
+) -> None:
+    """Both entry points reject impossible dates, even against a schema copy
+    that predates the date format."""
+    mod = _import_validator()
+    schema_dir = tmp_path / "schemas"
+    schema_dir.mkdir()
+    for name in ("tracked-variable-v1.schema.json", "evidence-object-v1.schema.json"):
+        schema = json.loads((SCHEMA_DIR / name).read_text(encoding="utf-8"))
+        if not schema_has_format and name.startswith("tracked-variable"):
+            for date_field in ("as_of", "period_end"):
+                schema["properties"][date_field].pop("format", None)
+        (schema_dir / name).write_text(json.dumps(schema), encoding="utf-8")
+
+    record = json.loads((FIXTURES / "valid_tracked_variable.json").read_text(encoding="utf-8"))
+    record[field] = value
+    path = tmp_path / "tracked.json"
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+    exit_code = mod.main(["--tracked-variables", str(path), "--schema-dir", str(schema_dir)])
+    captured = capsys.readouterr()
+    assert exit_code == (0 if accepted else 1)
+    if not accepted:
+        assert field in captured.err
+        assert record["evidence"]["excerpt"] not in captured.err
+
+    report = mod.validate_envelope(
+        envelope=record,
+        schema_dir=schema_dir,
+        registry={
+            "participants": [
+                {
+                    "repo": "stranske/Tracked-Consumer",
+                    "role": "consumer",
+                    "status": "conformant",
+                    "ingests": ["tracked-variable/v1"],
+                }
+            ]
+        },
+        repo="stranske/Tracked-Consumer",
+        manifest=None,
+    )
+    assert report.role == "consumer"
+    assert not report.skipped
+    assert report.conformant is accepted, [v.message for v in report.violations]
+    if not accepted:
+        assert {v.path.lstrip("/") for v in report.violations} == {field}
+
+
 def test_fact_set_validator_enforces_contract_and_dictionary(tmp_path: Path, capsys) -> None:
-    """Exercise --fact-set and validate_fact_sets on valid two-step facts and negative cases."""
+    """Exercise --fact-set and validate_fact_sets on valid two-step facts and
+    negative cases."""
     mod = _import_validator()
     dictionary_path = ROOT / "docs" / "contracts" / "dictionary" / "terms.json"
     doc_hash = "a" * 64
@@ -492,8 +591,8 @@ def test_fact_set_validator_enforces_contract_and_dictionary(tmp_path: Path, cap
     numeric_null_reported = _valid_payload()
     numeric_null_reported["facts"][0]["as_reported_value"] = None
     numeric_null_reported_path = _write("numeric_null_reported.json", numeric_null_reported)
-    assert mod.main(["--fact-set", str(numeric_null_reported_path)]) == 0
-    capsys.readouterr()
+    assert mod.main(["--fact-set", str(numeric_null_reported_path)]) == 1
+    assert "as_reported_value" in capsys.readouterr().err
 
     null_omitted_reported = _valid_payload()
     null_omitted_reported["facts"] = [
@@ -788,7 +887,8 @@ _PERIOD_VALUE_KIND_LINE = '            is_period_value = term_kind == "period_va
 
 
 def test_deliberate_break_period_value_branch_required(tmp_path: Path) -> None:
-    """Acceptance: period_value facts must not fall back to the as_of-only rule."""
+    """Acceptance: period_value facts must not fall back to the as_of-only
+    rule."""
     source = VALIDATOR.read_text(encoding="utf-8")
     assert _PERIOD_VALUE_KIND_LINE in source
     broken_path = tmp_path / "validate_run_contract_broken.py"
@@ -841,10 +941,12 @@ def _window_value_fact_set_helpers(tmp_path: Path):
         ontology_key: str = "perf.annual_return",
         unit: str = "ratio_per_year",
         value: float = 0.0842,
-        window_start: str = "2025-05-31",
+        window_start: str = "2025-05-01",
         window_end: str = "2026-04-30",
         frequency: str = "M",
         fact_refs: list[str] | None = None,
+        return_basis: str = "net",
+        currency: str = "USD",
     ) -> dict:
         refs = ["var:ret-2025-05", "var:ret-2026-04"] if fact_refs is None else fact_refs
         return {
@@ -856,6 +958,8 @@ def _window_value_fact_set_helpers(tmp_path: Path):
             "window_start": window_start,
             "window_end": window_end,
             "frequency": frequency,
+            "return_basis": return_basis,
+            "currency": currency,
             "value": value,
             "unit": unit,
             "provenance": {
@@ -904,7 +1008,7 @@ def test_fact_set_accepts_computed_window_value(tmp_path: Path, capsys) -> None:
             ontology_key="perf.annual_return",
             unit="ratio_per_year",
             value=0.0842,
-            window_start="2025-05-31",
+            window_start="2025-05-01",
             window_end="2026-04-30",
             frequency="M",
             fact_refs=["var:ret-2025-05", "var:ret-2026-04"],
@@ -978,15 +1082,15 @@ def test_fact_set_validates_other_window_value_rules(tmp_path: Path) -> None:
     )
 
     # All three admitted window_value terms validate with their canonical units,
-    # including quarterly frequency and equal window_start == window_end.
+    # including quarterly frequency (drawdown may use a one-day window).
     all_three = _valid_window_payload(
         _make_window_fact(
             variable_id="var:ann-ret",
             ontology_key="perf.annual_return",
             unit="ratio_per_year",
             value=-0.025,
-            window_start="2026-03-31",
-            window_end="2026-03-31",
+            window_start="2025-05-01",
+            window_end="2026-04-30",
             frequency="Q",
         ),
         _make_window_fact(
@@ -1075,6 +1179,228 @@ def test_fact_set_validates_other_window_value_rules(tmp_path: Path) -> None:
             label,
             [v.message for v in report.violations],
         )
+
+
+def test_window_value_without_return_basis_fails(tmp_path: Path) -> None:
+    _, _, _make_window_fact, _valid_window_payload, _write, _report_for = (
+        _window_value_fact_set_helpers(tmp_path)
+    )
+    payload = _valid_window_payload(_make_window_fact())
+    payload["facts"][0].pop("return_basis")
+    path = _write("window_no_return_basis.json", payload)
+    report = _report_for(path)
+    assert not report.conformant
+    assert [(v.path, v.message) for v in report.violations] == [
+        (f"{path}:/facts/0/return_basis", "return_basis None must be one of ['gross', 'net']")
+    ]
+
+
+def test_annualised_window_under_one_year_fails(tmp_path: Path) -> None:
+    _, _, _make_window_fact, _valid_window_payload, _write, _report_for = (
+        _window_value_fact_set_helpers(tmp_path)
+    )
+    payload = _valid_window_payload(
+        _make_window_fact(
+            window_start="2025-06-01",
+            window_end="2026-04-30",
+            fact_refs=["var:ret-2025-06", "var:ret-2026-04"],
+        )
+    )
+    path = _write("window_under_one_year.json", payload)
+    report = _report_for(path)
+    assert not report.conformant
+    assert [(v.path, v.message) for v in report.violations] == [
+        (
+            f"{path}:/facts/0/window_end",
+            "annualised window_value facts need a window of at least one year "
+            "(GIPS); got 2025-06-01 to 2026-04-30",
+        )
+    ]
+
+
+def test_one_year_window_with_basis_passes(tmp_path: Path) -> None:
+    _, _, _make_window_fact, _valid_window_payload, _write, _report_for = (
+        _window_value_fact_set_helpers(tmp_path)
+    )
+    payload = _valid_window_payload(
+        _make_window_fact(
+            window_start="2025-05-01",
+            window_end="2026-04-30",
+            return_basis="net",
+            currency="USD",
+        )
+    )
+    report = _report_for(_write("window_one_year_ok.json", payload))
+    assert report.conformant, [v.message for v in report.violations]
+
+
+def test_annualised_window_year_9999_full_calendar_year_passes(tmp_path: Path) -> None:
+    _, _, _make_window_fact, _valid_window_payload, _write, _report_for = (
+        _window_value_fact_set_helpers(tmp_path)
+    )
+    payload = _valid_window_payload(
+        _make_window_fact(
+            variable_id="var:ann-ret-9999",
+            window_start="9999-01-01",
+            window_end="9999-12-31",
+            fact_refs=["var:ret-9999-01", "var:ret-9999-12"],
+        )
+    )
+    report = _report_for(_write("window_9999_full_year.json", payload))
+    assert report.conformant, [v.message for v in report.violations]
+
+
+def test_annualised_window_year_9999_under_one_year_fails(tmp_path: Path) -> None:
+    _, _, _make_window_fact, _valid_window_payload, _write, _report_for = (
+        _window_value_fact_set_helpers(tmp_path)
+    )
+    payload = _valid_window_payload(
+        _make_window_fact(
+            variable_id="var:ann-ret-9999-short",
+            window_start="9999-01-01",
+            window_end="9999-12-30",
+            fact_refs=["var:ret-9999-01", "var:ret-9999-12"],
+        )
+    )
+    path = _write("window_9999_short.json", payload)
+    report = _report_for(path)
+    assert not report.conformant
+    assert [(v.path, v.message) for v in report.violations] == [
+        (
+            f"{path}:/facts/0/window_end",
+            "annualised window_value facts need a window of at least one year "
+            "(GIPS); got 9999-01-01 to 9999-12-30",
+        )
+    ]
+
+
+def test_annualised_leap_day_window_one_year_passes(tmp_path: Path) -> None:
+    _, _, _make_window_fact, _valid_window_payload, _write, _report_for = (
+        _window_value_fact_set_helpers(tmp_path)
+    )
+    payload = _valid_window_payload(
+        _make_window_fact(
+            window_start="2024-02-29",
+            window_end="2025-02-28",
+            fact_refs=["var:ret-2024-02", "var:ret-2025-02"],
+        )
+    )
+    report = _report_for(_write("window_leap_full_year.json", payload))
+    assert report.conformant, [v.message for v in report.violations]
+
+
+def test_annualised_leap_day_window_one_day_short_fails(tmp_path: Path) -> None:
+    _, _, _make_window_fact, _valid_window_payload, _write, _report_for = (
+        _window_value_fact_set_helpers(tmp_path)
+    )
+    payload = _valid_window_payload(
+        _make_window_fact(
+            window_start="2024-02-29",
+            window_end="2025-02-27",
+            fact_refs=["var:ret-2024-02", "var:ret-2025-02"],
+        )
+    )
+    path = _write("window_leap_one_day_short.json", payload)
+    report = _report_for(path)
+    assert not report.conformant
+    assert [(v.path, v.message) for v in report.violations] == [
+        (
+            f"{path}:/facts/0/window_end",
+            "annualised window_value facts need a window of at least one year "
+            "(GIPS); got 2024-02-29 to 2025-02-27",
+        )
+    ]
+
+
+def test_window_value_currency_rejection(tmp_path: Path) -> None:
+    _, _, _make_window_fact, _valid_window_payload, _write, _report_for = (
+        _window_value_fact_set_helpers(tmp_path)
+    )
+    currency_message = "currency must match ^[A-Z]{3}$"
+
+    def _assert_currency_failure(label: str, mutator) -> None:
+        payload = _valid_window_payload(_make_window_fact())
+        mutator(payload)
+        path = _write(f"window_currency_{label}.json", payload)
+        report = _report_for(path)
+        assert not report.conformant, label
+        currency_violations = [
+            v
+            for v in report.violations
+            if v.path.endswith("/facts/0/currency") and v.message == currency_message
+        ]
+        assert len(currency_violations) == 1, (label, [v.path for v in report.violations])
+
+    _assert_currency_failure("omitted", lambda p: p["facts"][0].pop("currency", None))
+    _assert_currency_failure("null", lambda p: p["facts"][0].__setitem__("currency", None))
+    _assert_currency_failure("lowercase", lambda p: p["facts"][0].__setitem__("currency", "usd"))
+    _assert_currency_failure("malformed", lambda p: p["facts"][0].__setitem__("currency", "US"))
+
+
+def test_drawdown_window_under_one_year_passes(tmp_path: Path) -> None:
+    _, _, _make_window_fact, _valid_window_payload, _write, _report_for = (
+        _window_value_fact_set_helpers(tmp_path)
+    )
+    payload = _valid_window_payload(
+        _make_window_fact(
+            variable_id="var:max-dd-short",
+            ontology_key="perf.max_drawdown",
+            unit="ratio",
+            value=0.04,
+            window_start="2025-06-01",
+            window_end="2026-04-30",
+            fact_refs=["var:ret-2025-06", "var:ret-2026-04"],
+        )
+    )
+    report = _report_for(_write("drawdown_short_window.json", payload))
+    assert report.conformant, [v.message for v in report.violations]
+
+
+_WINDOW_VALUE_RETURN_BASIS_BLOCK = (
+    '                return_basis = fact.get("return_basis")\n'
+    "                if not isinstance(return_basis, str) or return_basis not in RETURN_BASIS_VALUES:\n"
+    "                    report.fail(\n"
+    '                        f"return_basis {return_basis!r} must be one of "\n'
+    '                        f"{sorted(RETURN_BASIS_VALUES)}",\n'
+    '                        f"{fact_prefix}return_basis",\n'
+    "                    )\n"
+)
+
+
+def _import_validator_variant(source: str, tmp_path: Path, stem: str):
+    path = tmp_path / f"{stem}.py"
+    path.write_text(source, encoding="utf-8")
+    module_name = f"validate_run_contract_{stem}"
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _without_window_value_return_basis_check(source: str) -> str:
+    index = source.find(_WINDOW_VALUE_RETURN_BASIS_BLOCK)
+    assert index != -1, "window_value return_basis block missing"
+    return source[:index] + source[index + len(_WINDOW_VALUE_RETURN_BASIS_BLOCK) :]
+
+
+def test_deliberate_break_window_value_return_basis_guard(tmp_path: Path) -> None:
+    """Deliberate-break guard: missing window_value return_basis validates when
+    the check is removed."""
+    broken_source = _without_window_value_return_basis_check(VALIDATOR.read_text(encoding="utf-8"))
+    mod = _import_validator_variant(broken_source, tmp_path, "no_window_return_basis")
+    dictionary_path = ROOT / "docs" / "contracts" / "dictionary" / "terms.json"
+    _, _, _make_window_fact, _valid_window_payload, _write, _report_for = (
+        _window_value_fact_set_helpers(tmp_path)
+    )
+    payload = _valid_window_payload(_make_window_fact())
+    payload["facts"][0].pop("return_basis")
+    path = _write("window_no_return_basis_broken_validator.json", payload)
+    report = mod.validate_fact_sets(
+        paths=[path], schema_dir=SCHEMA_DIR, dictionary_path=dictionary_path
+    )
+    assert report.conformant, [v.message for v in report.violations]
 
 
 def _simulated_value_fact_set_helpers(tmp_path: Path):
@@ -1318,8 +1644,76 @@ def test_fact_set_validates_other_simulated_value_rules(tmp_path: Path) -> None:
         )
 
 
+@pytest.fixture
+def snapshot_allocation_fact_set() -> dict:
+    doc_hash = "f8f1041378a21e85715ff022099917a411baeff87fec08b57a479ac50445728f"
+    variable_id = "var:okfprs-equity-weight-2024-06-30"
+    return {
+        "schema_version": "fact-set/v1",
+        "producer": PRODUCER_REPO,
+        "dictionary_version": "1",
+        "facts": [
+            {
+                "schema_version": "tracked-variable/v1",
+                "variable_id": variable_id,
+                "ontology_key": "alloc.equity_weight",
+                "entity_ref": "pension:oklahoma_firefighters_pension_and_retirement_system",
+                "document_id": f"document:{doc_hash}",
+                "value": 0.624,
+                "unit": "ratio",
+                "as_of": "2024-06-30",
+                "provenance": {"document": {"source_id": doc_hash}, "mirror": {}},
+                "evidence": {
+                    "schema_version": "evidence-object/v1",
+                    "evidence_id": f"ev:{variable_id}",
+                    "fact_ref": variable_id,
+                    "source_id": doc_hash,
+                    "method": "text",
+                    "excerpt": None,
+                    "locator": {"page": 80},
+                },
+            }
+        ],
+    }
+
+
+def test_fact_set_accepts_snapshot_allocation_fact(
+    tmp_path: Path, capsys, snapshot_allocation_fact_set: dict
+) -> None:
+    mod = _import_validator()
+    dictionary_path = SCHEMA_DIR.parent / "dictionary" / "terms.json"
+    path = tmp_path / "snapshot_allocation.json"
+    path.write_text(json.dumps(snapshot_allocation_fact_set), encoding="utf-8")
+
+    report = mod.validate_fact_sets(
+        paths=[path], schema_dir=SCHEMA_DIR, dictionary_path=dictionary_path
+    )
+    assert report.conformant, [v.message for v in report.violations]
+    assert mod.main(["--fact-set", str(path)]) == 0
+    assert "fact-set/v1: 1 file(s) conform to schema" in capsys.readouterr().out
+
+
+def test_fact_set_refuses_snapshot_fact_without_as_of(
+    tmp_path: Path, snapshot_allocation_fact_set: dict
+) -> None:
+    mod = _import_validator()
+    dictionary_path = SCHEMA_DIR.parent / "dictionary" / "terms.json"
+    del snapshot_allocation_fact_set["facts"][0]["as_of"]
+    path = tmp_path / "snapshot_without_as_of.json"
+    path.write_text(json.dumps(snapshot_allocation_fact_set), encoding="utf-8")
+
+    report = mod.validate_fact_sets(
+        paths=[path], schema_dir=SCHEMA_DIR, dictionary_path=dictionary_path
+    )
+    assert not report.conformant
+    assert any("as_of" in v.message for v in report.violations), [
+        v.message for v in report.violations
+    ]
+
+
 def test_tracked_variables_cli_works_with_two_schema_directory(tmp_path: Path, capsys) -> None:
-    """Legacy --tracked-variables must not require fact-set-v1.schema.json in --schema-dir."""
+    """Legacy --tracked-variables must not require fact-set-v1.schema.json in
+    --schema-dir."""
     mod = _import_validator()
     minimal_schema_dir = tmp_path / "schemas"
     minimal_schema_dir.mkdir()
@@ -1450,11 +1844,332 @@ def test_self_smoke_and_tracked_variables_are_mutually_exclusive(capsys) -> None
     assert "mutually exclusive" in capsys.readouterr().err
 
 
+def test_every_schema_format_is_enforced() -> None:
+    mod = _import_validator()
+    checked = 0
+    for path in sorted(SCHEMA_DIR.glob("*.schema.json")):
+        validator = mod._validator_for_schema(SCHEMA_DIR, path.name)
+        pending = [json.loads(path.read_text())]
+        while pending:
+            subschema = pending.pop()
+            pending.extend(DRAFT202012.subresources_of(subschema))
+            if not isinstance(subschema, dict) or "format" not in subschema:
+                continue
+            # Validate the field itself so other required fields and branches cannot
+            # mask a missing format check.
+            errors = validator.evolve(schema=subschema).iter_errors("next tuesday")
+            assert any(
+                error.validator == "format" for error in errors
+            ), f"{path.name} did not enforce {subschema['format']!r}"
+            checked += 1
+    assert checked > 0
+
+    envelope = json.loads((FIXTURES / "valid_run.json").read_text(encoding="utf-8"))
+    envelope["recorded_at"] = "next tuesday"
+    report = mod.validate_envelope(
+        envelope=envelope,
+        manifest=json.loads((FIXTURES / "valid_manifest.json").read_text(encoding="utf-8")),
+        schema_dir=SCHEMA_DIR,
+        registry=_registry(),
+        repo=PRODUCER_REPO,
+    )
+    assert not report.conformant
+    assert any(v.path == "recorded_at" and "date-time" in v.message for v in report.violations)
+
+
+@pytest.mark.parametrize(
+    "path",
+    sorted(
+        {
+            *FIXTURES.glob("valid_*.json"),
+            FIXTURES.parent / "closer-operation" / "v1" / "minimal-operation.json",
+            FIXTURES.parent / "langsmith_fleet" / "valid.ndjson",
+            *(
+                path
+                for pattern in ("run.json", "manifest.json", "facts*.json")
+                for path in INTEROP_FIXTURES.rglob(pattern)
+            ),
+        }
+        - {
+            FIXTURES / "valid_render_store_document_paths.json",  # Companion path map.
+            INTEROP_FIXTURES / "level0" / "run.json",  # Deliberately omits manifest_ref.
+        }
+    ),
+    ids=lambda path: path.relative_to(FIXTURES.parent).as_posix(),
+)
+def test_contract_examples_pass_format_aware_validation(path: Path) -> None:
+    mod = _import_validator()
+    contents = path.read_text(encoding="utf-8")
+    records = contents.splitlines() if path.suffix == ".ndjson" else [contents]
+    for serialized in records:
+        record = json.loads(serialized)
+        version = record["schema_version"] if "schema_version" in record else record["contract"]
+        schema_name = f"{version.replace('/', '-')}.schema.json"
+        mod._validator_for_schema(SCHEMA_DIR, schema_name).validate(record)
+
+
+def _contract_records(
+    value: object, discriminators: set[tuple[str, str]]
+) -> Iterator[tuple[str, dict]]:
+    if isinstance(value, dict):
+        for key in ("schema_version", "contract", "schema"):
+            version = value.get(key)
+            if isinstance(version, str) and (key, version) in discriminators:
+                yield version, value
+                break
+        for child in value.values():
+            yield from _contract_records(child, discriminators)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _contract_records(child, discriminators)
+
+
+def test_record_scan_includes_nested_contracts() -> None:
+    manifest = {"schema_version": "artifact-manifest/v1"}
+    envelope = {
+        "schema_version": "run-contract/v1",
+        "outputs": {"summary": {"records": [manifest]}},
+    }
+    discriminators = {
+        ("schema_version", "run-contract/v1"),
+        ("schema_version", "artifact-manifest/v1"),
+    }
+
+    assert list(_contract_records(envelope, discriminators)) == [
+        ("run-contract/v1", envelope),
+        ("artifact-manifest/v1", manifest),
+    ]
+
+
+def _format_error_paths(errors: Iterator[ValidationError]) -> Iterator[str]:
+    for error in errors:
+        if error.validator == "format":
+            yield error.json_path
+        yield from _format_error_paths(iter(error.context))
+
+
+_FORMAT_AUDIT_CORPORA = [
+    pytest.param(ROOT / "tests/fixtures", None, id="fixtures"),
+    pytest.param(ROOT / "docs/contracts", None, id="contract-docs"),
+]
+# Supply artifacts from recent workflow runs and inventory the types from the
+# producer outputs before sampling so an omitted type still has a required count.
+if workflow_records := os.environ.get("BACKPLANE_WORKFLOW_RECORDS"):
+    _FORMAT_AUDIT_CORPORA.append(pytest.param(Path(workflow_records), 20, id="workflow-artifacts"))
+
+
+def _assert_workflow_record_counts(
+    checked: Counter[str], emitted_types: set[str], known_types: set[str], minimum: int
+) -> None:
+    assert emitted_types, "Set BACKPLANE_WORKFLOW_RECORD_TYPES to the space-separated emitted types"
+    unknown_types = emitted_types - known_types
+    assert not unknown_types, f"Unknown workflow record types: {sorted(unknown_types)}"
+
+    # The reference-run artifact always includes an envelope and a manifest.
+    required_types = emitted_types | {"run-contract/v1", "artifact-manifest/v1"} | set(checked)
+    undersampled = {
+        version: checked[version]
+        for version in sorted(required_types)
+        if checked[version] < minimum
+    }
+    assert not undersampled, f"Fewer than {minimum} records: {undersampled}"
+
+
+@pytest.mark.parametrize("sample_size", [0, 19, 20])
+def test_workflow_record_audit_requires_each_emitted_type(sample_size: int) -> None:
+    counts = Counter({"run-contract/v1": 20, "artifact-manifest/v1": 20})
+    emitted_types = set(counts) | {"identity-map/v1"}
+    if sample_size:
+        counts["identity-map/v1"] = sample_size
+
+    if sample_size < 20:
+        with pytest.raises(AssertionError, match=rf"'identity-map/v1': {sample_size}\b"):
+            _assert_workflow_record_counts(counts, emitted_types, emitted_types, 20)
+    else:
+        _assert_workflow_record_counts(counts, emitted_types, emitted_types, 20)
+
+
+def _check_contract_record_corpus(
+    directory: Path,
+    *,
+    minimum_per_type: int | None,
+    emitted_types: set[str],
+) -> None:
+    mod = _import_validator()
+    discriminators = set()
+    validators = {}
+    for path in SCHEMA_DIR.glob("*.schema.json"):
+        validator = mod._validator_for_schema(SCHEMA_DIR, path.name)
+        for key in ("schema_version", "contract", "schema"):
+            version = validator.schema.get("properties", {}).get(key, {}).get("const")
+            if isinstance(version, str):
+                discriminators.add((key, version))
+                validators[version] = validator
+
+    expected_failures = {}
+    if minimum_per_type is None and directory == ROOT / "tests/fixtures":
+        expected_failures["backplane/invalid_document_mirror_bad_urls.json", 1] = {
+            "$.created_at",
+            "$.blobs[0].source_refs[0].url",
+            "$.blobs[1].source_refs[0].web_url",
+        }
+    failures = {}
+    workflow_schema_failures: dict[tuple[str, int], set[tuple[str, str]]] = {}
+    checked: Counter[str] = Counter()
+    rejected: Counter[str] = Counter()
+    seen_workflow_records: set[str] = set()
+    for path in sorted(directory.rglob("*")):
+        if (
+            not path.is_file()
+            or path.suffix not in {".json", ".jsonl", ".ndjson", ".md"}
+            or path.is_relative_to(SCHEMA_DIR)
+            # Deliberately malformed input for the review-result parser.
+            or path == FIXTURES.parent / "review_result" / "review-invalid.json"
+        ):
+            continue
+        # Match discriminators after JSON decoding so escaped versions are included.
+        contents = path.read_text(encoding="utf-8")
+        if path.suffix == ".md":
+            documents = re.findall(r"^```json[ \t]*\n(.*?)^```[ \t]*$", contents, re.M | re.S)
+        elif path.suffix in {".jsonl", ".ndjson"}:
+            documents = [line for line in contents.splitlines() if line.strip()]
+        else:
+            documents = [contents]
+        records = (
+            record
+            for document in documents
+            for record in _contract_records(json.loads(document), discriminators)
+        )
+        for index, (version, record) in enumerate(records, start=1):
+            if minimum_per_type is not None:
+                # The same record can appear in several artifact bundles or in
+                # both a standalone file and an embedded record.
+                serialized = json.dumps(record, sort_keys=True)
+                if serialized in seen_workflow_records:
+                    continue
+                seen_workflow_records.add(serialized)
+            checked[version] += 1
+            location = (path.relative_to(directory).as_posix(), index)
+            errors = list(validators[version].iter_errors(record))
+            paths = set(_format_error_paths(iter(errors)))
+            if paths:
+                rejected[version] += 1
+                failures[location] = paths
+            # Examples may be partial. Workflow records must conform to the full
+            # schema so a missing or mis-typed field cannot bypass its format check.
+            if minimum_per_type is not None and errors:
+                workflow_schema_failures[location] = {
+                    (error.json_path, error.validator) for error in errors
+                }
+
+    for version in sorted(validators):
+        print(
+            f"{directory} {version}: {checked[version]} checked, {rejected[version]} rejected by format"
+        )
+
+    assert checked, f"No contract records found in {directory}"
+    assert failures == expected_failures
+    if minimum_per_type is not None:
+        assert not workflow_schema_failures, f"Invalid workflow records: {workflow_schema_failures}"
+        _assert_workflow_record_counts(checked, emitted_types, set(validators), minimum_per_type)
+
+
+@pytest.mark.parametrize(("directory", "minimum_per_type"), _FORMAT_AUDIT_CORPORA)
+def test_contract_record_corpora_for_format_regressions(
+    directory: Path, minimum_per_type: int | None
+) -> None:
+    _check_contract_record_corpus(
+        directory,
+        minimum_per_type=minimum_per_type,
+        emitted_types=set(os.environ.get("BACKPLANE_WORKFLOW_RECORD_TYPES", "").split()),
+    )
+
+
+def test_workflow_record_audit_counts_distinct_payloads(tmp_path: Path) -> None:
+    filenames = ("valid_run.json", "valid_manifest.json")
+    records = [json.loads((FIXTURES / name).read_text(encoding="utf-8")) for name in filenames]
+    emitted_types = {record["schema_version"] for record in records}
+    duplicate_bundle = tmp_path / "bundle.json"
+    for name, record in zip(filenames, records, strict=True):
+        (tmp_path / name).write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+    duplicate_bundle.write_text(json.dumps(records, indent=2), encoding="utf-8")
+
+    with pytest.raises(AssertionError, match=r"Fewer than 2 records: .*'run-contract/v1': 1"):
+        _check_contract_record_corpus(tmp_path, minimum_per_type=2, emitted_types=emitted_types)
+
+    for record in records:
+        record["run_id"] += "-second-run"
+    duplicate_bundle.write_text(json.dumps(records, indent=2), encoding="utf-8")
+    _check_contract_record_corpus(tmp_path, minimum_per_type=2, emitted_types=emitted_types)
+
+
+def test_workflow_record_audit_rejects_records_with_non_string_timestamps(tmp_path: Path) -> None:
+    envelope = json.loads((FIXTURES / "valid_run.json").read_text(encoding="utf-8"))
+    envelope["recorded_at"] = 123
+    (tmp_path / "run.json").write_text(json.dumps(envelope), encoding="utf-8")
+    manifest = (FIXTURES / "valid_manifest.json").read_text(encoding="utf-8")
+    (tmp_path / "manifest.json").write_text(manifest, encoding="utf-8")
+
+    with pytest.raises(AssertionError, match=r"run\.json.*\$\.recorded_at.*type"):
+        _check_contract_record_corpus(
+            tmp_path,
+            minimum_per_type=1,
+            emitted_types={"run-contract/v1", "artifact-manifest/v1"},
+        )
+
+
+def test_workflow_record_audit_checks_escaped_contract_versions(tmp_path: Path) -> None:
+    for name in ("valid_run.json", "valid_manifest.json"):
+        (tmp_path / name).write_bytes((FIXTURES / name).read_bytes())
+
+    envelope = json.loads((FIXTURES / "valid_run.json").read_text(encoding="utf-8"))
+    envelope["recorded_at"] = "2026-05-29T18:00:00"
+    escaped_record = json.dumps(envelope).replace("run-contract/v1", r"run-contract\/v1")
+    (tmp_path / "escaped.json").write_text(escaped_record, encoding="utf-8")
+
+    with pytest.raises(AssertionError, match=r"escaped\.json.*\$\.recorded_at"):
+        _check_contract_record_corpus(
+            tmp_path,
+            minimum_per_type=1,
+            emitted_types={"run-contract/v1", "artifact-manifest/v1"},
+        )
+
+
+def test_validator_discovers_nested_format_in_new_schema(tmp_path: Path) -> None:
+    schema = {
+        "type": "object",
+        "properties": {"hosts": {"type": "array", "items": {"type": "string", "format": "ipv4"}}},
+    }
+    name = "hosts-v1.schema.json"
+    (tmp_path / name).write_text(json.dumps(schema), encoding="utf-8")
+
+    validator = _import_validator()._validator_for_schema(tmp_path, name)
+
+    assert validator.is_valid({"hosts": ["192.0.2.1"]})
+    assert [
+        (error.validator, list(error.path))
+        for error in validator.iter_errors({"hosts": ["next tuesday"]})
+    ] == [("format", ["hosts", 0])]
+
+
+def test_fact_set_enforces_format_in_referenced_schema() -> None:
+    mod = _import_validator()
+    path = INTEROP_FIXTURES / "level1" / "facts.json"
+    fact_set = json.loads(path.read_text())
+    fact_set["facts"][0]["extracted_at"] = "next tuesday"
+
+    validator = mod._validator_for_schema(SCHEMA_DIR, "fact-set-v1.schema.json")
+    assert [(error.validator, list(error.path)) for error in validator.iter_errors(fact_set)] == [
+        ("format", ["facts", 0, "extracted_at"])
+    ]
+
+
 @pytest.mark.parametrize(
     ("schema_name", "missing_format"),
     [
-        ("mosaic-core-v1.schema.json", "date-time"),
+        ("mosaic-core-v1.schema.json", "date"),
         ("document-mirror-v1.schema.json", "uri"),
+        ("tracked-variable-v1.schema.json", "date"),
     ],
 )
 def test_required_format_checker_fails_closed_when_provider_is_unavailable(
@@ -1485,7 +2200,6 @@ def test_required_format_checker_rejects_registered_but_ineffective_provider(
 @pytest.mark.parametrize(
     ("schema_name", "missing_format", "blocked_imports"),
     [
-        ("mosaic-core-v1.schema.json", "date-time", ("rfc3339_validator",)),
         (
             "document-mirror-v1.schema.json",
             "uri",
@@ -1496,7 +2210,8 @@ def test_required_format_checker_rejects_registered_but_ineffective_provider(
 def test_required_format_checker_fails_closed_without_optional_provider_import(
     schema_name: str, missing_format: str, blocked_imports: tuple[str, ...]
 ) -> None:
-    """Exercise jsonschema registration in a fresh process without the provider."""
+    """Exercise jsonschema registration in a fresh process without the
+    provider."""
     code = f"""
 import builtins
 from pathlib import Path
@@ -1517,6 +2232,72 @@ else:
 """
     result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_date_times_are_enforced_without_the_optional_package(tmp_path: Path) -> None:
+    """Most receivers do not install rfc3339-validator.
+
+    The delivered script must accept a valid run there and still reject
+    a malformed timestamp.
+    """
+    bad = json.loads((FIXTURES / "valid_run.json").read_text(encoding="utf-8"))
+    bad["recorded_at"] = "2026-02-30T10:00:00Z"
+    bad_path = tmp_path / "bad_run.json"
+    bad_path.write_text(json.dumps(bad), encoding="utf-8")
+    code = """
+import runpy, sys
+sys.modules["rfc3339_validator"] = None
+import jsonschema
+assert "date-time" not in jsonschema.FormatChecker.checkers
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+    def run(envelope: Path) -> subprocess.CompletedProcess[str]:
+        args = [str(envelope), "--manifest", str(FIXTURES / "valid_manifest.json")]
+        args += ["--registry", str(REGISTRY), "--schema-dir", str(SCHEMA_DIR)]
+        args += ["--repo", PRODUCER_REPO]
+        return subprocess.run(
+            [sys.executable, "-c", code, str(VALIDATOR), *args],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+
+    valid = run(FIXTURES / "valid_run.json")
+    assert valid.returncode == 0, valid.stdout + valid.stderr
+    invalid = run(bad_path)
+    assert invalid.returncode == 1, invalid.stdout + invalid.stderr
+    assert "recorded_at" in invalid.stdout + invalid.stderr
+    assert "Traceback" not in invalid.stderr
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "2026-12-31T23:59:59Z",
+        "2026-12-31t23:59:59z",
+        "2024-02-29T00:00:00.123456+05:30",
+        "2026-02-29T00:00:00Z",
+        "2026-02-30T10:00:00Z",
+        "2026-13-01T00:00:00Z",
+        "0000-01-01T00:00:00Z",
+        "2026-12-31T24:00:00Z",
+        "2026-12-31T23:59:60Z",
+        "2026-12-31T23:59:59",
+        "2026-12-31 23:59:59Z",
+        "2026-12-31T23:59:59+24:00",
+        "2026-12-31T23:59:59.Z",
+        "2026-12-31",
+        "next tuesday",
+        "",
+        "\u0662026-12-31T23:59:59Z",
+    ],
+)
+def test_builtin_date_time_rule_matches_the_optional_package(value: str) -> None:
+    package = pytest.importorskip("rfc3339_validator")
+    mod = _import_validator()
+    assert mod._is_rfc3339_date_time(value) is package.validate_rfc3339(value.upper())
 
 
 @pytest.mark.parametrize("mode", [[str(FIXTURES / "valid_run.json")], ["--self-smoke"]])
@@ -1681,7 +2462,8 @@ def test_missing_envelope_decision_by_status() -> None:
 
 
 def test_consumer_convention_only_ingest_passes_without_schema_validation() -> None:
-    """Convention-only ingests declare a surface but skip JSON Schema validation."""
+    """Convention-only ingests declare a surface but skip JSON Schema
+    validation."""
     mod = _import_validator()
     document = {"note": "not a run envelope or evidence object"}
     registry = {
@@ -1709,7 +2491,8 @@ def test_consumer_convention_only_ingest_passes_without_schema_validation() -> N
 
 
 def test_consumer_reports_closest_schema_errors_when_no_ingest_matches() -> None:
-    """When none of several declared schemas match, surface the fewest-error schema."""
+    """When none of several declared schemas match, surface the fewest-error
+    schema."""
     mod = _import_validator()
     document = {
         "schema_version": "evidence-object/v1",
@@ -1740,12 +2523,13 @@ def test_consumer_reports_closest_schema_errors_when_no_ingest_matches() -> None
 
     assert not report.conformant
     assert len(report.violations) == 1
-    assert report.violations[0].message.startswith("ingested-as-evidence-object/v1:")
-    assert "not-a-valid-method" in report.violations[0].message
+    assert report.violations[0].message == "ingested-as-evidence-object/v1: (enum)"
+    assert report.violations[0].path == "/method"
 
 
 def test_unsafe_raw_payload_fields_rejected_via_cli(tmp_path, capsys) -> None:
-    """Acceptance: CLI main path rejects unsafe raw payload fields in strict mode (exit 1) and warns in warn-only mode (exit 0)."""
+    """Acceptance: CLI main path rejects unsafe raw payload fields in strict
+    mode (exit 1) and warns in warn-only mode (exit 0)."""
     mod = _import_validator()
 
     # Create a temporary run envelope with an unsafe raw payload field (prompt)
@@ -1809,7 +2593,8 @@ def test_unsafe_raw_payload_fields_rejected_via_cli(tmp_path, capsys) -> None:
 
 
 def test_unsafe_raw_payload_validation_direct() -> None:
-    """Acceptance: validate_envelope rejects multiple unsafe raw payload fields and identifies them by name only."""
+    """Acceptance: validate_envelope rejects multiple unsafe raw payload fields
+    and identifies them by name only."""
     mod = _import_validator()
 
     # Test envelope with multiple unsafe fields
@@ -1860,7 +2645,8 @@ def test_unsafe_raw_payload_validation_direct() -> None:
 
 
 def test_consumer_mixed_unknown_ingest_token_fails() -> None:
-    """Unknown ingest tokens are invalid even when another declared token matches."""
+    """Unknown ingest tokens are invalid even when another declared token
+    matches."""
     mod = _import_validator()
     evidence = {
         "schema_version": "evidence-object/v1",
@@ -1986,8 +2772,8 @@ def test_self_smoke_loads_every_bundled_schema(capsys) -> None:
     """Self-smoke must discover schemas, not name a hardcoded subset.
 
     A hardcoded triple silently skipped tracked-variable-v1 and
-    capability-bundle-v1, so a malformed schema added to the directory would
-    have passed the gate.
+    capability-bundle-v1, so a malformed schema added to the directory
+    would have passed the gate.
     """
     mod = _import_validator()
     rc = mod._self_smoke(SCHEMA_DIR, REGISTRY)
@@ -2051,7 +2837,8 @@ def test_self_smoke_fails_when_a_registered_schema_is_missing(tmp_path, capsys) 
 
 
 def test_self_smoke_rejects_draft2020_invalid_schema_in_schema_dir(tmp_path) -> None:
-    """JSON-valid but Draft-2020-12-invalid schemas must fail via glob discovery."""
+    """JSON-valid but Draft-2020-12-invalid schemas must fail via glob
+    discovery."""
     mod = _import_validator()
     schema_dir = tmp_path / "schemas"
     schema_dir.mkdir()
@@ -2094,7 +2881,8 @@ def _valid_capability_bundle(**overrides):
 
 
 def test_capability_bundle_is_a_schema_validated_ingest_token() -> None:
-    """capability-bundle/v1 has a schema on disk and is enforced for consumers."""
+    """Capability-bundle/v1 has a schema on disk and is enforced for
+    consumers."""
     mod = _import_validator()
     assert mod.INGEST_SCHEMA_FILES["capability-bundle/v1"] == "capability-bundle-v1.schema.json"
     assert (SCHEMA_DIR / "capability-bundle-v1.schema.json").is_file()
@@ -2199,9 +2987,8 @@ def test_mosaic_consumer_rejects_impossible_statement_date(as_of: str) -> None:
     record["statements"][0]["as_of"] = as_of
     report = _validate_mosaic_consumer(record)
     assert not report.conformant
-    assert any(
-        "ingested-as-mosaic-core/v1" in v.message and as_of in v.message for v in report.violations
-    )
+    assert any(v.message == "ingested-as-mosaic-core/v1: (oneOf)" for v in report.violations)
+    assert not any(as_of in v.message for v in report.violations)
 
 
 @pytest.mark.parametrize("checked_at", ["yesterday", "2026-02-30T12:00:00Z", "2026-09-19T12:00:00"])
@@ -2214,7 +3001,8 @@ def test_mosaic_consumer_rejects_invalid_timestamp(checked_at: str) -> None:
 
 
 def test_output_substrate_is_a_schema_validated_ingest_token() -> None:
-    """output-substrate/v1 has a schema on disk and is enforced for consumers."""
+    """Output-substrate/v1 has a schema on disk and is enforced for
+    consumers."""
     mod = _import_validator()
     assert mod.INGEST_SCHEMA_FILES["output-substrate/v1"] == "output-substrate-v1.schema.json"
     assert (SCHEMA_DIR / "output-substrate-v1.schema.json").is_file()
@@ -2379,7 +3167,8 @@ def test_document_mirror_standalone_validator_rejects_non_https_resolvers(tmp_pa
 
 
 def test_document_identity_cross_checks_reject_conflicting_or_noncanonical_values() -> None:
-    """Schema-valid document refs still need these cross-field identity guards."""
+    """Schema-valid document refs still need these cross-field identity
+    guards."""
     mod = _import_validator()
     report = mod.Report(repo="identity")
     mod._check_document_page(
@@ -2517,7 +3306,8 @@ def test_identity_map_validator_accepts_map_without_resolved(tmp_path: Path) -> 
 def test_standalone_validators_and_evidence_paths_fail_closed_on_unreadable_inputs(
     tmp_path: Path,
 ) -> None:
-    """Unreadable artifacts and escaping paths are violations, never skipped inputs."""
+    """Unreadable artifacts and escaping paths are violations, never skipped
+    inputs."""
     mod = _import_validator()
     missing = tmp_path / "missing.json"
     evidence = mod.validate_evidence_objects(paths=[missing], schema_dir=SCHEMA_DIR)

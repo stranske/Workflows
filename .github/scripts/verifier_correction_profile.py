@@ -30,6 +30,11 @@ IDENTITY_TEXT = (
 )
 
 
+# Python 3.15 adds is_lazy (0 for an ordinary import) to Import/ImportFrom. Dropping only
+# the ordinary value keeps one fingerprint across runtimes; a lazy import still changes it.
+_NEWER_AST_DEFAULTS = {"is_lazy": 0}
+
+
 def _shape(value):
     if isinstance(value, ast.AST):
         return [
@@ -37,7 +42,9 @@ def _shape(value):
             {
                 key: _shape(item)
                 for key, item in ast.iter_fields(value)
-                if item is not None and item != []
+                if item is not None
+                and item != []
+                and not (key in _NEWER_AST_DEFAULTS and item == _NEWER_AST_DEFAULTS[key])
             },
         ]
     if isinstance(value, list):

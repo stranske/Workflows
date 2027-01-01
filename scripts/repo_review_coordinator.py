@@ -35,14 +35,16 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import tomllib
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -83,6 +85,47 @@ DEFAULT_PROVIDER_CAPACITY_WAIT_MAX_SECONDS = 6 * 60 * 60
 DEFAULT_DOCS_DRIFT_PER_DOC_TIMEOUT = 600
 DEFAULT_DOCS_DRIFT_MIN_TIMEOUT = 1800
 DEFAULT_DOCS_DRIFT_BUFFER_SECONDS = 900
+DEFAULT_USER_REVIEW_REPORT_TIMEOUT = 600
+
+
+def _user_review_report_supports_fleet(script_path: Path, *, cwd: Path | None = None) -> bool:
+    """Return True when ``script_path`` advertises a ``--fleet`` CLI option."""
+    if not script_path.is_file():
+        return False
+    probe_cwd = cwd if cwd is not None else script_path.parent.parent
+    try:
+        completed = subprocess.run(
+            [sys.executable, str(script_path), "--help"],
+            cwd=probe_cwd,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if completed.returncode != 0:
+        return False
+    return bool(
+        re.search(
+            r"^\s{1,4}(?:-\w,\s*)?--fleet(?:\s|,|=|$)",
+            completed.stdout or "",
+            re.MULTILINE,
+        )
+    )
+
+
+def build_user_review_report_cmd(
+    workflows_steward_root: Path,
+    output_path: Path,
+) -> list[str]:
+    """Build the ``user_review_report.py`` command matching the CLI's supported flags."""
+    script_path = workflows_steward_root / "scripts" / "user_review_report.py"
+    cmd = [sys.executable, str(script_path)]
+    if _user_review_report_supports_fleet(script_path, cwd=workflows_steward_root):
+        cmd.append("--fleet")
+    cmd.extend(["--json", "--output", str(output_path)])
+    return cmd
 
 
 def provider_capacity_wait_max_seconds() -> int:
@@ -353,7 +396,12 @@ def prior_converged_for_skip_check(output_dir: Path, repo: str) -> dict[str, Any
 def round1_fingerprint_from_findings(
     output_dir: Path, repo: str, agents: list[str]
 ) -> tuple[tuple[str, ...], ...] | None:
-    """Compute the round-1 fingerprint by reading both agents' findings.json."""
+    """Compute the round-1 fingerprint by reading both agents' findings.json.
+
+    Includes both ordinary candidates and extend_proposal in the fingerprint to
+    ensure that new proposals trigger a full review cycle rather than being
+    silently skipped.
+    """
     safe = repo.replace("/", "__")
     fingerprints: list[tuple[str, ...]] = []
     for agent in agents:
@@ -370,7 +418,32 @@ def round1_fingerprint_from_findings(
             design_refs = cand.get("design_refs") or []
             primary_ref = str(design_refs[0]) if design_refs else ""
             fingerprints.append((title, gap, primary_ref))
+        # Include extend_proposal in fingerprint to prevent skip when proposal changes
+        proposal = data.get("extend_proposal")
+        if proposal is not None and isinstance(proposal, dict):
+            title = str(proposal.get("title") or "").strip()
+            gap = str(proposal.get("gap") or "").strip()
+            design_refs = proposal.get("design_refs") or []
+            primary_ref = str(design_refs[0]) if design_refs else ""
+            fingerprints.append((title, gap, primary_ref))
     return tuple(sorted(fingerprints))
+
+
+def round1_findings_have_extend_proposal(output_dir: Path, repo: str, agents: list[str]) -> bool:
+    """True when any agent's round-1 findings include an extend_proposal dict."""
+    safe = repo.replace("/", "__")
+    for agent in agents:
+        path = output_dir / "round1" / agent / safe / "findings.json"
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        proposal = data.get("extend_proposal")
+        if proposal is not None and isinstance(proposal, dict):
+            return True
+    return False
 
 
 def should_skip_cycle(
@@ -399,6 +472,10 @@ def should_skip_cycle(
     for dl in prior.get("deadlocked_candidates") or []:
         if isinstance(dl, dict):
             prior_candidates.append(dl)
+    # Include extend_candidates in prior fingerprint to match round1_fingerprint_from_findings
+    for ext in prior.get("extend_candidates") or []:
+        if isinstance(ext, dict):
+            prior_candidates.append(ext)
 
     prior_fp = candidate_fingerprint(prior_candidates)
     current_fp = round1_fingerprint_from_findings(output_dir, repo, agents)
@@ -429,12 +506,19 @@ def write_skip_converged(output_dir: Path, repo: str, reason: str) -> Path:
         for findings in [agent_dir / safe / "findings.json"]
         if findings.is_file()
     ]
+    # Preserve at most one already-confirmed extend_candidates item from prior converged state
+    # instead of raw unconfirmed round-1 extend_proposal objects. This ensures skip output
+    # passes validate_converged_set and write_improvements.
+    prior = prior_converged_for_skip_check(output_dir, repo)
+    prior_extend = prior.get("extend_candidates") if prior else None
+    extend_candidates = prior_extend[:1] if prior_extend and isinstance(prior_extend, list) else []
     payload = {
         "schema_version": "v1",
         "repo": repo,
         "turns_completed": 0,
         "round1_sources": round1_sources,
         "converged_candidates": [],
+        "extend_candidates": extend_candidates,
         "deadlocked_candidates": [],
         "dropped_candidates": [],
         "meta_candidate": None,
@@ -1010,6 +1094,7 @@ def coordinate_repo(
     round2_timeout: int,
     max_turns: int,
     skip_gate_enabled: bool,
+    extend_due: bool = False,
     repair_attempts: int = 2,
 ) -> dict[str, Any]:
     """Run the full Phase-4 flow for one repo. Returns a small report dict."""
@@ -1042,6 +1127,8 @@ def coordinate_repo(
         "--turn-timeout",
         str(round1_timeout),
     ]
+    if extend_due:
+        r1_cmd.append("--extend")
     r1_result, r1_attempts, r1_repairs = run_subprocess_with_repairs(
         r1_cmd,
         cwd=workflows_steward_root,
@@ -1065,6 +1152,16 @@ def coordinate_repo(
     # 2. Skip-this-cycle gate (after round-1, before round-2).
     if skip_gate_enabled:
         should_skip, reason = should_skip_cycle(output_dir, repo, agents)
+        if (
+            should_skip
+            and extend_due
+            and round1_findings_have_extend_proposal(output_dir, repo, agents)
+        ):
+            should_skip = False
+            reason = (
+                "extend-due monthly review with extend_proposal — "
+                "bypass unchanged-cycle shortcut"
+            )
         report["skip_gate_fired"] = should_skip
         report["skip_reason"] = reason
         if should_skip:
@@ -1196,6 +1293,7 @@ def coordinate_repo_with_restarts(
     round2_timeout: int,
     max_turns: int,
     skip_gate_enabled: bool,
+    extend_due: bool = False,
     repair_attempts: int = 2,
 ) -> dict[str, Any]:
     """Coordinate a repo, restarting the full provenance chain on head drift."""
@@ -1215,6 +1313,7 @@ def coordinate_repo_with_restarts(
             round2_timeout=round2_timeout,
             max_turns=max_turns,
             skip_gate_enabled=skip_gate_enabled,
+            extend_due=extend_due,
             repair_attempts=repair_attempts,
         )
         failed_phase = failed_repo_phase(report)
@@ -1378,6 +1477,30 @@ def run(args: argparse.Namespace) -> int:
         else:
             print("[coordinator] auto-archive: skipped by --skip-auto-archive")
 
+    # 0b. User-review report: run after archiving and before preflight so the
+    #     final validate_fleet_provenance check remains directly before notify.
+    #     Failures are non-fatal and never change the review exit code.
+    user_review_report_path = output_dir / "user-review-report.json"
+    if not args.repos:
+        user_review_report_path.unlink(missing_ok=True)
+        print("[coordinator] running user-review report")
+        user_review_cmd = build_user_review_report_cmd(
+            workflows_steward_root,
+            user_review_report_path,
+        )
+        user_review_result = run_subprocess(
+            user_review_cmd,
+            cwd=workflows_steward_root,
+            log_path=log_dir / "user-review-report.log",
+            name="user-review-report",
+            timeout=DEFAULT_USER_REVIEW_REPORT_TIMEOUT,
+        )
+        if not user_review_result.succeeded:
+            print(
+                f"[coordinator] user-review-report FAILED (non-fatal): {user_review_result.notes}",
+                file=sys.stderr,
+            )
+
     # 1. Evaluator preflight (produces review-inputs.md, remote-progress.md, etc.).
     if not args.skip_preflight:
         print("[coordinator] running evaluator preflight")
@@ -1405,6 +1528,22 @@ def run(args: argparse.Namespace) -> int:
             )
             return 1
 
+    try:
+        from scripts.repo_review_improvements import (
+            active_improvements_markdown,
+            monthly_review_due,
+            write_improvements,
+        )
+    except ModuleNotFoundError:
+        from repo_review_improvements import (  # type: ignore[no-redef]
+            active_improvements_markdown,
+            monthly_review_due,
+            write_improvements,
+        )
+    run_date = date.today()
+    improvements_path = output_dir / "improvements.json"
+    extend_due = monthly_review_due(improvements_path, run_date)
+
     # 2. Per-repo sequential coordination.
     reports: list[dict[str, Any]] = []
     for repo in target_repos:
@@ -1420,6 +1559,7 @@ def run(args: argparse.Namespace) -> int:
             round2_timeout=args.round2_timeout,
             max_turns=args.max_turns,
             skip_gate_enabled=not args.disable_skip_gate,
+            extend_due=extend_due,
             repair_attempts=getattr(args, "repair_attempts", 2),
         )
         reports.append(report)
@@ -1747,11 +1887,18 @@ def run(args: argparse.Namespace) -> int:
             audit=pre_notify_provenance,
         )
         print(
-            "[coordinator] fleet provenance FAILED before notify; "
-            "publishable outputs quarantined",
+            "[coordinator] fleet provenance FAILED before notify; publishable outputs quarantined",
             file=sys.stderr,
         )
         return 1
+
+    # 5.5 Publish the monthly improvements report if due.
+    num_improvements = (
+        write_improvements(improvements_path, target_repos, run_date) if extend_due else 0
+    )
+    improvements_md_path = active_improvements_markdown(improvements_path, run_date)
+    if num_improvements > 0:
+        print(f"[coordinator] published {num_improvements} improvement(s) to {improvements_path}")
 
     # 6. Surface the cycle outcome to the human reviewer (macOS notification +
     #    persistent desktop file). The cron does NOT auto-upload; humans must
@@ -1774,6 +1921,10 @@ def run(args: argparse.Namespace) -> int:
         "--workflows-steward-root",
         str(workflows_steward_root),
     ]
+    if not args.repos:
+        notify_cmd.extend(["--user-review-report", str(user_review_report_path)])
+    if improvements_md_path is not None:
+        notify_cmd.extend(["--improvements", str(improvements_md_path)])
     notify_result = run_subprocess(
         notify_cmd,
         cwd=workflows_steward_root,
@@ -1825,6 +1976,129 @@ def run(args: argparse.Namespace) -> int:
         and final_result.succeeded
         else 1
     )
+
+
+PRODUCT_USER_SESSIONS_TIMEOUT_SECONDS = 90 * 60
+PRODUCT_USER_SESSIONS_TERM_GRACE_SECONDS = 30
+
+
+def _terminate_subprocess_group(
+    proc: subprocess.Popen[bytes],
+    *,
+    term_grace_seconds: int,
+) -> bool:
+    """Send SIGTERM to the child's process group, then SIGKILL if needed.
+
+    Returns ``True`` when SIGKILL was required after the grace period.
+    """
+    if proc.poll() is not None:
+        return False
+    try:
+        pgid = os.getpgid(proc.pid)
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        with suppress(ProcessLookupError, OSError):
+            proc.send_signal(signal.SIGTERM)
+    try:
+        proc.wait(timeout=term_grace_seconds)
+        return False
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except ProcessLookupError:
+            with suppress(ProcessLookupError, OSError):
+                proc.kill()
+        with suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=5)
+        return True
+
+
+def run_product_user_sessions(args: argparse.Namespace) -> StepResult | None:
+    """Run due product user sessions as one bounded subprocess after ``run()`` returns."""
+    if args.repos:
+        print(
+            "[coordinator] product-user-sessions: skipped (--repos subset specified)",
+            file=sys.stderr,
+        )
+        return None
+    output_dir = Path(args.output_dir).resolve()
+    registry_path = Path(args.registry).resolve()
+    workflows_steward_root = registry_path.parent.parent
+    script_path = workflows_steward_root / "scripts" / "product_user_session.py"
+    if not script_path.is_file():
+        script_path = Path(__file__).resolve().parent / "product_user_session.py"
+    cmd = [
+        sys.executable,
+        str(script_path),
+        "run",
+        "--output-dir",
+        str(output_dir),
+    ]
+    config_path = workflows_steward_root / "config" / "product_user_sessions.json"
+    if config_path.is_file():
+        cmd.extend(["--config", str(config_path)])
+    if registry_path.is_file():
+        cmd.extend(["--registry", str(registry_path)])
+    agents = getattr(args, "agents", None) or []
+    if len(agents) == 2:
+        cmd.extend(["--agents", ",".join(agents)])
+    log_path = output_dir / "logs" / "coordinator" / "product-user-sessions.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    cwd = workflows_steward_root if workflows_steward_root.is_dir() else Path.cwd()
+    started = datetime.now(UTC)
+    timed_out = False
+    killed = False
+    with log_path.open("w", encoding="utf-8") as fh:
+        popen_kwargs: dict[str, Any] = {
+            "cwd": cwd,
+            "stdout": fh,
+            "stderr": subprocess.STDOUT,
+        }
+        if os.name == "posix":
+            popen_kwargs["start_new_session"] = True
+        proc = subprocess.Popen(cmd, **popen_kwargs)
+        try:
+            proc.wait(timeout=PRODUCT_USER_SESSIONS_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            killed = _terminate_subprocess_group(
+                proc,
+                term_grace_seconds=PRODUCT_USER_SESSIONS_TERM_GRACE_SECONDS,
+            )
+    duration = (datetime.now(UTC) - started).total_seconds()
+    if timed_out:
+        suffix = " (SIGKILL after grace period)" if killed else " (terminated via SIGTERM)"
+        result = StepResult(
+            name="product-user-sessions",
+            succeeded=False,
+            duration_seconds=duration,
+            notes=(
+                f"timed out after {PRODUCT_USER_SESSIONS_TIMEOUT_SECONDS}s{suffix}; "
+                f"log: {log_path}"
+            ),
+        )
+    elif proc.returncode != 0:
+        result = StepResult(
+            name="product-user-sessions",
+            succeeded=False,
+            duration_seconds=duration,
+            notes=f"exit {proc.returncode}; log: {log_path}",
+        )
+    else:
+        result = StepResult(
+            name="product-user-sessions",
+            succeeded=True,
+            duration_seconds=duration,
+            notes=f"log: {log_path}",
+        )
+    if not result.succeeded:
+        print(
+            f"[coordinator] product-user-sessions FAILED (non-fatal): {result.notes}",
+            file=sys.stderr,
+        )
+    else:
+        print(f"[coordinator] product-user-sessions: ok ({result.notes})")
+    return result
 
 
 def main() -> int:
@@ -1906,7 +2180,9 @@ def main() -> int:
         "before starting (useful for re-running a cycle in place)",
     )
     args = parser.parse_args()
-    return run(args)
+    rc = run(args)
+    run_product_user_sessions(args)
+    return rc
 
 
 if __name__ == "__main__":

@@ -546,8 +546,9 @@ function preparedDeliveryContinuation(record = {}) {
 // prepared candidates were terminal with nothing left to wake the commit: 3 of the 4 candidate batches from
 // 2026-11-08 to 2026-11-10 needed a manual campaign dispatch, and on 2026-11-11 PAEM#2493, TPP#1739 and
 // trip-planner#2024 sat prepared after all 13 deliveries had merged. This plans ONE campaign continuation per plan
-// once every candidate record of the plan is prepared and no delivery record of the plan is still in flight. Its key
-// binds the candidates' exact heads, so an acknowledged run is not repeated until a head changes.
+// once every candidate record of the plan is sealed and prepared (campaign_prepared / merge-current-delivery),
+// without waiting for non-candidate deliveries of the plan to finish. Its key binds the candidates' exact heads, so
+// an acknowledged run is not repeated until a head changes.
 function campaignPlanKey(record) {
   return [record.plan_id, record.plan_scope, record.scope_base_sha, record.source_commit].join('\u0000');
 }
@@ -567,20 +568,52 @@ function campaignNoChangeEvidenceForPlan(handoffs = [], planKey = '') {
   return '';
 }
 
+// A repository whose delivery of this plan already merged or still has an open delivery PR needs no
+// no-change evidence: a merged delivery is recovered from the merged PR (status=merged), and an open
+// delivery has its own PR rather than a no-change diff. Maint 71 emits campaign_no_change_evidence_json
+// only on the campaign lane, so a plan whose non-candidate deliveries ran on the delivery lane would
+// otherwise wait on evidence nothing produces (Workflows#6097, Workflows#6415).
+function isPlanDeliveryWithPr(record, planKey) {
+  if (campaignPlanKey(record) !== planKey
+    || record.branch !== 'sync/workflows-delivery'
+    || record.continuation?.lane === 'candidate') {
+    return false;
+  }
+  const cls = record.continuation?.class;
+  const reason = record.continuation?.reason;
+  if (cls === 'terminal') {
+    return reason === 'merged' || reason === 'campaign_prepared';
+  }
+  return cls === 'transient' || cls === 'actionable';
+}
+
 function planRequiresCampaignNoChangeEvidence(handoffs = [], planKey = '', candidates = [], registeredRepos = []) {
-  const candidateRepos = new Set(candidates.map((record) => record.repository));
+  const candidateRepos = new Set(candidates
+    .map((record) => repositoryIdentity(record.repository))
+    .filter(Boolean));
+  const deliveredRepos = new Set(handoffs
+    .filter((record) => isPlanDeliveryWithPr(record, planKey))
+    .map((record) => repositoryIdentity(record.repository))
+    .filter(Boolean));
   const registered = cleanArray(registeredRepos)
     .map((repo) => cleanString(repo))
-    .filter(Boolean);
+    .filter((repo) => repo && !isOwnerExcludedRepository(repo));
   if (registered.length > 0) {
-    return registered.some((repo) => !candidateRepos.has(repo));
+    return registered.some((repo) => {
+      const id = repositoryIdentity(repo);
+      return !candidateRepos.has(id) && !deliveredRepos.has(id);
+    });
   }
   return handoffs.some((record) => {
     if (campaignPlanKey(record) !== planKey) return false;
     if (record.branch === 'sync/workflows-candidate' || record.continuation?.lane === 'candidate') {
       return false;
     }
-    return record.repository && !candidateRepos.has(record.repository);
+    const id = repositoryIdentity(record.repository);
+    return Boolean(id)
+      && !isOwnerExcludedRepository(record.repository)
+      && !candidateRepos.has(id)
+      && !deliveredRepos.has(id);
   });
 }
 
@@ -600,11 +633,6 @@ function candidateCommitContinuations(handoffs = [], { registeredRepos = [] } = 
       && record.continuation?.reason === 'campaign_prepared'
       && record.next_command === 'merge-current-delivery');
     if (!prepared) continue;
-    const deliveryInFlight = handoffs.some((record) => !isCandidate(record)
-      && campaignPlanKey(record) === key
-      && record.continuation?.lane === 'delivery'
-      && record.continuation?.class !== 'terminal');
-    if (deliveryInFlight) continue;
     const ordered = [...candidates].sort((a, b) => `${a.repository}#${a.pr}`.localeCompare(`${b.repository}#${b.pr}`));
     const latest = ordered.map((record) => record.observed_at).filter(Boolean).sort().at(-1) || '';
     const commitKey = `cand-${crypto.createHash('sha256').update(JSON.stringify([
@@ -903,15 +931,35 @@ function mergeDeliveryHandoffs(previous = [], incoming = [], observedAt = '', li
     const sameIdentity = retained
       && retained.head_sha === normalized.head_sha
       && retained.delivery_generation === normalized.delivery_generation;
+    const samePlan = Boolean(retained
+      && normalized.plan_id
+      && normalized.source_commit
+      && campaignPlanKey(retained) === campaignPlanKey(normalized));
+    const preserveRetainedWithIncomingEvidence = () => {
+      if (samePlan
+        && !retained.campaign_no_change_evidence_json
+        && normalized.campaign_no_change_evidence_json) {
+        byKey.set(key, {
+          ...retained,
+          campaign_no_change_evidence_json: normalized.campaign_no_change_evidence_json,
+        });
+      }
+    };
     if (retained && Number.isFinite(Date.parse(sourceObservedAt))
       && Number.isFinite(Date.parse(retained.observed_at))
-      && Date.parse(sourceObservedAt) < Date.parse(retained.observed_at)) continue;
+      && Date.parse(sourceObservedAt) < Date.parse(retained.observed_at)) {
+      preserveRetainedWithIncomingEvidence();
+      continue;
+    }
     const newerThanTerminal = Number.isFinite(Date.parse(sourceObservedAt))
       && Date.parse(sourceObservedAt) > Date.parse(retained?.observed_at || '');
     if (retained?.continuation.class === 'terminal'
       && normalized.continuation.class !== 'terminal'
       && sameIdentity
-      && !newerThanTerminal) continue;
+      && !newerThanTerminal) {
+      preserveRetainedWithIncomingEvidence();
+      continue;
+    }
     // A head already re-planned once after its checks recovered stays marked when Maint 71 reports on it
     // again, so a repeated checks_failed verdict on that head cannot re-plan it every ten minutes.
     if (retained?.checks_recovery_head && retained.checks_recovery_head === normalized.head_sha
@@ -923,6 +971,13 @@ function mergeDeliveryHandoffs(previous = [], incoming = [], observedAt = '', li
       && retained.delivery_generation === normalized.delivery_generation
       && !normalized.review_recovery_head) {
       normalized.review_recovery_head = retained.review_recovery_head;
+    }
+    // Maint 71 emits campaign_no_change_evidence_json only on the campaign lane;
+    // later delivery- or candidate-lane updates for the same plan must not erase it.
+    if (samePlan
+      && retained.campaign_no_change_evidence_json
+      && !normalized.campaign_no_change_evidence_json) {
+      normalized.campaign_no_change_evidence_json = retained.campaign_no_change_evidence_json;
     }
     byKey.set(key, normalized);
   }
@@ -969,11 +1024,13 @@ function mergeHandoffReassessments(previous = [], incoming = [], blockedKeys = [
 // `mergeable_state: clean` on that unchanged head is the recovery signal. Each head is re-planned at most once:
 // `checks_recovery_head` marks it, and mergeDeliveryHandoffs carries the mark onto Maint 71's next report.
 const CHECKS_RECOVERY_REASON = 'checks_failed';
-// GitHub's view that required checks now pass: `clean`, or `unstable` (mergeable; only a non-required check is not
-// green) or `has_hooks`. `unstable` matters: on 2026-11-11 four recovered sync PRs (Counter_Risk#1244,
-// Inv-Man-Intake#1073, Manager-Database#1911, learning-management-system#827) were held only by cancelled
-// non-required autofix bookkeeping runs. `blocked`, `behind`, `dirty` and `unknown` never re-plan. Maint 71 still
-// re-checks the required checks itself, and checks_recovery_head bounds this to one re-plan per head.
+// GitHub's view that checks may have recovered: `clean`, `unstable` or `has_hooks`. Without a required check
+// on the branch, `unstable` can also mean a failed Gate, so `unstable` alone is not proof of recovery: the
+// call site additionally requires `Gate / gate` to be `success` for `unstable`. `unstable` matters: on
+// 2026-11-11 four recovered sync PRs (Counter_Risk#1244, Inv-Man-Intake#1073, Manager-Database#1911,
+// learning-management-system#827) were held only by cancelled non-required autofix bookkeeping runs.
+// `blocked`, `behind`, `dirty` and `unknown` never re-plan. Maint 71 still re-checks the required checks
+// itself, and checks_recovery_head bounds this to one re-plan per head.
 const CHECKS_RECOVERED_MERGEABLE_STATES = new Set(['clean', 'unstable', 'has_hooks']);
 
 function checksRecoveredHandoff(retained = {}, pr = {}, now = '') {
@@ -1103,7 +1160,17 @@ async function reconcileClosedDeliveryHandoffs(previous = [], incoming = [], api
           }
           continue;
         }
-        const recovered = checksRecoveredHandoff(retained, pr, now);
+        let recovered = checksRecoveredHandoff(retained, pr, now);
+        if (recovered && pr.mergeable_state === 'unstable') {
+          // Without a required check, `unstable` also covers a failed `Gate / gate`
+          // (GENERATED_DELIVERY_REQUIRED_CONTEXTS in maint71_merge_sync_prs.js), so only a
+          // green Gate proves recovery; otherwise leave the head's one retry unspent.
+          const { data: combinedStatus } = await withRetry((client) => client.rest.repos.getCombinedStatusForRef({
+            owner, repo, ref: retained.head_sha,
+          }));
+          const gate = (combinedStatus?.statuses || []).find((status) => status?.context === 'Gate / gate');
+          if (gate?.state !== 'success') recovered = null;
+        }
         if (recovered) records.push(recovered);
         const pendingReviewWake = retained.continuation.reason === 'review_recovered';
         const newReviewWake = reviewBlockedCampaignHandoff(retained)
@@ -1924,7 +1991,7 @@ function formatCampaignBody(state, { registeredRepos = [] } = {}) {
   if (body.length <= MAX_ISSUE_BODY_LENGTH) {
     return body;
   }
-  return formatCompactCampaignBody(state, deliveryBlockers);
+  return formatCompactCampaignBody(state, deliveryBlockers, { fullBodyLength: body.length });
 }
 
 function formatItemDetails(items = []) {
@@ -2032,8 +2099,9 @@ function formatSupersededSyncCandidateDetails(items = []) {
   return lines.length ? lines : ['No superseded sync candidates retained.'];
 }
 
-function formatCompactCampaignBody(state, deliveryBlockers = []) {
+function formatCompactCampaignBody(state, deliveryBlockers = [], { fullBodyLength = 0 } = {}) {
   const stats = state.stats || {};
+  const markerLength = formatCampaignMarker(state).length;
   const claims = stats.local_codex_claims || localCodexClaimSummary(state.items);
   const queueItems = cleanArray(state.items)
     .filter(isVisibleQueueItem)
@@ -2047,7 +2115,11 @@ function formatCompactCampaignBody(state, deliveryBlockers = []) {
   return [
     '# Sync/Dependency Campaign Queue',
     '',
-    'Remote discovery found more review-thread work than fits in a full GitHub issue body. The marker below retains the compact machine-readable queue for the local watcher.',
+    `The full issue body (${fullBodyLength} characters) exceeds the ${MAX_ISSUE_BODY_LENGTH}-character limit; ` +
+      `the stored state marker alone is ${markerLength} characters. ` +
+      `Queued: ${stats.active_review_threads || 0} review threads, ${stats.items_needing_local_codex || 0} items needing local Codex; ` +
+      `drainable: ${stats.items_claimable_local_codex || 0} claimable local Codex items. ` +
+      'The marker below retains the compact machine-readable queue for the local watcher.',
     '',
     `- Updated: ${state.updated_at}`,
     `- Current sync hash: ${state.current_sync_hash || '-'}`,
@@ -2218,7 +2290,7 @@ async function fetchReviewThreads(github, owner, repo, number, core, withRetry =
   return threads;
 }
 
-const CAMPAIGN_HEAD_PATTERN = /^(sync\/workflows-|dependabot\/)/;
+const CAMPAIGN_HEAD_PATTERN = /^(sync\/workflows-|dependabot\/|renovate\/)/;
 
 // Same predicate isConsumerOpenPr applies: a consumer-owned head branch (not a
 // fork) whose name marks a sync or dependency PR.

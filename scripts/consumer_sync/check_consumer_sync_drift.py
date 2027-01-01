@@ -9,10 +9,13 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from itertools import groupby
+from pathlib import Path, PurePosixPath
 
 import requests
 import yaml
@@ -21,6 +24,7 @@ try:
     from scripts.list_registered_consumer_repos import extract_repos
     from scripts.sync_manifest_compiler import (
         COPY_SYNCED_SECTIONS,
+        ROOT_SOURCE_SECTIONS,
         CompiledManifest,
         ManifestCompileError,
         ManifestEntry,
@@ -32,6 +36,7 @@ except ImportError:  # Direct run: put the root of scripts/ on sys.path.
     from list_registered_consumer_repos import extract_repos  # type: ignore[no-redef]
     from sync_manifest_compiler import (  # type: ignore[no-redef]
         COPY_SYNCED_SECTIONS,
+        ROOT_SOURCE_SECTIONS,
         CompiledManifest,
         ManifestCompileError,
         ManifestEntry,
@@ -51,6 +56,7 @@ SYNC_DELIVERY_BRANCH = "sync/workflows-delivery"
 # Longest scheduled gap between Monday 05:00 UTC and Thursday 05:00 UTC Maint 68
 # runs is 96 hours (Thursday to Monday), plus 12 hours delivery margin = 108 hours.
 SYNC_COVERAGE_MAX_AGE = timedelta(hours=108)
+CANARY_DELIVERY_MAX_AGE = timedelta(hours=24)
 # "draining": pending delivery or uncovered within the lease; Maint 68 is still the drain.
 PASSING_STATUSES = frozenset({"converged", "covered", "draining"})
 TOKEN_ENV_ORDER = (
@@ -394,7 +400,7 @@ def select_read_token(
         source = candidate["source"]
         session = session_for_token(candidate["token"], session_factory=session_factory)
         first_failure = ""
-        for repo in repos[:TOKEN_PROBE_REPO_LIMIT]:
+        for repo in repos:
             try:
                 repo_response = session.get(f"https://api.github.com/repos/{repo}")
             except requests.RequestException as exc:
@@ -402,13 +408,17 @@ def select_read_token(
                 first_failure = first_failure or (
                     f"repo preflight failed for {repo}: request failed ({type(exc).__name__})"
                 )
-                continue
+                break
             if repo_response.status_code >= 400:
                 first_failure = (
                     first_failure
                     or f"repo preflight failed for {repo}: {response_failure_reason(repo_response)}"
                 )
-                continue
+                break
+        if first_failure:
+            rejected.append({"source": source, "reason": first_failure})
+            continue
+        for repo in repos[:TOKEN_PROBE_REPO_LIMIT]:
             for path in probe_paths:
                 if not path:
                     diagnostics["selected_source"] = source
@@ -633,6 +643,96 @@ def fetch_open_sync_prs(
     return prs, None
 
 
+def sync_pr_coverage_max_age(repo: str, candidate_repos: set[str]) -> timedelta:
+    """Open current-plan sync PR lease: 24h for configured canaries, 108h for everyone else."""
+    if repo in candidate_repos:
+        return CANARY_DELIVERY_MAX_AGE
+    return SYNC_COVERAGE_MAX_AGE
+
+
+_PR_HOLD_STATE_QUERY = """
+query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      mergeStateStatus
+      reviewThreads(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes { isResolved isOutdated }
+      }
+    }
+  }
+}
+"""
+
+
+def fetch_pull_request_hold_state(
+    session: requests.Session, repo: str, number: int
+) -> dict[str, object]:
+    """Read mergeStateStatus and unresolved review-thread count for a consumer sync PR."""
+    owner, name = repo.split("/", 1)
+    cursor: str | None = None
+    merge_state: object = None
+    open_threads = 0
+    while True:
+        payload = {
+            "query": _PR_HOLD_STATE_QUERY,
+            "variables": {"owner": owner, "name": name, "number": number, "cursor": cursor},
+        }
+        try:
+            response = session.post("https://api.github.com/graphql", json=payload, timeout=30)
+            response.raise_for_status()
+            data = response.json()
+        except (requests.RequestException, ValueError):
+            return {}
+        if not isinstance(data, dict) or data.get("errors"):
+            return {}
+        pull = (
+            data.get("data", {}).get("repository", {}).get("pullRequest")
+            if isinstance(data.get("data"), dict)
+            else None
+        )
+        if not isinstance(pull, dict):
+            return {}
+        merge_state = pull.get("mergeStateStatus")
+        threads = pull.get("reviewThreads")
+        nodes = threads.get("nodes") if isinstance(threads, dict) else None
+        if isinstance(nodes, list):
+            for thread in nodes:
+                if (
+                    isinstance(thread, dict)
+                    and not thread.get("isResolved")
+                    and not thread.get("isOutdated")
+                ):
+                    open_threads += 1
+        page = threads.get("pageInfo") if isinstance(threads, dict) else None
+        if isinstance(page, dict) and page.get("hasNextPage") and page.get("endCursor"):
+            cursor = str(page["endCursor"])
+            continue
+        break
+    return {
+        "mergeStateStatus": merge_state,
+        "open_review_thread_count": open_threads,
+    }
+
+
+def enrich_canary_sync_pr_hold_state(
+    session: requests.Session,
+    prs: list[dict[str, object]],
+    candidate_repos: set[str],
+) -> None:
+    """Attach merge/review hold facts to open sync PRs in configured canary repositories."""
+    for pr in prs:
+        repo = str(pr.get("repo", ""))
+        if repo not in candidate_repos:
+            continue
+        number = pr.get("number")
+        if not isinstance(number, int):
+            continue
+        if pr.get("mergeStateStatus") is not None and "open_review_thread_count" in pr:
+            continue
+        pr.update(fetch_pull_request_hold_state(session, repo, number))
+
+
 def parse_github_timestamp(value: object) -> datetime | None:
     """Parse GitHub's UTC timestamp shape without making malformed data current."""
     if not isinstance(value, str) or not value:
@@ -661,14 +761,21 @@ def build_remediation_states(
     global_errors: list[str] | None = None,
     deliveries: list[dict[str, object]] | None = None,
     now: datetime | None = None,
+    oldest_undelivered_change_at: datetime | None = None,
+    oldest_undelivered_change_file: str | None = None,
+    oldest_undelivered_changes: dict[str, tuple[datetime, str]] | None = None,
 ) -> dict[str, dict[str, object]]:
     """Classify drift using the current compiler-plan branch, not PR presence alone.
 
-    Every non-converged state carries ``blocking``. The measuring window is the draining
-    window: Maint 68 is the drain, and uncovered drift asks for action only once the
-    drain has had ``SYNC_COVERAGE_MAX_AGE`` to cover it (see ``delivery_anchor``).
+    Every non-converged state carries ``blocking``. Open current-plan sync PRs are aged
+    from ``created_at`` (never ``updated_at``), so recent touches cannot keep a stuck PR
+    in ``covered``. Uncovered drift uses the draining window: Maint 68 is the drain, and
+    uncovered drift asks for action only once the drain has had ``SYNC_COVERAGE_MAX_AGE``
+    to cover it (see ``delivery_anchor``). If an oldest undelivered source change is
+    provided (globally or per repo), the lease is measured from that change rather than
+    from the last delivery.
     """
-    current_time = now or datetime.now(UTC)
+    current_time = _normalize_utc(now) if now is not None else datetime.now(UTC)
     anchor = delivery_anchor(deliveries, current_plan_id)
     candidate_repos = candidate_repos or set()
     gaps_by_repo: dict[str, list[str]] = {repo: [] for repo in repos}
@@ -724,11 +831,20 @@ def build_remediation_states(
             and bool(current_plan_id)
             and pr.get("plan_id") == current_plan_id
         ]
-        fresh = []
+        fresh: list[dict[str, object]] = []
+        stuck: list[tuple[timedelta, dict[str, object]]] = []
+        unknown_age: list[dict[str, object]] = []
+        coverage_max_age = sync_pr_coverage_max_age(repo, candidate_repos)
         for pr in current:
-            updated = parse_github_timestamp(pr.get("updated_at"))
-            if updated is not None and current_time - updated <= SYNC_COVERAGE_MAX_AGE:
+            created = parse_github_timestamp(pr.get("created_at"))
+            if created is None:
+                unknown_age.append(pr)
+                continue
+            age = current_time - created
+            if age <= coverage_max_age:
                 fresh.append(pr)
+            else:
+                stuck.append((age, pr))
         if fresh:
             states[repo] = {
                 "state": "covered",
@@ -738,18 +854,46 @@ def build_remediation_states(
                 "pr": fresh[0],
                 "categories": categories,
             }
-        elif current:
+        elif stuck:
+            age, oldest_stuck = max(stuck, key=lambda item: item[0])
+            age_hours = int(age.total_seconds() // 3600)
+            lease_hours = int(coverage_max_age.total_seconds() // 3600)
             states[repo] = {
-                "state": "stale",
+                "state": "stuck",
                 "blocking": True,
-                "reason": "current compiler-plan sync PR exceeded coverage lease",
+                "reason": (
+                    f"current compiler-plan sync PR has been open for {age_hours}h "
+                    f"(exceeds {lease_hours}h coverage lease)"
+                ),
                 "expected_branch": repo_expected_branch,
-                "pr": current[0],
+                "pr": oldest_stuck,
+                "categories": categories,
+            }
+        elif unknown_age:
+            states[repo] = {
+                "state": "unknown",
+                "blocking": True,
+                "reason": "current compiler-plan sync PR has no readable creation time",
+                "expected_branch": repo_expected_branch,
+                "pr": unknown_age[0],
                 "categories": categories,
             }
         else:
+            repo_change = (oldest_undelivered_changes or {}).get(repo)
+            if repo_change is not None:
+                change_at, change_file = repo_change
+            else:
+                change_at, change_file = (
+                    oldest_undelivered_change_at,
+                    oldest_undelivered_change_file,
+                )
             states[repo] = {
-                **uncovered_state(anchor, current_time),
+                **uncovered_state(
+                    anchor,
+                    current_time,
+                    oldest_undelivered_change_at=change_at,
+                    oldest_undelivered_change_file=change_file,
+                ),
                 "expected_branch": repo_expected_branch,
                 "categories": categories,
             }
@@ -772,19 +916,20 @@ def apply_uncovered_clock(
     for longer than the lease is blocking whatever the delivery history says.
     ``previous`` None means no saved clock: every uncovered repo starts now.
     """
+    now_utc = _normalize_utc(now)
     previous = previous or {}
     first_seen: dict[str, str] = {}
     for repo, item in states.items():
         if item.get("state") not in UNCOVERED_STATES:
             continue
-        seen = parse_github_timestamp(previous.get(repo)) or now
-        if seen > now:
-            seen = now
+        seen = parse_github_timestamp(previous.get(repo)) or now_utc
+        if seen > now_utc:
+            seen = now_utc
         anchor = parse_github_timestamp(item.get("uncovered_since"))
         since = min(seen, anchor) if anchor is not None else seen
         first_seen[repo] = seen.strftime("%Y-%m-%dT%H:%M:%SZ")
         item["uncovered_since"] = since.strftime("%Y-%m-%dT%H:%M:%SZ")
-        if now - since > SYNC_COVERAGE_MAX_AGE and item.get("blocking") is not True:
+        if now_utc - since > SYNC_COVERAGE_MAX_AGE and item.get("blocking") is not True:
             item["blocking"] = True
             item["reason"] = (
                 f"{item.get('reason', '')}; uncovered since {item['uncovered_since']}, "
@@ -841,17 +986,1269 @@ def delivery_anchor(
     }
 
 
-def uncovered_state(anchor: dict[str, object], now: datetime) -> dict[str, object]:
+def _run_git_lookup(
+    cwd: Path,
+    args: list[str],
+    *,
+    operation: str,
+    target: str,
+) -> str | None:
+    """Run a read-only git lookup, emitting a warning before returning None on failure."""
+    raw = _run_git_lookup_bytes(cwd, args, operation=operation, target=target)
+    if raw is None:
+        return None
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        print(
+            f"::warning::Git lookup returned non-UTF-8 output ({operation}) for {target}; "
+            "falling back to Maint 68 delivery timestamps"
+        )
+        return None
+
+
+def _run_git_lookup_bytes(
+    cwd: Path,
+    args: list[str],
+    *,
+    operation: str,
+    target: str,
+) -> bytes | None:
+    """Run a read-only git lookup, returning raw bytes or None after warning on failure."""
+    try:
+        return subprocess.check_output(
+            ["git", "-C", str(cwd), *args],
+            stderr=subprocess.PIPE,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        detail = ""
+        if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
+            stderr_text = (
+                exc.stderr.decode("utf-8", errors="replace")
+                if isinstance(exc.stderr, bytes)
+                else str(exc.stderr)
+            )
+            stderr_lines = [line.strip() for line in stderr_text.splitlines() if line.strip()]
+            if stderr_lines:
+                detail = stderr_lines[0]
+        if not detail:
+            detail = str(exc) or type(exc).__name__
+        print(
+            f"::warning::Git lookup failed ({operation}) for {target}: {detail}; "
+            "falling back to Maint 68 delivery timestamps"
+        )
+        return None
+
+
+def _resolve_git_repo_root(
+    path: Path,
+    *,
+    root_cache: dict[Path, Path | None],
+    shallow_cache: dict[Path, bool],
+) -> Path | None:
+    """Return the non-shallow git repository root containing ``path``, or None."""
+    resolved = path.resolve()
+    directory = resolved if resolved.is_dir() else resolved.parent
+    if directory in root_cache:
+        return root_cache[directory]
+
+    toplevel_output = _run_git_lookup(
+        directory,
+        ["rev-parse", "--show-toplevel"],
+        operation="rev-parse --show-toplevel",
+        target=str(directory),
+    )
+    toplevel = toplevel_output.strip() if toplevel_output is not None else ""
+    if not toplevel:
+        root_cache[directory] = None
+        return None
+
+    root = Path(toplevel).resolve()
+    if root not in shallow_cache:
+        shallow_output = _run_git_lookup(
+            root,
+            ["rev-parse", "--is-shallow-repository"],
+            operation="rev-parse --is-shallow-repository",
+            target=str(root),
+        )
+        if shallow_output is None:
+            shallow_cache[root] = True
+        else:
+            is_shallow = shallow_output.strip().lower() == "true"
+            shallow_cache[root] = is_shallow
+            if is_shallow:
+                print(
+                    "::warning::Git checkout is shallow; skipping source-change commit timestamps "
+                    "and falling back to Maint 68 delivery timestamps"
+                )
+
+    if shallow_cache[root]:
+        root_cache[directory] = None
+        return None
+
+    root_cache[directory] = root
+    return root
+
+
+def _parse_git_commit_timestamps(output: str) -> list[datetime]:
+    timestamps: list[datetime] = []
+    for line in output.splitlines():
+        parsed = parse_github_timestamp(line.strip())
+        if parsed is not None:
+            timestamps.append(parsed)
+    return timestamps
+
+
+def _normalize_utc(value: datetime) -> datetime:
+    return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def _escape_git_ere(value: str) -> str:
+    return re.sub(r"([\\.^$*+?()|{}\[\]])", r"\\\1", value)
+
+
+@dataclass(frozen=True)
+class UndeliveredSourceItem:
+    """One undelivered copy-synced target recorded for a consumer repository."""
+
+    local_file: Path
+    remote_target: str
+    kind: str  # "missing" | "drift"
+    entry_target: str | None = None
+    entry_resolved_source: str | None = None
+    entry_is_directory: bool = False
+    remote_sha: str | None = None
+    remote_text: str | None = None
+
+
+@dataclass(frozen=True)
+class _FileCommit:
+    sha: str
+    committed_at: datetime
+    old_blob: str
+    new_blob: str
+    new_mode: str
+    status: str
+
+
+@dataclass(frozen=True)
+class _ManifestEntrySnapshot:
+    target: str
+    resolved_source: str
+    is_directory: bool
+    sync_mode: str | None
+    include_repos: frozenset[str] | None
+    skip_repos: frozenset[str]
+    overwrite_repos: frozenset[str]
+
+
+@dataclass(frozen=True)
+class _ManifestRemovalSnapshot:
+    target: str
+    skip_repos: frozenset[str]
+
+
+@dataclass(frozen=True)
+class _ManifestSnapshot:
+    entries_by_target: dict[str, tuple[_ManifestEntrySnapshot, ...]]
+    removals_by_target: dict[str, _ManifestRemovalSnapshot]
+
+
+def _normalize_manifest_posix(raw: object) -> str:
+    if not isinstance(raw, str):
+        return ""
+    value = raw.strip()
+    if not value:
+        return ""
+    return PurePosixPath(value).as_posix()
+
+
+def _parse_manifest_repo_set(raw: object) -> frozenset[str]:
+    if not isinstance(raw, list):
+        return frozenset()
+    return frozenset(item.strip() for item in raw if isinstance(item, str) and item.strip())
+
+
+def _parse_manifest_skip_set(raw: object) -> frozenset[str]:
+    if not isinstance(raw, list):
+        return frozenset()
+    repos: set[str] = set()
+    for item in raw:
+        if isinstance(item, str) and item.strip():
+            repos.add(item.strip())
+        elif isinstance(item, dict):
+            repo = item.get("repo")
+            if isinstance(repo, str) and repo.strip():
+                repos.add(repo.strip())
+    return frozenset(repos)
+
+
+def _parse_manifest_snapshot(raw_payload: bytes | str) -> _ManifestSnapshot | None:
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    try:
+        data = yaml.load(raw_payload, Loader=loader)
+    except yaml.YAMLError:
+        return None
+    if data is None:
+        return _ManifestSnapshot(entries_by_target={}, removals_by_target={})
+    if not isinstance(data, dict):
+        return None
+
+    entries_by_target: dict[str, list[_ManifestEntrySnapshot]] = {}
+    for section in COPY_SYNCED_SECTIONS:
+        raw_entries = data.get(section)
+        if not isinstance(raw_entries, list):
+            continue
+        for raw in raw_entries:
+            if not isinstance(raw, dict):
+                continue
+            if raw.get("delivery", "copy") != "copy":
+                continue
+            source = _normalize_manifest_posix(raw.get("source"))
+            if not source:
+                continue
+            target = _normalize_manifest_posix(raw.get("target", source))
+            if not target:
+                continue
+            raw_tree = raw.get("source_tree")
+            if isinstance(raw_tree, str) and raw_tree in {"root", "template"}:
+                source_tree = raw_tree
+            else:
+                source_tree = "root" if section in ROOT_SOURCE_SECTIONS else "template"
+            resolved_source = (
+                source if source_tree == "root" else f"templates/consumer-repo/{source}"
+            )
+            raw_mode = raw.get("sync_mode")
+            sync_mode = raw_mode if isinstance(raw_mode, str) else None
+            parsed_include_repos = _parse_manifest_repo_set(raw.get("include_repos"))
+            include_repos = parsed_include_repos or None
+            snapshot_entry = _ManifestEntrySnapshot(
+                target=target,
+                resolved_source=resolved_source,
+                is_directory=bool(raw.get("is_directory", False)),
+                sync_mode=sync_mode,
+                include_repos=include_repos,
+                skip_repos=_parse_manifest_skip_set(raw.get("skip_repos")),
+                overwrite_repos=_parse_manifest_repo_set(raw.get("overwrite_repos")),
+            )
+            entries_by_target.setdefault(target, []).append(snapshot_entry)
+
+    removals_by_target: dict[str, _ManifestRemovalSnapshot] = {}
+    raw_removals = data.get("removals")
+    if isinstance(raw_removals, list):
+        for raw in raw_removals:
+            if not isinstance(raw, dict):
+                continue
+            target = _normalize_manifest_posix(raw.get("target"))
+            if not target:
+                continue
+            removals_by_target[target] = _ManifestRemovalSnapshot(
+                target=target,
+                skip_repos=_parse_manifest_skip_set(raw.get("skip_repos")),
+            )
+
+    return _ManifestSnapshot(
+        entries_by_target={key: tuple(value) for key, value in entries_by_target.items()},
+        removals_by_target=removals_by_target,
+    )
+
+
+def _manifest_entry_applies_to_repo(entry: _ManifestEntrySnapshot, repo: str | None) -> bool:
+    if repo:
+        if entry.include_repos is not None and repo not in entry.include_repos:
+            return False
+        if repo in entry.skip_repos:
+            return False
+        if entry.sync_mode == "create_only" and repo not in entry.overwrite_repos:
+            return False
+    elif entry.sync_mode == "create_only":
+        return False
+    return True
+
+
+def _manifest_entry_covers_concrete_pair(
+    entry: _ManifestEntrySnapshot,
+    *,
+    consumer_target: str,
+    concrete_source_rel: str,
+) -> bool:
+    """Return whether ``entry`` syncs the given concrete source and consumer target."""
+    consumer_target = _normalize_manifest_posix(consumer_target)
+    concrete_source_rel = _normalize_manifest_posix(concrete_source_rel)
+    entry_target = _normalize_manifest_posix(entry.target)
+    entry_source = _normalize_manifest_posix(entry.resolved_source)
+    if entry.is_directory:
+        source_prefix = entry_source.rstrip("/")
+        target_prefix = entry_target.rstrip("/")
+        if concrete_source_rel == source_prefix and consumer_target == target_prefix:
+            return True
+        source_child = f"{source_prefix}/"
+        target_child = f"{target_prefix}/"
+        if not concrete_source_rel.startswith(source_child):
+            return False
+        if not consumer_target.startswith(target_child):
+            return False
+        source_suffix = concrete_source_rel[len(source_prefix) + 1 :]
+        target_suffix = consumer_target[len(target_prefix) + 1 :]
+        return PurePosixPath(source_suffix) == PurePosixPath(target_suffix)
+    return entry_source == concrete_source_rel and entry_target == consumer_target
+
+
+def _snapshot_matches_source(
+    snapshot: _ManifestSnapshot,
+    *,
+    repo: str | None,
+    consumer_target: str,
+    concrete_source_rel: str,
+) -> bool:
+    for entries in snapshot.entries_by_target.values():
+        for entry in entries:
+            if not _manifest_entry_applies_to_repo(entry, repo):
+                continue
+            if _manifest_entry_covers_concrete_pair(
+                entry,
+                consumer_target=consumer_target,
+                concrete_source_rel=concrete_source_rel,
+            ):
+                return True
+    return False
+
+
+def _snapshot_matches_removal(
+    snapshot: _ManifestSnapshot,
+    *,
+    repo: str | None,
+    target: str,
+) -> bool:
+    removal = snapshot.removals_by_target.get(target)
+    if removal is None:
+        return False
+    return not (repo and repo in removal.skip_repos)
+
+
+def _parse_git_commit_lines(output: str) -> list[tuple[str, datetime]]:
+    commits: list[tuple[str, datetime]] = []
+    for line in output.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) != 2:
+            continue
+        parsed = parse_github_timestamp(parts[1].strip())
+        if parsed is not None:
+            commits.append((parts[0], parsed))
+    return commits
+
+
+class _ManifestHistoryCache:
+    """Cache parsed manifest snapshots and commit histories across repos."""
+
+    def __init__(self) -> None:
+        self._working: dict[Path, _ManifestSnapshot | None] = {}
+        self._commits: dict[
+            tuple[Path, str], tuple[list[tuple[str, datetime]], list[datetime]] | None
+        ] = {}
+        self._snapshots: dict[tuple[Path, str, str], _ManifestSnapshot | None] = {}
+
+    def _load_working(self, manifest_path: Path) -> _ManifestSnapshot | None:
+        resolved = manifest_path.resolve()
+        if resolved not in self._working:
+            try:
+                raw_bytes = resolved.read_bytes()
+            except OSError:
+                self._working[resolved] = None
+            else:
+                self._working[resolved] = _parse_manifest_snapshot(raw_bytes)
+        return self._working[resolved]
+
+    def _load_commits(
+        self,
+        repo_root: Path,
+        rel: str,
+        *,
+        operation: str,
+        target_label: str,
+    ) -> tuple[list[tuple[str, datetime]], list[datetime]] | None:
+        key = (repo_root, rel)
+        if key not in self._commits:
+            output = _run_git_lookup(
+                repo_root,
+                ["log", "--first-parent", "--format=%H %cI", "--", rel],
+                operation=operation,
+                target=target_label,
+            )
+            if output is None:
+                self._commits[key] = None
+            else:
+                commits = _parse_git_commit_lines(output)
+                if not commits:
+                    self._commits[key] = None
+                else:
+                    suffix_max: list[datetime] = [commits[-1][1]] * len(commits)
+                    running = commits[-1][1]
+                    for idx in range(len(commits) - 2, -1, -1):
+                        ts = commits[idx][1]
+                        if ts > running:
+                            running = ts
+                        suffix_max[idx] = running
+                    self._commits[key] = (commits, suffix_max)
+        return self._commits[key]
+
+    def _load_commit_snapshot(
+        self, repo_root: Path, sha: str, rel: str
+    ) -> _ManifestSnapshot | None:
+        key = (repo_root, sha, rel)
+        if key not in self._snapshots:
+            output = _run_git_lookup_bytes(
+                repo_root,
+                ["show", f"{sha}:{rel}"],
+                operation="git show manifest snapshot",
+                target=f"{sha[:12]}:{rel}",
+            )
+            if output is None:
+                self._snapshots[key] = None
+            else:
+                snapshot = _parse_manifest_snapshot(output)
+                if snapshot is None:
+                    print(
+                        f"::warning::Failed to parse manifest snapshot {sha[:12]}:{rel}; "
+                        "falling back to Maint 68 delivery timestamps"
+                    )
+                self._snapshots[key] = snapshot
+        return self._snapshots[key]
+
+    def enrollment_time(
+        self,
+        manifest_path: Path,
+        repo_root: Path,
+        *,
+        predicate: Callable[[_ManifestSnapshot], bool],
+        floor_ts: datetime | None = None,
+        operation: str = "git log manifest history",
+        target_label: str | None = None,
+    ) -> tuple[str, datetime | None]:
+        """Return when ``predicate`` became continuously true on ``manifest_path``.
+
+        Returns:
+        - ``("absent", None)`` when the working-tree manifest does not satisfy
+          ``predicate`` (e.g., stub manifest in a unit test with mocked compilation).
+        - ``("error", None)`` when git history cannot be read/parsed or when the
+          working-tree requirement is not yet committed on HEAD.
+        - ``("ok", enrolled_at)`` with the commit timestamp of the oldest commit in the
+          contiguous first-parent suffix satisfying ``predicate`` (or an upper bound
+          ``<= floor_ts`` when ``floor_ts`` is provided and all remaining commits are
+          at or before ``floor_ts``).
+        """
+        working = self._load_working(manifest_path)
+        if working is None or not predicate(working):
+            return "absent", None
+
+        try:
+            rel = manifest_path.resolve().relative_to(repo_root).as_posix()
+        except ValueError:
+            return "error", None
+
+        loaded = self._load_commits(
+            repo_root,
+            rel,
+            operation=operation,
+            target_label=target_label or rel,
+        )
+        if loaded is None:
+            return "error", None
+        commits, suffix_max = loaded
+
+        enrolled_at: datetime | None = None
+        for idx, (sha, committed_at) in enumerate(commits):
+            snapshot = self._load_commit_snapshot(repo_root, sha, rel)
+            if snapshot is None:
+                return "error", None
+            if not predicate(snapshot):
+                if idx == 0:
+                    return "error", None
+                break
+            enrolled_at = committed_at
+            if floor_ts is not None and suffix_max[idx] <= floor_ts:
+                break
+
+        if enrolled_at is None:
+            return "error", None
+        return "ok", enrolled_at
+
+
+def _repo_relative_git_path(file_path: Path, repo_root: Path) -> str | None:
+    """Return a repo-relative git path without resolving symlink components."""
+    try:
+        return file_path.absolute().relative_to(repo_root.resolve()).as_posix()
+    except ValueError:
+        return None
+
+
+def _path_has_symlink_component(path: Path, repo_root: Path) -> bool:
+    root = repo_root.resolve()
+    current = path.absolute()
+    while current != root and current != current.parent:
+        if current.is_symlink():
+            return True
+        current = current.parent
+    return path.is_symlink()
+
+
+def _link_target_introduced_at(file_history: list[_FileCommit]) -> datetime | None:
+    """Return when the current HEAD link target first appeared in ``file_history``."""
+    if not file_history:
+        return None
+    target_blob = file_history[0].new_blob
+    introduced = file_history[0].committed_at
+    for commit in file_history[1:]:
+        if commit.new_mode != "120000" or commit.new_blob != target_blob:
+            break
+        introduced = commit.committed_at
+    return introduced
+
+
+def _requirement_anchor_at(
+    local_file: Path,
+    repo_root: Path,
+    file_history: list[_FileCommit],
+    enrolled_at: datetime | None,
+    *,
+    kind: str,
+) -> datetime:
+    file_created_at = file_history[-1].committed_at
+    if enrolled_at is not None:
+        return max(enrolled_at, file_created_at)
+    return file_created_at
+
+
+def _git_file_history(
+    file_path: Path,
+    repo_root: Path,
+    history_cache: dict[tuple[Path, str, str], list[_FileCommit] | None],
+    *,
+    revision: str = "HEAD",
+) -> list[_FileCommit] | None:
+    """Return first-parent blob history for the file's lifetime at ``revision``."""
+    rel = _repo_relative_git_path(file_path, repo_root)
+    if rel is None:
+        return None
+
+    key = (repo_root, rel, revision)
+    if key in history_cache:
+        return history_cache[key]
+
+    output = _run_git_lookup(
+        repo_root,
+        [
+            "log",
+            "--first-parent",
+            "-m",
+            "--raw",
+            "--no-abbrev",
+            "--format=COMMIT %H %cI",
+            revision,
+            "--",
+            rel,
+        ],
+        operation="git log file history",
+        target=rel,
+    )
+    if output is None:
+        history_cache[key] = None
+        return None
+
+    commits: list[_FileCommit] = []
+    current_sha = ""
+    current_ts: datetime | None = None
+    current_old = ""
+    current_new = ""
+    current_mode = ""
+    current_status = ""
+
+    def _flush() -> bool:
+        if not current_sha or current_ts is None:
+            return True
+        if current_status.startswith("D"):
+            return False
+        commits.append(
+            _FileCommit(
+                sha=current_sha,
+                committed_at=current_ts,
+                old_blob=current_old,
+                new_blob=current_new,
+                new_mode=current_mode,
+                status=current_status,
+            )
+        )
+        return True
+
+    for line in output.splitlines():
+        if line.startswith("COMMIT "):
+            if not _flush():
+                break
+            parts = line[len("COMMIT ") :].strip().split(None, 1)
+            current_sha = parts[0] if len(parts) == 2 else ""
+            current_ts = parse_github_timestamp(parts[1].strip()) if len(parts) == 2 else None
+            current_old = ""
+            current_new = ""
+            current_mode = ""
+            current_status = ""
+        elif line.startswith(":") and "\t" in line:
+            meta, _rest = line[1:].split("\t", 1)
+            fields = meta.split()
+            if len(fields) >= 5:
+                mode = fields[1]
+                if mode == "120000" or not current_new:
+                    current_old = fields[2]
+                    current_new = fields[3]
+                    current_mode = mode
+                    current_status = fields[4]
+    else:
+        _flush()
+
+    history_cache[key] = commits
+    return commits
+
+
+def _git_blob_comparable_lines(
+    repo_root: Path,
+    blob_sha: str,
+    blob_cache: dict[tuple[Path, str], tuple[str, list[str] | None]],
+) -> tuple[str, list[str] | None]:
+    """Read ``blob_sha`` from git and return ``("ok", comparable_lines)``, ``("binary", None)``, or ``("error", None)``."""
+    key = (repo_root, blob_sha)
+    if key in blob_cache:
+        return blob_cache[key]
+    try:
+        raw = subprocess.check_output(
+            ["git", "-C", str(repo_root), "cat-file", "-p", blob_sha],
+            stderr=subprocess.PIPE,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        detail = ""
+        if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
+            stderr_text = (
+                exc.stderr.decode("utf-8", errors="replace")
+                if isinstance(exc.stderr, bytes)
+                else str(exc.stderr)
+            )
+            stderr_lines = [line.strip() for line in stderr_text.splitlines() if line.strip()]
+            if stderr_lines:
+                detail = stderr_lines[0]
+        if not detail:
+            detail = str(exc) or type(exc).__name__
+        print(
+            f"::warning::Git lookup failed (git cat-file blob) for {blob_sha}: {detail}; "
+            "falling back to Maint 68 delivery timestamps"
+        )
+        blob_cache[key] = ("error", None)
+        return blob_cache[key]
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        blob_cache[key] = ("binary", None)
+        return blob_cache[key]
+    blob_cache[key] = ("ok", comparable_lines(text))
+    return blob_cache[key]
+
+
+def _find_matched_commit_index(
+    file_history: list[_FileCommit],
+    *,
+    remote_sha: str | None,
+    remote_text: str | None,
+    repo_root: Path,
+    blob_cache: dict[tuple[Path, str], tuple[str, list[str] | None]],
+    include_latest: bool = False,
+) -> tuple[str, int | None]:
+    """Locate the most recent historical commit matching a consumer's current file.
+
+    Checks commits newest-to-oldest, skipping the latest snapshot by default, using
+    exact blob SHA first and header-insensitive ``comparable_lines`` second, so an
+    intermediate header-only commit cannot mask a converged consumer. Returns
+    ``("ok", index)`` when a match is found, ``("none", None)`` when no historical
+    commit matches, or ``("error", None)`` on a git read error.
+    """
+    remote_lines = comparable_lines(remote_text) if remote_text is not None else None
+    start = 0 if include_latest else 1
+    for idx in range(start, len(file_history)):
+        blob_sha = file_history[idx].new_blob
+        if not blob_sha or set(blob_sha) == {"0"}:
+            continue
+        if remote_sha and blob_sha == remote_sha:
+            if remote_lines is None and idx > start:
+                status, matched_lines = _git_blob_comparable_lines(repo_root, blob_sha, blob_cache)
+                if status == "error":
+                    return "error", None
+                if status == "ok" and matched_lines is not None:
+                    for newer_idx in range(start, idx):
+                        newer_blob = file_history[newer_idx].new_blob
+                        if not newer_blob or set(newer_blob) == {"0"}:
+                            continue
+                        newer_status, newer_lines = _git_blob_comparable_lines(
+                            repo_root, newer_blob, blob_cache
+                        )
+                        if newer_status == "error":
+                            return "error", None
+                        if newer_status == "ok" and newer_lines == matched_lines:
+                            return "ok", newer_idx
+            return "ok", idx
+        if remote_lines is not None:
+            status, lines = _git_blob_comparable_lines(repo_root, blob_sha, blob_cache)
+            if status == "error":
+                return "error", None
+            if status == "ok" and lines == remote_lines:
+                return "ok", idx
+    return "none", None
+
+
+def _select_undelivered_commit_time(
+    commits: list[datetime],
+    last_delivered_at: datetime | None,
+) -> datetime | None:
+    """Select the oldest undelivered commit time from complete first-parent history.
+
+    - When ``last_delivered_at`` is known, picks the oldest commit strictly after that
+      delivery (filtering over the full traversal so backdated commits cannot truncate
+      history). If no commit landed after ``last_delivered_at`` (consumer-side drift or
+      an older missed sync), falls back to the latest commit touching the item.
+    - When ``last_delivered_at`` is None (no delivery baseline), returns the oldest
+      commit touching the item so repeated edits cannot postpone an undelivered change.
+    """
+    if not commits:
+        return None
+    if last_delivered_at is not None:
+        last_utc = _normalize_utc(last_delivered_at)
+        after_commits = [ts for ts in commits if ts > last_utc]
+        if after_commits:
+            return min(after_commits)
+        return commits[0]
+    return min(commits)
+
+
+def _git_oldest_undelivered_file_time(
+    file_path: Path,
+    repo_root: Path,
+    last_delivered_at: datetime | None,
+) -> datetime | None:
+    """Return the commit time of the oldest undelivered change to ``file_path``.
+
+    Follows ``--first-parent`` across the full file history (without ``--after`` so
+    backdated commits cannot truncate traversal) so merge commits age from when the
+    change landed on the target branch. With a known ``last_delivered_at``, returns the
+    oldest commit strictly after that delivery (falling back to the latest commit when no
+    later commit exists). With no delivery baseline, returns the oldest commit touching
+    the file so repeated edits cannot reset an expired lease.
+    """
+    rel = _repo_relative_git_path(file_path, repo_root)
+    if rel is None:
+        return None
+
+    output = _run_git_lookup(
+        repo_root,
+        ["log", "--first-parent", "--format=%cI", "--", rel],
+        operation="git log file history",
+        target=rel,
+    )
+    if output is None:
+        return None
+    return _select_undelivered_commit_time(
+        _parse_git_commit_timestamps(output),
+        last_delivered_at,
+    )
+
+
+def _git_oldest_undelivered_removal_time(
+    manifest_path: Path,
+    removal_target: str,
+    repo_root: Path,
+    last_delivered_at: datetime | None,
+) -> datetime | None:
+    """Return the commit time for an undelivered manifest removal entry.
+
+    Uses ``-G`` over the full ``--first-parent`` history (without ``--after`` so backdated
+    commits cannot truncate traversal) so moving an existing target from a copy-synced
+    section into ``removals`` resolves to the retirement commit when a delivery baseline
+    exists, and fails closed to the oldest matching commit when no baseline exists.
+    """
+    try:
+        rel = manifest_path.resolve().relative_to(repo_root).as_posix()
+    except ValueError:
+        return None
+
+    pattern = f"(^|[^A-Za-z0-9_./-]){_escape_git_ere(removal_target)}([^A-Za-z0-9_./-]|$)"
+    output = _run_git_lookup(
+        repo_root,
+        ["log", "--first-parent", "-m", "--format=%cI", "-G", pattern, "--", rel],
+        operation="git log removal history",
+        target=f"{rel} ({removal_target})",
+    )
+    if output is None:
+        return None
+    commits = _parse_git_commit_timestamps(output)
+    if commits:
+        return _select_undelivered_commit_time(commits, last_delivered_at)
+    return _git_oldest_undelivered_file_time(manifest_path, repo_root, last_delivered_at)
+
+
+def _find_previous_symlink_source_match(
+    file_history: list[_FileCommit],
+    item: UndeliveredSourceItem,
+    file_label: str,
+    repo_root: Path,
+    blob_cache: dict[tuple[Path, str], tuple[str, list[str] | None]],
+    file_history_cache: dict[tuple[Path, str, str], list[_FileCommit] | None],
+) -> tuple[datetime, str] | None:
+    """Find when matching contents last disappeared from the current symlink's path."""
+    next_snapshot: _FileCommit | None = None
+    for (is_symlink, target_blob), commits in groupby(
+        file_history, key=lambda commit: (commit.new_mode == "120000", commit.new_blob)
+    ):
+        introduced = list(commits)[-1]
+        next_change = next_snapshot
+        next_snapshot = introduced
+        if next_change is None:
+            continue
+
+        if not is_symlink:
+            if introduced.new_mode.startswith("100"):
+                _, matched_idx = _find_matched_commit_index(
+                    [introduced],
+                    remote_sha=item.remote_sha,
+                    remote_text=item.remote_text,
+                    repo_root=repo_root,
+                    blob_cache=blob_cache,
+                    include_latest=True,
+                )
+                if matched_idx is not None:
+                    return next_change.committed_at, file_label
+            continue
+
+        try:
+            raw = subprocess.check_output(
+                ["git", "-C", str(repo_root), "cat-file", "-p", target_blob],
+                stderr=subprocess.DEVNULL,
+            )
+            target_path_str = raw.decode("utf-8", errors="replace").strip()
+        except (subprocess.CalledProcessError, OSError):
+            continue
+
+        symlink_parent = item.local_file.parent.resolve()
+        try:
+            resolved_target = (symlink_parent / target_path_str).resolve()
+            resolved_target.relative_to(repo_root.resolve())
+        except (ValueError, OSError):
+            continue
+
+        target_history = _git_file_history(
+            resolved_target, repo_root, file_history_cache, revision=f"{next_change.sha}^1"
+        )
+        if not target_history:
+            continue
+
+        # Include the contents present when this link was introduced and the
+        # edits while it was active. Commit ancestry keeps the interval intact
+        # when commits have equal or backdated timestamps.
+        initial_history = _git_file_history(
+            resolved_target, repo_root, file_history_cache, revision=introduced.sha
+        )
+        if initial_history is None:
+            continue
+        if initial_history:
+            for index, commit in enumerate(target_history):
+                if commit.sha == initial_history[0].sha:
+                    target_history = target_history[: index + 1]
+                    break
+
+        match_status, matched_idx = _find_matched_commit_index(
+            target_history,
+            remote_sha=item.remote_sha,
+            remote_text=item.remote_text,
+            repo_root=repo_root,
+            blob_cache=blob_cache,
+            include_latest=True,
+        )
+        if match_status == "ok" and matched_idx is not None:
+            if matched_idx == 0:
+                return next_change.committed_at, file_label
+            target_label = _repo_relative_git_path(resolved_target, repo_root)
+            if target_label is not None:
+                return target_history[matched_idx - 1].committed_at, target_label
+
+    return None
+
+
+def _resolve_source_item_change(
+    item: UndeliveredSourceItem,
+    *,
+    repo: str | None,
+    last_delivered_at: datetime | None,
+    manifest_path: Path | None,
+    root_cache: dict[Path, Path | None],
+    shallow_cache: dict[Path, bool],
+    manifest_cache: _ManifestHistoryCache,
+    file_history_cache: dict[tuple[Path, str, str], list[_FileCommit] | None],
+    blob_cache: dict[tuple[Path, str], tuple[str, list[str] | None]],
+) -> tuple[datetime, str] | None:
+    if not item.local_file.is_file():
+        return None
+    repo_root = _resolve_git_repo_root(
+        item.local_file, root_cache=root_cache, shallow_cache=shallow_cache
+    )
+    if repo_root is None:
+        return None
+    file_label = _repo_relative_git_path(item.local_file, repo_root)
+    if file_label is None:
+        return None
+
+    file_history = _git_file_history(item.local_file, repo_root, file_history_cache)
+    if not file_history:
+        return None
+    file_created_at = file_history[-1].committed_at
+
+    manifest_label: str | None = None
+    manifest_root: Path | None = None
+    can_check_manifest = (
+        manifest_path is not None
+        and manifest_path.is_file()
+        and bool(item.entry_target)
+        and bool(item.entry_resolved_source)
+    )
+    if can_check_manifest and manifest_path is not None:
+        manifest_root = _resolve_git_repo_root(
+            manifest_path, root_cache=root_cache, shallow_cache=shallow_cache
+        )
+        if manifest_root is None:
+            return None
+        try:
+            manifest_label = manifest_path.resolve().relative_to(manifest_root).as_posix()
+        except ValueError:
+            return None
+
+    def _lookup_enrollment(floor_ts: datetime | None) -> tuple[str, datetime | None]:
+        if not can_check_manifest or manifest_path is None or manifest_root is None:
+            return "absent", None
+        consumer_target = _normalize_manifest_posix(item.remote_target)
+        concrete_source_rel = _normalize_manifest_posix(file_label)
+        return manifest_cache.enrollment_time(
+            manifest_path,
+            manifest_root,
+            predicate=lambda snap: _snapshot_matches_source(
+                snap,
+                repo=repo,
+                consumer_target=consumer_target,
+                concrete_source_rel=concrete_source_rel,
+            ),
+            floor_ts=floor_ts,
+        )
+
+    def _label_for(selected_at: datetime, enrolled_at: datetime | None) -> str:
+        if (
+            enrolled_at is not None
+            and selected_at == enrolled_at
+            and manifest_label is not None
+            and not any(commit.committed_at == selected_at for commit in file_history)
+        ):
+            return f"{manifest_label} ({item.remote_target})"
+        return file_label
+
+    if item.kind == "missing":
+        status, enrolled_at = _lookup_enrollment(file_created_at)
+        if status == "error":
+            return None
+        first_required_at = _requirement_anchor_at(
+            item.local_file, repo_root, file_history, enrolled_at, kind=item.kind
+        )
+        return first_required_at, _label_for(first_required_at, enrolled_at)
+
+    if item.kind == "drift":
+        content_history = file_history
+        content_label = file_label
+        link_at = None
+        is_symlink = item.local_file.is_symlink()
+        if is_symlink:
+            # The consumer receives the target's contents. The symlink blob only
+            # records its path, which still bounds when those contents applied.
+            resolved_file = item.local_file.resolve()
+            resolved_label = _repo_relative_git_path(resolved_file, repo_root)
+            if resolved_label is not None:
+                target_history = _git_file_history(resolved_file, repo_root, file_history_cache)
+                if target_history is None:
+                    return None
+                if target_history:
+                    content_history = target_history
+                    content_label = resolved_label
+                    link_at = _link_target_introduced_at(file_history)
+        match_status, matched_idx = _find_matched_commit_index(
+            content_history,
+            remote_sha=item.remote_sha,
+            remote_text=item.remote_text,
+            repo_root=repo_root,
+            blob_cache=blob_cache,
+        )
+        if match_status == "error":
+            return None
+        matched_change = None
+        if matched_idx is not None:
+            source_at = content_history[matched_idx - 1].committed_at
+            if link_at is not None and link_at >= source_at:
+                matched_change = (link_at, file_label)
+            else:
+                matched_change = (source_at, content_label)
+        if is_symlink and (matched_change is None or matched_change[0] == link_at):
+            # A match predating the link may never have been synced through it.
+            # Check the earlier contents of this source path.
+            previous_match = _find_previous_symlink_source_match(
+                file_history,
+                item,
+                file_label,
+                repo_root,
+                blob_cache,
+                file_history_cache,
+            )
+            if previous_match is not None:
+                matched_change = previous_match
+        if matched_change is not None:
+            source_at, source_label = matched_change
+            status, enrolled_at = _lookup_enrollment(source_at)
+            if status == "error":
+                return None
+            selected_at = max(enrolled_at, source_at) if enrolled_at is not None else source_at
+            label = (
+                source_label if selected_at == source_at else _label_for(selected_at, enrolled_at)
+            )
+            return selected_at, label
+        if item.remote_text is not None or item.remote_sha is None:
+            # Readable remote file matched no historical canonical commit (consumer-side
+            # drift): anchor from when this requirement first applied rather than letting
+            # a newer source edit renew the lease.
+            status, enrolled_at = _lookup_enrollment(file_created_at)
+            if status == "error":
+                return None
+            first_required_at = _requirement_anchor_at(
+                item.local_file, repo_root, file_history, enrolled_at, kind=item.kind
+            )
+            return first_required_at, _label_for(first_required_at, enrolled_at)
+        # Remote blob text could not be fetched/decoded and raw SHA did not match: bound
+        # file history by manifest applicability and fall back to delivery-anchored selection.
+        status, enrolled_at = _lookup_enrollment(file_created_at)
+        if status == "error":
+            return None
+        first_required_at = _requirement_anchor_at(
+            item.local_file, repo_root, file_history, enrolled_at, kind=item.kind
+        )
+        effective_commits = [
+            commit.committed_at
+            for commit in file_history
+            if commit.committed_at > first_required_at
+        ]
+        effective_commits.append(first_required_at)
+        selected_at = _select_undelivered_commit_time(effective_commits, last_delivered_at)
+        if selected_at is None:
+            return None
+        return selected_at, _label_for(selected_at, enrolled_at)
+
+    selected_at = _select_undelivered_commit_time(
+        [commit.committed_at for commit in file_history],
+        last_delivered_at,
+    )
+    if selected_at is None:
+        return None
+    return selected_at, file_label
+
+
+def find_oldest_undelivered_source_change(
+    source_files: Iterable[Path | UndeliveredSourceItem],
+    *,
+    last_delivered_at: datetime | None = None,
+    manifest_path: Path | None = None,
+    removal_targets: Iterable[str] = (),
+    repo: str | None = None,
+    _root_cache: dict[Path, Path | None] | None = None,
+    _shallow_cache: dict[Path, bool] | None = None,
+    _commit_cache: dict[tuple[str, str], datetime | None] | None = None,
+    _manifest_cache: _ManifestHistoryCache | None = None,
+    _file_history_cache: dict[tuple[Path, str, str], list[_FileCommit] | None] | None = None,
+    _blob_cache: dict[tuple[Path, str], tuple[str, list[str] | None]] | None = None,
+) -> tuple[datetime | None, str | None]:
+    """Find the oldest undelivered source commit among drifted/missing/obsolete items.
+
+    Returns ``(oldest_commit_time, repo_relative_file_label)``. Fails closed to
+    ``(None, None)`` if the repository is shallow or any undelivered item's commit
+    timestamp cannot be resolved from git, so unknown-age drift is never masked by a
+    newer tracked file.
+    """
+    path_files: list[Path] = []
+    source_items: list[UndeliveredSourceItem] = []
+    for item in source_files:
+        if isinstance(item, UndeliveredSourceItem):
+            source_items.append(item)
+        else:
+            path_files.append(Path(item))
+
+    files = sorted(set(path_files), key=str)
+    unique_items = sorted(
+        set(source_items),
+        key=lambda entry: (
+            str(entry.local_file),
+            entry.remote_target,
+            entry.kind,
+            entry.entry_target or "",
+            entry.entry_resolved_source or "",
+            entry.remote_sha or "",
+        ),
+    )
+    removals = sorted({str(target) for target in removal_targets if target})
+    if not files and not unique_items and not removals:
+        return None, None
+
+    root_cache = _root_cache if _root_cache is not None else {}
+    shallow_cache = _shallow_cache if _shallow_cache is not None else {}
+    commit_cache = _commit_cache if _commit_cache is not None else {}
+    manifest_cache = _manifest_cache if _manifest_cache is not None else _ManifestHistoryCache()
+    file_history_cache = _file_history_cache if _file_history_cache is not None else {}
+    blob_cache = _blob_cache if _blob_cache is not None else {}
+
+    oldest: tuple[datetime, str] | None = None
+
+    for file_path in files:
+        if not file_path.is_file():
+            return None, None
+        repo_root = _resolve_git_repo_root(
+            file_path, root_cache=root_cache, shallow_cache=shallow_cache
+        )
+        if repo_root is None:
+            return None, None
+        try:
+            label = file_path.resolve().relative_to(repo_root).as_posix()
+        except ValueError:
+            return None, None
+        cache_key = ("file", str(file_path.resolve()))
+        if cache_key not in commit_cache:
+            commit_cache[cache_key] = _git_oldest_undelivered_file_time(
+                file_path, repo_root, last_delivered_at
+            )
+        commit_time = commit_cache[cache_key]
+        if commit_time is None:
+            return None, None
+        candidate = (commit_time, label)
+        if oldest is None or candidate < oldest:
+            oldest = candidate
+
+    for source_item in unique_items:
+        resolved_candidate = _resolve_source_item_change(
+            source_item,
+            repo=repo,
+            last_delivered_at=last_delivered_at,
+            manifest_path=manifest_path,
+            root_cache=root_cache,
+            shallow_cache=shallow_cache,
+            manifest_cache=manifest_cache,
+            file_history_cache=file_history_cache,
+            blob_cache=blob_cache,
+        )
+        if resolved_candidate is None:
+            return None, None
+        if oldest is None or resolved_candidate < oldest:
+            oldest = resolved_candidate
+
+    if removals:
+        if manifest_path is None or not manifest_path.is_file():
+            return None, None
+        manifest_root = _resolve_git_repo_root(
+            manifest_path, root_cache=root_cache, shallow_cache=shallow_cache
+        )
+        if manifest_root is None:
+            return None, None
+        try:
+            manifest_label = manifest_path.resolve().relative_to(manifest_root).as_posix()
+        except ValueError:
+            return None, None
+        for removal_target in removals:
+            cache_key = ("removal", f"{manifest_path.resolve()}::{repo or ''}::{removal_target}")
+            if cache_key not in commit_cache:
+                status, enrolled_at = manifest_cache.enrollment_time(
+                    manifest_path,
+                    manifest_root,
+                    predicate=lambda snap, target_key=removal_target: _snapshot_matches_removal(
+                        snap,
+                        repo=repo,
+                        target=target_key,
+                    ),
+                    operation="git log removal history",
+                    target_label=f"{manifest_label} ({removal_target})",
+                )
+                if status == "ok":
+                    commit_cache[cache_key] = enrolled_at
+                elif status == "error":
+                    commit_cache[cache_key] = None
+                else:
+                    commit_cache[cache_key] = _git_oldest_undelivered_removal_time(
+                        manifest_path, removal_target, manifest_root, last_delivered_at
+                    )
+            commit_time = commit_cache[cache_key]
+            if commit_time is None:
+                return None, None
+            candidate = (commit_time, f"{manifest_label} ({removal_target})")
+            if oldest is None or candidate < oldest:
+                oldest = candidate
+
+    return oldest if oldest is not None else (None, None)
+
+
+def find_oldest_undelivered_changes_by_repo(
+    undelivered_sources_by_repo: Mapping[str, Iterable[Path | UndeliveredSourceItem]],
+    undelivered_removals_by_repo: Mapping[str, Iterable[str]],
+    *,
+    last_delivered_at: datetime | None = None,
+    manifest_path: Path | None = None,
+) -> dict[str, tuple[datetime, str]]:
+    """Resolve the oldest undelivered source change per consumer repository."""
+    root_cache: dict[Path, Path | None] = {}
+    shallow_cache: dict[Path, bool] = {}
+    commit_cache: dict[tuple[str, str], datetime | None] = {}
+    manifest_cache = _ManifestHistoryCache()
+    file_history_cache: dict[tuple[Path, str, str], list[_FileCommit] | None] = {}
+    blob_cache: dict[tuple[Path, str], tuple[str, list[str] | None]] = {}
+    results: dict[str, tuple[datetime, str]] = {}
+
+    repos = sorted(set(undelivered_sources_by_repo) | set(undelivered_removals_by_repo))
+    for repo in repos:
+        change_at, change_file = find_oldest_undelivered_source_change(
+            undelivered_sources_by_repo.get(repo, ()),
+            last_delivered_at=last_delivered_at,
+            manifest_path=manifest_path,
+            removal_targets=undelivered_removals_by_repo.get(repo, ()),
+            repo=repo,
+            _root_cache=root_cache,
+            _shallow_cache=shallow_cache,
+            _commit_cache=commit_cache,
+            _manifest_cache=manifest_cache,
+            _file_history_cache=file_history_cache,
+            _blob_cache=blob_cache,
+        )
+        if change_at is not None and change_file is not None:
+            results[repo] = (change_at, change_file)
+    return results
+
+
+def uncovered_state(
+    anchor: dict[str, object],
+    now: datetime,
+    oldest_undelivered_change_at: datetime | None = None,
+    oldest_undelivered_change_file: str | None = None,
+) -> dict[str, object]:
     """Classify drift that no open current-plan sync PR covers.
 
-    - The current plan has not been through Maint 68 yet, and Maint 68 delivered within
-      the lease: main moved after the last delivery, and the next run delivers it
-      (``pending_delivery``, not blocking).
     - Maint 68 delivered the current plan and still no PR covers the repo: uncovered
       since that first delivery; blocking once that is older than the lease.
-    - The delivery history is unreadable, empty, or older than the lease: blocking now,
-      because nothing shows the drain is running.
+    - The current plan has not been delivered yet and the oldest undelivered source
+      change is known: the lease starts at that commit time (``pending_delivery`` while
+      within the lease, whatever the age of the last delivery; blocking ``untracked_drift``
+      once past the lease).
+    - Without source-change timing, falls back to Maint 68's last delivery time:
+      ``pending_delivery`` if Maint 68 delivered within the lease, otherwise blocking.
+    - Unreadable delivery history always blocks at once.
     """
+    now_utc = _normalize_utc(now)
     lease_hours = int(SYNC_COVERAGE_MAX_AGE.total_seconds() // 3600)
     if not anchor.get("readable"):
         return {
@@ -864,33 +2261,81 @@ def uncovered_state(anchor: dict[str, object], now: datetime) -> dict[str, objec
             ),
         }
     first = anchor.get("current_plan_first_delivered_at")
-    last = anchor.get("last_delivered_at")
     if isinstance(first, datetime):
+        first_utc = _normalize_utc(first)
+        first_iso = first_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
         return {
             "state": "untracked_drift",
-            "blocking": now - first > SYNC_COVERAGE_MAX_AGE,
-            "uncovered_since": first.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "blocking": now_utc - first_utc > SYNC_COVERAGE_MAX_AGE,
+            "uncovered_since": first_iso,
             "reason": (
                 "no open sync PR matches the current compiler plan, which Maint 68 "
-                f"first delivered at {first.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+                f"first delivered at {first_iso}"
             ),
         }
-    if isinstance(last, datetime) and now - last <= SYNC_COVERAGE_MAX_AGE:
+
+    change_at = oldest_undelivered_change_at
+    if change_at is None:
+        raw_change_at = anchor.get("oldest_undelivered_change_at")
+        if isinstance(raw_change_at, datetime):
+            change_at = raw_change_at
+    change_file = oldest_undelivered_change_file
+    if change_file is None:
+        raw_change_file = anchor.get("oldest_undelivered_change_file")
+        if isinstance(raw_change_file, str) and raw_change_file:
+            change_file = raw_change_file
+
+    if isinstance(change_at, datetime):
+        change_utc = _normalize_utc(change_at)
+        change_iso = change_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+        file_info = f" ({change_file})" if change_file else ""
+        if now_utc - change_utc <= SYNC_COVERAGE_MAX_AGE:
+            return {
+                "state": "pending_delivery",
+                "blocking": False,
+                "uncovered_since": change_iso,
+                "reason": (
+                    f"oldest undelivered source change{file_info} at {change_iso}; "
+                    "the next Maint 68 run will deliver it"
+                ),
+            }
         return {
-            "state": "pending_delivery",
-            "blocking": False,
-            "uncovered_since": None,
+            "state": "untracked_drift",
+            "blocking": True,
+            "uncovered_since": change_iso,
             "reason": (
-                "main moved after the last Maint 68 delivery "
-                f"({last.strftime('%Y-%m-%dT%H:%M:%SZ')}); the next run delivers the current plan"
+                f"oldest undelivered source change{file_info} at {change_iso} "
+                f"exceeded the {lease_hours}h lease without delivery"
+            ),
+        }
+
+    last = anchor.get("last_delivered_at")
+    if isinstance(last, datetime):
+        last_utc = _normalize_utc(last)
+        last_iso = last_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+        if now_utc - last_utc <= SYNC_COVERAGE_MAX_AGE:
+            return {
+                "state": "pending_delivery",
+                "blocking": False,
+                "uncovered_since": None,
+                "reason": (
+                    f"main moved after the last Maint 68 delivery ({last_iso}); "
+                    "the next run delivers the current plan"
+                ),
+            }
+        return {
+            "state": "untracked_drift",
+            "blocking": True,
+            "uncovered_since": last_iso,
+            "reason": (
+                "the current compiler plan was never delivered, and Maint 68 has not delivered "
+                f"anything within the {lease_hours}h lease"
             ),
         }
     return {
         "state": "untracked_drift",
         "blocking": True,
-        "uncovered_since": (
-            last.strftime("%Y-%m-%dT%H:%M:%SZ") if isinstance(last, datetime) else None
-        ),
+        "uncovered_since": None,
         "reason": (
             "the current compiler plan was never delivered, and Maint 68 has not delivered "
             f"anything within the {lease_hours}h lease"
@@ -921,6 +2366,119 @@ def record_content_error(
     errors.add(f"{repo}: {target} (HTTP {status_code})")
 
 
+def current_plan_sync_pr_for_repo(
+    repo: str,
+    open_sync_prs: list[dict[str, object]],
+    *,
+    candidate_repos: set[str],
+    expected_branch: str,
+    current_plan_id: str,
+    now: datetime,
+) -> dict[str, object] | None:
+    """Return the oldest-age current-plan sync PR for a repo, if any."""
+    repo_expected_branch = SYNC_CANDIDATE_BRANCH if repo in candidate_repos else expected_branch
+    current = [
+        pr
+        for pr in open_sync_prs
+        if str(pr.get("repo", "")) == repo
+        and pr.get("branch") == repo_expected_branch
+        and pr.get("head_repo") == repo
+        and bool(current_plan_id)
+        and pr.get("plan_id") == current_plan_id
+    ]
+    if not current:
+        return None
+    oldest: tuple[timedelta, dict[str, object]] | None = None
+    for pr in current:
+        created = parse_github_timestamp(pr.get("created_at"))
+        age = timedelta(0) if created is None else now - created
+        if oldest is None or age > oldest[0]:
+            oldest = (age, pr)
+    return oldest[1] if oldest is not None else None
+
+
+def build_canary_delivery_watch(
+    *,
+    candidate_repos: set[str],
+    remediation_states: dict[str, dict[str, object]],
+    open_sync_prs: list[dict[str, object]],
+    sync_pr_lookup_errors: list[str],
+    global_errors: list[str],
+    expected_branch: str,
+    current_plan_id: str,
+    now: datetime,
+) -> dict[str, object]:
+    """Summarize open current-plan canary delivery PRs and who is past the 24h lease."""
+    lookup_failed = {item.split(":", 1)[0] for item in sync_pr_lookup_errors}
+    entries: list[dict[str, object]] = []
+    for repo in sorted(candidate_repos):
+        if repo in lookup_failed:
+            continue
+        pr = current_plan_sync_pr_for_repo(
+            repo,
+            open_sync_prs,
+            candidate_repos=candidate_repos,
+            expected_branch=expected_branch,
+            current_plan_id=current_plan_id,
+            now=now,
+        )
+        if not isinstance(pr, dict):
+            state = remediation_states.get(repo, {})
+            if isinstance(state, dict) and isinstance(state.get("pr"), dict):
+                pr = state["pr"]
+            else:
+                continue
+        if not isinstance(pr, dict):
+            continue
+        created = parse_github_timestamp(pr.get("created_at"))
+        age = now - created if created is not None else None
+        age_hours = int(age.total_seconds() // 3600) if age is not None else None
+        past_limit = age is not None and age > CANARY_DELIVERY_MAX_AGE
+        raw_thread_count = pr.get("open_review_thread_count")
+        open_threads = None if raw_thread_count is None else int(raw_thread_count)
+        entries.append(
+            {
+                "repo": repo,
+                "number": pr.get("number"),
+                "age_hours": age_hours,
+                "past_limit": past_limit,
+                "mergeStateStatus": pr.get("mergeStateStatus"),
+                "open_review_thread_count": open_threads,
+            }
+        )
+    past_limit_entries = [item for item in entries if item.get("past_limit") is True]
+    with_open_thread = [
+        item
+        for item in past_limit_entries
+        if isinstance(item.get("open_review_thread_count"), (int, float))
+        and item["open_review_thread_count"] > 0
+    ]
+    canary_lookup_errors = sorted(
+        item for item in sync_pr_lookup_errors if item.split(":", 1)[0] in candidate_repos
+    )
+    watch_lookup_errors = sorted([*canary_lookup_errors, *global_errors])
+    return {
+        "max_age_hours": int(CANARY_DELIVERY_MAX_AGE.total_seconds() // 3600),
+        "pull_requests": entries,
+        "past_limit_count": len(past_limit_entries),
+        "past_limit_with_open_thread_count": len(with_open_thread),
+        "lookup_errors": watch_lookup_errors,
+        "complete": not canary_lookup_errors and not global_errors,
+    }
+
+
+def canary_delivery_watch_line(watch: dict[str, object]) -> str:
+    if not isinstance(watch, dict) or not watch:
+        return ""
+    if "max_age_hours" not in watch and "pull_requests" not in watch:
+        return ""
+    return (
+        f"Canary delivery watch: {watch.get('past_limit_count', 0)} past the "
+        f"{watch.get('max_age_hours', 0)}h limit "
+        f"({watch.get('past_limit_with_open_thread_count', 0)} with open review thread)"
+    )
+
+
 def build_report(
     *,
     repos: list[str],
@@ -938,6 +2496,9 @@ def build_report(
     deliveries: list[dict[str, object]] | None = None,
     uncovered_first_seen: dict[str, str] | None = None,
     now: datetime | None = None,
+    oldest_undelivered_change_at: datetime | None = None,
+    oldest_undelivered_change_file: str | None = None,
+    oldest_undelivered_changes: dict[str, tuple[datetime, str]] | None = None,
 ) -> dict[str, object]:
     unmeasured_create_only = unmeasured_create_only or set()
     skipped = skipped or set()
@@ -973,9 +2534,21 @@ def build_report(
         global_errors=global_errors,
         deliveries=deliveries,
         now=now,
+        oldest_undelivered_change_at=oldest_undelivered_change_at,
+        oldest_undelivered_change_file=oldest_undelivered_change_file,
+        oldest_undelivered_changes=oldest_undelivered_changes,
     )
-    first_seen = apply_uncovered_clock(
-        remediation_states, uncovered_first_seen, now or datetime.now(UTC)
+    current_time = now or datetime.now(UTC)
+    first_seen = apply_uncovered_clock(remediation_states, uncovered_first_seen, current_time)
+    canary_delivery_watch = build_canary_delivery_watch(
+        candidate_repos=candidate_repos or set(),
+        remediation_states=remediation_states,
+        open_sync_prs=open_sync_prs,
+        sync_pr_lookup_errors=sync_pr_lookup_errors,
+        global_errors=global_errors,
+        expected_branch=expected_branch,
+        current_plan_id=current_plan_id,
+        now=current_time,
     )
     state_values = {str(item["state"]) for item in remediation_states.values()}
     blocking_repos = sorted(
@@ -1068,6 +2641,7 @@ def build_report(
             "stale_open_pr_count": max(0, len(open_sync_prs) - open_sync_repo_count),
             "open_prs": open_sync_prs,
             "lookup_errors": sync_pr_lookup_errors,
+            "canary_delivery_watch": canary_delivery_watch,
         },
         "skip_count": len(skipped),
         "skipped": sorted_items(skipped),
@@ -1108,7 +2682,7 @@ def gate_line(report: dict[str, object]) -> str:
     lease = remediation.get("coverage_lease_hours", 0)
     return (
         f"Gate: blocking {remediation.get('blocking_repo_count', 0)} repo(s) "
-        f"(stale, blocked, or uncovered past the {lease}h lease); "
+        f"(stuck, unknown, blocked, or uncovered past the {lease}h lease); "
         f"drainable {remediation.get('drainable_repo_count', 0)} ({detail}); "
         f"status {report.get('status', 'unknown')}"
     )
@@ -1492,6 +3066,10 @@ def main() -> int:
     obsolete: set[str] = set()
     unmeasured_create_only: set[str] = set()
     skipped: set[str] = set()
+    undelivered_sources_by_repo: dict[str, set[UndeliveredSourceItem]] = {
+        repo: set() for repo in repos
+    }
+    undelivered_removals_by_repo: dict[str, set[str]] = {repo: set() for repo in repos}
 
     remote_trees: dict[str, dict[str, dict[str, object]]] = {}
     blob_text_cache: dict[tuple[str, str], str | None] = {}
@@ -1515,33 +3093,79 @@ def main() -> int:
         if sync_pr_error:
             sync_pr_lookup_errors.append(sync_pr_error)
 
-    def _check_file(local_file: Path, remote_target: str, repo: str) -> None:
+    enrich_canary_sync_pr_hold_state(session, open_sync_prs, candidate_repos)
+
+    def _check_file(
+        local_file: Path,
+        remote_target: str,
+        repo: str,
+        *,
+        entry: ManifestEntry | None = None,
+    ) -> None:
         """Compare a single local file against its remote counterpart."""
+        entry_target = entry.target if entry is not None else None
+        entry_resolved_source = entry.resolved_source if entry is not None else None
+        entry_is_directory = bool(entry.is_directory) if entry is not None else False
         remote_entry = remote_trees.get(repo, {}).get(remote_target)
         if remote_entry is None:
             missing.add(f"{repo}: {remote_target}")
+            undelivered_sources_by_repo[repo].add(
+                UndeliveredSourceItem(
+                    local_file=local_file,
+                    remote_target=remote_target,
+                    kind="missing",
+                    entry_target=entry_target,
+                    entry_resolved_source=entry_resolved_source,
+                    entry_is_directory=entry_is_directory,
+                )
+            )
             return
         if remote_entry.get("type") != "blob" or not remote_entry.get("sha"):
             errors.add(f"{repo}: {remote_target} (unexpected remote tree entry)")
             return
         local_bytes = local_file.read_bytes()
-        if str(remote_entry["sha"]) == git_blob_hash(local_bytes):
+        remote_sha = str(remote_entry["sha"])
+        if remote_sha == git_blob_hash(local_bytes):
             return
         # Raw bytes differ -- but maint-68 syncs using a header-insensitive comparison
         # (comparable_lines), so a difference only in leading comment/blank headers is
         # something the syncer will NEVER rewrite; reporting it as drift would be an
         # eternal false positive (review E1). Confirm real drift the same way before
         # flagging. On any fetch/decode failure, fall back to the raw-bytes verdict.
-        remote_text = read_blob(repo, str(remote_entry["sha"]))
+        remote_text = read_blob(repo, remote_sha)
         try:
             local_text = local_bytes.decode("utf-8")
         except UnicodeDecodeError:
             local_text = None
         if remote_text is None or local_text is None:
             drift.add(f"{repo}: {remote_target}")
+            undelivered_sources_by_repo[repo].add(
+                UndeliveredSourceItem(
+                    local_file=local_file,
+                    remote_target=remote_target,
+                    kind="drift",
+                    entry_target=entry_target,
+                    entry_resolved_source=entry_resolved_source,
+                    entry_is_directory=entry_is_directory,
+                    remote_sha=remote_sha,
+                    remote_text=remote_text,
+                )
+            )
             return
         if comparable_lines(local_text) != comparable_lines(remote_text):
             drift.add(f"{repo}: {remote_target}")
+            undelivered_sources_by_repo[repo].add(
+                UndeliveredSourceItem(
+                    local_file=local_file,
+                    remote_target=remote_target,
+                    kind="drift",
+                    entry_target=entry_target,
+                    entry_resolved_source=entry_resolved_source,
+                    entry_is_directory=entry_is_directory,
+                    remote_sha=remote_sha,
+                    remote_text=remote_text,
+                )
+            )
 
     for section in sections:
         for entry in compiled.section(section):
@@ -1577,15 +3201,30 @@ def main() -> int:
                         if child.is_file():
                             rel = child.relative_to(local_path)
                             remote_target = join_remote_path(entry.target, rel)
-                            _check_file(child, remote_target, repo)
+                            _check_file(child, remote_target, repo, entry=entry)
                 else:
-                    _check_file(local_path, entry.target, repo)
+                    _check_file(local_path, entry.target, repo, entry=entry)
 
     for removal in compiled.removals:
         skip_repos = {rule.repo for rule in removal.skip_repos}
         for repo, remote_tree in remote_trees.items():
             if repo not in skip_repos and removal.target in remote_tree:
                 obsolete.add(f"{repo}: {removal.target}")
+                undelivered_removals_by_repo[repo].add(removal.target)
+
+    deliveries = read_deliveries(getattr(args, "deliveries_json", ""))
+    anchor = delivery_anchor(deliveries, current_plan_id)
+    if anchor.get("readable") and anchor.get("current_plan_first_delivered_at") is None:
+        raw_last_delivered = anchor.get("last_delivered_at")
+        last_delivered_at = raw_last_delivered if isinstance(raw_last_delivered, datetime) else None
+        oldest_undelivered_changes = find_oldest_undelivered_changes_by_repo(
+            undelivered_sources_by_repo,
+            undelivered_removals_by_repo,
+            last_delivered_at=last_delivered_at,
+            manifest_path=manifest_path,
+        )
+    else:
+        oldest_undelivered_changes = {}
 
     report = build_report(
         repos=repos,
@@ -1600,8 +3239,9 @@ def main() -> int:
         token_diagnostics=token_diagnostics,
         current_plan_id=current_plan_id,
         candidate_repos=candidate_repos,
-        deliveries=read_deliveries(getattr(args, "deliveries_json", "")),
+        deliveries=deliveries,
         uncovered_first_seen=read_uncovered_clock(getattr(args, "uncovered_clock", "")),
+        oldest_undelivered_changes=oldest_undelivered_changes,
     )
     if gate_entry is not None:
         gate_lines = gate_trigger_lines(repos, gate_entry, remote_trees, read_blob)
@@ -1611,7 +3251,16 @@ def main() -> int:
     write_report_json(args.report_json, report)
     write_uncovered_clock(getattr(args, "uncovered_clock", ""), report)
     write_summary_markdown(args.summary, report)
+    github_output = os.environ.get("GITHUB_OUTPUT")
+    if github_output and not report.get("errors"):
+        with open(github_output, "a", encoding="utf-8") as handle:
+            handle.write("comparison_complete=true\n")
     print(gate_line(report))
+    remediation = report.get("sync_remediation", {})
+    watch = remediation.get("canary_delivery_watch", {}) if isinstance(remediation, dict) else {}
+    watch_line = canary_delivery_watch_line(watch if isinstance(watch, dict) else {})
+    if watch_line:
+        print(watch_line)
 
     if report["status"] not in PASSING_STATUSES:
         print("::warning::Consumer repo drift detected")

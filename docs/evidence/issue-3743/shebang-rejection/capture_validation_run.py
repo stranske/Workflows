@@ -26,7 +26,7 @@ HELPERS = (
     "scripts/check_deliberate_break.py",
     "templates/consumer-repo/scripts/check_deliberate_break.py",
 )
-TEMPLATE_SCRIPT = "scripts/validate_template_completeness.py"
+TEMPLATE_SCRIPT = "scripts/consumer_sync/validate_template_completeness.py"
 BLACK_EXCLUDE = r"(\.workflows-lib|node_modules)"
 BLACK_CACHE = "/tmp/shebang-rejection-validation-black-cache"
 TEMPLATE_SUMMARY = "/tmp/shebang-rejection-validation/template-summary.md"
@@ -70,7 +70,7 @@ HISTORICAL_PATHS = (
 )
 TEMPLATE_DOCUMENTATION = (
     "Health 70 (.github/workflows/health-70-validate-sync-manifest.yml) documents "
-    "scripts/validate_template_completeness.py --workflows-dir .github/workflows "
+    "scripts/consumer_sync/validate_template_completeness.py --workflows-dir .github/workflows "
     "--template-dir templates/consumer-repo/.github/workflows "
     "--manifest .github/sync-manifest.yml --source sync-manifest --strict. "
     "docs/orchestrator/consumer-sync-contract-map.md also documents "
@@ -282,6 +282,17 @@ def production_helpers(root: Path) -> dict:
     return inspector["production_helpers"](root)
 
 
+def production_helper_tree_bindings(root: Path) -> dict:
+    """Bindings that depend only on the working tree, not on git history."""
+    root_bytes = (root / HELPERS[0]).read_bytes()
+    template_bytes = (root / HELPERS[1]).read_bytes()
+    return {
+        "equal_each_other": root_bytes == template_bytes,
+        "sha256": digest(root_bytes),
+        "bytes": len(root_bytes),
+    }
+
+
 def template_file_counts(root: Path) -> dict[str, int]:
     module = runpy.run_path(str(root / TEMPLATE_SCRIPT))
     workflows = module["get_workflows"](root / ".github/workflows")
@@ -409,10 +420,18 @@ def validate_retained(root: Path) -> dict:
     _require(summary["interpreters"]["black"]["path"] == black["argv"][0], "black path")
     _require(summary["interpreters"]["ruff"]["path"] == ruff["argv"][0], "ruff path")
     _require(summary["historical_unchanged"] is True, "historical flag")
-    helpers = summary["production_helpers"]
-    _require(helpers["equal_each_other"] is True, "helpers differ")
-    _require(helpers["root_equals_origin_main"] is True, "root helper drifted")
-    _require(helpers["template_equals_origin_main"] is True, "template helper drifted")
+    stored_helpers = summary["production_helpers"]
+    recorded_root = summary["historical_sha256"][HELPERS[0]]
+    recorded_template = summary["historical_sha256"][HELPERS[1]]
+    _require(stored_helpers["equal_each_other"] is True, "production helpers equal_each_other")
+    _require(
+        recorded_root["sha256"] == recorded_template["sha256"] == stored_helpers["sha256"],
+        "production helper sha256",
+    )
+    _require(
+        recorded_root["bytes"] == recorded_template["bytes"] == stored_helpers["bytes"],
+        "production helper bytes",
+    )
     _require(summary["role"] == ROLE, "role")
     _require("Historical" in (run_dir / "README.md").read_text(encoding="utf-8"), "readme")
     copied = (run_dir / "template-summary.md").read_text(encoding="utf-8")

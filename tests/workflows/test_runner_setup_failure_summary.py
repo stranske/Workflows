@@ -9,6 +9,7 @@ claude ran a CLI that was never installed ("claude: command not found"). 11 of 1
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -21,6 +22,15 @@ AGENTS = ("codex", "claude", "cursor", "gemini", "muse")
 # Run steps that use always() and so run after a setup failure; they report its cause when they cannot run.
 ALWAYS_RUN = ("claude", "cursor", "gemini", "muse")
 PIP_ERROR = "ERROR: Package 'demo' requires a different Python: 3.14.10 not in '<3.16,>=3.15'"
+
+
+def _shared_script(run: str) -> str:
+    """The step runs a shared script from the .workflows-lib checkout; run this repo's copy of it."""
+    assert run.startswith("bash .workflows-lib/scripts/runner_lib/"), run
+    parts = shlex.split(run)
+    assert len(parts) == 2 and parts[0] == "bash", run
+    relative = parts[1].removeprefix(".workflows-lib/")
+    return f"bash {shlex.quote(str(ROOT / relative))}"
 
 
 def _job(agent: str) -> dict:
@@ -36,7 +46,7 @@ def _step_index(job: dict, step_id: str) -> int:
 
 def _run_install_step(agent: str, tmp_path: Path, failing: bool) -> tuple[int, str]:
     job = _job(agent)
-    script = job["steps"][_step_index(job, "install_python")]["run"]
+    script = _shared_script(job["steps"][_step_index(job, "install_python")]["run"])
     repo = tmp_path / "repo"
     shim = tmp_path / "bin"
     repo.mkdir()

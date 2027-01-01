@@ -742,9 +742,14 @@ jobs:
             .split(',')
             .map((value) => value.trim())
             .filter((value) => value && value !== 'stranske/Collab-Admin');
+          const canaryConfig = JSON.parse(fs.readFileSync('config/consumer_sync_canaries.json', 'utf8'));
+          const expectedCanaries = (canaryConfig.canaries || [])
+            .map((entry) => String(entry.repo || '').trim())
+            .filter((repo) => repo && repo !== 'stranske/Collab-Admin');
           const authorization = buildCampaignCommitAuthorization({
             report,
             expectedRepositories,
+            expectedCanaries,
             planId: process.env.EXPECTED_PLAN_ID,
             sourceCommit: process.env.EXPECTED_SOURCE_COMMIT,
           });
@@ -871,7 +876,6 @@ jobs:
               ref: context.payload.repository?.default_branch || 'main',
               inputs: {
                 campaign_plan_id: planId,
-                trigger_reason: 'campaign-complete',
               },
             }));
             core.notice(`Dispatched Health 83 completion measurement for ${planId}`);
@@ -884,7 +888,7 @@ jobs:
           ${{
             always() &&
             steps.candidate_mode.outputs.candidate == 'true' &&
-            steps.merge.outcome == 'success'
+            steps.merge.outputs.report_written == 'true'
           }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
@@ -926,7 +930,7 @@ jobs:
             always() &&
             (steps.candidate_mode.outputs.selector == 'delivery' ||
              steps.candidate_mode.outputs.campaign == 'true') &&
-            steps.merge.outcome == 'success'
+            steps.merge.outputs.report_written == 'true'
           }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:

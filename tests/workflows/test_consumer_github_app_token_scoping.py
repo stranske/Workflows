@@ -37,7 +37,7 @@ EXPECTED_MINT_COUNT = {
     "agents-issue-optimizer.yml": 1,
     "agents-weekly-metrics.yml": 1,
     "maint-coverage-guard.yml": 2,
-    "pr-00-gate.yml": 3,
+    "pr-00-gate.yml": 5,
     "reusable-pr-context.yml": 1,
 }
 
@@ -90,7 +90,7 @@ def _iter_mint_steps(workflow_path: Path) -> list[tuple[str, str, dict[str, Any]
 
 
 def _subprocess_env_without_empty_github_tokens() -> dict[str, str]:
-    """Drop empty GitHub tokens so pipx zizmor runs cleanly in offline mode."""
+    """Drop empty GitHub tokens so zizmor runs cleanly in offline mode."""
     env = dict(os.environ)
     for key in ("GH_TOKEN", "GITHUB_TOKEN", "ZIZMOR_GITHUB_TOKEN"):
         if not env.get(key):
@@ -99,10 +99,9 @@ def _subprocess_env_without_empty_github_tokens() -> dict[str, str]:
 
 
 def _zizmor_offline_sarif(scan_paths: list[str], cwd: Path = ROOT) -> dict[str, Any]:
+    zizmor = shutil.which("zizmor")
     cmd = [
-        "pipx",
-        "run",
-        "zizmor",
+        *([zizmor] if zizmor else ["pipx", "run", "zizmor"]),
         "--offline",
         "--config",
         str(ZIZMOR_CONFIG),

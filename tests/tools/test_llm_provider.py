@@ -1,6 +1,7 @@
 """Tests for tools/llm_provider.py"""
 
 import inspect
+import json
 import os
 import sys
 from types import SimpleNamespace
@@ -17,6 +18,8 @@ from tools.llm_provider import (
     OpenAIProvider,
     RegexFallbackProvider,
     SessionQualityContext,
+    SubscriptionCLIProvider,
+    _is_token_limit_error,
     _setup_langsmith_tracing,
     build_langsmith_metadata,
     check_providers,
@@ -425,6 +428,62 @@ class TestExtractTraceId:
 
 class TestLLMProviderInterface:
     """Test LLMProvider interface expectations."""
+
+    def test_llm_provider_abstract_contract_requires_all_three_members(self):
+        """LLMProvider enforces name, is_available, and analyze_completion as abstract members.
+
+        Note on coverage: docstring-only ``@abstractmethod`` stubs in ``tools/llm_provider.py``
+        are non-executable subclass contracts rather than runtime behavior; this test pins the
+        enforceable ABC contract instead.
+        """
+        assert LLMProvider.__abstractmethods__ == frozenset(
+            {"name", "is_available", "analyze_completion"}
+        )
+
+        with pytest.raises(TypeError, match="abstract"):
+            LLMProvider()  # type: ignore[abstract]
+
+        class MissingName(LLMProvider):
+            def is_available(self) -> bool:
+                return True
+
+            def analyze_completion(
+                self,
+                session_output: str,
+                tasks: list[str],
+                context: str | None = None,
+                quality_context: SessionQualityContext | None = None,
+            ) -> CompletionAnalysis:
+                raise NotImplementedError
+
+        class MissingIsAvailable(LLMProvider):
+            @property
+            def name(self) -> str:
+                return "missing-available"
+
+            def analyze_completion(
+                self,
+                session_output: str,
+                tasks: list[str],
+                context: str | None = None,
+                quality_context: SessionQualityContext | None = None,
+            ) -> CompletionAnalysis:
+                raise NotImplementedError
+
+        class MissingAnalyzeCompletion(LLMProvider):
+            @property
+            def name(self) -> str:
+                return "missing-analyze"
+
+            def is_available(self) -> bool:
+                return True
+
+        with pytest.raises(TypeError, match="name"):
+            MissingName()  # type: ignore[abstract]
+        with pytest.raises(TypeError, match="is_available"):
+            MissingIsAvailable()  # type: ignore[abstract]
+        with pytest.raises(TypeError, match="analyze_completion"):
+            MissingAnalyzeCompletion()  # type: ignore[abstract]
 
     def test_analyze_completion_signature_includes_quality_context_default_none(self):
         """Interface defines optional quality_context with default None."""
@@ -2354,8 +2413,6 @@ class TestRemainingProviderPaths:
         assert provider.analyze_completion.call_count == 1
 
     def test_subscription_provider_unavailable_paths(self):
-        from tools.llm_provider import SubscriptionCLIProvider
-
         with patch("tools.subscription_llm.build_subscription_client", return_value=None):
             provider = SubscriptionCLIProvider()
             assert provider.name == "subscription-unavailable"
@@ -2368,9 +2425,123 @@ class TestRemainingProviderPaths:
             ):
                 get_llm_provider()
 
+    def test_subscription_provider_available_analyze_completion_uses_resolved_transport(self):
+        client = MagicMock()
+        client.invoke.return_value = SimpleNamespace(
+            content=json.dumps(
+                {
+                    "completed": ["Add subscription test"],
+                    "in_progress": [],
+                    "blocked": [],
+                    "confidence": 0.9,
+                    "reasoning": "Verified in subscription CLI transcript",
+                }
+            )
+        )
+        resolved = SimpleNamespace(
+            client=client,
+            provider="codex",
+            provider_label="codex",
+            model="gpt-5.4-mini",
+        )
+        quality_context = SessionQualityContext(
+            has_agent_messages=True,
+            has_work_evidence=True,
+            file_change_count=1,
+            successful_command_count=1,
+            estimated_effort_score=5,
+            data_quality="minimal",
+        )
+
+        with patch("tools.subscription_llm.build_subscription_client", return_value=resolved):
+            provider = SubscriptionCLIProvider()
+            assert provider.name == "codex"
+            assert provider.is_available() is True
+
+            result = provider.analyze_completion(
+                "Ran pytest and edited tests/tools/test_llm_provider.py",
+                ["Add subscription test"],
+                context="PR #6301",
+                quality_context=quality_context,
+            )
+
+        assert client.invoke.call_count == 1
+        prompt = client.invoke.call_args.args[0]
+        assert "- [ ] Add subscription test" in prompt
+        assert "Ran pytest and edited tests/tools/test_llm_provider.py" in prompt
+        assert result.completed_tasks == ["Add subscription test"]
+        assert result.provider_used == "codex"
+        assert result.model_name == "gpt-5.4-mini"
+        assert result.reasoning == "Verified in subscription CLI transcript"
+        # Minimal data quality caps raw confidence 0.9 down to 0.4, proving
+        # quality_context was forwarded to _parse_response.
+        assert result.confidence == pytest.approx(0.4)
+        assert result.raw_confidence == pytest.approx(0.9)
+        assert result.confidence_adjusted is True
+
+    def test_get_llm_provider_returns_subscription_provider_when_env_set_and_available(self):
+        resolved = SimpleNamespace(
+            client=MagicMock(),
+            provider="codex",
+            provider_label="codex",
+            model="gpt-5.4-mini",
+        )
+        with (
+            patch.dict(os.environ, {"WORKFLOWS_ANALYSIS_CLI": "codex"}, clear=True),
+            patch("tools.subscription_llm.build_subscription_client", return_value=resolved),
+        ):
+            provider = get_llm_provider(force_provider="regex-fallback")
+
+        assert type(provider) is SubscriptionCLIProvider
+        assert provider.name == "codex"
+        assert provider.is_available() is True
+
+    @pytest.mark.parametrize(
+        ("message", "expected"),
+        [
+            ("ERROR CODE: 413 - TOKENS_LIMIT_REACHED", True),
+            ("Status Code 413: Request body too large for model", True),
+            ("error code 413 request body too large", True),
+            ("status code: 413 tokens_limit_reached", True),
+            ("error code: 429 - tokens_limit_reached", False),
+            ("413 - tokens_limit_reached", False),
+            ("error code: 413 - payload rejected", False),
+            ("status code: 500 - internal server error", False),
+        ],
+    )
+    def test_is_token_limit_error_requires_413_code_label_and_token_message(
+        self, message: str, expected: bool
+    ):
+        assert _is_token_limit_error(RuntimeError(message)) is expected
+
     def test_forced_available_provider_is_returned_directly(self, monkeypatch):
         monkeypatch.setenv("WORKFLOWS_ANALYSIS_CLI", "codex")
         monkeypatch.delenv("WORKFLOWS_ANALYSIS_CLI", raising=False)
         provider = get_llm_provider(force_provider="regex-fallback")
 
         assert type(provider) is RegexFallbackProvider
+
+    def test_setup_langsmith_tracing_disabled_explicitly(self, monkeypatch):
+        from tools import llm_provider
+
+        monkeypatch.setenv("LANGSMITH_API_KEY", "test-key")
+        monkeypatch.setenv("LANGCHAIN_TRACING_V2", "false")
+        monkeypatch.setenv("LANGCHAIN_PROJECT", "test-project")
+
+        assert llm_provider._setup_langsmith_tracing() is False
+
+    def test_setup_langsmith_tracing_enabled(self, monkeypatch):
+        from tools import llm_provider
+
+        monkeypatch.setenv("LANGSMITH_API_KEY", "test-key")
+        monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
+        monkeypatch.setenv("LANGCHAIN_PROJECT", "test-project")
+
+        assert llm_provider._setup_langsmith_tracing() is True
+
+    def test_setup_langsmith_tracing_missing_api_key(self, monkeypatch):
+        from tools import llm_provider
+
+        monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
+
+        assert llm_provider._setup_langsmith_tracing() is False

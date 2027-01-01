@@ -477,6 +477,8 @@ jobs:
           CI_WORKFLOWS: ${{ inputs.ci_workflows }}
           VERIFIER_PR_NUMBER: ${{ inputs.pr_number }}
           VERIFIER_MODE: ${{ inputs.mode }}
+          VERIFIER_EVIDENCE_CLASSIFIER: >-
+            python3 scripts/verifier/classify_collector_required_channels.py
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |

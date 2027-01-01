@@ -122,6 +122,7 @@ env:
     stranske/Doc-Lineage
     stranske/Deliverable-Render
     stranske/Manager-Mosaic
+    stranske/Manager-Diagnostics
 
 # Maint 68 and Maint 71 are both whole-body/head writers for the same stable
 # consumer PRs.  The shared repository-scoped group is the serialization
@@ -218,6 +219,9 @@ jobs:
     name: Prepare sync from manifest
     if: inputs.native_scope_run_id == ''
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
     timeout-minutes: ${{ inputs.no_impact_preview && 8 || 360 }}
     outputs:
       refresh_allowed: ${{ steps.refresh.outputs.allowed }}
@@ -379,6 +383,7 @@ jobs:
             .github/templates
             .github/actions
             .github/agents
+            .github/codex
             .github/PULL_REQUEST_TEMPLATE.md
             .github/path-classification.yml
             .github/scripts
@@ -451,7 +456,9 @@ jobs:
           PLAN_SCOPE: ${{ steps.scope_request.outputs.plan_scope }}
           SCOPE_BASE_SHA: ${{ steps.scope_request.outputs.scope_base_sha }}
           SOURCE_COMMIT: ${{ steps.scope_request.outputs.source_commit }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          # upstream_held_sources: open product-edit holds may extend source-delta paths.
           python scripts/scope_consumer_sync_plan.py \
             --plan manifest.full.json \
             --mode "$PLAN_SCOPE" \
@@ -565,6 +572,7 @@ jobs:
           FORCE: ${{ inputs.force || false }}
           REQUESTED_REPOS: ${{ inputs.repos || '' }}
           CLEANUP_BRANCHES: ${{ inputs.cleanup_branches }}
+          URGENT_REASON: ${{ inputs.urgent_reason || '' }}
           REGISTERED_CONSUMER_REPOS: ${{ env.REGISTERED_CONSUMER_REPOS }}
         with:
           github-token: ${{ secrets.OWNER_PR_PAT }}
@@ -663,6 +671,15 @@ jobs:
             }
             core.notice(line);
             await core.summary.addRaw(`${line}\n`).write();
+            if (state.state === 'writer-active'
+                && (context.eventName === 'schedule' || process.env.URGENT_REASON)) {
+              const other = (state.runs || []).find(run => Number(run.id) === Number(state.run_id));
+              const warning = `Nothing was delivered: this ${context.eventName === 'schedule' ? 'scheduled' : 'urgent'} `
+                + `Maint 68 run stood aside because another Maint 68 run is writing (run ${state.run_id}${other?.html_url ? `, ${other.html_url}` : ''}); `
+                + `changed repos ${changedCount} are waiting for the next delivery.`;
+              core.warning(warning);
+              await core.summary.addRaw(`${warning}\n`).write();
+            }
             core.setOutput('allowed', String(state.eligible));
 
       - name: Authorize canary payload mutation
@@ -886,6 +903,9 @@ jobs:
     needs: [prepare, validate]
     if: ${{ !inputs.no_impact_preview && inputs.native_scope_run_id == '' && needs.prepare.outputs.phase != 'preview' && needs.prepare.outputs.has_plan_items == 'true' && needs.prepare.outputs.refresh_allowed != 'false' && needs.prepare.outputs.cadence_allowed != 'false' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.prepare.outputs.repos) }}
@@ -936,6 +956,22 @@ jobs:
         with:
           path: workflows
           ref: ${{ needs.prepare.outputs.source_commit }}
+          # Product-edit detection compares consumer files with every Workflows
+          # version of their source path, so it needs history. Blobs are fetched
+          # only for files that differ from the source.
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Checkout product-edit detector
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The detector is workflow tooling, not frozen source payload: an older
+          # campaign's source commit predates it.
+          ref: ${{ github.sha }}
+          path: .product-edit-tools
+          persist-credentials: false
+          sparse-checkout: scripts/consumer_sync/detect_product_edits.py
+          sparse-checkout-cone-mode: false
 
       - name: Checkout reviewed LMS delivery checks
         if: needs.prepare.outputs.lms_guard == 'true'
@@ -984,15 +1020,29 @@ jobs:
           CURRENT_REPO: ${{ matrix.repo }}
           DRY_RUN: ${{ inputs.dry_run }}
           FORCE: ${{ inputs.force }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           python3 << 'SYNC_SCRIPT'
           import hashlib
+          import importlib.util
           import json
           import os
           import shutil
           import subprocess
+          import sys
           from bisect import bisect_left
           from pathlib import Path
+
+          # Product-edit detection (#6134): never overwrite a consumer edit that
+          # Workflows never carried. Loaded from the workflow's own commit.
+          _spec = importlib.util.spec_from_file_location(
+              'detect_product_edits',
+              '.product-edit-tools/scripts/consumer_sync/detect_product_edits.py',
+          )
+          product_edit_tool = importlib.util.module_from_spec(_spec)
+          sys.modules['detect_product_edits'] = product_edit_tool
+          _spec.loader.exec_module(product_edit_tool)
 
           # Load manifest
           with open('manifest.json') as f:
@@ -1164,6 +1214,113 @@ jobs:
 
               return comparable_lines(src) != comparable_lines(dst)
 
+          product_edits = []
+          product_edit_unknown = []
+          product_edit_checked = set()
+          upstream_issue_lookup = product_edit_tool.UpstreamIssueLookup(
+              repo=os.environ.get('GITHUB_REPOSITORY', 'stranske/Workflows'),
+          )
+          co_keep_deps = set()
+
+          def record_product_edit_checked(src):
+              """Record a Workflows source path decisively checked against consumer content."""
+              product_edit_checked.add(src.relative_to(Path('workflows')).as_posix())
+
+          def reconcile_copy(src, dst):
+              """Copy src over dst unless dst holds a product edit; return whether dst changes."""
+              global co_keep_deps
+              source_rel = src.relative_to(Path('workflows')).as_posix()
+              target_rel = dst.relative_to(Path('consumer')).as_posix()
+              if target_rel in co_keep_deps and dst.exists():
+                  held = product_edit_tool.classify_co_kept_dependency(
+                      Path('workflows'), source_rel, dst
+                  )
+                  if held is None:
+                      return False
+                  if held.detection == product_edit_tool.UNKNOWN:
+                      print(
+                          f"  ? cannot tell whether co-kept dependency {target_rel} holds "
+                          f"a product edit ({held.reason}); kept"
+                      )
+                      product_edit_unknown.append(
+                          {
+                              'source': source_rel,
+                              'target': target_rel,
+                              'reason': held.reason,
+                              'action': held.action,
+                          }
+                      )
+                      return False
+                  record_product_edit_checked(src)
+                  if held.detection == product_edit_tool.EDITED:
+                      print(
+                          f"  ! product edit in {target_rel}: {held.action} ({held.reason})"
+                      )
+                  else:
+                      print(
+                          f"  ! co-kept dependency {target_rel}: {held.action} ({held.reason})"
+                      )
+                  product_edits.append(
+                      {
+                          'source': source_rel,
+                          'target': target_rel,
+                          'action': held.action,
+                          'detection': held.detection,
+                          'reason': held.reason,
+                          'base_blob': held.base_blob,
+                          'last_product_commit': product_edit_tool.last_commit(
+                              Path('consumer'), target_rel
+                          ),
+                          'upstream_diff': held.upstream_diff,
+                      }
+                  )
+                  return False
+              outcome = product_edit_tool.reconcile(
+                  Path('workflows'),
+                  source_rel,
+                  src,
+                  dst,
+                  dry_run=dry_run,
+                  consumer_repo=current_repo,
+                  upstream_issue_lookup=upstream_issue_lookup,
+              )
+              if outcome.detection == product_edit_tool.UNKNOWN:
+                  print(f"  ? cannot tell whether {target_rel} holds a product edit "
+                        f"({outcome.reason}); copied")
+                  product_edit_unknown.append(
+                      {'source': source_rel, 'target': target_rel, 'reason': outcome.reason}
+                  )
+              else:
+                  product_edit_checked.add(source_rel)
+                  if outcome.detection == product_edit_tool.EDITED:
+                      print(f"  ! product edit in {target_rel}: {outcome.action} ({outcome.reason})")
+                      entry = {
+                          'source': source_rel,
+                          'target': target_rel,
+                          'action': outcome.action,
+                          'reason': outcome.reason,
+                          'base_blob': outcome.base_blob,
+                          'last_product_commit': product_edit_tool.last_commit(
+                              Path('consumer'), target_rel
+                          ),
+                          'upstream_diff': outcome.upstream_diff,
+                      }
+                      if outcome.extra.get('upstream_issue'):
+                          entry['upstream_issue'] = outcome.extra['upstream_issue']
+                      product_edits.append(entry)
+                      if (
+                          outcome.action == product_edit_tool.ACTION_KEPT
+                          and product_edit_tool.is_program_sync_path(source_rel)
+                      ):
+                          co_keep_deps |= product_edit_tool.collect_local_dependencies(
+                              Path('consumer'), target_rel
+                          )
+              return outcome.action in (
+                  product_edit_tool.ACTION_COPIED,
+                  product_edit_tool.ACTION_MERGED,
+                  product_edit_tool.ACTION_REPLACED,
+              )
+
           def sync_file(source_path, target_path, description, skip_condition=None, item=None):
               """Sync a single file from template to consumer."""
               src = Path(source_path)
@@ -1187,7 +1344,13 @@ jobs:
                   print(f"  ⚠ Source missing: {src}")
                   return False
 
-              if force or files_differ(src, dst):
+              if files_differ(src, dst):
+                  if reconcile_copy(src, dst):
+                      changes.append(f"{dst.name}: {description}")
+                      return True
+                  return False
+              record_product_edit_checked(src)
+              if force:
                   if not dry_run:
                       dst.parent.mkdir(parents=True, exist_ok=True)
                       shutil.copy2(src, dst)
@@ -1197,6 +1360,7 @@ jobs:
 
           def sync_directory(source_path, target_path, description, item):
               """Sync the directory leaves verified against the plan."""
+              global co_keep_deps
               src = Path(source_path)
               dst = Path(target_path)
               relative_target = (
@@ -1221,15 +1385,32 @@ jobs:
                       dst_file.unlink(missing_ok=True)
                   changes.append(f"removed {dst_file}: {description}")
 
+              dir_pairs = [
+                  (src / rel_path, dst / rel_path)
+                  for rel_path in directory_files[item['target']]
+              ]
+              co_keep_deps |= product_edit_tool.discover_co_keep_dependencies(
+                  Path('workflows'),
+                  Path('consumer'),
+                  dir_pairs,
+                  consumer_repo=current_repo,
+                  upstream_issue_lookup=upstream_issue_lookup,
+                  pre_acknowledge=not dry_run,
+              )
+
               dir_changes = []
-              for rel_path in directory_files[item['target']]:
-                  src_file = src / rel_path
-                  dst_file = dst / rel_path
-                  if force or files_differ(src_file, dst_file):
-                      if not dry_run:
-                          dst_file.parent.mkdir(parents=True, exist_ok=True)
-                          shutil.copy2(src_file, dst_file)
-                      dir_changes.append(str(rel_path))
+              for src_file, dst_file in dir_pairs:
+                  rel_path = str(dst_file.relative_to(dst))
+                  if files_differ(src_file, dst_file):
+                      if reconcile_copy(src_file, dst_file):
+                          dir_changes.append(str(rel_path))
+                  else:
+                      record_product_edit_checked(src_file)
+                      if force:
+                          if not dry_run:
+                              dst_file.parent.mkdir(parents=True, exist_ok=True)
+                              shutil.copy2(src_file, dst_file)
+                          dir_changes.append(str(rel_path))
 
               if dir_changes:
                   changes.append(f"{dst.name}/ ({len(dir_changes)} files): {description}")
@@ -1283,6 +1464,32 @@ jobs:
               template_src = Path('workflows') / item['resolved_source']
               consumer_dst = Path('consumer') / item['target']
               sync_file(template_src, consumer_dst, description, item=item)
+
+          def script_reconcile_pairs():
+              """Workflows/consumer path pairs for script manifest entries."""
+              pairs = []
+              for entry in manifest.get('scripts', []):
+                  if manifest_skip_reason(entry, current_repo):
+                      continue
+                  template_src = Path('workflows') / entry['resolved_source']
+                  consumer_dst = Path('consumer') / entry['target']
+                  if entry.get('is_directory', False):
+                      for rel_path in directory_files.get(entry['target'], []):
+                          pairs.append((template_src / rel_path, consumer_dst / rel_path))
+                  elif template_src.exists():
+                      pairs.append((template_src, consumer_dst))
+              return pairs
+
+          script_pairs = script_reconcile_pairs()
+          if script_pairs:
+              co_keep_deps |= product_edit_tool.discover_co_keep_dependencies(
+                  Path('workflows'),
+                  Path('consumer'),
+                  script_pairs,
+                  consumer_repo=current_repo,
+                  upstream_issue_lookup=upstream_issue_lookup,
+                  pre_acknowledge=not dry_run,
+              )
 
           # Process scripts
           print("Processing scripts...")
@@ -1472,6 +1679,107 @@ jobs:
                   f.write("\n### Files Skipped\n")
                   for s in skipped:
                       f.write(f"- {s}\n")
+              kept_edits = [
+                  edit for edit in product_edits
+                  if edit['action'] == product_edit_tool.ACTION_KEPT
+              ]
+              replaced_edits = [
+                  edit for edit in product_edits
+                  if edit['action'] == product_edit_tool.ACTION_REPLACED
+              ]
+              other_edits = [
+                  edit for edit in product_edits
+                  if edit['action'] not in (
+                      product_edit_tool.ACTION_KEPT,
+                      product_edit_tool.ACTION_REPLACED,
+                  )
+              ]
+              if kept_edits:
+                  f.write("\n### Product edits kept\n\n")
+                  for edit in kept_edits:
+                      f.write(
+                          f"- `{edit['target']}`: {edit.get('reason') or 'kept'}\n"
+                      )
+              if replaced_edits:
+                  f.write("\n### Product edits replaced (recorded upstream issue)\n\n")
+                  for edit in replaced_edits:
+                      issue = edit.get('upstream_issue') or 'unknown'
+                      f.write(f"- `{edit['target']}`: issue #{issue}\n")
+              if other_edits:
+                  f.write("\n### Product edits merged\n")
+                  f.write(
+                      "These files hold edits Workflows never carried. Merged files keep the "
+                      "edit and take the new source text.\n\n"
+                  )
+                  f.write("| Product | File | Action | Last product commit |\n")
+                  f.write("| --- | --- | --- | --- |\n")
+                  for edit in other_edits:
+                      commit = edit['last_product_commit'] or 'unknown'
+                      f.write(f"| {current_repo} | `{edit['target']}` | {edit['action']} "
+                              f"| `{commit}` |\n")
+              kept_unknown = [
+                  item for item in product_edit_unknown
+                  if item.get('action') == product_edit_tool.ACTION_KEPT
+              ]
+              copied_unknown = [
+                  item for item in product_edit_unknown
+                  if item.get('action') != product_edit_tool.ACTION_KEPT
+              ]
+              if kept_unknown:
+                  f.write("\n### Kept without a product-edit verdict (cannot tell)\n")
+                  for item in kept_unknown:
+                      f.write(f"- `{item['target']}`: {item['reason']}\n")
+              if copied_unknown:
+                  f.write("\n### Copied without a product-edit verdict (cannot tell)\n")
+                  for item in copied_unknown:
+                      f.write(f"- `{item['target']}`: {item['reason']}\n")
+
+          Path('product_edits.json').write_text(
+              json.dumps(
+                  {
+                      'product_edits': product_edits,
+                      'product_edit_unknown': product_edit_unknown,
+                      'product_edit_checked': sorted(product_edit_checked),
+                  },
+                  indent=2,
+                  sort_keys=True,
+              ) + '\n',
+              encoding='utf-8',
+          )
+          held = sum(1 for e in product_edits if e['action'] == product_edit_tool.ACTION_KEPT)
+          replaced = sum(
+              1 for e in product_edits if e['action'] == product_edit_tool.ACTION_REPLACED
+          )
+          merged = sum(1 for e in product_edits if e['action'] == product_edit_tool.ACTION_MERGED)
+          print(
+              f"Product edits: held {held}, replaced {replaced}, merged {merged}, "
+              f"cannot tell {len(product_edit_unknown)}"
+          )
+          summary_path = os.environ.get('GITHUB_STEP_SUMMARY', '')
+          if summary_path:
+              with open(summary_path, 'a', encoding='utf-8') as handle:
+                  handle.write(
+                      f"\n### Product edit counts ({current_repo})\n\n"
+                      f"- Kept: {held}\n"
+                      f"- Replaced: {replaced}\n"
+                  )
+                  if kept_edits := [
+                      e for e in product_edits
+                      if e['action'] == product_edit_tool.ACTION_KEPT
+                  ]:
+                      handle.write("\n**Kept files**\n")
+                      for edit in kept_edits:
+                          handle.write(
+                              f"- `{edit['target']}`: {edit.get('reason') or 'kept'}\n"
+                          )
+                  if replaced_edits := [
+                      e for e in product_edits
+                      if e['action'] == product_edit_tool.ACTION_REPLACED
+                  ]:
+                      handle.write("\n**Replaced files**\n")
+                      for edit in replaced_edits:
+                          issue = edit.get('upstream_issue') or 'unknown'
+                          handle.write(f"- `{edit['target']}`: issue #{issue}\n")
           SYNC_SCRIPT
 
       - name: Check for required labels
@@ -1833,6 +2141,10 @@ jobs:
           fi
           matching_existing=false
           migrating_legacy_lifecycle=false
+          guard_fail() {
+            echo "::error::Guard check failed. Expected: $1; observed: $2; next action: $3"
+            exit 1
+          }
           if [ "${LMS_GUARD:-false}" = true ]; then
             inspect_guard_slot() {
               node ../.delivery-tools/.github/scripts/consumer_sync/lms_guard_stage.js
@@ -1842,20 +2154,20 @@ jobs:
             case "$guard_action" in
               existing)
                 number=$(jq -er .pr <<<"$guard_slot")
-                [ "$number" = "$existing_pr" ] || exit 1
+                [ "$number" = "$existing_pr" ] || guard_fail "guard PR number to equal existing PR '$existing_pr'" "guard PR number '$number'" "another run may be writing this branch; wait for it to finish, then re-run instead of force-pushing"
                 echo "status=existing_pr" >> "$GITHUB_OUTPUT"
                 echo "pr_number=$number" >> "$GITHUB_OUTPUT"
                 echo "pr_url=https://github.com/$TARGET_REPOSITORY/pull/$number" >> "$GITHUB_OUTPUT"
                 exit 0 ;;
               resume)
-                [ -z "$existing_pr" ] || exit 1
+                [ -z "$existing_pr" ] || guard_fail "no existing PR while resuming the guard slot" "existing PR '$existing_pr'" "another run may be writing this branch; wait for it to finish, then re-run instead of force-pushing"
                 existing_head=$(jq -er .head <<<"$guard_slot")
                 git fetch --quiet origin "$existing_head"
                 matching_existing=true
                 head_observed_sha="$existing_head"
                 head_observed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) ;;
-              advance) [ -z "$existing_pr" ] || exit 1 ;;
-              *) exit 1 ;;
+              advance) [ -z "$existing_pr" ] || guard_fail "no existing PR while advancing the guard slot" "existing PR '$existing_pr'" "another run may be writing this branch; wait for it to finish, then re-run instead of force-pushing" ;;
+              *) guard_fail "guard action to be one of existing, resume or advance" "guard action '$guard_action'" "wait for the in-flight guard run to finish, then re-run" ;;
             esac
           fi
           if [ -n "$existing_pr" ] \
@@ -2022,7 +2334,8 @@ jobs:
                 --force-with-lease="refs/heads/$branch_name:$existing_head" \
                 origin "$signed_commit_sha:refs/heads/$branch_name"
             elif [ "${LMS_GUARD:-false}" = true ]; then
-              [ "$(inspect_guard_slot)" = "$guard_slot" ] || exit 1
+              latest_guard_slot=$(inspect_guard_slot)
+              [ "$latest_guard_slot" = "$guard_slot" ] || guard_fail "guard slot to be unchanged before publishing: $guard_slot" "guard slot '$latest_guard_slot'" "another run may be writing this branch; wait for it to finish, then re-run instead of force-pushing"
               previous_guard_head=$(jq -er .head <<<"$guard_slot")
               git merge-base --is-ancestor "$previous_guard_head" "$signed_commit_sha"
               git push --quiet --force-with-lease="refs/heads/$branch_name:$previous_guard_head" \
@@ -2142,8 +2455,11 @@ jobs:
           else
             if [ "${LMS_GUARD:-false}" = true ]; then
               guard_slot=$(inspect_guard_slot)
-              [ "$(jq -er .action <<<"$guard_slot")" = resume ] &&
-                [ "$(jq -er .head <<<"$guard_slot")" = "$head_observed_sha" ] || exit 1
+              guard_action_observed=$(jq -r .action <<<"$guard_slot")
+              guard_head_observed=$(jq -r .head <<<"$guard_slot")
+              if [ "$guard_action_observed" != resume ] || [ "$guard_head_observed" != "$head_observed_sha" ]; then
+                guard_fail "guard action 'resume' with head '$head_observed_sha' before creating the PR" "guard action '$guard_action_observed' with head '$guard_head_observed'" "another run may be writing this branch; wait for it to finish, then re-run instead of force-pushing"
+              fi
             fi
             pr_url=$(gh pr create \
               --head "$branch_name" \
@@ -2196,6 +2512,8 @@ jobs:
           LABELS_OUTCOME: ${{ steps.labels.outcome || 'skipped' }}
           CREATE_PR_OUTCOME: ${{ steps.create_pr.outcome || 'skipped' }}
           CREATE_PR_STATUS: ${{ steps.create_pr.outputs.status || '' }}
+          OPEN_PR_OUTCOME: ${{ steps.open_pr.outcome || 'skipped' }}
+          JOB_STATUS: ${{ job.status }}
           LEGACY_IN_FLIGHT: ${{ steps.open_pr.outputs.legacy_in_flight || 'false' }}
           PR_NUMBER: ${{ steps.create_pr.outputs.pr_number || '' }}
           PR_URL: ${{ steps.create_pr.outputs.pr_url || '' }}
@@ -2218,20 +2536,38 @@ jobs:
           labels_outcome = os.environ.get("LABELS_OUTCOME", "skipped")
           create_outcome = os.environ.get("CREATE_PR_OUTCOME", "skipped")
           create_status = os.environ.get("CREATE_PR_STATUS", "")
+          open_pr_outcome = os.environ.get("OPEN_PR_OUTCOME", "skipped")
+          job_status = os.environ.get("JOB_STATUS", "success")
           legacy_in_flight = os.environ.get("LEGACY_IN_FLIGHT", "false") == "true"
+          # Product edits kept/merged and "cannot tell" copies (#6134).
+          record_path = Path("product_edits.json")
+          product_edit_record = (
+              json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else {}
+          )
+          product_edit_held = any(
+              edit.get("action") == "kept"
+              for edit in product_edit_record.get("product_edits") or []
+          )
 
-          if sync_outcome == "failure":
+          if sync_outcome != "success":
+              # Clone/base failures skip sync; do not record pre-sync breakage as no-change.
               status = "sync_failed"
           elif labels_outcome == "failure":
               status = "label_failed"
           elif legacy_in_flight:
               status = "legacy_hold"
+          elif create_outcome == "failure":
+              # A PR creation or refresh failure takes precedence over product edit hold (#6134).
+              status = "create_pr_failed"
+          elif open_pr_outcome == "failure" or job_status != "success":
+              status = "sync_failed"
           elif not has_changes:
-              status = "no_changes"
+              # Withheld files must never be recorded as no-change evidence when no
+              # other files changed (#6134). When other files changed, deliver them
+              # normally and record the kept file(s) in product_edits and PR summary.
+              status = "product_edit_hold" if product_edit_held else "no_changes"
           elif dry_run:
               status = "dry_run_changes"
-          elif create_outcome == "failure":
-              status = "create_pr_failed"
           else:
               status = create_status or "error"
 
@@ -2262,6 +2598,11 @@ jobs:
           pr_url = os.environ.get("PR_URL", "")
           if pr_url:
               result["pr_url"] = pr_url
+          if product_edit_record:
+              for key in ("product_edits", "product_edit_unknown", "product_edit_checked"):
+                  result[key] = product_edit_record.get(key) or []
+          if product_edit_held and not has_changes:
+              result["product_edit_incomplete_delivery"] = True
 
           Path(f"artifacts/consumer-sync-results/{safe_repo}.json").write_text(
               json.dumps(result, indent=2, sort_keys=True) + "\n",
@@ -2285,10 +2626,14 @@ jobs:
     needs: [prepare, validate, sync]
     runs-on: ubuntu-latest
     if: always() && !inputs.no_impact_preview && inputs.native_scope_run_id == ''
+    outputs:
+      has_delivered_repositories: ${{ steps.sync_run_report.outputs.has_delivered_repositories }}
+      failed_repositories: ${{ steps.sync_run_report.outputs.failed_repositories }}
     permissions:
       actions: read
       checks: write
       contents: read
+      issues: write
     env:
       CONSUMER_SYNC_RUN_REPORT_JSON: artifacts/consumer-sync-run-report.json
     steps:
@@ -2299,6 +2644,7 @@ jobs:
             .github/scripts
             .github/actions/setup-api-client
             config/consumer_sync_canaries.json
+            scripts/consumer_sync/detect_product_edits.py
           sparse-checkout-cone-mode: false
 
       - name: Download sync result artifacts
@@ -2309,7 +2655,18 @@ jobs:
           path: artifacts/consumer-sync-results
           merge-multiple: true
 
+      - name: Restore pending upstream issue upserts
+        if: needs.prepare.outputs.phase != 'preview'
+        id: pending_upserts_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: artifacts/consumer-sync-results/pending_upstream_issue_upserts.json
+          key: maint-68-pending-upstream-upserts-${{ github.repository }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            maint-68-pending-upstream-upserts-${{ github.repository }}-
+
       - name: Build sync run report
+        id: sync_run_report
         run: |
           mkdir -p artifacts
           node << 'REPORT_SCRIPT'
@@ -2318,6 +2675,7 @@ jobs:
           const {
             buildMarkdownSummary,
             buildSyncRunReport,
+            loadSyncResultArtifactsFromDir,
           } = require('./.github/scripts/consumer_sync/sync_run_contract');
 
           function parseRepos(value) {
@@ -2326,15 +2684,10 @@ jobs:
             return Array.isArray(parsed.repo) ? parsed.repo : [];
           }
 
-          const resultsDir = 'artifacts/consumer-sync-results';
-          const results = fs.existsSync(resultsDir)
-            ? fs.readdirSync(resultsDir)
-                .filter((name) => name.endsWith('.json'))
-                .sort()
-                .map((name) => JSON.parse(
-                  fs.readFileSync(path.join(resultsDir, name), 'utf8'),
-                ))
-            : [];
+          const results = loadSyncResultArtifactsFromDir(
+            'artifacts/consumer-sync-results',
+            { fs, path },
+          );
 
           const registeredRepos = (process.env.REGISTERED_CONSUMER_REPOS || '')
             .split(/\r?\n/)
@@ -2344,6 +2697,8 @@ jobs:
           const report = buildSyncRunReport({
             results,
             targetRepos: parseRepos(process.env.TARGET_REPOS_JSON || ''),
+            // A deliberately skipped sync job produces no results by design.
+            resultsExpected: process.env.SYNC_JOB_RESULT !== 'skipped',
             registeredRepos,
             templateHash: process.env.TEMPLATE_HASH || '',
             dryRun: process.env.DRY_RUN === 'true',
@@ -2364,17 +2719,26 @@ jobs:
             'utf8',
           );
           fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, buildMarkdownSummary(report), 'utf8');
+          fs.appendFileSync(
+            process.env.GITHUB_OUTPUT,
+            `has_delivered_repositories=${report.has_delivered_repositories ? 'true' : 'false'}\n`,
+          );
+          fs.appendFileSync(
+            process.env.GITHUB_OUTPUT,
+            `failed_repositories=${JSON.stringify(report.failed_repositories || [])}\n`,
+          );
           REPORT_SCRIPT
         env:
           TARGET_REPOS_JSON: ${{ needs.prepare.outputs.repos || '{"repo":[]}' }}
+          SYNC_JOB_RESULT: ${{ needs.sync.result }}
           TEMPLATE_HASH: ${{ needs.prepare.outputs.template_hash || '' }}
-          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          DRY_RUN: ${{ (inputs.dry_run == true || needs.prepare.outputs.phase == 'preview') && 'true' || 'false' }}
           FORCE: ${{ inputs.force || 'false' }}
 
       - name: Generate summary
         env:
           TEMPLATE_HASH: ${{ needs.prepare.outputs.template_hash }}
-          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          DRY_RUN: ${{ (inputs.dry_run == true || needs.prepare.outputs.phase == 'preview') && 'true' || 'false' }}
           TARGET_REPOS_JSON: ${{ needs.prepare.outputs.repos }}
         run: |
           {
@@ -2394,6 +2758,62 @@ jobs:
             echo "*Sync driven by .github/sync-manifest.yml*"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Reconcile product-edit upstream issues
+        continue-on-error: true
+        env:
+          DRY_RUN: ${{ (inputs.dry_run == true || needs.prepare.outputs.phase == 'preview') && 'true' || 'false' }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          args=(
+            scripts/consumer_sync/detect_product_edits.py
+            upstream-issues
+            --results-dir artifacts/consumer-sync-results
+            --repo "$GITHUB_REPOSITORY"
+            --summary "$GITHUB_STEP_SUMMARY"
+          )
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          upstream_log="$(mktemp)"
+          trap 'rm -f "$upstream_log"' EXIT
+          set +e
+          python3 "${args[@]}" 2>&1 | tee "$upstream_log"
+          exit_code=${PIPESTATUS[0]}
+          set -e
+          if [ "$exit_code" -ne 0 ]; then
+            failure_detail="$(grep -E '^::(error|warning)::' "$upstream_log" | sed -E 's/^::(error|warning):://' | head -n 10 || true)"
+            if [ -z "$failure_detail" ]; then
+              failure_detail="$(tail -n 10 "$upstream_log" || true)"
+            fi
+            {
+              echo ""
+              echo "### Product-edit upstream issues"
+              echo ""
+              echo "Upstream issue reconciliation failed (exit code: $exit_code)."
+              if [ -n "$failure_detail" ]; then
+                echo ""
+                printf '%s\n' "$failure_detail" | sed 's/^/- /'
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$exit_code"
+
+      - name: Stage pending upstream issue upserts for cache
+        if: always() && needs.prepare.outputs.phase != 'preview'
+        run: |
+          mkdir -p artifacts/consumer-sync-results
+          target="artifacts/consumer-sync-results/pending_upstream_issue_upserts.json"
+          if [ ! -f "$target" ]; then
+            printf '[]\n' > "$target"
+          fi
+
+      - name: Save pending upstream issue upserts
+        if: always() && needs.prepare.outputs.phase != 'preview'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: artifacts/consumer-sync-results/pending_upstream_issue_upserts.json
+          key: ${{ steps.pending_upserts_cache.outputs.cache-primary-key }}
+
       - name: Setup promotion health API client
         if: always()
         uses: ./.github/actions/setup-api-client
@@ -2412,19 +2832,20 @@ jobs:
           github-token: ${{ github.token }}
           script: |
             const fs = require('fs');
-            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            const { createTokenAwareRetry, isRateLimitError, isSecondaryRateLimitError, withRetry: rawWithRetry } = require('./.github/scripts/github-api-with-retry.js');
             const { reportSealedPromotionHealth, publishPromotionHealthCheck } = require(
               './.github/scripts/consumer_sync/maint71_merge_sync_prs.js'
             );
+            const { withRetry: readWithRetry } = await createTokenAwareRetry({
+              github, core, env: process.env,
+              task: 'maint-68-promotion-health', capabilities: ['pulls:read', 'actions:read'],
+            });
+            const writeWithRetry = (fn) => rawWithRetry(fn, { github, core, tokenRegistry: null });
             let health;
             try {
-              const { withRetry } = await createTokenAwareRetry({
-                github, core, env: process.env,
-                task: 'maint-68-promotion-health', capabilities: ['pulls:read', 'actions:read'],
-              });
               const config = JSON.parse(fs.readFileSync('config/consumer_sync_canaries.json', 'utf8'));
               health = await reportSealedPromotionHealth({
-                withRetry, context, core,
+                withRetry: readWithRetry, context, core,
                 expectedCanaries: config.canaries.map((entry) => entry.repo),
               });
             } catch (error) {
@@ -2433,7 +2854,20 @@ jobs:
               await core.summary.addRaw(`${health.line}\n`).write();
               core.warning(`Promotion health unavailable: ${error.message}`);
             }
-            await publishPromotionHealthCheck({ github, context, health });
+            try {
+              await publishPromotionHealthCheck({ github, context, health, withRetry: writeWithRetry });
+            } catch (error) {
+              if (isRateLimitError(error) && !isSecondaryRateLimitError(error)) {
+                core.warning(`health-71 check not written due to API rate limit: ${error.message}`);
+                await core.summary.addRaw(
+                  `\n> :warning: health-71 check was not written due to API rate limit; ` +
+                  `the delivery run completed successfully but the health note could not be published.\n` +
+                  `Health status: ${health.line}\n`
+                ).write();
+              } else {
+                throw error;
+              }
+            }
 
       - name: Upload sync run report
         if: always()
@@ -2444,15 +2878,35 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+      - name: Fail when sync repositories did not all succeed
+        run: |
+          missing="$(jq -r '(.missing_results // [])[]' "$CONSUMER_SYNC_RUN_REPORT_JSON")"
+          failed="$(jq -r '(.failed_repositories // [])[]' "$CONSUMER_SYNC_RUN_REPORT_JSON")"
+          if [ -n "$missing" ]; then
+            echo "::error::Sync results are missing for these target repositories:"
+            printf '%s\n' "$missing" | while read -r repo; do
+              echo "::error::missing sync result: $repo"
+            done
+            exit 1
+          fi
+          if [ -n "$failed" ]; then
+            echo "::error::Sync failed for these repositories:"
+            printf '%s\n' "$failed" | while read -r repo; do
+              echo "::error::sync failed: $repo"
+            done
+            exit 1
+          fi
+
   continue-delivery:
     name: Start generated delivery reconciliation
-    needs: [prepare, sync]
+    needs: [prepare, sync, summary]
     if: >-
       ${{
         always() &&
         !inputs.no_impact_preview && inputs.native_scope_run_id == '' &&
         needs.prepare.result == 'success' &&
-        needs.sync.result == 'success' &&
+        needs.summary.result != 'cancelled' &&
+        needs.summary.outputs.has_delivered_repositories == 'true' &&
         needs.prepare.outputs.has_plan_items == 'true' &&
         (inputs.dry_run || false) != true &&
         needs.prepare.outputs.phase != 'preview'
@@ -2471,6 +2925,26 @@ jobs:
             .github/scripts
             config/consumer_sync_canaries.json
           sparse-checkout-cone-mode: false
+
+      - name: Record partial-sync failures in handover summary
+        env:
+          FAILED_REPOSITORIES_JSON: ${{ needs.summary.outputs.failed_repositories || '[]' }}
+        run: |
+          failed="$(printf '%s' "$FAILED_REPOSITORIES_JSON" | jq -r '.[]?')"
+          if [ -n "$failed" ]; then
+            {
+              echo "### Maint 71 handover with partial sync failures"
+              echo ""
+              printf '%s\n' "$failed" | while read -r repo; do
+                echo "- failed copy step: $repo"
+              done
+              echo ""
+              echo "Successful deliveries still reconcile through Maint 71; failed repositories are not retried in this run."
+            } >> "$GITHUB_STEP_SUMMARY"
+            printf '%s\n' "$failed" | while read -r repo; do
+              echo "::warning::Maint 71 handover continues after sync failure: $repo"
+            done
+          fi
 
       - name: Download per-repository sync results
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -2629,12 +3103,19 @@ jobs:
           REPOS_OVERRIDE: ${{ needs.prepare.outputs.repos_override }}
           REQUESTED_REPOS_INPUT: ${{ inputs.repos || '' }}
           PRIOR_CAMPAIGN_NO_CHANGE_EVIDENCE_JSON: ${{ needs.prepare.outputs.lms_peer_evidence || inputs.prior_campaign_no_change_evidence_json || '' }}
+          FAILED_REPOSITORIES_JSON: ${{ needs.summary.outputs.failed_repositories || '[]' }}
         with:
           github-token: ${{ secrets.OWNER_PR_PAT || secrets.SERVICE_BOT_PAT || github.token }}
           script: |
             const { createTokenAwareRetry } = require(
               './.github/scripts/github-api-with-retry.js'
             );
+            const failedRepositories = JSON.parse(process.env.FAILED_REPOSITORIES_JSON || '[]');
+            if (failedRepositories.length) {
+              core.warning(
+                `Maint 71 handover proceeds after sync failures: ${failedRepositories.join(', ')}`,
+              );
+            }
             const { withRetry } = await createTokenAwareRetry({
               github,
               core,
@@ -2706,6 +3187,7 @@ jobs:
     needs: [prepare, validate, sync]
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
       issues: write
     # A refused dispatch input (needs.prepare.outputs.input_refusal) is
@@ -2717,6 +3199,9 @@ jobs:
         with:
           sparse-checkout: |
             .github
+            scripts/__init__.py
+            scripts/api_client.py
+            scripts/consumer_sync
           sparse-checkout-cone-mode: false
 
       - name: Determine failure details
@@ -2772,69 +3257,78 @@ jobs:
       - name: Create or update failure issue
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EXISTING_ISSUE: ${{ steps.check.outputs.existing_issue }}
           FAILED_JOBS: ${{ steps.failure.outputs.failed_jobs }}
           RUN_URL: >-
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TRIGGER_EVENT: ${{ github.event_name }}
           TRIGGER_SHA: ${{ github.sha }}
           TRIGGER_REF: ${{ github.ref_name }}
         run: |
-          # Format consumer repos as markdown list
-          affected_repos=$(echo "$REGISTERED_CONSUMER_REPOS" \
-            | sed '/^$/d' \
-            | sed 's/^/          - /')
+          issue_body_file="${RUNNER_TEMP:-/tmp}/maint68-failure-issue.md"
+          comment_body_file="${RUNNER_TEMP:-/tmp}/maint68-failure-comment.md"
+          timestamp="$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
 
-          issue_body="## 🚨 Consumer Repo Sync Failed
+          if ! python3 scripts/consumer_sync/describe_sync_failure.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "${GITHUB_RUN_ATTEMPT:-1}" \
+            --failed-jobs "$FAILED_JOBS" \
+            --trigger-event "$TRIGGER_EVENT" \
+            --trigger-ref "$TRIGGER_REF" \
+            --trigger-sha "$TRIGGER_SHA" \
+            --run-url "$RUN_URL" \
+            --timestamp "$timestamp" \
+            --issue-body-file "$issue_body_file" \
+            --comment-body-file "$comment_body_file"; then
+            cat >"$issue_body_file" <<EOF
+          ## 🚨 Consumer Repo Sync Failed
 
-          The sync workflow failed to push updates to consumer repositories.
+          The consumer repo sync workflow failed.
 
           ### Failure Details
           - **Failed Jobs:** ${FAILED_JOBS}
-          - **Trigger:** Push to \`${TRIGGER_REF}\` (${TRIGGER_SHA:0:7})
+          - **Trigger:** \`${TRIGGER_EVENT}\` on \`${TRIGGER_REF}\` (${TRIGGER_SHA:0:7})
           - **Run:** [View workflow run](${RUN_URL})
-          - **Time:** $(date -u '+%Y-%m-%d %H:%M:%S UTC')
+          - **Time:** ${timestamp}
+
+          ### Failed Job Errors
+          - The cause could not be read
 
           ### Impact
-          Consumer repos are NOT receiving the latest workflow templates, scripts, and prompts.
-          This means new features and bug fixes are not being deployed to:
-          ${affected_repos}
-
-          ### Common Causes
-          1. **Lint errors** in Python scripts listed in \`sync-manifest.yml\`
-          2. **YAML syntax errors** in workflow templates
-          3. **Missing files** referenced in the manifest
-          4. **API/auth failures** when pushing to consumer repos
-
-          ### Resolution Steps
-          1. Check the [failed workflow run](${RUN_URL}) for specific error messages
-          2. Fix the underlying issue (lint errors, syntax errors, etc.)
-          3. For routine template copies, wait for the next scheduled Maint 68 run
-             (Monday or Thursday at 05:00 UTC)
-          4. For an urgent new-source canary that cannot wait, trigger manually with a
-             reason: \`gh workflow run 'Maint 68 Sync Consumer Repos' -f urgent_reason='<why this cannot wait>'\`
-             (open-campaign repairs, refreshes, promotions, and previews do not need \`urgent_reason\`)
-
-          ### Prevention
-          Run \`ruff check scripts/\` locally before pushing changes to synced scripts.
+          The cause could not be read
 
           ---
-          *This issue was automatically created by the sync workflow failure handler.*"
+          *This issue was automatically created by the sync workflow failure handler.*
+          EOF
+            cat >"$comment_body_file" <<EOF
+          ### 🔄 Sync failed again
+
+          - **Failed Jobs:** ${FAILED_JOBS}
+          - **Trigger:** \`${TRIGGER_EVENT}\` on \`${TRIGGER_REF}\` (${TRIGGER_SHA:0:7})
+          - **Run:** [View workflow run](${RUN_URL})
+          - **Time:** ${timestamp}
+
+          ### Failed Job Errors
+          - The cause could not be read
+
+          ### Impact
+          The cause could not be read
+
+          The sync workflow continues to fail. Please investigate.
+          EOF
+          fi
 
           if [ -n "$EXISTING_ISSUE" ]; then
             # Add comment to existing issue
-            gh issue comment "$EXISTING_ISSUE" --body "### 🔄 Sync failed again
-
-          - **Run:** [View workflow run](${RUN_URL})
-          - **Failed Jobs:** ${FAILED_JOBS}
-          - **Time:** $(date -u '+%Y-%m-%d %H:%M:%S UTC')
-
-          The sync workflow continues to fail. Please investigate."
+            gh issue comment "$EXISTING_ISSUE" --body-file "$comment_body_file"
             echo "::warning::Added comment to existing issue #$EXISTING_ISSUE"
           else
             # Create new issue
             gh issue create \
               --title "🚨 Consumer Repo Sync Failed - Action Required" \
-              --body "$issue_body" \
+              --body-file "$issue_body_file" \
               --label "sync-failure,automated,bug"
             echo "::warning::Created new sync failure issue"
           fi

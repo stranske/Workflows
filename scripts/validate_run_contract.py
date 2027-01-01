@@ -27,13 +27,15 @@ import math
 import re
 import sys
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
+from referencing.jsonschema import DRAFT202012
 
 RUN_SCHEMA_VERSION = "run-contract/v1"
 DEFAULT_ARTIFACT_NAME = "run.json"
@@ -155,6 +157,27 @@ def _validate_iso_calendar_date_field(
     return True
 
 
+def _validate_tracked_variable_dates(report: Report, document: dict[str, Any]) -> None:
+    """Calendar-check the optional tracked-variable/v1 dates that are
+    present."""
+    for field_name in ("as_of", "period_end"):
+        if field_name in document:
+            _validate_iso_calendar_date_field(report, document[field_name], field_name, field_name)
+
+
+def _day_after_one_calendar_year(start: date) -> date:
+    try:
+        return date(start.year + 1, start.month, start.day)
+    except ValueError:
+        return date(start.year + 1, 3, 1)
+
+
+def _min_annual_window_end(window_start: date) -> date:
+    if window_start.year == 9999:
+        return date(9999, 12, 31)
+    return _day_after_one_calendar_year(window_start) - timedelta(days=1)
+
+
 def _validate_fact_set_evidence_locator(
     report: Report,
     evidence: Any,
@@ -242,15 +265,50 @@ def _load_schema(schema_dir: Path, name: str) -> dict[str, Any]:
     return _load_json(schema_dir / name)
 
 
+RFC3339_DATE_TIME_RE = re.compile(
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2})T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]+)?"
+    r"(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
+)
+
+
+def _is_rfc3339_date_time(value: object) -> bool:
+    """Apply rfc3339-validator's rule without the package.
+
+    Most consumer repositories run this delivered script without that
+    optional package, so a missing provider must not stop them.
+    """
+    if not isinstance(value, str):
+        return True
+    match = RFC3339_DATE_TIME_RE.fullmatch(value.upper())
+    if match is None:
+        return False
+    try:
+        date.fromisoformat(match.group(1))
+    except ValueError:
+        return False
+    return True
+
+
+# Used only when jsonschema has no provider registered for the format.
+BUILTIN_FORMATS = {"date-time": _is_rfc3339_date_time}
+
+
 def _required_format_checker(*formats: str) -> FormatChecker:
-    """Fail closed when optional JSON Schema format implementations are absent."""
-    missing = [name for name in formats if name not in FormatChecker.checkers]
+    """Check every format, and fail closed on one that nothing implements."""
+    builtin = [
+        name for name in formats if name in BUILTIN_FORMATS and name not in FormatChecker.checkers
+    ]
+    missing = [
+        name for name in formats if name not in FormatChecker.checkers and name not in builtin
+    ]
     if missing:
         raise RuntimeError(
             f"JSON Schema format checker(s) unavailable: {', '.join(missing)}; "
             "install jsonschema rfc3339-validator rfc3986-validator"
         )
-    checker = FormatChecker(formats=formats)
+    checker = FormatChecker(formats=[name for name in formats if name not in builtin])
+    for name in builtin:
+        checker.checks(name)(BUILTIN_FORMATS[name])
     invalid_probes = {"date-time": "not-a-timestamp", "uri": "not a uri"}
     ineffective = [
         name
@@ -265,49 +323,40 @@ def _required_format_checker(*formats: str) -> FormatChecker:
     return checker
 
 
+def _schema_formats(schema: dict[str, Any] | bool) -> Iterator[str]:
+    if isinstance(schema, dict) and "format" in schema:
+        yield schema["format"]
+    for subschema in DRAFT202012.subresources_of(schema):
+        yield from _schema_formats(subschema)
+
+
 def _validator_for_schema(schema_dir: Path, name: str) -> Draft202012Validator:
     schema = _load_schema(schema_dir, name)
-    if name == "identity-map-v1.schema.json":
-        return Draft202012Validator(schema, format_checker=_required_format_checker("date-time"))
-    if name == "mosaic-core-v1.schema.json":
-        # Explicitly request the checker so a missing rfc3339-validator dependency
-        # fails instead of silently accepting malformed checked_at timestamps.
-        # Also check date format for statement as_of fields.
-        return Draft202012Validator(
-            schema, format_checker=_required_format_checker("date-time", "date")
-        )
-    if name == "document-mirror-v1.schema.json":
-        # Explicitly request URI/date-time checks so malformed resolver links and
-        # catalog timestamps cannot pass as conformant.
-        return Draft202012Validator(
-            schema,
-            format_checker=_required_format_checker("date-time", "uri"),
-        )
-    if name not in {
-        "tracked-variable-v1.schema.json",
-        "fact-set-v1.schema.json",
-        "render-store-v1.schema.json",
-    }:
-        return Draft202012Validator(schema)
-    evidence = _load_schema(schema_dir, "evidence-object-v1.schema.json")
-    if name in {"tracked-variable-v1.schema.json", "render-store-v1.schema.json"}:
-        resources = [
-            (schema["$id"], Resource.from_contents(schema)),
-            (evidence["$id"], Resource.from_contents(evidence)),
-        ]
-    else:
-        tracked_variable = _load_schema(schema_dir, "tracked-variable-v1.schema.json")
-        resources = [
-            (schema["$id"], Resource.from_contents(schema)),
-            (tracked_variable["$id"], Resource.from_contents(tracked_variable)),
-            (evidence["$id"], Resource.from_contents(evidence)),
-        ]
-    registry = Registry().with_resources(resources)
-    return Draft202012Validator(schema, registry=registry)
+    dependencies = {
+        "tracked-variable-v1.schema.json": ("evidence-object-v1.schema.json",),
+        "fact-set-v1.schema.json": (
+            "tracked-variable-v1.schema.json",
+            "evidence-object-v1.schema.json",
+        ),
+        "render-store-v1.schema.json": ("evidence-object-v1.schema.json",),
+    }
+    referenced_schemas = [_load_schema(schema_dir, ref) for ref in dependencies.get(name, ())]
+    formats = sorted(
+        {fmt for resource in [schema, *referenced_schemas] for fmt in _schema_formats(resource)}
+    )
+    registry = Registry().with_resources(
+        (resource["$id"], Resource.from_contents(resource)) for resource in referenced_schemas
+    )
+    return Draft202012Validator(
+        schema,
+        registry=registry,
+        format_checker=_required_format_checker(*formats) if formats else None,
+    )
 
 
 def _is_finite_number(value: Any) -> bool:
-    """Return True for finite JSON numbers without overflowing large integers."""
+    """Return True for finite JSON numbers without overflowing large
+    integers."""
     if isinstance(value, bool):
         return False
     if isinstance(value, int):
@@ -318,7 +367,8 @@ def _is_finite_number(value: Any) -> bool:
 
 
 def _check_document_page(document: Any, report: Report, prefix: str = "") -> None:
-    """Check document identity details that JSON Schema cannot compare or parse."""
+    """Check document identity details that JSON Schema cannot compare or
+    parse."""
     if not isinstance(document, dict):
         return
     doc_ref = document.get("document_ref")
@@ -373,7 +423,8 @@ def validate_evidence_objects(*, paths: list[Path], schema_dir: Path) -> Report:
 
 
 def validate_tracked_variables(*, paths: list[Path], schema_dir: Path) -> Report:
-    """Validate one or more tracked-variable/v1 JSON files against the schema."""
+    """Validate one or more tracked-variable/v1 JSON files against the
+    schema."""
     report = Report(repo="tracked-variable/v1")
     validator = _validator_for_schema(schema_dir, "tracked-variable-v1.schema.json")
     for path in paths:
@@ -388,6 +439,7 @@ def validate_tracked_variables(*, paths: list[Path], schema_dir: Path) -> Report
         ):
             report.fail(err.message, "/".join(str(p) for p in err.absolute_path))
         if isinstance(document, dict):
+            _validate_tracked_variable_dates(report, document)
             _check_document_page(document.get("evidence"), report, "evidence/")
     return report
 
@@ -398,7 +450,8 @@ def validate_fact_sets(
     schema_dir: Path,
     dictionary_path: Path,
 ) -> Report:
-    """Validate one or more fact-set/v1 JSON files against schema and term dictionary."""
+    """Validate one or more fact-set/v1 JSON files against schema and term
+    dictionary."""
     report = Report(repo="fact-set/v1")
     try:
         dictionary = _load_json(dictionary_path)
@@ -527,6 +580,11 @@ def validate_fact_sets(
                         "as_reported_value must be null or omitted when value is null",
                         f"{fact_prefix}as_reported_value",
                     )
+                elif value is not None and as_reported_value is None:
+                    report.fail(
+                        "as_reported_value must be a finite number or omitted when value is present",
+                        f"{fact_prefix}as_reported_value",
+                    )
 
             term_kind = term.get("kind") if isinstance(term, dict) else None
             is_period_value = term_kind == "period_value"
@@ -615,6 +673,34 @@ def validate_fact_sets(
                         f"frequency {frequency!r} must be one of {sorted(allowed_freqs)}",
                         f"{fact_prefix}frequency",
                     )
+                return_basis = fact.get("return_basis")
+                if not isinstance(return_basis, str) or return_basis not in RETURN_BASIS_VALUES:
+                    report.fail(
+                        f"return_basis {return_basis!r} must be one of "
+                        f"{sorted(RETURN_BASIS_VALUES)}",
+                        f"{fact_prefix}return_basis",
+                    )
+                currency = fact.get("currency")
+                if not isinstance(currency, str) or not CURRENCY_RE.fullmatch(currency):
+                    report.fail(
+                        "currency must match ^[A-Z]{3}$",
+                        f"{fact_prefix}currency",
+                    )
+                if (
+                    isinstance(term, dict)
+                    and term.get("canonical_unit") == "ratio_per_year"
+                    and start_ok
+                    and end_ok
+                    and isinstance(window_start, str)
+                    and isinstance(window_end, str)
+                ):
+                    min_end = _min_annual_window_end(date.fromisoformat(window_start))
+                    if date.fromisoformat(window_end) < min_end:
+                        report.fail(
+                            "annualised window_value facts need a window of at least "
+                            f"one year (GIPS); got {window_start} to {window_end}",
+                            f"{fact_prefix}window_end",
+                        )
             elif is_simulated_value:
                 _validate_simulation_record(report, fact.get("simulation"), fact_prefix)
                 # Simulators commonly report drawdown as a negative number; the
@@ -806,7 +892,8 @@ def validate_fact_sets(
 
 
 def validate_identity_maps(*, paths: list[Path], schema_dir: Path) -> Report:
-    """Validate one or more identity-map/v1 JSON files against the schema and conventions."""
+    """Validate one or more identity-map/v1 JSON files against the schema and
+    conventions."""
     report = Report(repo="identity-map/v1")
     validator = _validator_for_schema(schema_dir, "identity-map-v1.schema.json")
     for path in paths:
@@ -899,7 +986,8 @@ def validate_identity_maps(*, paths: list[Path], schema_dir: Path) -> Report:
 
 
 def validate_mirror_manifests(*, paths: list[Path], schema_dir: Path) -> Report:
-    """Validate one or more document-mirror/v1 JSON files against the schema."""
+    """Validate one or more document-mirror/v1 JSON files against the
+    schema."""
     report = Report(repo="document-mirror/v1")
     validator = _validator_for_schema(schema_dir, "document-mirror-v1.schema.json")
     for path in paths:
@@ -950,6 +1038,22 @@ def _find_entry(registry: dict[str, Any], repo: str) -> dict[str, Any] | None:
     return None
 
 
+_REQUIRED_PROPERTY_RE = re.compile(r"^'([^']+)' is a required property$")
+
+
+def _consumer_ingest_diagnostic_keyword(err: Any) -> str:
+    """Return a schema keyword label safe for CLI and report output.
+
+    Required-property messages are synthesized from declared schema property names
+    only. Other validators may embed rejected instances in ``err.message``.
+    """
+    if err.validator == "required":
+        match = _REQUIRED_PROPERTY_RE.match(err.message)
+        if match:
+            return f"required:{match.group(1)}"
+    return str(err.validator)
+
+
 def _scan_unsafe(obj: Any, report: Report, prefix: str = "") -> None:
     """Reject inline raw payloads anywhere in the envelope."""
     if isinstance(obj, dict):
@@ -970,11 +1074,12 @@ def _validate_consumer(
     entry: dict[str, Any],
     report: Report,
 ) -> Report:
-    """Consumer role: validate the document against ONE of the ingested schemas.
+    """Consumer role: validate the document against ONE of the ingested
+    schemas.
 
-    A consumer never emits a run envelope, so it is not required to satisfy the
-    full run-contract. It only proves the artifact it INGESTS conforms to the
-    satellite schema it declares.
+    A consumer never emits a run envelope, so it is not required to
+    satisfy the full run-contract. It only proves the artifact it
+    INGESTS conforms to the satellite schema it declares.
     """
     ingests = entry.get("ingests", []) or []
     if not ingests:
@@ -998,16 +1103,26 @@ def _validate_consumer(
         # to schema-validate; presence of a declared ingest is enough.
         return report
 
-    per_schema_errors: dict[str, list[str]] = {}
+    per_schema_errors: dict[str, list[tuple[str, str]]] = {}
     for token in schema_tokens:
         validator = _validator_for_schema(schema_dir, INGEST_SCHEMA_FILES[token])
-        errs = [e.message for e in validator.iter_errors(document)]
+        errs: list[tuple[str, str]] = []
+        for err in sorted(
+            validator.iter_errors(document),
+            key=lambda e: list(e.absolute_path),
+        ):
+            pointer = "/".join(str(p) for p in err.absolute_path)
+            # jsonschema error messages may echo rejected instances (including
+            # confidential evidence excerpts). Report only the validator keyword
+            # (plus safe required-property names) and JSON pointer.
+            errs.append((_consumer_ingest_diagnostic_keyword(err), pointer))
         if not errs:
             # Matched an ingested schema -> conformant.
             _scan_unsafe(document, report)
             if token == "evidence-object/v1":
                 _check_document_page(document, report)
             elif token == "tracked-variable/v1" and isinstance(document, dict):
+                _validate_tracked_variable_dates(report, document)
                 _check_document_page(document.get("evidence"), report, "evidence/")
             elif token == "fact-set/v1" and isinstance(document, dict):
                 for idx, fact in enumerate(document.get("facts", [])):
@@ -1018,13 +1133,15 @@ def _validate_consumer(
 
     # Matched none of the ingested schemas: report the closest (fewest errors).
     best = min(per_schema_errors.items(), key=lambda kv: len(kv[1]))
-    for msg in best[1]:
-        report.fail(f"ingested-as-{best[0]}: {msg}")
+    for validator_kw, pointer in best[1]:
+        loc = f"/{pointer}" if pointer else ""
+        report.fail(f"ingested-as-{best[0]}: ({validator_kw})", loc)
     return report
 
 
 def _sha256_file(path: Path) -> str:
-    """Return the SHA-256 of file bytes without loading an artifact into memory."""
+    """Return the SHA-256 of file bytes without loading an artifact into
+    memory."""
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
@@ -1035,7 +1152,8 @@ def _sha256_file(path: Path) -> str:
 def _safe_evidence_path(
     run_dir: Path, artifact: dict[str, Any], report: Report, index: int
 ) -> Path | None:
-    """Resolve one manifest evidence path without following a symlink or escaping its run."""
+    """Resolve one manifest evidence path without following a symlink or
+    escaping its run."""
     path_value = artifact.get("path")
     path_label = f"manifest.artifacts[{index}].path"
     if not isinstance(path_value, str) or not path_value or "\\" in path_value:
@@ -1193,9 +1311,9 @@ def validate_envelope(
     # --- producer / bridge: full run-contract/v1 emission validation ---
 
     # 2. Schema conformance against run-contract/v1.
-    run_schema = _load_schema(schema_dir, "run-contract-v1.schema.json")
+    run_validator = _validator_for_schema(schema_dir, "run-contract-v1.schema.json")
     for err in sorted(
-        Draft202012Validator(run_schema).iter_errors(envelope),
+        run_validator.iter_errors(envelope),
         key=lambda e: list(e.absolute_path),
     ):
         report.fail(err.message, "/".join(str(p) for p in err.absolute_path))
@@ -1228,8 +1346,8 @@ def validate_envelope(
     # 6. Manifest cross-check: every emitted artifact_id is in the manifest
     #    with a sha256, and the manifest itself validates.
     if manifest is not None:
-        manifest_schema = _load_schema(schema_dir, "artifact-manifest-v1.schema.json")
-        for err in Draft202012Validator(manifest_schema).iter_errors(manifest):
+        manifest_validator = _validator_for_schema(schema_dir, "artifact-manifest-v1.schema.json")
+        for err in manifest_validator.iter_errors(manifest):
             report.fail(f"manifest: {err.message}", "/".join(str(p) for p in err.absolute_path))
         artifacts = manifest.get("artifacts", []) if isinstance(manifest, dict) else []
         if not isinstance(artifacts, list):
@@ -1262,15 +1380,18 @@ def validate_envelope(
 
 
 def _find_participant(registry: dict[str, Any], repo: str) -> dict[str, Any] | None:
-    """Look up a participant by repo in the registry. Returns None if not found."""
+    """Look up a participant by repo in the registry.
+
+    Returns None if not found.
+    """
     return _find_entry(registry, repo)
 
 
 def _is_missing_envelope_a_failure(entry: dict[str, Any] | None) -> bool:
     """Decide whether a missing envelope should fail (True) or skip (False).
 
-    An emitting or conformant participant MUST have an envelope; all others
-    (absent, candidate, none, planned) are opt-in skip.
+    An emitting or conformant participant MUST have an envelope; all
+    others (absent, candidate, none, planned) are opt-in skip.
     """
     return entry is not None and entry.get("status") in EMITTING_STATUSES
 
@@ -1278,15 +1399,16 @@ def _is_missing_envelope_a_failure(entry: dict[str, Any] | None) -> bool:
 def missing_envelope_report(registry: dict[str, Any], repo: str, run_json: Path) -> Report:
     """Decide what a MISSING run envelope means for ``repo``.
 
-    The caller's ``emit-reference-run`` job intentionally produces nothing until
-    a repo wires its emitter ("the conformance gate will skip (opt-in)"), and
-    the registry lifecycle is planned -> emitting -> conformant. So an absent
-    envelope is a clean opt-in SKIP for every repo EXCEPT a participant that has
-    already reached an emitting/conformant status -- for those a vanished input
-    artifact is a genuine regression and must fail. This keeps the opt-in
-    contract honest (a non-participant, candidate, or not-yet-emitting producer
-    is never failed just for lacking an envelope) without silencing a real
-    regression in an active participant.
+    The caller's ``emit-reference-run`` job intentionally produces
+    nothing until a repo wires its emitter ("the conformance gate will
+    skip (opt-in)"), and the registry lifecycle is planned -> emitting
+    -> conformant. So an absent envelope is a clean opt-in SKIP for
+    every repo EXCEPT a participant that has already reached an
+    emitting/conformant status -- for those a vanished input artifact is
+    a genuine regression and must fail. This keeps the opt-in contract
+    honest (a non-participant, candidate, or not-yet-emitting producer
+    is never failed just for lacking an envelope) without silencing a
+    real regression in an active participant.
     """
     entry = _find_participant(registry, repo)
     report = Report(repo=repo, role=entry.get("role", "") if entry else "")
@@ -1579,7 +1701,8 @@ def _self_smoke(
 ) -> int:
     """Offline self-check: schemas load and the bundled fixtures behave.
 
-    Schema-only exports can omit fixtures. CI can require the full bundled set.
+    Schema-only exports can omit fixtures. CI can require the full
+    bundled set.
     """
     registry = _load_json(registry_path)
     # Load EVERY bundled schema (must be valid Draft 2020-12). Discovering them

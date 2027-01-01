@@ -5,11 +5,13 @@ const assert = require('node:assert/strict');
 const { selectDueAuthorityChallenge } = require('../keepalive_challenge_due.js');
 
 const {
+  KeepaliveStateReadError,
   parseStateComment,
   formatStateComment,
   deepMerge,
   formatTimestamp,
   createKeepaliveStateManager,
+  saveKeepaliveState,
   loadKeepaliveState,
   projectRecoveredAuthorityState,
   calculateElapsedTime,
@@ -306,6 +308,98 @@ test('loadKeepaliveState returns empty state when comment missing', async () => 
     trace: 'trace-y',
   });
   assert.deepEqual(result, { state: {}, commentId: 0, commentUrl: '' });
+});
+
+test('failed comment listing is not empty state', async () => {
+  const storedState = { trace: 'trace-y', iteration: 7, failure: { count: 2 }, switch_count: 1 };
+  const github = buildGithubStub({ comments: [{ id: 55, body: formatStateComment(storedState) }] });
+  const listComments = github.rest.issues.listComments;
+  const listError = Object.assign(new Error('GitHub API 502 Bad Gateway'), { status: 502 });
+  github.rest.issues.listComments = async () => {
+    throw listError;
+  };
+  const context = { repo: { owner: 'o', repo: 'r' } };
+
+  await assert.rejects(
+    loadKeepaliveState({ github, context, prNumber: 88, trace: 'trace-y' }),
+    (error) => {
+      assert.ok(error instanceof KeepaliveStateReadError);
+      assert.equal(error.name, 'KeepaliveStateReadError');
+      assert.equal(error.code, 'comment-list-failed');
+      assert.equal(error.cause, listError);
+      assert.equal(error.status, 502);
+      return true;
+    },
+  );
+  await assert.rejects(
+    saveKeepaliveState({
+      github,
+      context,
+      prNumber: 88,
+      trace: 'trace-y',
+      round: '1',
+      updates: { iteration: 1 },
+    }),
+    (error) => error instanceof KeepaliveStateReadError && error.name === 'KeepaliveStateReadError',
+  );
+  assert.equal(github.actions.length, 0);
+
+  github.rest.issues.listComments = listComments;
+  const recovered = await loadKeepaliveState({ github, context, prNumber: 88, trace: 'trace-y' });
+  assert.equal(recovered.commentId, 55);
+  assert.equal(recovered.state.iteration, storedState.iteration);
+  assert.deepEqual(recovered.state.failure, storedState.failure);
+  assert.equal(recovered.state.switch_count, storedState.switch_count);
+
+  const clientWithoutPaginate = {
+    actions: [],
+    rest: {
+      issues: {
+        listComments: async () => ({ data: [] }),
+        createComment: async () => {
+          clientWithoutPaginate.actions.push({ type: 'create' });
+          return { data: { id: 1 } };
+        },
+      },
+    },
+  };
+  await assert.rejects(
+    loadKeepaliveState({ github: clientWithoutPaginate, context, prNumber: 88, trace: 'trace-y' }),
+    (error) => error instanceof KeepaliveStateReadError && error.name === 'KeepaliveStateReadError',
+  );
+  assert.equal(clientWithoutPaginate.actions.length, 0);
+});
+
+test('successful zero-comment listing starts with fresh state', async () => {
+  let listCalls = 0;
+  const github = buildGithubStub({ comments: [] });
+  github.rest.issues.listComments = async () => {
+    listCalls += 1;
+    return { data: [] };
+  };
+  const context = { repo: { owner: 'o', repo: 'r' } };
+
+  const loaded = await loadKeepaliveState({ github, context, prNumber: 89, trace: 'trace-fresh' });
+  assert.equal(listCalls, 1);
+  assert.deepEqual(loaded, { state: {}, commentId: 0, commentUrl: '' });
+
+  const manager = await createKeepaliveStateManager({
+    github,
+    context,
+    prNumber: 89,
+    trace: 'trace-fresh',
+    round: '1',
+  });
+  assert.equal(listCalls, 2);
+  assert.equal(manager.commentId, 0);
+  assert.equal(manager.state.iteration, undefined);
+  assert.equal(manager.state.pr_number, 89);
+  assert.equal(github.actions.length, 0);
+
+  const saved = await manager.save({ iteration: 1 });
+  assert.equal(saved.state.iteration, 1);
+  assert.equal(github.actions.length, 1);
+  assert.equal(github.actions[0].type, 'create');
 });
 
 test('recovered authority projects generation and clears running state on trusted summary', async () => {

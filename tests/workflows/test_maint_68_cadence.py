@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from datetime import timedelta
@@ -13,6 +14,10 @@ from scripts.consumer_sync import check_consumer_sync_drift
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MAINT_68_PATH = REPO_ROOT / ".github" / "workflows" / "maint-68-sync-consumer-repos.yml"
+HEALTH_71_PATH = REPO_ROOT / ".github" / "workflows" / "health-71-sync-health-check.yml"
+_HEALTH_71_MAX_AGE_FALLBACK = re.compile(
+    r"MAX_AGE_HOURS:\s*\$\{\{\s*inputs\.max_age_hours\s*\|\|\s*(\d+)\s*\}\}"
+)
 
 _DOW_NAMES = {
     "sun": 0,
@@ -259,6 +264,46 @@ def _candidate_pr(repo: str, number: int, *, source_commit: str, plan_id: str) -
     }
 
 
+def _health_71_max_age_hours() -> tuple[int, int]:
+    doc = yaml.safe_load(HEALTH_71_PATH.read_text(encoding="utf-8"))
+    triggers = doc.get("on") if "on" in doc else doc.get(True)
+    assert isinstance(triggers, dict), "Health 71 workflow must declare an `on` mapping"
+    dispatch = triggers.get("workflow_dispatch") or {}
+    inputs = dispatch.get("inputs") or {}
+    max_age_input = inputs.get("max_age_hours") or {}
+    default_raw = max_age_input.get("default")
+    assert default_raw is not None, "Health 71 must declare workflow_dispatch max_age_hours default"
+    default_hours = int(default_raw)
+
+    text = HEALTH_71_PATH.read_text(encoding="utf-8")
+    match = _HEALTH_71_MAX_AGE_FALLBACK.search(text)
+    assert match, "Health 71 must declare MAX_AGE_HOURS fallback for workflow_dispatch input"
+    fallback_hours = int(match.group(1))
+    return default_hours, fallback_hours
+
+
+def test_health_71_age_exceeds_longest_schedule_gap() -> None:
+    doc = _load_maint_68()
+    triggers = _workflow_triggers(doc)
+    schedule_entries = triggers.get("schedule") or []
+    crons = [entry["cron"] for entry in schedule_entries if isinstance(entry, dict)]
+    assert crons, "Maint 68 workflow must declare at least one schedule cron entry"
+
+    longest_gap = _longest_weekly_schedule_gap(crons)
+    min_hours = int(longest_gap.total_seconds() // 3600) + 1
+    default_hours, fallback_hours = _health_71_max_age_hours()
+
+    assert default_hours == fallback_hours, (
+        f"Health 71 max_age_hours default ({default_hours}) must match "
+        f"MAX_AGE_HOURS fallback ({fallback_hours})"
+    )
+    assert default_hours >= min_hours, (
+        f"Health 71 max_age_hours ({default_hours}) must be at least "
+        f"one hour beyond the longest Maint 68 schedule gap ({longest_gap}, min {min_hours}h)"
+    )
+    assert fallback_hours >= min_hours
+
+
 def test_coverage_age_exceeds_longest_schedule_gap() -> None:
     doc = _load_maint_68()
     triggers = _workflow_triggers(doc)
@@ -462,34 +507,56 @@ def test_open_campaign_actions_do_not_need_a_reason() -> None:
     assert promote["outputs"]["reason"] == "promote"
     assert promote["listCalls"] == []
 
-    # 4. Exact-plan recovery / frozen-source replay (e.g. maint71 preserveFrozenCanaryRefresh
-    #    and dispatchCanaryRefresh) passes expected_plan_id and does not need urgent_reason.
-    recovery = _run_cadence_step(
-        env_overrides={**base_env, "EXPECTED_PLAN_ID": plan_id},
-        now_iso="2026-12-22T16:52:00Z",
-    )
-    assert recovery["outputs"]["allowed"] == "true"
-    assert recovery["outputs"]["reason"] == "open-campaign-expected-plan"
-    assert recovery["listCalls"] == []
-
-    # 5. Consumer base/head refresh (maint71 dispatchCanaryRefresh) passes refresh_key
-    #    and does not need urgent_reason.
-    refresh = _run_cadence_step(
-        env_overrides={**base_env, "REFRESH_KEY": "c" * 64},
-        now_iso="2026-12-22T16:52:00Z",
-    )
-    assert refresh["outputs"]["allowed"] == "true"
-    assert refresh["outputs"]["reason"] == "open-campaign-refresh-key"
-    assert refresh["listCalls"] == []
-
-    # 6. Repair/restage of a campaign whose source commit already has an open candidate PR
-    #    (e.g. requestForcedSealRestage without expected_plan_id/refresh_key) needs no reason.
     open_pr = _candidate_pr(
         "stranske/trip-planner",
         88,
         source_commit=source_sha,
         plan_id=plan_id,
     )
+
+    # 4. Exact-plan recovery / frozen-source replay (e.g. maint71 preserveFrozenCanaryRefresh
+    #    and dispatchCanaryRefresh) passes expected_plan_id: blocked without a matching open
+    #    trusted candidate PR, allowed once one exists.
+    recovery_empty = _run_cadence_step(
+        env_overrides={**base_env, "EXPECTED_PLAN_ID": plan_id},
+        now_iso="2026-12-22T16:52:00Z",
+    )
+    assert recovery_empty["outputs"]["allowed"] == "false"
+    assert recovery_empty["outputs"]["reason"] == "wait-for-schedule"
+    assert recovery_empty["outputs"]["next_scheduled_run"] == "2026-12-24T05:00:00Z"
+    assert len(recovery_empty["listCalls"]) > 0
+
+    recovery_open = _run_cadence_step(
+        env_overrides={**base_env, "EXPECTED_PLAN_ID": plan_id},
+        now_iso="2026-12-22T16:52:00Z",
+        open_prs_by_repo={"stranske/trip-planner": [open_pr]},
+    )
+    assert recovery_open["outputs"]["allowed"] == "true"
+    assert recovery_open["outputs"]["reason"] == "open-campaign-expected-plan"
+    assert any(call["repo"] == "stranske/trip-planner" for call in recovery_open["listCalls"])
+
+    # 5. Consumer base/head refresh (maint71 dispatchCanaryRefresh) passes refresh_key:
+    #    blocked without a matching open trusted candidate PR, allowed once one exists.
+    refresh_empty = _run_cadence_step(
+        env_overrides={**base_env, "REFRESH_KEY": "c" * 64},
+        now_iso="2026-12-22T16:52:00Z",
+    )
+    assert refresh_empty["outputs"]["allowed"] == "false"
+    assert refresh_empty["outputs"]["reason"] == "wait-for-schedule"
+    assert refresh_empty["outputs"]["next_scheduled_run"] == "2026-12-24T05:00:00Z"
+    assert len(refresh_empty["listCalls"]) > 0
+
+    refresh_open = _run_cadence_step(
+        env_overrides={**base_env, "REFRESH_KEY": "c" * 64},
+        now_iso="2026-12-22T16:52:00Z",
+        open_prs_by_repo={"stranske/trip-planner": [open_pr]},
+    )
+    assert refresh_open["outputs"]["allowed"] == "true"
+    assert refresh_open["outputs"]["reason"] == "open-campaign-refresh-key"
+    assert any(call["repo"] == "stranske/trip-planner" for call in refresh_open["listCalls"])
+
+    # 6. Repair/restage of a campaign whose source commit already has an open candidate PR
+    #    (e.g. requestForcedSealRestage without expected_plan_id/refresh_key) needs no reason.
     repair = _run_cadence_step(
         env_overrides=base_env,
         now_iso="2026-12-22T16:52:00Z",

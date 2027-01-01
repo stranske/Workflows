@@ -712,9 +712,11 @@ def test_scan_file_reports_unreadable_paths(
     assert guard._scan_file(path) == [f"{path}: unable to read file"]
 
 
-def test_restore_branch_snapshots_passes_api_guard() -> None:
-    """Regression: monthly audit flagged direct api.github.com at artifacts list/download URLs."""
-    path = guard.ROOT / ".github" / "scripts" / "restore_branch_snapshots.py"
-    assert path.is_file()
-    assert guard._is_target_file(path)
-    assert guard._scan_file(path) == []
+def test_only_the_pending_status_workflow_is_exempt_next_to_its_siblings() -> None:
+    """Uses the real exemption list, not the one of the fixture."""
+    workflows = guard.ROOT / "templates" / "consumer-repo" / ".github" / "workflows"
+    exempt = workflows / "agents-gate-pending.yml"
+    sibling = workflows / "agents-81-gate-followups.yml"
+    assert exempt.is_file() and sibling.is_file()
+    assert guard._is_target_file(exempt) is False
+    assert guard._is_target_file(sibling) is True

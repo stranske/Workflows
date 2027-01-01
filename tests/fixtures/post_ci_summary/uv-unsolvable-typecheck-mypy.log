@@ -1,0 +1,26 @@
+2026-12-25T06:47:43.8728660Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.13.18/x64
+2026-12-25T06:47:43.8728894Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.13.18/x64/lib
+2026-12-25T06:47:43.8729140Z   UV_PYTHON_INSTALL_DIR: /home/runner/work/_temp/uv-python-dir
+2026-12-25T06:47:43.8729614Z   INPUT_LINT: false
+2026-12-25T06:47:43.8729824Z   INPUT_FORMAT_CHECK: false
+2026-12-25T06:47:43.8730165Z   INPUT_TYPECHECK: true
+2026-12-25T06:47:43.8730377Z   INPUT_RUN_MYPY: true
+2026-12-25T06:47:43.8730591Z   INPUT_COVERAGE: false
+2026-12-25T06:47:43.8730812Z   INPUT_PYTHON_VERSION: 3.13
+2026-12-25T06:47:43.8731027Z ##[endgroup]
+2026-12-25T06:47:43.9405466Z Using Python 3.13.18 environment at: /opt/hostedtoolcache/Python/3.13.18/x64
+2026-12-25T06:47:44.1243704Z    Updating https://github.com/stranske/Workflows.git (HEAD)
+2026-12-25T06:47:46.2340350Z     Updated https://github.com/stranske/Workflows.git (9c19f13a13c404f4f9e181aeb0fcbced3136cc97)
+2026-12-25T06:47:46.3561655Z error: No solution found when resolving dependencies
+2026-12-25T06:47:46.3563319Z   cause: Because only counter-risk[dev]==0.1.0 is available and counter-risk[dev]==0.1.0 depends on types-pyyaml==6.0.12.20261220, we can conclude that all versions of counter-risk[dev] depend on types-pyyaml==6.0.12.20261220.
+2026-12-25T06:47:46.3564468Z          And because you require types-pyyaml==6.0.12.20261122 and counter-risk[dev], we can conclude that your requirements are unsatisfiable.
+2026-12-25T06:47:46.3605149Z ##[error]Process completed with exit code 1.
+2026-12-25T06:47:46.3656143Z ##[group]Run set -euo pipefail
+2026-12-25T06:47:46.3656381Z ^[[36;1mset -euo pipefail^[[0m
+2026-12-25T06:47:46.3656585Z ^[[36;1mecho "outcome=${MYPY_OUTCOME}" >> "${GITHUB_OUTPUT}"^[[0m
+2026-12-25T06:47:46.3656821Z ^[[36;1mif [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then^[[0m
+2026-12-25T06:47:46.3657004Z ^[[36;1m  {^[[0m
+2026-12-25T06:47:46.3657149Z ^[[36;1m    printf '## Mypy\n'^[[0m
+2026-12-25T06:47:46.3657345Z ^[[36;1m    printf -- '- Outcome: %s\n' "${MYPY_OUTCOME}"^[[0m
+2026-12-25T06:47:46.3657550Z ^[[36;1m  } >>"${GITHUB_STEP_SUMMARY}"^[[0m
+2026-12-25T06:47:46.3657716Z ^[[36;1mfi^[[0m

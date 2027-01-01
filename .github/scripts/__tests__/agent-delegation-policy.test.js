@@ -335,7 +335,7 @@ for (const policyPath of [
   });
 
   test(`initial selection excludes blocked pools from every selection path (${policyPath})`, () => {
-    for (const poolState of ['rate_limited', 'exhausted', 'shed']) {
+    for (const poolState of ['rate_limited', 'exhausted', 'missing_credentials']) {
       for (const selection of ['label', 'ranking', 'exploration', 'default']) {
         const decision = policy.decideNextAgent({
           ...initialOptions,
@@ -355,6 +355,41 @@ for (const policyPath of [
         assert.equal(decision.shouldSwitch, false);
         assert.deepEqual(decision.alternatives, []);
       }
+    }
+
+    // For non-exempt agents, shed still excludes the agent from every selection path.
+    const cursorRegistry = {
+      default_agent: 'cursor',
+      agents: {
+        cursor: {
+          required_secrets: ['CURSOR_API_KEY'],
+          runner_workflow: '.github/workflows/reusable-cursor-run.yml',
+          capabilities: { pr_keepalive: true },
+        },
+        claude: mockRegistry.agents.claude,
+      },
+    };
+    const cursorSecrets = { ...mockSecrets, CURSOR_API_KEY: 'present' };
+    for (const selection of ['label', 'ranking', 'exploration', 'default']) {
+      const decision = policy.decideNextAgent({
+        ...initialOptions,
+        registry: cursorRegistry,
+        secrets: cursorSecrets,
+        labels: selection === 'label' ? ['agent:auto', 'agent:cursor'] : ['agent:auto'],
+        routeWeights: {
+          capacity: { cursor: { state: 'shed' }, claude: { state: 'ok' } },
+          task_types: {
+            implement: {
+              evidence_ok: selection !== 'default',
+              ranking: [{ agent: 'cursor', posterior: 0.9 }, { agent: 'claude', posterior: 0.7 }],
+            },
+          },
+          exploration: { rate: 1, challengers: { implement: 'cursor' } },
+        },
+      });
+      assert.equal(decision.agent, 'claude', `${selection}: cursor shed`);
+      assert.equal(decision.shouldSwitch, false);
+      assert.deepEqual(decision.alternatives, []);
     }
   });
 
@@ -1153,3 +1188,350 @@ test('route-weights status: each non-fresh cause has its own status', async () =
     assert.match(line, /url=https:\/\/example\.test\/rw\.json/);
   }
 });
+
+for (const policyPath of [
+  '../agent_delegation_policy.js',
+  '../../../templates/consumer-repo/.github/scripts/agent_delegation_policy.js',
+]) {
+  const policy = require(policyPath);
+  const fullRegistry = {
+    default_agent: 'codex',
+    agents: {
+      codex: mockRegistry.agents.codex,
+      claude: mockRegistry.agents.claude,
+      cursor: {
+        required_secrets: ['CURSOR_API_KEY'],
+        runner_workflow: '.github/workflows/reusable-cursor-run.yml',
+        capabilities: { pr_keepalive: true },
+      },
+      gemini: {
+        required_secrets: ['GEMINI_OAUTH_CREDS'],
+        runner_workflow: '.github/workflows/reusable-gemini-run.yml',
+        capabilities: { pr_keepalive: true },
+      },
+    },
+  };
+  const fullSecrets = {
+    ...mockSecrets,
+    CURSOR_API_KEY: 'present',
+    GEMINI_OAUTH_CREDS: 'present',
+  };
+  const forecastNow = '2026-12-27T12:00:00Z';
+
+  test(`a pace forecast does not make an agent unavailable (${policyPath})`, () => {
+    for (const candidate of ['codex', 'claude']) {
+      for (const state of ['ok', 'warn']) {
+        const routeWeights = {
+          schema: 'orchestrator.route-weights/v1',
+          generated_at: forecastNow,
+          capacity: {
+            [candidate]: { state, pacing: { state: 'shed' } },
+            cursor: { state: 'ok' },
+            gemini: { state: 'ok' },
+          },
+          task_types: {
+            implement: {
+              evidence_ok: true,
+              ranking: [
+                { agent: candidate, posterior: 0.85 },
+                { agent: 'cursor', posterior: 0.65 },
+                { agent: 'gemini', posterior: 0.55 },
+              ],
+            },
+          },
+        };
+
+        assert.equal(policy.isAgentPoolUnavailable(routeWeights, candidate), false, `${candidate} ${state}`);
+
+        // Selection function 1a: decideNextAgent initial selection
+        const initialWeighted = policy.decideNextAgent({
+          state: { current_agent: '', iteration: 1 },
+          labels: ['agent:auto'],
+          secrets: fullSecrets,
+          registry: fullRegistry,
+          routeWeights,
+        });
+        assert.equal(initialWeighted.agent, candidate, `initial weighted ${candidate} ${state}`);
+        assert.equal(initialWeighted.delegationSource, 'route_weights');
+
+        const initialLabel = policy.decideNextAgent({
+          state: { current_agent: '', iteration: 1 },
+          labels: ['agent:auto', `agent:${candidate}`],
+          secrets: fullSecrets,
+          registry: fullRegistry,
+          routeWeights: { capacity: routeWeights.capacity },
+        });
+        assert.equal(initialLabel.agent, candidate, `initial label ${candidate} ${state}`);
+
+        // Selection function 1b: decideNextAgent rate-limit failover
+        const failover = policy.decideNextAgent({
+          state: { current_agent: 'cursor', iteration: 2, last_switch_iteration: 1 },
+          completion: { provider: 'cursor', completion: { reason: 'rate_limited' } },
+          labels: ['agent:auto'],
+          secrets: fullSecrets,
+          registry: fullRegistry,
+          routeWeights,
+        });
+        assert.equal(failover.agent, candidate, `rate-limit failover ${candidate} ${state}`);
+        assert.equal(failover.shouldSwitch, true);
+        assert.equal(failover.previousAgent, 'cursor');
+
+        // Selection function 2: selectAgentFromRouteWeights
+        const weighted = policy.selectAgentFromRouteWeights({
+          routeWeights,
+          taskType: 'implement',
+          currentAgent: '',
+          availableAgents: ['codex', 'claude', 'cursor', 'gemini'],
+          agents: fullRegistry.agents,
+        });
+        assert.equal(weighted.agent, candidate, `selectAgentFromRouteWeights ${candidate} ${state}`);
+
+        // Selection function 3: chooseAgentForIntake
+        const intake = policy.chooseAgentForIntake(
+          'implement',
+          routeWeights,
+          fullRegistry.agents,
+          { now: forecastNow },
+        );
+        assert.equal(intake.agent, candidate, `chooseAgentForIntake ${candidate} ${state}`);
+        assert.equal(intake.poolState, state);
+        assert.equal(intake.delegationSource, 'route_weights');
+      }
+    }
+
+    // For other agents, warn counts as available too; shed stays unavailable.
+    const cursorWarnWeights = {
+      schema: 'orchestrator.route-weights/v1',
+      generated_at: forecastNow,
+      capacity: { cursor: { state: 'warn' }, codex: { state: 'ok' }, claude: { state: 'ok' } },
+      task_types: {
+        implement: {
+          evidence_ok: true,
+          ranking: [
+            { agent: 'cursor', posterior: 0.9 },
+            { agent: 'codex', posterior: 0.7 },
+          ],
+        },
+      },
+    };
+    assert.equal(policy.isAgentPoolUnavailable(cursorWarnWeights, 'cursor'), false);
+    assert.equal(
+      policy.decideNextAgent({
+        state: { current_agent: '', iteration: 1 },
+        labels: ['agent:auto'],
+        secrets: fullSecrets,
+        registry: fullRegistry,
+        routeWeights: cursorWarnWeights,
+      }).agent,
+      'cursor',
+    );
+    assert.equal(
+      policy.selectAgentFromRouteWeights({
+        routeWeights: cursorWarnWeights,
+        taskType: 'implement',
+        currentAgent: '',
+        availableAgents: ['cursor', 'codex'],
+        agents: fullRegistry.agents,
+      }).agent,
+      'cursor',
+    );
+    assert.equal(
+      policy.chooseAgentForIntake('implement', cursorWarnWeights, fullRegistry.agents, { now: forecastNow }).agent,
+      'cursor',
+    );
+
+    const cursorShedWeights = {
+      ...cursorWarnWeights,
+      capacity: { cursor: { state: 'shed' }, codex: { state: 'ok' }, claude: { state: 'ok' } },
+    };
+    assert.equal(policy.isAgentPoolUnavailable(cursorShedWeights, 'cursor'), true);
+    assert.equal(
+      policy.decideNextAgent({
+        state: { current_agent: '', iteration: 1 },
+        labels: ['agent:auto'],
+        secrets: fullSecrets,
+        registry: fullRegistry,
+        routeWeights: cursorShedWeights,
+      }).agent,
+      'codex',
+    );
+    assert.equal(
+      policy.selectAgentFromRouteWeights({
+        routeWeights: cursorShedWeights,
+        taskType: 'implement',
+        currentAgent: '',
+        availableAgents: ['cursor', 'codex'],
+        agents: fullRegistry.agents,
+      }).agent,
+      'codex',
+    );
+    assert.equal(
+      policy.chooseAgentForIntake('implement', cursorShedWeights, fullRegistry.agents, { now: forecastNow }).agent,
+      'codex',
+    );
+  });
+
+  test(`capacity marks still order agents that are otherwise equal (${policyPath})`, () => {
+    const equalWarnVsOk = {
+      schema: 'orchestrator.route-weights/v1',
+      generated_at: forecastNow,
+      capacity: { codex: { state: 'warn' }, claude: { state: 'ok' } },
+      task_types: {
+        implement: {
+          evidence_ok: true,
+          ranking: [
+            { agent: 'codex', posterior: 0.75 },
+            { agent: 'claude', posterior: 0.75 },
+          ],
+        },
+      },
+    };
+    assert.equal(
+      policy.chooseAgentForIntake('implement', equalWarnVsOk, fullRegistry.agents, { now: forecastNow }).agent,
+      'claude',
+    );
+    assert.equal(
+      policy.selectAgentFromRouteWeights({
+        routeWeights: equalWarnVsOk,
+        taskType: 'implement',
+        currentAgent: '',
+        availableAgents: ['codex', 'claude'],
+        agents: fullRegistry.agents,
+      }).agent,
+      'claude',
+    );
+    assert.equal(
+      policy.decideNextAgent({
+        state: { current_agent: '', iteration: 1 },
+        labels: ['agent:auto'],
+        secrets: fullSecrets,
+        registry: fullRegistry,
+        routeWeights: equalWarnVsOk,
+      }).agent,
+      'claude',
+    );
+
+    const equalShedVsWarn = {
+      ...equalWarnVsOk,
+      capacity: { codex: { state: 'shed' }, claude: { state: 'warn' } },
+    };
+    assert.equal(
+      policy.chooseAgentForIntake('implement', equalShedVsWarn, fullRegistry.agents, { now: forecastNow }).agent,
+      'claude',
+    );
+    assert.equal(
+      policy.selectAgentFromRouteWeights({
+        routeWeights: equalShedVsWarn,
+        taskType: 'implement',
+        currentAgent: '',
+        availableAgents: ['codex', 'claude'],
+        agents: fullRegistry.agents,
+      }).agent,
+      'claude',
+    );
+
+    // Static failover alternatives without route weights also prefer ok over warn/shed.
+    const staticFailover = policy.decideNextAgent({
+      state: { current_agent: 'codex', iteration: 2, last_switch_iteration: 1 },
+      completion: { provider: 'codex', completion: { reason: 'rate_limited' } },
+      labels: ['agent:auto'],
+      secrets: fullSecrets,
+      registry: fullRegistry,
+      routeWeights: { capacity: { claude: { state: 'shed' }, cursor: { state: 'ok' }, gemini: { state: 'warn' } } },
+    });
+    assert.equal(staticFailover.agent, 'cursor');
+  });
+
+  test(`agents with unavailable pool states are skipped (${policyPath})`, () => {
+    for (const candidate of ['codex', 'claude']) {
+      for (const state of ['shed', 'exhausted', 'rate_limited', 'missing_credentials']) {
+        const routeWeights = {
+          schema: 'orchestrator.route-weights/v1',
+          generated_at: forecastNow,
+          capacity: {
+            [candidate]: { state },
+            cursor: { state: 'ok' },
+          },
+          task_types: {
+            implement: {
+              evidence_ok: true,
+              ranking: [
+                { agent: candidate, posterior: 0.9 },
+                { agent: 'cursor', posterior: 0.6 },
+              ],
+            },
+          },
+        };
+        assert.equal(policy.isAgentPoolUnavailable(routeWeights, candidate), true, `${candidate} ${state}`);
+        assert.equal(
+          policy.decideNextAgent({
+            state: { current_agent: '', iteration: 1 },
+            labels: ['agent:auto', `agent:${candidate}`],
+            secrets: fullSecrets,
+            registry: fullRegistry,
+            routeWeights,
+          }).agent,
+          'cursor',
+          `initial ${candidate} ${state}`,
+        );
+        assert.equal(
+          policy.decideNextAgent({
+            state: { current_agent: 'gemini', iteration: 2, last_switch_iteration: 1 },
+            completion: { provider: 'gemini', completion: { reason: 'rate_limited' } },
+            labels: ['agent:auto'],
+            secrets: fullSecrets,
+            registry: fullRegistry,
+            routeWeights,
+          }).agent,
+          'cursor',
+          `failover ${candidate} ${state}`,
+        );
+        assert.equal(
+          policy.selectAgentFromRouteWeights({
+            routeWeights,
+            taskType: 'implement',
+            currentAgent: '',
+            availableAgents: [candidate, 'cursor'],
+            agents: fullRegistry.agents,
+          }).agent,
+          'cursor',
+          `selectAgentFromRouteWeights ${candidate} ${state}`,
+        );
+        assert.equal(
+          policy.chooseAgentForIntake('implement', routeWeights, fullRegistry.agents, { now: forecastNow }).agent,
+          'cursor',
+          `intake ${candidate} ${state}`,
+        );
+      }
+
+      // A live rate-limit receipt skips the agent even when the published snapshot says warn.
+      const liveReceipt = {
+        provider: candidate,
+        completed_at: new Date().toISOString(),
+        completion: { reason: 'rate_limited' },
+      };
+      const withLiveReceipt = policy.decideNextAgent({
+        state: { current_agent: '', iteration: 1 },
+        completion: { provider: 'gemini', completion: { reason: 'failed' }, rate_limit_receipts: [liveReceipt] },
+        labels: ['agent:auto', `agent:${candidate}`],
+        secrets: fullSecrets,
+        registry: fullRegistry,
+        routeWeights: {
+          schema: 'orchestrator.route-weights/v1',
+          generated_at: forecastNow,
+          capacity: { [candidate]: { state: 'warn' }, cursor: { state: 'ok' } },
+          task_types: {
+            implement: {
+              evidence_ok: true,
+              ranking: [
+                { agent: candidate, posterior: 0.9 },
+                { agent: 'cursor', posterior: 0.6 },
+              ],
+            },
+          },
+        },
+      });
+      assert.equal(withLiveReceipt.agent, 'cursor', `live rate-limit receipt skips ${candidate}`);
+    }
+  });
+}

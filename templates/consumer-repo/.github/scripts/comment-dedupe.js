@@ -327,6 +327,7 @@ async function upsertAnchoredComment({
   body,
   anchorPattern = /<!--\s*maint-46-post-ci:([^>]*)-->/i,
   fallbackMarker = '<!-- maint-46-post-ci:',
+  isOwnComment = () => true,
 }) {
   // Wrap github client with rate-limit-aware retry
   let github;
@@ -398,7 +399,7 @@ async function upsertAnchoredComment({
   }
 
   const targetAnchor = extractAnchoredMetadata(commentBody, anchorPattern);
-  const existing = findAnchoredComment(comments, { anchorPattern, fallbackMarker, targetAnchor });
+  const existing = findAnchoredComment(comments.filter(isOwnComment), { anchorPattern, fallbackMarker, targetAnchor });
 
   if (isGateSummary) {
     const eventPr = context.payload?.pull_request;

@@ -64,6 +64,120 @@ env:
         github.token }}
 
 jobs:
+  publish-gate-blocker:
+    name: Publish gate blocker facts
+    if: >-
+      ${{
+        github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'pull_request'
+      }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      issues: read
+      pull-requests: write
+      statuses: read
+    env:
+      SERVICE_BOT_PAT: ${{ secrets.SERVICE_BOT_PAT }}
+      ACTIONS_BOT_PAT: ${{ secrets.ACTIONS_BOT_PAT }}
+      OWNER_PR_PAT: ${{ secrets.OWNER_PR_PAT }}
+      AGENTS_AUTOMATION_PAT: ${{ secrets.AGENTS_AUTOMATION_PAT }}
+      WORKFLOWS_APP_ID: ${{ secrets.WORKFLOWS_APP_ID }}
+      WORKFLOWS_APP_PRIVATE_KEY: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+      KEEPALIVE_APP_ID: ${{ secrets.KEEPALIVE_APP_ID }}
+      KEEPALIVE_APP_PRIVATE_KEY: ${{ secrets.KEEPALIVE_APP_PRIVATE_KEY }}
+      GH_APP_ID: ${{ secrets.GH_APP_ID }}
+      GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
+      APP_1_ID: ${{ secrets.APP_1_ID }}
+      APP_1_PRIVATE_KEY: ${{ secrets.APP_1_PRIVATE_KEY }}
+      APP_2_ID: ${{ secrets.APP_2_ID }}
+      APP_2_PRIVATE_KEY: ${{ secrets.APP_2_PRIVATE_KEY }}
+    steps:
+      - name: Checkout helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            tools/__init__.py
+            tools/ci_failure_triage.py
+            tools/post_ci_summary.py
+          sparse-checkout-cone-mode: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+
+      - name: Install API client dependencies
+        shell: bash
+        working-directory: .github/scripts
+        run: |
+          set -euo pipefail
+          if [ -d node_modules/@octokit/rest ] && [ -d node_modules/lru-cache ]; then
+            echo "@octokit dependencies already present"
+          else
+            export npm_config_ignore_scripts=true
+            NPM_INSTALL_DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/gate-blocker-npm.XXXXXX")
+            printf '%s\n' '{"private":true}' > "$NPM_INSTALL_DIR/package.json"
+            npm install --prefix "$NPM_INSTALL_DIR" --no-save --no-package-lock --location=project \
+              @octokit/rest@20.0.2 @octokit/plugin-retry@6.0.1 @octokit/plugin-paginate-rest@9.1.5 \
+              @octokit/auth-app@6.0.3 lru-cache@10.4.3
+            mkdir -p node_modules
+            cp -R "$NPM_INSTALL_DIR/node_modules/." node_modules/
+            rm -rf "$NPM_INSTALL_DIR"
+          fi
+
+      - name: Collect Gate blocker inputs
+        id: discover
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          GATE_JOB_LOGS_DIR: ${{ runner.temp }}/gate_job_logs
+          NODE_PATH: ${{ github.workspace }}/.github/scripts/node_modules
+        with:
+          script: |
+            const { prepareGateBlockerPublish } = require('./.github/scripts/maint-post-ci.js');
+            await prepareGateBlockerPublish({ github, context, core });
+
+      - name: Render gate blocker comment
+        # Also after a passing Gate: a conflict or another failed check can still block the merge.
+        if: ${{ steps.discover.outputs.head_sha != '' }}
+        id: render
+        env:
+          BLOCKER_ONLY: 'true'
+          RUNS_JSON: ${{ steps.discover.outputs.runs }}
+          HEAD_SHA: ${{ steps.discover.outputs.head_sha }}
+          COMMIT_STATUSES_JSON: ${{ steps.discover.outputs.statuses || '[]' }}
+          CHECK_RUNS_JSON: ${{ steps.discover.outputs.checks || '[]' }}
+          MERGEABLE_JSON: ${{ steps.discover.outputs.mergeable || '{}' }}
+          PR_FILES_JSON: ${{ steps.discover.outputs.pr_files_json }}
+          SOURCE_ISSUE_JSON: ${{ steps.discover.outputs.source_issue_json }}
+          GATE_STATE: ${{ steps.discover.outputs.gate_state || '' }}
+          GATE_DESCRIPTION: ${{ steps.discover.outputs.gate_description || '' }}
+        run: python -m tools.post_ci_summary
+
+      - name: Upsert gate blocker comment
+        if: ${{ steps.discover.outputs.head_sha != '' && steps.discover.outputs.pr_number != '' }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          SUMMARY_BODY: ${{ steps.render.outputs.body || '' }}
+          PR_NUMBER: ${{ steps.discover.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.discover.outputs.head_sha }}
+          NODE_PATH: ${{ github.workspace }}/.github/scripts/node_modules
+        with:
+          script: |
+            const { upsertGateBlockerComment } = require('./.github/scripts/maint-post-ci.js');
+            await upsertGateBlockerComment({
+              github,
+              context,
+              core,
+              prNumber: process.env.PR_NUMBER,
+              headSha: process.env.HEAD_SHA,
+              body: process.env.SUMMARY_BODY || '',
+            });
+
   evaluate:
     name: Evaluate keepalive loop
     if: >-
@@ -139,6 +253,73 @@ jobs:
           app_2_private_key: ${{ secrets.APP_2_PRIVATE_KEY }}
           github_token: ${{ github.token }}
 
+      - name: Handle agent:retry label
+        id: retry_label
+        if: >-
+          github.event_name == 'pull_request_target' &&
+          github.event.action == 'labeled' &&
+          github.event.label.name == 'agent:retry' &&
+          contains(github.event.pull_request.labels.*.name, 'agents:keepalive')
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            const { withRetry } = await createTokenAwareRetry({
+              github,
+              core,
+              env: process.env,
+              task: 'keepalive-gate-followups',
+              capabilities: ['issues:write'],
+            });
+            const prNumber = context.payload.pull_request.number;
+            core.info(`agent:retry label detected on PR #${prNumber} - cleaning up labels`);
+
+            try {
+              await withRetry((client) =>
+                client.rest.issues.removeLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: prNumber,
+                  name: 'agent:retry',
+                })
+              );
+              core.info('Removed agent:retry label');
+            } catch (error) {
+              if (error.message.includes('rate limit') || error.status === 403) {
+                core.warning(
+                  `⚠️ Rate limited - could not remove agent:retry label: ` +
+                    `${error.message}`
+                );
+              } else if (!error.message.includes('Label does not exist')) {
+                core.warning(`Could not remove agent:retry: ${error.message}`);
+              }
+            }
+
+            try {
+              await withRetry((client) =>
+                client.rest.issues.removeLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: prNumber,
+                  name: 'agent:rate-limited',
+                })
+              );
+              core.info('Removed agent:rate-limited label');
+            } catch (error) {
+              if (error.message.includes('rate limit') || error.status === 403) {
+                core.warning(
+                  `⚠️ Rate limited - could not remove agent:rate-limited label: ` +
+                    `${error.message}`
+                );
+              } else if (!error.message.includes('Label does not exist')) {
+                core.warning(`Could not remove agent:rate-limited: ${error.message}`);
+              }
+            }
+
+            core.info('Label cleanup complete - proceeding with keepalive evaluation');
+            core.setOutput('force_retry', 'true');
+
       - name: Compute state fingerprint
         id: fingerprint
         env:
@@ -152,7 +333,10 @@ jobs:
               ''
             }}
           GATE_CONCLUSION: ${{ github.event.workflow_run.conclusion || '' }}
-          FORCE_RETRY: ${{ github.event.inputs.force_retry || 'false' }}
+          FORCE_RETRY: >-
+            ${{ steps.retry_label.outputs.force_retry ||
+                github.event.inputs.force_retry ||
+                'false' }}
           AUTHORITY_CHALLENGE_FINGERPRINT: >-
             ${{ github.event_name == 'workflow_dispatch' &&
               github.actor == 'github-actions[bot]' &&
@@ -162,6 +346,7 @@ jobs:
             ${{ github.event_name == 'workflow_dispatch' &&
               github.actor == 'github-actions[bot]' &&
               github.event.inputs.sweep_recheck == 'true' }}
+          EXPLICIT_RETRY_LABEL: ${{ steps.retry_label.outputs.force_retry || 'false' }}
         run: |
           if [ -z "${PR_NUMBER:-}" ]; then
             {
@@ -181,6 +366,16 @@ jobs:
               else
                 echo "reason=scheduled-sweep-recheck"
               fi
+              echo "current_hash="
+              echo "prior_hash="
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "${EXPLICIT_RETRY_LABEL:-false}" = "true" ]; then
+            {
+              echo "should_run=true"
+              echo "reason=explicit-retry-label"
               echo "current_hash="
               echo "prior_hash="
             } >> "$GITHUB_OUTPUT"
@@ -339,7 +534,14 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           INPUT_PR_NUMBER: ${{ github.event.inputs.pr_number || '' }}
-          INPUT_FORCE_RETRY: ${{ github.event.inputs.force_retry || 'false' }}
+          INPUT_FORCE_RETRY: >-
+            ${{ steps.retry_label.outputs.force_retry ||
+                (github.event_name == 'pull_request_target' &&
+                 github.event.action == 'labeled' &&
+                 github.event.label.name == 'agent:retry' &&
+                 contains(github.event.pull_request.labels.*.name, 'agents:keepalive')) ||
+                github.event.inputs.force_retry ||
+                'false' }}
           INPUT_EXECUTION_PROFILE: ${{ github.event.inputs.execution_profile || '' }}
           HAS_CODEX_AUTH: ${{ secrets.CODEX_AUTH_JSON != '' }}
           HAS_CLAUDE_AUTH: ${{ secrets.CLAUDE_AUTH_JSON != '' }}
@@ -348,6 +550,7 @@ jobs:
           HAS_MUSE_AUTH: ${{ secrets.META_API_KEY != '' }}
           HAS_GEMINI_AUTH: ${{ secrets.GEMINI_OAUTH_CREDS != '' }}
           ROUTE_WEIGHTS_URL: ${{ vars.ROUTE_WEIGHTS_URL }}
+          USE_CONSOLIDATED_WORKFLOWS: ${{ vars.USE_CONSOLIDATED_WORKFLOWS || '' }}
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
@@ -476,6 +679,357 @@ jobs:
             --head-sha "$HEAD_SHA" \
             --task-progress-before "$TASK_PROGRESS_BEFORE" \
             --storage auto
+
+  user-review-test-reversal:
+    name: User-review assertion guard
+    if: >-
+      ${{ github.event_name == 'pull_request_target' &&
+          github.event.action == 'synchronize' }}
+    runs-on: ubuntu-latest
+    environment: agent-standard
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      KEEPALIVE_APP_ID: ${{ secrets.KEEPALIVE_APP_ID || '' }}
+      KEEPALIVE_APP_PRIVATE_KEY: ${{ secrets.KEEPALIVE_APP_PRIVATE_KEY || '' }}
+      WORKFLOWS_APP_ID: ${{ secrets.WORKFLOWS_APP_ID || '' }}
+      WORKFLOWS_APP_PRIVATE_KEY: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY || '' }}
+    steps:
+      - name: Checkout trusted assertion guard helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/check_test_reversal.py
+            .github/scripts/error_classifier.js
+            .github/scripts/github-api-with-retry.js
+            .github/scripts/token_load_balancer.js
+          sparse-checkout-cone-mode: false
+
+      - name: Mint KEEPALIVE_APP read token
+        id: read_keepalive_app_token
+        if: ${{ env.KEEPALIVE_APP_ID != '' && env.KEEPALIVE_APP_PRIVATE_KEY != '' }}
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        env:
+          KEEPALIVE_APP_ID: ${{ env.KEEPALIVE_APP_ID }}
+          KEEPALIVE_APP_PRIVATE_KEY: ${{ env.KEEPALIVE_APP_PRIVATE_KEY }}
+        with:
+          client-id: ${{ env.KEEPALIVE_APP_ID }}
+          private-key: ${{ env.KEEPALIVE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
+          permission-pull-requests: read
+
+      - name: Mint WORKFLOWS_APP read token
+        id: read_workflows_app_token
+        if: |
+          steps.read_keepalive_app_token.outputs.token == '' &&
+          env.WORKFLOWS_APP_ID != '' &&
+          env.WORKFLOWS_APP_PRIVATE_KEY != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        env:
+          WORKFLOWS_APP_ID: ${{ env.WORKFLOWS_APP_ID }}
+          WORKFLOWS_APP_PRIVATE_KEY: ${{ env.WORKFLOWS_APP_PRIVATE_KEY }}
+        with:
+          client-id: ${{ env.WORKFLOWS_APP_ID }}
+          private-key: ${{ env.WORKFLOWS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
+          permission-pull-requests: read
+
+      - name: Configure read-authenticated origin
+        env:
+          READ_TOKEN: >-
+            ${{ steps.read_keepalive_app_token.outputs.token ||
+                steps.read_workflows_app_token.outputs.token ||
+                secrets.AGENTS_AUTOMATION_PAT ||
+                secrets.ACTIONS_BOT_PAT ||
+                secrets.SERVICE_BOT_PAT ||
+                github.token }}
+        run: |
+          set -euo pipefail
+          git remote set-url origin "https://x-access-token:${READ_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.14'
+
+      - name: Compare reviewed assertions and reply on marked threads
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        with:
+          github-token: ${{ env.WRITE_TOKEN }}
+          script: |
+            const { execFileSync } = require('child_process');
+            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            const { withRetry } = await createTokenAwareRetry({ github, core });
+            const prNumber = Number(process.env.PR_NUMBER);
+            const headSha = String(process.env.HEAD_SHA || '');
+            const reviewMarker = '<!-- user-review:v1 -->';
+            const noticePrefix = '<!-- test-reversal-notice:v1 head=';
+
+            const { owner, repo } = context.repo;
+            const { data: pr } = await withRetry((client) => client.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: prNumber,
+            }));
+            const labels = (pr.labels || []).map((label) => label.name);
+            const hasAgentLabel = labels.some(
+              (name) => String(name || '').startsWith('agent:')
+                && name !== 'agent:needs-attention'
+                && name !== 'agent:rate-limited',
+            );
+            if (!hasAgentLabel) {
+              core.info('Skipping assertion guard: pull request has no agent routing label.');
+              return;
+            }
+
+            async function loadThreadComments(threadId, firstPage) {
+              let commentsPage = firstPage;
+              const comments = [...(commentsPage?.nodes || [])];
+              while (commentsPage?.pageInfo?.hasNextPage) {
+                const commentData = await withRetry((client) => client.graphql(
+                  `query($threadId:ID!, $cursor:String) {
+                    node(id:$threadId) {
+                      ... on PullRequestReviewThread {
+                        comments(first:50, after:$cursor) {
+                          pageInfo { hasNextPage endCursor }
+                          nodes {
+                            body
+                            pullRequestReview { commit { oid } }
+                          }
+                        }
+                      }
+                    }
+                  }`,
+                  { threadId, cursor: commentsPage.pageInfo.endCursor },
+                ));
+                commentsPage = commentData?.node?.comments;
+                if (!commentsPage) {
+                  throw new Error(`Review thread ${threadId} comment pagination failed`);
+                }
+                comments.push(...(commentsPage.nodes || []));
+              }
+              return comments;
+            }
+
+            async function listMarkedThreads() {
+              const marked = [];
+              let cursor = null;
+              let hasNextPage = true;
+              const query = `query($owner:String!, $repo:String!, $number:Int!, $cursor:String) {
+                repository(owner:$owner, name:$repo) {
+                  pullRequest(number:$number) {
+                    reviewThreads(first:100, after:$cursor) {
+                      pageInfo { hasNextPage endCursor }
+                      nodes {
+                        id
+                        isResolved
+                        comments(first:50) {
+                          pageInfo { hasNextPage endCursor }
+                          nodes {
+                            body
+                            pullRequestReview { commit { oid } }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }`;
+              while (hasNextPage) {
+                const result = await withRetry((client) => client.graphql(query, {
+                  owner,
+                  repo,
+                  number: prNumber,
+                  cursor,
+                }));
+                const connection = result?.repository?.pullRequest?.reviewThreads;
+                if (!connection) {
+                  throw new Error('Unable to read review threads for assertion guard.');
+                }
+                for (const thread of connection.nodes || []) {
+                  const comments = await loadThreadComments(thread.id, thread?.comments);
+                  const markedComment = comments.find(
+                    (comment) => String(comment?.body || '').includes(reviewMarker),
+                  );
+                  if (!markedComment) continue;
+                  const reviewedCommit = markedComment.pullRequestReview?.commit?.oid;
+                  marked.push({ id: thread.id, comments, reviewedCommit });
+                }
+                hasNextPage = connection.pageInfo?.hasNextPage;
+                cursor = connection.pageInfo?.endCursor;
+              }
+              return marked;
+            }
+
+            function alreadyNotified(thread, sha) {
+              const expected = `${noticePrefix}${sha} -->`;
+              return (thread.comments || []).some(
+                (comment) => String(comment?.body || '').includes(expected),
+              );
+            }
+
+            function buildReplyBody(payload, sha) {
+              const lines = [
+                `${noticePrefix}${sha} -->`,
+                '',
+                'An existing pytest assertion changed after the user review. Restore it and answer with the test that decides the point, or show in the linked issue where the change is asked for.',
+                '',
+              ];
+              for (const removed of payload.removed_tests || []) {
+                lines.push(`- Removed test: \`${removed}\``);
+              }
+              for (const change of payload.assertion_changes || []) {
+                const after = change.after == null ? '(gone)' : `\`${change.after}\``;
+                lines.push(
+                  `- Test \`${change.test}\`: before \`${change.before}\` after ${after}`,
+                );
+              }
+              lines.push('', `Summary: ${payload.summary}`);
+              return lines.join('\n');
+            }
+
+            const markedThreads = await listMarkedThreads();
+            if (!markedThreads.length) {
+              core.info('No <!-- user-review:v1 --> threads; skipping assertion guard.');
+              return;
+            }
+
+            const eventHeadSha = String(context.payload.pull_request.head.sha || '');
+            if (headSha !== eventHeadSha) {
+              core.warning(
+                `Assertion guard head mismatch: event ${eventHeadSha} vs env ${headSha}; skipping.`,
+              );
+              return;
+            }
+
+            const isSha = (value) => /^[0-9a-f]{40}$/i.test(String(value || ''));
+            const gitOpts = { encoding: 'utf8', stdio: 'pipe' };
+            const ensureCommit = (sha) => {
+              execFileSync('git', ['cat-file', '-e', `${sha}^{commit}`], gitOpts);
+            };
+            const fetchRef = (ref) => {
+              execFileSync('git', ['fetch', '--no-tags', 'origin', ref], gitOpts);
+            };
+            const ensureRevision = (sha) => {
+              if (!isSha(sha)) {
+                throw new Error(`Invalid commit SHA: ${sha}`);
+              }
+              try {
+                ensureCommit(sha);
+                return;
+              } catch {
+                // Fetch from the trusted base checkout remote when the object is missing.
+              }
+              const pullRef = `refs/pull/${prNumber}/head`;
+              try {
+                fetchRef(pullRef);
+                ensureCommit(sha);
+                return;
+              } catch {
+                // Fall back to fetching the commit directly on the authenticated origin.
+              }
+              fetchRef(sha);
+              ensureCommit(sha);
+            };
+
+            try {
+              ensureRevision(headSha);
+            } catch (error) {
+              core.warning(`Cannot fetch pull request head ${headSha}: ${error.message}`);
+              return;
+            }
+
+            // Group threads by their reviewed commit
+            const threadsByCommit = new Map();
+            for (const thread of markedThreads) {
+              const commit = thread.reviewedCommit;
+              if (!commit) {
+                core.warning(`Thread ${thread.id} has no reviewed commit; skipping.`);
+                continue;
+              }
+              if (!threadsByCommit.has(commit)) {
+                threadsByCommit.set(commit, []);
+              }
+              threadsByCommit.get(commit).push(thread);
+            }
+
+            if (threadsByCommit.size === 0) {
+              core.warning('No marked user-review threads with a reviewed commit.');
+              return;
+            }
+
+            // Process each commit group
+            for (const [reviewedBase, threads] of threadsByCommit) {
+              try {
+                ensureRevision(reviewedBase);
+              } catch (error) {
+                core.warning(
+                  `Cannot fetch reviewed commit ${reviewedBase} for assertion guard: ${error.message}`,
+                );
+                continue;
+              }
+
+              let payload;
+              try {
+                const output = execFileSync(
+                  'python',
+                  ['scripts/check_test_reversal.py', reviewedBase, headSha, '--json'],
+                  { encoding: 'utf8' },
+                );
+                payload = JSON.parse(output);
+              } catch (error) {
+                const exitCode = typeof error.status === 'number' ? error.status : 1;
+                const stderr = String(error.stderr || error.message || error);
+                const stdout = String(error.stdout || '');
+                if (exitCode === 1 && stdout.trim()) {
+                  payload = JSON.parse(stdout);
+                } else if (exitCode === 2) {
+                  core.warning(`Assertion guard could not parse tests for commit ${reviewedBase}: ${stderr}`);
+                  continue;
+                } else {
+                  throw error;
+                }
+              }
+
+              const removedTests = Array.isArray(payload.removed_tests) ? payload.removed_tests : [];
+              if (
+                !Number(payload.changed_assertions)
+                && removedTests.length === 0
+              ) {
+                core.info(`No assertion reversals detected for commit ${reviewedBase}.`);
+                continue;
+              }
+
+              const replyBody = buildReplyBody(payload, headSha);
+              for (const thread of threads) {
+                if (alreadyNotified(thread, headSha)) continue;
+                // The guard above blocks Node for minutes, so GitHub may have closed the idle connection.
+                // A repeated reply is harmless: same text, and alreadyNotified stops later runs.
+                await withRetry((client) => client.graphql(
+                  `mutation($input: AddPullRequestReviewThreadReplyInput!) {
+                    addPullRequestReviewThreadReply(input: $input) {
+                      comment { id }
+                    }
+                  }`,
+                  {
+                    input: {
+                      pullRequestReviewThreadId: thread.id,
+                      body: replyBody,
+                    },
+                  },
+                ), { allowNonIdempotentRetries: true, core });
+              }
+            }
 
   preflight:
     name: Verify secrets and mark agent running
@@ -839,19 +1393,6 @@ jobs:
 
   # Route to appropriate agent based on agent:* label
   # Supports: agent:codex -> CLI Codex, agent:claude -> Claude API
-  test-job:
-    name: Test job creation
-    needs: evaluate
-    if: needs.evaluate.outputs.fingerprint_should_run == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - run: |
-          echo "Test job ran!"
-            echo "Action was ${{ needs.evaluate.outputs.action }}"
-            echo "Agent was ${{ needs.evaluate.outputs.agent_type }}"
-
   run-codex:
     name: Keepalive next task (Codex)
     needs:
@@ -1347,7 +1888,13 @@ jobs:
           EVALUATE_DELEGATION_REASON: ${{ needs.evaluate.outputs.delegation_reason }}
           EVALUATE_DELEGATION_SHOULD_SWITCH: ${{ needs.evaluate.outputs.delegation_should_switch }}
           EVALUATE_TRACE: ${{ needs.evaluate.outputs.trace }}
-          FORCE_RETRY: ${{ github.event.inputs.force_retry || 'false' }}
+          FORCE_RETRY: >-
+            ${{ (github.event_name == 'pull_request_target' &&
+                 github.event.action == 'labeled' &&
+                 github.event.label.name == 'agent:retry' &&
+                 contains(github.event.pull_request.labels.*.name, 'agents:keepalive')) ||
+                github.event.inputs.force_retry ||
+                'false' }}
           AUTHORITY_CHALLENGE_FINGERPRINT: >-
             ${{ github.event_name == 'workflow_dispatch' &&
               github.actor == 'github-actions[bot]' &&
@@ -1367,6 +1914,7 @@ jobs:
               'stranske-keepalive[bot]' ||
               'agents-workflows-bot[bot]'
             }}
+          USE_CONSOLIDATED_WORKFLOWS: ${{ vars.USE_CONSOLIDATED_WORKFLOWS || '' }}
         with:
           github-token: >-
             ${{
@@ -1625,6 +2173,26 @@ jobs:
           REPORTED_MODEL: >-
             ${{ needs.run-codex.outputs.reported-model ||
                 needs.run-claude.outputs.reported-model || '' }}
+          # push_agent_changes.py: workflow_file_refused when GitHub refused a .github/workflows/
+          # file from the App and only the other changes were pushed (#6138).
+          PUSH_OUTCOME: >-
+            ${{ needs.run-codex.outputs.push-outcome ||
+                needs.run-claude.outputs.push-outcome ||
+                needs.run-cursor.outputs.push-outcome ||
+                needs.run-muse.outputs.push-outcome ||
+                needs.run-gemini.outputs.push-outcome || '' }}
+          REFUSED_FILES: >-
+            ${{ needs.run-codex.outputs.refused-files ||
+                needs.run-claude.outputs.refused-files ||
+                needs.run-cursor.outputs.refused-files ||
+                needs.run-muse.outputs.refused-files ||
+                needs.run-gemini.outputs.refused-files || '' }}
+          REFUSAL_HEAD_SHA: >-
+            ${{ needs.run-codex.outputs.refusal-head-sha ||
+                needs.run-claude.outputs.refusal-head-sha ||
+                needs.run-cursor.outputs.refusal-head-sha ||
+                needs.run-muse.outputs.refusal-head-sha ||
+                needs.run-gemini.outputs.refusal-head-sha || '' }}
           JOB_RESULT: >-
             ${{ needs.run-codex.result != 'skipped' && needs.run-codex.result ||
                 (needs.run-claude.result != 'skipped' && needs.run-claude.result ||
@@ -1646,8 +2214,16 @@ jobs:
           fi
           COMPLETION_REASON=$(node -e '
             const { classifyCompletion } = require("./.github/scripts/keepalive_loop.js");
-            process.stdout.write(classifyCompletion(process.env.SUMMARY, process.env.EXIT_CODE));
+            process.stdout.write(classifyCompletion(
+              process.env.SUMMARY, process.env.EXIT_CODE, false, process.env.PUSH_OUTCOME));
           ')
+          refused_args=()
+          if [ -n "${REFUSED_FILES:-}" ]; then
+            refused_args=(--refused-files "$REFUSED_FILES")
+            if [ -n "${REFUSAL_HEAD_SHA:-}" ]; then
+              refused_args+=(--refused-head-sha "$REFUSAL_HEAD_SHA")
+            fi
+          fi
           python -m scripts.runner_lib record-completion \
             --provider "$PROVIDER" \
             --pr-number "$PR_NUMBER" \
@@ -1660,6 +2236,7 @@ jobs:
             --task-progress-after "$TASK_PROGRESS_AFTER" \
             --requested-model "$REQUESTED_MODEL" \
             --reported-model "$REPORTED_MODEL" \
+            ${refused_args[@]+"${refused_args[@]}"} \
             --storage auto
 
   prepare:
@@ -1682,6 +2259,7 @@ jobs:
       head_sha: ${{ steps.evaluate.outputs.head_sha }}
       appendix: ${{ steps.evaluate.outputs.appendix }}
       stop_reason: ${{ steps.evaluate.outputs.stop_reason }}
+      formatter_first_waited_ms: ${{ steps.evaluate.outputs.formatter_first_waited_ms }}
       attempts: ${{ steps.evaluate.outputs.attempts }}
       max_attempts: ${{ steps.evaluate.outputs.max_attempts }}
       trigger_reason: ${{ steps.evaluate.outputs.trigger_reason }}
@@ -1710,6 +2288,8 @@ jobs:
             scripts/state_fingerprint.py
             scripts/reference_packs.py
             .github/scripts/agent_registry.js
+            .github/scripts/formatter_first_gate_wait.js
+            .github/scripts/failed_job_lines.js
             .github/agents/registry.yml
           sparse-checkout-cone-mode: false
 
@@ -1816,6 +2396,7 @@ jobs:
               agent_type: '',
               has_high_privilege: 'false',
               stop_reason: '',
+              formatter_first_waited_ms: '',
               attempts: '0',
               max_attempts: '3',
               trigger_reason: 'unknown',
@@ -1948,6 +2529,50 @@ jobs:
               per_page: 100,
             });
 
+            const {
+              failedJobNamesFromGateJobs,
+              maybeWaitForFormatterFirst,
+            } = require('./.github/scripts/formatter_first_gate_wait.js');
+            const earlyFailedJobNames = failedJobNamesFromGateJobs(jobs, isFailure);
+            if (earlyFailedJobNames.length === 0) {
+              return stop('Gate has no failing jobs', 'no_failing_jobs');
+            }
+            const formatterWait = await maybeWaitForFormatterFirst({
+              github,
+              withRetry,
+              paginateWithRetry,
+              core,
+              fs,
+              owner,
+              repo,
+              prNumber,
+              headSha,
+              gateWorkflowId: run.workflow_id,
+              failedJobNames: earlyFailedJobNames,
+              isLocalLoopOwned,
+              isAgentsPaused,
+              process,
+            });
+            if (formatterWait) {
+              outputs.formatter_first_waited_ms = String(formatterWait.waited_ms);
+              if (formatterWait.hit) {
+                return stop('formatter pushed a fix and a new Gate started', 'formatter_first');
+              }
+              if (formatterWait.eligibility_stop) {
+                const reason =
+                  formatterWait.eligibility_stop === 'autofix_disabled'
+                    ? 'autofix disabled for this pull request'
+                    : formatterWait.eligibility_stop === 'pr_not_open_after_wait'
+                      ? 'pull request no longer eligible after formatter wait'
+                      : formatterWait.eligibility_stop === 'local_loop'
+                        ? 'agents:local-loop owns this pull request'
+                        : formatterWait.eligibility_stop === 'agents_paused'
+                          ? 'agents:paused halts agent activity on this pull request'
+                          : 'could not revalidate pull request eligibility after formatter wait';
+                return stop(reason, formatterWait.eligibility_stop);
+              }
+            }
+
             // Count failed Gate executions, not unrelated follow-up workflow runs.
             const workflowFile = run.workflow_id;
             // Reduce attempts for auto-escalated PRs (they weren't agent-initiated)
@@ -2038,44 +2663,91 @@ jobs:
             outputs.attempts = String(attemptCount);
             outputs.max_attempts = String(maxAttempts);
 
+            const {
+              buildRepairAppendixLines,
+              decodeJobLogBuffer,
+              decorateFailingJobDetail,
+              isFailingJobStep,
+              isSummaryJobName,
+              sortFailedJobsForLogProcessing,
+              sortFailingJobDetailsForAppendix,
+              summarizeFailingJobDetailsForAppendix,
+            } = require('./.github/scripts/failed_job_lines.js');
+
             const failingJobs = [];
+            const failedJobNames = [];
             let triggerJob = null;
             let triggerStep = null;
-            for (const job of jobs) {
-              const conclusion = (job.conclusion || job.status || '').toLowerCase();
-              if (!isFailure(conclusion)) {
-                continue;
-              }
+            let nonSummaryLogJobsFetched = 0;
+            const failedJobsForAppendix = sortFailedJobsForLogProcessing(
+              jobs.filter((job) =>
+                isFailure((job.conclusion || job.status || '').toLowerCase())
+              )
+            );
+            for (const job of failedJobsForAppendix) {
 
               const failingSteps =
                 Array.isArray(job.steps)
                   ? job.steps
-                      .filter((step) => {
-                        const stepConclusion = (step.conclusion || step.status || '').toLowerCase();
-                        return isFailure(stepConclusion);
-                      })
+                      .filter((step) => isFailingJobStep(step))
                         .map((step) =>
                           `${step.name} (${step.conclusion || step.status || 'unknown'})`
                         )
                   : [];
 
-              const detailLines = [`- ${job.name} (${job.conclusion || job.status || 'unknown'})`];
+              let detailLines = [`- ${job.name} (${job.conclusion || job.status || 'unknown'})`];
               if (failingSteps.length > 0) {
                 detailLines.push(`  - steps: ${failingSteps.join('; ')}`);
               }
+              failedJobNames.push(String(job.name || ''));
+
+              if (!isSummaryJobName(job.name) && nonSummaryLogJobsFetched < 3) {
+                nonSummaryLogJobsFetched += 1;
+                if (!job.id) {
+                  detailLines = decorateFailingJobDetail(detailLines, {
+                    logError: 'log download unavailable',
+                  });
+                } else {
+                  // # best-effort: job log download only augments the repair appendix; gate followups proceed with job/step names.
+                  try {
+                    const { data } = await withRetry((client) =>
+                      client.rest.actions.downloadJobLogsForWorkflowRun({
+                        owner,
+                        repo,
+                        job_id: job.id,
+                      })
+                    );
+                    detailLines = decorateFailingJobDetail(detailLines, {
+                      logText: decodeJobLogBuffer(data),
+                    });
+                  } catch (error) {
+                    detailLines = decorateFailingJobDetail(detailLines, {
+                      logError: error.message,
+                    });
+                  }
+                }
+              }
               failingJobs.push(detailLines.join('\n'));
 
-              if (!triggerJob) {
+              if (!triggerJob && !isSummaryJobName(job.name)) {
                 triggerJob = job;
                 const failingStep = Array.isArray(job.steps)
-                  ? job.steps.find((step) => {
-                      const stepConclusion = (step.conclusion || step.status || '').toLowerCase();
-                      return isFailure(stepConclusion);
-                    })
+                  ? job.steps.find((step) => isFailingJobStep(step))
                   : null;
                 triggerStep = failingStep || null;
               }
             }
+
+            if (!triggerJob && failedJobsForAppendix.length > 0) {
+              triggerJob = failedJobsForAppendix[0];
+              const failingStep = Array.isArray(triggerJob.steps)
+                ? triggerJob.steps.find((step) => isFailingJobStep(step))
+                : null;
+              triggerStep = failingStep || null;
+            }
+
+            const orderedFailingJobs = sortFailingJobDetailsForAppendix(failingJobs);
+            const failureSignals = summarizeFailingJobDetailsForAppendix(orderedFailingJobs);
 
             const inferTriggerReason = (job, step) => {
               const text = [job?.name, step?.name]
@@ -2100,25 +2772,21 @@ jobs:
             outputs.trigger_job = triggerJob?.name || triggerJob?.id || '';
             outputs.trigger_step = triggerStep?.name || '';
 
-            const appendixLines = [
-              `Gate run: ${run.html_url || run.id}`,
-              `Conclusion: ${run.conclusion || run.status || 'unknown'}`,
-              `PR: #${prNumber}`,
-              `Head SHA: ${headSha}`,
-              `Autofix attempts for this head: ${attemptCount} / ${maxAttempts}`,
-              `Gate runs examined: ${gateRunsById.size}; gate attempts examined: ${gateAttemptsExamined}; attempts with failing jobs: ${attemptsWithFailingJobs}`,
-              'Fix scope: src/, tests/, tools/, scripts/, agents/, templates/, .github/',
-            ];
+            outputs.appendix = buildRepairAppendixLines({
+              metadataLines: [
+                `Gate run: ${run.html_url || run.id}`,
+                `Conclusion: ${run.conclusion || run.status || 'unknown'}`,
+                `PR: #${prNumber}`,
+                `Head SHA: ${headSha}`,
+                `Autofix attempts for this head: ${attemptCount} / ${maxAttempts}`,
+                `Gate runs examined: ${gateRunsById.size}; gate attempts examined: ${gateAttemptsExamined}; attempts with failing jobs: ${attemptsWithFailingJobs}`,
+                'Fix scope: src/, tests/, tools/, scripts/, agents/, templates/, .github/',
+              ],
+              failureSignals,
+              failingJobDetails: orderedFailingJobs,
+            }).join('\n');
 
-            if (failingJobs.length > 0) {
-              appendixLines.push('Failing jobs:', ...failingJobs);
-            } else {
-              appendixLines.push('Failing jobs: none reported.');
-            }
-
-            outputs.appendix = appendixLines.join('\n');
-
-            if (failingJobs.length === 0) {
+            if (orderedFailingJobs.length === 0) {
               return stop('Gate has no failing jobs', 'no_failing_jobs');
             }
 
@@ -2175,8 +2843,8 @@ jobs:
         id: runner_dispatch
         if: steps.evaluate.outputs.should_run == 'true'
         env:
-          GH_TOKEN: ${{ env.WRITE_TOKEN }}
-          GITHUB_TOKEN: ${{ env.WRITE_TOKEN }}
+          GH_TOKEN: ${{ secrets.SERVICE_BOT_PAT || secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.SERVICE_BOT_PAT || secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ steps.evaluate.outputs.pr_number }}
           HEAD_SHA: ${{ steps.evaluate.outputs.head_sha }}
           PROVIDER: ${{ steps.evaluate.outputs.agent_type || 'codex' }}

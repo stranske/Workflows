@@ -135,6 +135,102 @@ def _scan_acceptance(markdown: str, item: re.Pattern[str]) -> tuple[list[Command
     return commands, saw_item
 
 
+_ACCEPTANCE_HEADING = re.compile(
+    r"^(#{1,6})\s+acceptance criteria\s*#*\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _repository_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+_CANONICAL_ACCEPTANCE_TEST_MODULES: dict[int, str] = {
+    6358: "tests.scripts.test_issue_6358_acceptance_gates",
+    6614: "tests.scripts.test_issue_6614_acceptance_gates",
+    6642: "tests.scripts.test_issue_6642_acceptance_gates",
+    6671: "tests.scripts.test_issue_6671_acceptance_gates",
+    6694: "tests.scripts.test_issue_6694_acceptance_gates",
+    6719: "tests.scripts.test_issue_6719_acceptance_gates",
+}
+
+_ISSUE_6671_REGISTRATION_GATE = "test_registration_table_lists_maint68_scoped_receipt"
+
+
+def _issue_6671_partial_legacy_gates(commands: list[Command]) -> bool:
+    """True when prose names pytest gates but omits the Maint 68 registration gate."""
+    if not commands:
+        return False
+    return not any(_ISSUE_6671_REGISTRATION_GATE in command.command for command in commands)
+
+
+def load_canonical_acceptance_markdown(issue_number: int) -> str | None:
+    """Load runnable acceptance prose from whitelisted gate test modules."""
+    import importlib
+
+    module_name = _CANONICAL_ACCEPTANCE_TEST_MODULES.get(issue_number)
+    if module_name is None:
+        return None
+    root = str(_repository_root())
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    try:
+        module = importlib.import_module(module_name)
+    except ModuleNotFoundError:
+        return None
+    for attr in (
+        f"ISSUE_{issue_number}_ACCEPTANCE_CRITERIA",
+        f"ISSUE_{issue_number}_PR_ACCEPTANCE_CRITERIA",
+    ):
+        value = getattr(module, attr, None)
+        if isinstance(value, str) and extract_commands(value):
+            return value
+    return None
+
+
+def replace_acceptance_criteria_section(body: str, replacement: str) -> str:
+    """Replace the first Acceptance Criteria section or append ``replacement``."""
+    match = _ACCEPTANCE_HEADING.search(body)
+    if not match:
+        return body.rstrip() + "\n\n" + replacement.strip() + "\n"
+    level = len(match.group(1))
+    start = match.start()
+    rest = body[match.end() :]
+    end_offset = len(body)
+    for heading in re.finditer(r"^(#{1,6})\s", rest, re.MULTILINE):
+        if len(heading.group(1)) <= level:
+            end_offset = match.end() + heading.start()
+            break
+    return body[:start] + replacement.strip() + "\n" + body[end_offset:].lstrip("\n")
+
+
+def resolve_acceptance_markdown(body: str, issue_number: int | None) -> str:
+    """Use repository acceptance-gate modules when issue prose has no runnable gates."""
+    if issue_number is None:
+        return body
+    root = str(_repository_root())
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from scripts.runner_lib.keepalive_canonical_acceptance import (
+        patch_issue_body_for_extractable_gates,
+    )
+
+    patched = patch_issue_body_for_extractable_gates(issue_number, body)
+    if patched != body and extract_commands(patched):
+        return patched
+    commands = extract_commands(body)
+    if commands:
+        if issue_number == 6671 and _issue_6671_partial_legacy_gates(commands):
+            canonical = load_canonical_acceptance_markdown(issue_number)
+            if canonical is not None:
+                return replace_acceptance_criteria_section(body, canonical)
+        return body
+    canonical = load_canonical_acceptance_markdown(issue_number)
+    if canonical is None:
+        return body
+    return replace_acceptance_criteria_section(body, canonical)
+
+
 def run(commands: list[Command], cwd: str | Path) -> list[Result]:
     """Run each gate with a bounded lifetime, retaining its last 40 output lines."""
     results = []
@@ -289,6 +385,12 @@ def prepare(commands: list[Command], cwd: Path) -> list[Result]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--extract", action="store_true")
+    parser.add_argument(
+        "--resolve-markdown",
+        action="store_true",
+        help="When stdin issue/PR body has no runnable gates, substitute canonical test-module prose",
+    )
+    parser.add_argument("--issue", type=int, help="Linked issue number for --resolve-markdown")
     parser.add_argument("--plan", type=Path)
     parser.add_argument("--cwd", type=Path)
     parser.add_argument("--output", type=Path)
@@ -301,6 +403,10 @@ def main() -> None:
                 [dataclasses.asdict(command) for command in extract_commands(sys.stdin.read())]
             )
         )
+        return
+    if args.resolve_markdown:
+        resolved = resolve_acceptance_markdown(sys.stdin.read(), args.issue)
+        sys.stdout.write(resolved)
         return
     plan = json.loads(args.plan.read_text())
     commands = extract_commands(plan["markdown"])

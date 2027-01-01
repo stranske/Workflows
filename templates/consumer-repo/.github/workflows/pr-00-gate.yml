@@ -26,6 +26,9 @@ concurrency:
   group: pr-${{ github.event.pull_request.number || inputs.pr_number || github.ref_name }}-gate
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
+permissions:
+  contents: read
+
 jobs:
   resolve-pr:
     name: resolve Gate PR context
@@ -36,11 +39,24 @@ jobs:
     outputs:
       pull_request: ${{ steps.resolve.outputs.pull_request }}
     steps:
+      - name: Mint GitHub App Token
+        id: app_token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        continue-on-error: true
+        with:
+          client-id: ${{ secrets.WORKFLOWS_APP_ID || '0' }}
+          private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY || 'dummy' }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: read
+
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         id: resolve
         env:
           PR_NUMBER: ${{ inputs.pr_number }}
         with:
+          github-token: ${{ steps.app_token.outputs.token || github.token }}
+          retries: 3
           script: |
             let pr = context.payload.pull_request || null;
             const dispatchedPr = context.eventName === 'workflow_dispatch' && process.env.PR_NUMBER;
@@ -78,6 +94,9 @@ jobs:
     needs: resolve-pr
     name: detect changed files
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       doc_only: >-
         ${{ github.event_name == 'pull_request' && steps.classify.outputs.is-docs-only == 'true' }}
@@ -105,7 +124,7 @@ jobs:
       coverage: ${{ steps.python_ci_toggles.outputs.coverage || 'true' }}
       cache: ${{ steps.python_ci_toggles.outputs.cache || 'true' }}
       pytest_markers: >-
-        ${{ steps.python_ci_toggles.outputs.pytest_markers || 'not quarantine and not slow' }}
+        ${{ steps.python_ci_toggles.outputs.pytest_markers || 'not quarantine and not slow and not requires_network' }}
       workflow_changed: >-
         ${{ steps.classify.outputs.is-workflow-change
         || steps.diff.outputs.workflow_changed
@@ -181,10 +200,10 @@ jobs:
 
           if RUN_CORE:
               lint = format_check = typecheck = coverage = cache = True
-              pytest_markers = 'not quarantine and not slow'
+              pytest_markers = 'not quarantine and not slow and not requires_network'
           else:
               lint = format_check = typecheck = coverage = cache = False
-              pytest_markers = 'not quarantine and not slow'
+              pytest_markers = 'not quarantine and not slow and not requires_network'
 
           def to_str(flag: bool) -> str:
               return 'true' if flag else 'false'
@@ -287,9 +306,9 @@ jobs:
     with:
       primary-python-version: '3.14'
       coverage-python-version: '3.14'
-      python-versions: '["3.13", "3.14"]'
+      python-versions: '["3.13", "3.14", "3.15"]'
       pytest-workers: '4'
-      marker: "not quarantine and not slow"
+      marker: "not quarantine and not slow and not requires_network"
       pytest_markers: ${{ needs.detect.outputs.pytest_markers }}
       lint: ${{ needs.detect.outputs.lint == 'true' }}
       format_check: ${{ needs.detect.outputs.format_check == 'true' }}
@@ -605,7 +624,10 @@ jobs:
           set -euo pipefail
           python - <<'PYTHON' | python scripts/check_deliberate_break.py \
             --base "refs/remotes/upstream/${GATE_BASE_REF}" \
-            --head HEAD --pr-body-file /dev/stdin
+            --head HEAD --pr-body-file /dev/stdin \
+            --artifact-out gate-deliberate-break.json \
+            --pull-number "${GATE_PR_NUMBER}" \
+            --head-sha "${GATE_HEAD_SHA}"
           import json
           import os
           import sys
@@ -614,6 +636,19 @@ jobs:
           PYTHON
         env:
           GATE_BASE_REF: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).base.ref }}
+          GATE_PR_NUMBER: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).number }}
+          GATE_HEAD_SHA: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).head.sha }}
+      # The checker and its tests run from the PR head. The upload binds a report to
+      # this run for retrieval; its verdict is PR-controlled.
+      - name: Upload PR-controlled deliberate-break report
+        if: ${{ always() && steps.deliberate_break.outputs.verdict != 'SKIPPED' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gate-deliberate-break
+          path: gate-deliberate-break.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
       - name: Skip deliberate-break check
         if: ${{ hashFiles('scripts/check_deliberate_break.py') == '' }}
         run: >-
@@ -648,21 +683,41 @@ jobs:
             event.pull_request = JSON.parse(process.env.GATE_PR_JSON);
             event.number = event.pull_request.number;
             fs.writeFileSync(process.env.GITHUB_EVENT_PATH, JSON.stringify(event));
+      - name: Mint GitHub App Token
+        id: app_token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        continue-on-error: true
+        with:
+          client-id: ${{ secrets.WORKFLOWS_APP_ID || '0' }}
+          private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY || 'dummy' }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: write
+          permission-pull-requests: write
+
       - name: Apply runtime acceptance-criteria label
         env:
           PR_NUMBER: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).number }}
+          GATE_PR_JSON: ${{ needs.resolve-pr.outputs.pull_request }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
+          github-token: ${{ steps.app_token.outputs.token || secrets.ACTIONS_BOT_PAT || secrets.SERVICE_BOT_PAT || github.token }}
           script: |
             const issue_number = Number(process.env.PR_NUMBER);
+            const labelNames = (labels) =>
+              labels.map((label) => (typeof label === 'string' ? label : label.name));
+            // The resolved PR snapshot already carries the label: make zero API calls.
+            const snapshot = JSON.parse(process.env.GATE_PR_JSON || 'null');
+            if (labelNames((snapshot && snapshot.labels) || []).includes('acceptance-criteria')) {
+              return;
+            }
+            // Snapshot lacks the label: read live labels before adding it.
             const { data: issue } = await github.rest.issues.get({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number,
             });
-            const labels = issue.labels.map((label) =>
-              typeof label === 'string' ? label : label.name
-            );
+            const labels = labelNames(issue.labels);
             if (!labels.includes('acceptance-criteria')) {
               await github.rest.issues.addLabels({
                 owner: context.repo.owner,
@@ -685,6 +740,8 @@ jobs:
         fromJSON(needs.detect.outputs.run_core || 'true') &&
         fromJSON(needs.detect.outputs.docker_changed || 'false')
       }}
+    permissions:
+      contents: read
     uses: stranske/Workflows/.github/workflows/reusable-12-ci-docker.yml@main
 
   ledger-validation:
@@ -763,6 +820,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       actions: read
+      checks: read
       contents: write
       pull-requests: write
       statuses: write
@@ -770,9 +828,25 @@ jobs:
       GATE_PR_JSON: ${{ needs.resolve-pr.outputs.pull_request }}
       REQUIRED_JOB_GROUPS_JSON: ${{ vars.REQUIRED_JOB_GROUPS_JSON || '' }}
     outputs:
-      state: ${{ needs.resolve-pr.result != 'success' && 'failure' || steps.summarize.outputs.state || steps.docs_only.outputs.state || 'success' }}
+      state: >-
+        ${{
+          needs.resolve-pr.result != 'success' && 'failure' ||
+          (steps.needs_verdict.outputs.state == 'failure' && 'failure') ||
+          (steps.summarize.outputs.state == 'failure' && 'failure') ||
+          (steps.needs_verdict.outputs.state == 'pending' && 'pending') ||
+          steps.summarize.outputs.state ||
+          steps.docs_only.outputs.state ||
+          'success'
+        }}
       description: >-
-        ${{ steps.summarize.outputs.description || steps.docs_only.outputs.description || '' }}
+        ${{
+          (steps.needs_verdict.outputs.state == 'failure' && steps.needs_verdict.outputs.description) ||
+          (steps.summarize.outputs.state == 'failure' && steps.summarize.outputs.description) ||
+          (steps.needs_verdict.outputs.state == 'pending' && steps.needs_verdict.outputs.description) ||
+          steps.summarize.outputs.description ||
+          steps.docs_only.outputs.description ||
+          ''
+        }}
       cosmetic_failure: ${{ steps.summarize.outputs.cosmetic_failure || 'false' }}
       failure_checks: ${{ steps.summarize.outputs.failure_checks || '' }}
       format_failure: ${{ steps.summarize.outputs.format_failure || 'false' }}
@@ -794,6 +868,77 @@ jobs:
         run: |
           echo 'Gate PR metadata resolution failed; no helper execution or positive Gate verdict is permitted.' >&2
           exit 1
+      - name: Evaluate upstream job results
+        id: needs_verdict
+        if: ${{ always() && needs.resolve-pr.result == 'success' }}
+        env:
+          NEEDS_RESULTS: |
+            resolve-pr=${{ needs.resolve-pr.result }}
+            detect=${{ needs.detect.result }}
+            environment-gate=${{ needs.environment-gate.result }}
+            python-ci=${{ needs.python-ci.result }}
+            docs-guard=${{ needs.docs-guard.result }}
+            docker-smoke=${{ needs.docker-smoke.result }}
+            github-scripts-tests=${{ needs.github-scripts-tests.result }}
+            issue-consistency=${{ needs.issue-consistency.result }}
+            test-quality=${{ needs.test-quality.result }}
+            acceptance-criteria-label=${{ needs.acceptance-criteria-label.result }}
+            ledger-validation=${{ needs.ledger-validation.result }}
+            generated-delivery-seal=${{ needs.generated-delivery-seal.result }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          raw = os.environ.get("NEEDS_RESULTS") or ""
+          failed_jobs: list[str] = []
+          cancelled_jobs: list[str] = []
+          seen_jobs = 0
+          for line in raw.splitlines():
+              stripped = line.strip()
+              if not stripped:
+                  continue
+              job_name, sep, result = stripped.partition("=")
+              job_name = job_name.strip()
+              if not sep or not job_name:
+                  raise SystemExit(f"Invalid NEEDS_RESULTS entry: {line!r}")
+              seen_jobs += 1
+              normalized = result.strip().lower()
+              if normalized in ("success", "skipped"):
+                  continue
+              if normalized == "cancelled":
+                  cancelled_jobs.append(job_name)
+              else:
+                  failed_jobs.append(job_name)
+
+          if seen_jobs == 0:
+              raise SystemExit("NEEDS_RESULTS must contain at least one job result")
+
+          if failed_jobs:
+              state = "failure"
+              label = "Gate job failed" if len(failed_jobs) == 1 else "Gate jobs failed"
+              description = f"{label}: {', '.join(failed_jobs)}."
+          elif cancelled_jobs:
+              state = "pending"
+              label = (
+                  "Gate job cancelled"
+                  if len(cancelled_jobs) == 1
+                  else "Gate jobs cancelled"
+              )
+              description = f"{label}: {', '.join(cancelled_jobs)}; waiting for rerun."
+          else:
+              state = "success"
+              description = ""
+
+          safe_description = description.replace("\r", " ").replace("\n", " ")
+          output_path = os.environ.get("GITHUB_OUTPUT")
+          if output_path:
+              with Path(output_path).open("a", encoding="utf-8") as handle:
+                  handle.write(f"state={state}\n")
+                  handle.write(f"description={safe_description}\n")
+                  handle.write(f"failed_jobs={','.join(failed_jobs)}\n")
+                  handle.write(f"cancelled_jobs={','.join(cancelled_jobs)}\n")
+          PY
       # Mint GitHub App token early to use for API calls (avoids rate limits)
       - name: Mint GitHub App Token
         id: app_token
@@ -854,14 +999,19 @@ jobs:
         id: docs_only
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
+          NEEDS_VERDICT_STATE: ${{ steps.needs_verdict.outputs.state || '' }}
           REASON: ${{ needs.detect.outputs.reason || 'docs_only' }}
         with:
           script: |
+            // A failed or cancelled Gate job must not get fast-pass success.
+            if (process.env.NEEDS_VERDICT_STATE && process.env.NEEDS_VERDICT_STATE !== 'success') {
+              return;
+            }
             const { handleDocsOnlyFastPass } = require('./.github/scripts/gate-docs-only.js');
             await handleDocsOnlyFastPass({ core, reason: process.env.REASON });
 
       - name: Ensure docs-only fast-pass comment
-        if: needs.detect.outputs.doc_only == 'true'
+        if: needs.detect.outputs.doc_only == 'true' && steps.needs_verdict.outputs.state == 'success'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           COMMENT_BODY: ${{ steps.docs_only.outputs.comment_body }}
@@ -881,7 +1031,7 @@ jobs:
             });
 
       - name: Remove docs-only fast-pass comment when not needed
-        if: needs.detect.outputs.doc_only != 'true'
+        if: needs.detect.outputs.doc_only != 'true' || steps.needs_verdict.outputs.state != 'success'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           MARKER: ${{ steps.docs_only.outputs.marker }}
@@ -900,6 +1050,9 @@ jobs:
       - name: Discover Gate workflow runs
         id: gather
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          # This job is still running while it renders; do not report it.
+          GATE_SELF_JOB_NAME: summary
         with:
           script: |
             const { discoverWorkflowRuns } = require('./.github/scripts/maint-post-ci.js');
@@ -1008,6 +1161,10 @@ jobs:
           DELIVERY_SEAL_RESULT: ${{ needs.generated-delivery-seal.result || 'success' }}
           DOCKER_CHANGED: ${{ needs.detect.outputs.docker_changed || 'false' }}
           COVERAGE_ENABLED: ${{ needs.detect.outputs.coverage || 'true' }}
+          NEEDS_VERDICT_STATE: ${{ steps.needs_verdict.outputs.state || '' }}
+          NEEDS_VERDICT_DESCRIPTION: ${{ steps.needs_verdict.outputs.description || '' }}
+          NEEDS_FAILED_JOBS: ${{ steps.needs_verdict.outputs.failed_jobs || '' }}
+          NEEDS_CANCELLED_JOBS: ${{ steps.needs_verdict.outputs.cancelled_jobs || '' }}
         run: |
           python - <<'PY'
           import json
@@ -1138,10 +1295,35 @@ jobs:
             core.setOutput('applied', 'true');
 
       - name: Prepare summary body
+        # Render after a failed step too, so a red Gate still explains itself.
+        if: ${{ always() && needs.resolve-pr.result == 'success' }}
         id: summary_body
         run: |
           python -m tools.post_ci_summary
         env:
+          COMMIT_STATUSES_JSON: ${{ steps.gather.outputs.statuses || '[]' }}
+          CHECK_RUNS_JSON: ${{ steps.gather.outputs.checks || '[]' }}
+          MERGEABLE_JSON: ${{ steps.gather.outputs.mergeable || '{}' }}
+          # The Gate / gate status is written after this step; use the verdict
+          # computed above instead of the earlier status.
+          GATE_STATE: >-
+            ${{
+              (steps.needs_verdict.outputs.state == 'failure' && 'failure') ||
+              (steps.summarize.outputs.state == 'failure' && 'failure') ||
+              (steps.needs_verdict.outputs.state == 'pending' && 'pending') ||
+              steps.summarize.outputs.state ||
+              steps.docs_only.outputs.state ||
+              ''
+            }}
+          GATE_DESCRIPTION: >-
+            ${{
+              (steps.needs_verdict.outputs.state == 'failure' && steps.needs_verdict.outputs.description) ||
+              (steps.summarize.outputs.state == 'failure' && steps.summarize.outputs.description) ||
+              (steps.needs_verdict.outputs.state == 'pending' && steps.needs_verdict.outputs.description) ||
+              steps.summarize.outputs.description ||
+              steps.docs_only.outputs.description ||
+              ''
+            }}
           PYTHONPATH: ${{ github.workspace }}
           RUNS_JSON: ${{ steps.gather.outputs.runs || '[]' }}
           HEAD_SHA: >-
@@ -1436,9 +1618,19 @@ jobs:
         env:
           RESOLVER_RESULT: ${{ needs.resolve-pr.result }}
           STATE: >-
-            ${{ steps.summarize.outputs.state || steps.docs_only.outputs.state || 'pending' }}
+            ${{
+              (steps.needs_verdict.outputs.state == 'failure' && 'failure') ||
+              (steps.summarize.outputs.state == 'failure' && 'failure') ||
+              (steps.needs_verdict.outputs.state == 'pending' && 'pending') ||
+              steps.summarize.outputs.state ||
+              steps.docs_only.outputs.state ||
+              'pending'
+            }}
           DESCRIPTION: >-
             ${{
+              (steps.needs_verdict.outputs.state == 'failure' && steps.needs_verdict.outputs.description) ||
+              (steps.summarize.outputs.state == 'failure' && steps.summarize.outputs.description) ||
+              (steps.needs_verdict.outputs.state == 'pending' && steps.needs_verdict.outputs.description) ||
               steps.summarize.outputs.description ||
               steps.docs_only.outputs.description ||
               'Gate status pending'
@@ -1453,15 +1645,60 @@ jobs:
             // authoritative PR metadata. Only a refusal status is permitted;
             // no checkout/helper, mutable PR write or positive verdict follows.
             if (process.env.RESOLVER_RESULT !== 'success') {
-              await github.rest.repos.createCommitStatus({
-                ...context.repo,
-                sha: context.payload.pull_request?.head?.sha ?? context.sha,
-                state: 'failure',
-                context: 'Gate / gate',
-                description: 'Gate PR metadata resolution did not succeed',
-                target_url: process.env.TARGET_URL,
-              });
-              throw new Error('Gate PR metadata resolution did not succeed');
+              const sha = context.payload.pull_request?.head?.sha ?? context.sha;
+              const refusalDescription = 'Gate PR metadata resolution did not succeed';
+              try {
+                await github.rest.repos.createCommitStatus({
+                  ...context.repo,
+                  sha,
+                  state: 'failure',
+                  context: 'Gate / gate',
+                  description: refusalDescription,
+                  target_url: process.env.TARGET_URL,
+                });
+              } catch (error) {
+                const responseHeaders = error?.response?.headers || error?.headers || {};
+                const responseMessage = error?.response?.data?.message || '';
+                const hitRateLimit =
+                  error?.status === 429 ||
+                  (error?.status === 403 &&
+                    (/rate limit|abuse/i.test(error?.message || '') ||
+                      /rate limit|abuse/i.test(responseMessage) ||
+                      String(responseHeaders['x-ratelimit-remaining']) === '0' ||
+                      responseHeaders['retry-after'] != null));
+                const pullRequest = context.payload.pull_request;
+                const headRepo = pullRequest?.head?.repo?.full_name;
+                const baseRepo = pullRequest?.base?.repo?.full_name;
+                const isForkPullRequest = Boolean(
+                  headRepo && baseRepo && headRepo !== baseRepo,
+                );
+                const readOnlyForkToken =
+                  error?.status === 403 && isForkPullRequest && !hitRateLimit;
+                if (hitRateLimit) {
+                  core.warning(
+                    'Rate limit prevented Gate from updating the commit status for ' +
+                      `${sha}; leaving existing status untouched.`,
+                  );
+                } else if (readOnlyForkToken) {
+                  core.warning(
+                    `Fork pull request from ${headRepo}: the workflow token is ` +
+                      "read-only, so the 'Gate / gate' commit status could not be " +
+                      `written (${error.message}). Gate verdict for ${sha} is ` +
+                      `'failure': ${refusalDescription}.`,
+                  );
+                  await core.summary
+                    .addHeading('Gate verdict (fork pull request)', 3)
+                    .addRaw(
+                      'The `Gate / gate` commit status could not be written for ' +
+                        `\`${sha}\` because a pull request from a fork receives a ` +
+                        `read-only token. Gate verdict: **failure** \u2014 ${refusalDescription}`,
+                    )
+                    .write();
+                } else {
+                  throw error;
+                }
+              }
+              throw new Error(refusalDescription);
             }
             // # best-effort: this ancillary API failure is logged; reconciliation or the primary workflow result remains authoritative.
             const retryScript = './.github/scripts/github-api-with-retry.js';

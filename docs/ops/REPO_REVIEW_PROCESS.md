@@ -252,6 +252,110 @@ from the evaluator's cycle-bound approved count.
 
 The `docs/reports/repo-review/` directory is ephemeral output and is ignored by git.
 
+## Product User Sessions
+
+The weekly review reads the products; a product user session uses one. On 2026-12-24
+agents used eight products as their owner would, with their own inputs and the right
+answers worked out separately. All eight gave a wrong or missing result, nearly always
+with exit code 0 and no warning, and the review's queue had not listed the main faults.
+The session complements the weekly review; it does not replace it.
+
+Roster and policy live in `config/product_user_sessions.json`: the 15 product
+repositories (the active registry repos except `stranske/Workflows` and
+`stranske/Orchestrator`), each with `last_session` (`null` when never used) and
+`pinned_commit` (historical field; `run` always fetches the current commit of the
+default branch), plus `enabled`, `interval_days` (28), `max_products_per_run` (3)
+and `stop_rule`. Attempt history (start, end, date, commit, result, reason and queue
+file) is written by the parent process under an exclusive lock to
+`docs/reports/repo-review/product-sessions.json`, which is the default state file
+for `run`, `next` and `report`.
+
+After `repo_review_coordinator.py` finishes `run()` (whatever its exit code),
+`main()` starts `python scripts/product_user_session.py run --output-dir <output-dir>`
+as one subprocess with a 90-minute timeout. The coordinator's exit code stays as it
+was, and `--repos` skips this step (logging why). A full review started by hand runs
+the sessions that are due, no more than the weekly run would. `repo_review_notify.py`
+prints the last line of `report` in the owner's weekly packet (or
+`product sessions: not recorded`); because notify runs before `main()` launches the
+current week's sessions, each week's packet shows the sessions from the week before.
+
+What `scripts/product_user_session.py run --output-dir D` does for each product from
+`due_products` (side by side, 30 minutes per agent, no capacity-wait deferral):
+
+1. `due_products` puts `stop_rule.products` first until each has a finished session
+   on or after `stop_rule.decided` or is `not measured` (fewest attempts first); the
+   28-day interval applies only after that, and attempts, failures and sessions before
+   `stop_rule.decided` do not count. `python scripts/product_user_session.py next`
+   prints the due products or `0 products due` with the reason when none are due.
+2. For each due product, `run` fetches the current commit of the default branch once
+   (not `pinned_commit`), clones it into a fresh folder, and installs what the product
+   needs. A failed install ends the attempt with the reason `environment`.
+3. The user agent gets `docs/ops/PRODUCT_USER_SESSION_PROMPT.md` (with the absolute
+   path to `scripts/product_user_session.py` filled in and a progress file passed in
+   `progress_files`) through `invoke_agent` with capacity waiting switched off (a
+   capacity limit ends the attempt with the reason `capacity`). In the scratch clone,
+   with invented data, no network service and no real records, it reads only the
+   README and linked user documents (never issues or reviews), writes scenarios and
+   expected results before the first run, varies one input at a time, appends a line to
+   the progress file after each scenario, and records each wrong or missing result as
+   a claim in a `product-user-session/v1` file with `scenarios_run >= 1`.
+4. `run` validates the session file with `check` (refusing sessions with zero run
+   scenarios or incomplete claims), then starts a second tester from a different agent
+   family with `docs/ops/PRODUCT_SECOND_TESTER_PROMPT.md` in a second fresh clone at
+   the same commit and a stripped session file holding only `repo`, `commit`, `date`
+   and `claims`. It tries to disprove each claim with its own input and records
+   `confirmed`, `partly_confirmed` (with `confirmed_part`) or `refuted`, plus
+   `intended_by` (`path:line` or `null`).
+5. `run` validates the pair with `check` and writes review items with `queue` in the
+   uploader's queue format (`issues` list, quality-checked). It leaves out claims the
+   second tester did not confirm, claims a document declares intended, and claims
+   matching an open issue (per-item marker, exact title, or an issue citing the same
+   file with at least half of the claim's distinctive title words). A partly confirmed
+   claim is queued as its confirmed part only. A claim matching only a closed issue is
+   kept, because it reproduced again: the item names the closed issue in its title and
+   body, so the uploader's marker and exact-title checks do not treat it as already
+   filed. Reasons for every left-out claim are kept in the queue file's `left_out` list.
+6. At the limit of a session, `run` terminates its install and agent processes before
+   recording the attempt as failed. A second `run` that finds the lock taken exits
+   immediately with that reason.
+7. Confirmed items reach GitHub through the same `scripts/upload_repo_review_issues.py
+   --top-up` job that files the approved review queue. That mode reads finished session
+   queue files from `product-sessions.json`, shares the per-product limit of two open
+   repo-review issues, and is blocked by the approved queue's intake hold, upload
+   permission, and scope conflicts—not by a separate `--queue` upload.
+
+`python scripts/product_user_session.py report` (reading
+`docs/reports/repo-review/product-sessions.json` by default, or explicit `--queue`
+files) prints products used, claims, confirmed, already known (matched an open issue),
+new (queued), filed (an issue carries the item's marker) and closed with a merged pull
+request, per product and in total, followed by the stop-rule result.
+
+**Stop rule.** The owner decided on 2026-12-24 that the six products not yet used go first
+(Doc-Lineage, Fine-Art-Archive, learning-management-system, Manager-Database, Ready,
+trip-planner). For the stop rule `report` counts the first finished session of each
+named product on or after `stop_rule.decided`. After three failed attempts (`capacity`
+does not count), a product is `not measured`: it counts as 0 new faults and `report`
+names it with its last reason so it cannot block the verdict. When only `capacity`
+holds a product back, `report` says `waiting for capacity since <date>` and the next
+review tries again. Sessions continue monthly only if those six give at least 4 new
+confirmed faults (`stop_rule.min_new_confirmed_faults`); a fault that reproduced after
+its issue closed counts as new. `report` prints `pass: continue monthly`, `pending`
+while some of the six are unresolved, or
+`below the pass number: sessions stopped until stop_rule.decided changes`.
+
+**Switching it off.** Sessions stop automatically when the stop rule fails: `report`
+prints `below the pass number: sessions stopped until stop_rule.decided changes`, and
+`next` prints `0 products due (below the pass number: sessions stopped until stop_rule.decided changes)`
+so `run` starts nothing until `stop_rule.decided` is updated to a later date. To
+switch sessions off manually at any time, set `"enabled": false` in
+`config/product_user_sessions.json` (`next` prints `0 products due (switched off: enabled is false)`
+and `run` starts no session). Setting `"enabled": true` resumes (and updating
+`stop_rule.decided` starts a fresh stop-rule window). Passing `--repos` to
+`repo_review_coordinator.py` skips product user sessions for that focused run.
+
+Measured cost on 2026-12-24: 3 to 18 minutes and about 100,000 to 300,000 tokens per
+product, plus the second tester.
+
 ## Local Signals
 
 Local changes are split by how they affect the review:
@@ -447,6 +551,50 @@ materialize held work by ignoring the new metadata. The uploader refuses `--appl
 operation. Preserve the owner's hold until explicitly released; approval and intake
 authority are separate decisions. Dry-run remains read-only. No weekly review or
 reconciliation uploads issues automatically.
+
+## Automatic top-up filing (product repositories)
+
+`config/repo_review_feedback.json` may declare a `top_up` block with `target` (open
+repo-review issues per repository) and `repositories` (fleet slug list). The
+uploader's `--top-up` mode counts **open** issues that embed the
+`<!-- repo-review-item: … -->` marker, then files eligible approved queue items
+in candidate-priority order until each listed repository reaches the target. It
+skips `priority:low` items, audit-scope candidates, deadlock-derived items, and
+items whose tasks name only paths under `tests/`, `docs/`, or `*.md` files. In
+this mode deduplication uses marker and exact-title matches only; semantic
+near-duplicates are reported to stdout but still filed. Progress prints one line
+per repository (`open`, `target`, `filed_now`, `agreed_left`); repositories with
+no remaining eligible work end with `0 agreed items left to file`.
+
+Run a dry run first, then apply with the weekly approved queue and ledger paths:
+
+```bash
+python scripts/upload_repo_review_issues.py \
+  --queue docs/reports/repo-review/approved-issue-queue.json \
+  --feedback config/repo_review_feedback.json \
+  --ledger docs/reports/repo-review/approval-ledger.json \
+  --top-up
+
+python scripts/upload_repo_review_issues.py ... --top-up --apply
+```
+
+`--top-up --apply` still refuses queues when `intake_hold.active` is true,
+`upload_allowed` is false, or `approval_scope_conflicts` is unresolved, before
+any GitHub mutation; it validates issue bodies like the ordinary upload path.
+Filed items are recorded
+in the approval ledger only after GitHub creation succeeds. Unfiled ledger rows
+for top-up repositories are replaced each cycle rather than preserved across
+regeneration. A later approval whose scope differs from an item top-up already
+filed is recorded in `approval_scope_conflicts`, not dropped. Repeated slugs in
+`top_up.repositories` are counted once.
+
+Overlapping `--top-up --apply` runs are unsupported: each run reads the open
+count before filing, so two concurrent runs can file past `target`. Run one at
+a time (the scheduled job is the only writer).
+
+To stop automatic top-up for a repository, remove it from `top_up.repositories`
+(and commit the config change). To pause the entire mode, clear the repository
+list or remove the `top_up` block.
 
 Unresolved approved-scope conflicts are a separate materialization hold: they
 keep `upload_allowed` false and `issues` empty even after the intake hold is

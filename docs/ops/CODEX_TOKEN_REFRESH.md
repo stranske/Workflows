@@ -118,7 +118,7 @@ If multiple CI runs happen simultaneously near token expiration, one may succeed
 After updating the secret, trigger a fast test run:
 
 ```bash
-gh workflow run "Health 46 Codex Auth Check" --repo stranske/YOUR_REPO
+gh workflow run "Health 46 Codex Auth Check" --repo stranske/Workflows
 ```
 
 Check the job summary confirms the new expiration date.

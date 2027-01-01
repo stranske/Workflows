@@ -13,11 +13,6 @@ on:
         required: false
         type: string
         default: ""
-      trigger_reason:
-        description: "Why this measurement was dispatched"
-        required: false
-        type: string
-        default: "manual"
 
 permissions:
   actions: read
@@ -54,6 +49,7 @@ jobs:
             const fs = require('fs');
             const { collectRunWindow } = require('./.github/scripts/dependency_sync_run_window.js');
             const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            const { collectOpenRenovateGuardFreshEval } = require('./.github/scripts/dependency_sync_open_renovate_guard_fresh_eval.js');
             const { github: api, paginateWithRetry, withRetry } = await createTokenAwareRetry({
               github, core, env: process.env,
               task: 'health-83-dependency-sync-efficiency',
@@ -145,13 +141,18 @@ jobs:
                 collectionFailures.push(`${owner}/${name}: workflow runs: ${error.message}`);
               }
             }
+            const { results: openRenovateGuardFreshEval, scanComplete: guardScanComplete } = await collectOpenRenovateGuardFreshEval({
+              repos, withRetry, paginateWithRetry, collectionFailures,
+              listCommitStatusesForRef: api.rest.repos.listCommitStatusesForRef,
+            });
             fs.writeFileSync('dependency-sync-efficiency-input.json', JSON.stringify({
               period: {kind: 'trailing-7-day-window', start: windowStart.toISOString(), end: windowEnd.toISOString()},
-              collection: {history_complete: false, window_complete: collectionFailures.length === 0, failures: collectionFailures, limitations: ['Pull requests and workflow runs are paginated for the explicit trailing seven-day reporting window; workflow-run queries subdivide dense time intervals before the filtered API ceiling. Collection failures make window_complete false; all-time GitHub history is intentionally not collected.', 'Stable-delivery timeline events are paginated for each stable PR observed in the reporting window; unavailable events remain explicit failures.']},
+              collection: {history_complete: false, window_complete: collectionFailures.length === 0, failures: collectionFailures, guard_scan_complete: guardScanComplete, limitations: ['Pull requests and workflow runs are paginated for the explicit trailing seven-day reporting window; workflow-run queries subdivide dense time intervals before the filtered API ceiling. Collection failures make window_complete false; all-time GitHub history is intentionally not collected.', 'Stable-delivery timeline events are paginated for each stable PR observed in the reporting window; unavailable events remain explicit failures.', 'Guard status scans are paginated for each PR; incomplete scans cannot render as measured zero.']},
               // Every repository read this run, so a repo with zero Renovate PRs reports 0
               // rather than disappearing from the Renovate-liveness row.
               repos,
               pulls, workflow_runs, timeline_events,
+              open_renovate_guard_fresh_eval: openRenovateGuardFreshEval,
             }, null, 2));
 
       - name: Calculate advisory SLOs
@@ -177,6 +178,7 @@ jobs:
           script: |
             const fs = require('fs');
             const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            const { updateTrackerIssueBody } = require('./.github/scripts/health-83-tracker-summary.js');
             const { paginateWithRetry, withRetry } = await createTokenAwareRetry({
               github, core, env: process.env,
               task: 'health-83-dependency-sync-efficiency',
@@ -189,9 +191,23 @@ jobs:
             }
             const marker = `dependency-sync-efficiency:v1 fingerprint=${process.env.FINGERPRINT}`;
             const comments = await paginateWithRetry(github.rest.issues.listComments, {owner: context.repo.owner, repo: context.repo.repo, issue_number: tracker, per_page: 100});
-            const latestHealth83 = [...comments].reverse().find((comment) => comment.body.includes('dependency-sync-efficiency:v1 fingerprint='));
-            if (!latestHealth83?.body.includes(marker)) {
-              await withRetry((client) => client.rest.issues.createComment({owner: context.repo.owner, repo: context.repo.repo, issue_number: tracker, body: `<!-- ${marker} -->\n${fs.readFileSync('dependency-sync-efficiency.md', 'utf8')}`}));
+            const latestHealth83 = [...comments].reverse().find((comment) => (comment.body || '').includes('dependency-sync-efficiency:v1 fingerprint='));
+            let newestReportUrl = latestHealth83?.html_url || '';
+            const reportBody = `<!-- ${marker} -->\n${fs.readFileSync('dependency-sync-efficiency.md', 'utf8')}`;
+            if (!latestHealth83?.body?.includes(marker)) {
+              // Result changed (state, breach flag or collection status): post a new report.
+              const created = await withRetry((client) => client.rest.issues.createComment({owner: context.repo.owner, repo: context.repo.repo, issue_number: tracker, body: reportBody}));
+              newestReportUrl = created?.data?.html_url || newestReportUrl;
+            } else if (latestHealth83.body !== reportBody) {
+              // Same result, only numbers or window moved: edit the latest report in place.
+              await withRetry((client) => client.rest.issues.updateComment({owner: context.repo.owner, repo: context.repo.repo, comment_id: latestHealth83.id, body: reportBody}));
+            }
+            const report = JSON.parse(fs.readFileSync('dependency-sync-efficiency.json', 'utf8'));
+            const { data: issue } = await withRetry((client) => client.rest.issues.get({owner: context.repo.owner, repo: context.repo.repo, issue_number: tracker}));
+            const currentBody = issue.body || '';
+            const updatedBody = updateTrackerIssueBody(currentBody, report, { reportUrl: newestReportUrl });
+            if (updatedBody !== currentBody) {
+              await withRetry((client) => client.rest.issues.update({owner: context.repo.owner, repo: context.repo.repo, issue_number: tracker, body: updatedBody}));
             }
 
       - name: Upload report artifacts

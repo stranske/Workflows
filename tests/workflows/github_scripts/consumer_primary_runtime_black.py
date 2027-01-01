@@ -23,34 +23,6 @@ extend-exclude = '''
 '''
 """
 
-# Black failures from trip-planner PR #2098 (run 47481794661 job 145554693874)
-# and PR #2173 (run 50977340312 job 157378664060).
-TRIP_PLANNER_BLACK_SHIPMENT_PATHS: tuple[str, ...] = (
-    "scripts/check_docs_drift.py",
-    "scripts/check_deliberate_break.py",
-    "scripts/aggregate_agent_metrics.py",
-    "scripts/docs_drift_fix_agent.py",
-    "scripts/interop_self_check.py",
-    "scripts/langchain/issue_formatter.py",
-    "scripts/langchain/issue_pr_context.py",
-    "scripts/langchain/progress_reviewer.py",
-    "scripts/langchain/trace_utils.py",
-    "scripts/ledger_validate.py",
-    "scripts/runner_lib/acceptance_gate.py",
-    "scripts/sync_status_file_ignores.py",
-    "scripts/sync_test_dependencies.py",
-    "scripts/runner_lib/core.py",
-    "scripts/langchain/pr_verifier.py",
-    "tools/discover_model_catalog.py",
-    "tools/coverage_trend.py",
-    "tools/coverage_guard.py",
-    "tools/llm_registry.py",
-    "tools/subscription_llm.py",
-    "tools/llm_provider.py",
-    "tools/post_ci_summary.py",
-    "tools/verifier_capture_obligation_manifest.py",
-)
-
 
 def primary_runtime_python_with_black() -> Path | None:
     candidates: list[str] = []

@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import ast
+import importlib.util
 import json
 import os
 import re
@@ -17,7 +19,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from importlib import import_module, metadata
 from io import BytesIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 _OSERROR_UNICODE_INDEX_ERRORS = (OSError, UnicodeError, IndexError)
 _SUBPROCESS_IMPORT_OS_ERRORS = (
@@ -33,6 +35,7 @@ VERDICT_HOLLOW = "FAIL_HOLLOW"
 VERDICT_BROKEN = "FAIL_BROKEN"
 VERDICT_SKIPPED = "SKIPPED"
 
+MARKER_HINT_TEMPLATE = "deliberate-break: test=... test-file=... break-file=..."
 MARKER_RE = re.compile(
     r"(?:<!--\s*)?deliberate-break:\s*(?P<body>.*?)(?:\s*-->)?$",
     re.IGNORECASE,
@@ -82,6 +85,18 @@ def _json_result(verdict: str, **fields: object) -> dict[str, object]:
     return {"verdict": verdict, **fields}
 
 
+def _format_marker_hint(spec: DeliberateBreakSpec) -> str:
+    """Return a copy-paste explicit deliberate-break marker line for PR descriptions."""
+
+    marker = (
+        f"deliberate-break: test={shlex.quote(spec.test_id)} "
+        f"test-file={shlex.quote(spec.test_file)} break-file={shlex.quote(spec.break_file)}"
+    )
+    if list(spec.command) != list(_pytest_command(spec.test_id)):
+        marker += f" command={shlex.quote(shlex.join(spec.command))}"
+    return marker if marker.isprintable() else MARKER_HINT_TEMPLATE
+
+
 def _subprocess_output_text(value: str | bytes | None) -> str | None:
     """Normalize captured subprocess output for JSON result payloads."""
     if isinstance(value, bytes):
@@ -94,8 +109,10 @@ def _write_github_output(**fields: str) -> None:
     if not output_path:
         return
     with Path(output_path).open("a", encoding="utf-8") as handle:
-        for key, value in fields.items():
-            handle.write(f"{key}={value}\n")
+        handle.writelines(f"{key}={value}\n" for key, value in fields.items())
+
+
+_AUTO_STATUS_SUMMARY_END = "<!-- auto-status-summary:end -->"
 
 
 def _acceptance_criteria(markdown: str) -> str:
@@ -105,8 +122,32 @@ def _acceptance_criteria(markdown: str) -> str:
             continue
         start = match.end()
         end = headers[index + 1].start() if index + 1 < len(headers) else len(markdown)
-        return markdown[start:end].strip()
+        section = markdown[start:end].strip()
+        boundary = section.find(_AUTO_STATUS_SUMMARY_END)
+        if boundary != -1:
+            section = section[:boundary].strip()
+        return section
     return markdown
+
+
+def _is_placeholder_marker_field(value: str) -> bool:
+    """Return whether a marker field is the documentation ellipsis, not a real path."""
+
+    text = value.strip()
+    if not text.startswith("..."):
+        return False
+    suffix = text[3:].strip("`'\"").strip()
+    return suffix in {"", ".", "`."}
+
+
+def _is_documentation_marker_template(
+    test_id: str | None, test_file: str | None, break_file: str | None
+) -> bool:
+    """Ignore copy-paste placeholder lines like deliberate-break: test=... test-file=...."""
+
+    if not test_id or not test_file or not break_file:
+        return False
+    return all(_is_placeholder_marker_field(field) for field in (test_id, test_file, break_file))
 
 
 def _parse_key_values(text: str) -> dict[str, str]:
@@ -137,6 +178,8 @@ def _explicit_marker(section: str) -> DeliberateBreakSpec | None:
         test_file = values.get("test-file") or values.get("file")
         break_file = values.get("break-file") or values.get("revert-file")
         command_text = values.get("command")
+        if _is_documentation_marker_template(test_id, test_file, break_file):
+            continue
         if not test_id or not test_file or not break_file:
             # Checklist prose like "Deliberate-break: revert the X branch" matches
             # MARKER_RE but is not a key=value marker; skip and keep searching.
@@ -159,8 +202,36 @@ def _explicit_marker(section: str) -> DeliberateBreakSpec | None:
     return None
 
 
+_PYTEST_NODE_IN_BACKTICKS_RE = re.compile(
+    r"`((?:[^`]*(?:test|tests)[^`]*/)?[^`]+\.py)::(test_[A-Za-z_][A-Za-z0-9_]*)`"
+)
+
+
+def _parse_pytest_node_from_named_line(named_line: str) -> tuple[str, str] | None:
+    """Return (test_file, test_name) when acceptance prose cites a full pytest node id."""
+
+    match = _PYTEST_NODE_IN_BACKTICKS_RE.search(named_line)
+    if not match:
+        return None
+    return match.group(1), match.group(2)
+
+
 def _extract_fallback_test_name(named_line: str) -> str | None:
     """Extract a pytest test name from acceptance-criteria prose."""
+
+    node = _parse_pytest_node_from_named_line(named_line)
+    if node:
+        return node[1]
+
+    named_test_id = re.search(r"\bnamed test:\s*`([^`]+)`", named_line, re.IGNORECASE)
+    if named_test_id:
+        token = named_test_id.group(1).strip()
+        if "::" in token:
+            file_part, _, name_part = token.partition("::")
+            if file_part.endswith(".py"):
+                return name_part
+        if token.startswith("test_"):
+            return token
 
     quoted_with = re.search(r"\bwith\s+`([^`]+)`", named_line)
     if quoted_with:
@@ -183,11 +254,91 @@ def _extract_fallback_test_name(named_line: str) -> str | None:
     return None
 
 
+def _parse_pytest_node_id_in_backticks(text: str) -> tuple[str, str] | None:
+    """Return (test_file, test_name) when prose quotes a full pytest node id."""
+
+    match = re.search(r"`([^`]+\.py::test_[^`]+)`", text)
+    if not match:
+        return None
+    file_part, _, name_part = match.group(1).partition("::")
+    if not file_part or not name_part:
+        return None
+    return file_part, name_part
+
+
+_FAILURE_EXPECTATION_RE = re.compile(r"\b(?:fail|fails|failing|refused|raises)\b", re.IGNORECASE)
+_PASSING_CONTROL_RE = re.compile(r"\b(?:still\s+passes|passes)\b", re.IGNORECASE)
+
+
+def _break_line_failing_tests(break_line: str) -> list[str]:
+    """Return break-line test names tied to a failure expectation, not a passing control."""
+
+    matches = list(re.finditer(r"`(test_[A-Za-z_][A-Za-z0-9_]*)`", break_line))
+    failing: list[str] = []
+    for index, match in enumerate(matches):
+        stop = matches[index + 1].start() if index + 1 < len(matches) else len(break_line)
+        following = break_line[match.end() : stop]
+        if _PASSING_CONTROL_RE.search(following):
+            continue
+        if _FAILURE_EXPECTATION_RE.search(following) and match.group(1) not in failing:
+            failing.append(match.group(1))
+    return failing
+
+
+def _break_line_passing_controls(break_line: str) -> list[str]:
+    """Return break-line test names tied to a passing expectation."""
+
+    matches = list(re.finditer(r"`(test_[A-Za-z_][A-Za-z0-9_]*)`", break_line))
+    passing: list[str] = []
+    for index, match in enumerate(matches):
+        stop = matches[index + 1].start() if index + 1 < len(matches) else len(break_line)
+        following = break_line[match.end() : stop]
+        if _PASSING_CONTROL_RE.search(following) and match.group(1) not in passing:
+            passing.append(match.group(1))
+    return passing
+
+
+def _named_line_is_passing_control(line: str, control_names: set[str]) -> bool:
+    if not control_names or "passes" not in line.lower():
+        return False
+    return any(re.search(rf"\b{re.escape(name)}\b", line) for name in control_names)
+
+
+def _fallback_named_test_line(section: str, break_line: str) -> str:
+    """Pick the acceptance line for the deliberate-break named test."""
+
+    named_lines = [line for line in section.splitlines() if "named test:" in line.lower()]
+    if not named_lines:
+        return ""
+
+    break_tests = [
+        match.group(1) for match in re.finditer(r"`(test_[A-Za-z_][A-Za-z0-9_]*)`", break_line)
+    ]
+    if not break_tests:
+        return named_lines[0]
+    failing = _break_line_failing_tests(break_line)
+    controls = _break_line_passing_controls(break_line)
+    candidates = failing or [name for name in break_tests if name not in controls]
+    picked: list[str] = []
+    for test_name in candidates:
+        pattern = re.compile(rf"\b{re.escape(test_name)}\b")
+        for line in named_lines:
+            if pattern.search(line) and line not in picked:
+                picked.append(line)
+                break
+    if not picked:
+        control_set = set(controls)
+        for line in named_lines:
+            if _named_line_is_passing_control(line, control_set):
+                continue
+            return line
+        return named_lines[0]
+    # Several candidates are all expected to fail: any of them proves the break, so run the
+    # first rather than returning nothing (which would skip verification silently).
+    return picked[0]
+
+
 def _fallback_marker(section: str, markdown: str = "") -> DeliberateBreakSpec | None:
-    named_line = next(
-        (line for line in section.splitlines() if "named test:" in line.lower()),
-        "",
-    )
     break_line = next(
         (
             line
@@ -196,22 +347,78 @@ def _fallback_marker(section: str, markdown: str = "") -> DeliberateBreakSpec | 
         ),
         "",
     )
+    named_line = _fallback_named_test_line(section, break_line)
     if not named_line or not break_line:
         return None
 
-    test_file_match = re.search(r"`([^`]*(?:test|tests)[^`]*\.py)`", named_line)
-    test_name = _extract_fallback_test_name(named_line)
     break_file = _infer_break_file(break_line, named_line, markdown)
-    if not test_file_match or not test_name or not break_file:
+    node = _parse_pytest_node_from_named_line(named_line)
+    if node:
+        test_file, test_name = node
+    else:
+        named_node = re.search(
+            r"\bnamed test:\s*`([^`]*\.py::test_[^`]+)`",
+            named_line,
+            re.IGNORECASE,
+        )
+        if named_node:
+            test_file, test_name = named_node.group(1).split("::", 1)
+        else:
+            node_id = _parse_pytest_node_id_in_backticks(named_line)
+            if node_id:
+                test_file, test_name = node_id
+            else:
+                test_file_match = re.search(r"`([^`]*(?:test|tests)[^`]*\.py)`", named_line)
+                fallback_name = _extract_fallback_test_name(named_line)
+                if not test_file_match or fallback_name is None:
+                    return None
+                test_file = test_file_match.group(1)
+                test_name = fallback_name
+    if not break_file:
         return None
-
-    test_file = test_file_match.group(1)
     test_id = f"{test_file}::{test_name}"
     return DeliberateBreakSpec(test_id, test_file, break_file, _pytest_command(test_id))
 
 
 def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | None:
     """Pick a revert target from acceptance wording, skipping label-like backticks."""
+
+    test_dir_names = frozenset({"test", "tests", "__tests__"})
+    test_file_suffixes = (
+        "_test.py",
+        "_test.js",
+        "_test.ts",
+        "_test.tsx",
+        ".test.js",
+        ".test.ts",
+        ".test.tsx",
+        ".spec.js",
+        ".spec.ts",
+        ".spec.tsx",
+    )
+    implementation_suffixes = (".py", ".js", ".ts", ".tsx", ".mjs", ".cjs", ".sh")
+
+    def _is_test_path(path: str) -> bool:
+        parts = [part.lower() for part in path.strip("/").split("/") if part and part != "."]
+        if not parts:
+            return False
+        if any(part in test_dir_names for part in parts[:-1]):
+            return True
+        name = parts[-1]
+        if name in test_dir_names or name == "conftest.py":
+            return True
+        return name.startswith("test_") or name.endswith(test_file_suffixes)
+
+    def _has_file_extension(path: str) -> bool:
+        if path.endswith("/"):
+            return False
+        name = path.rsplit("/", 1)[-1]
+        stem, sep, ext = name.rpartition(".")
+        return bool(sep and stem and ext)
+
+    def _is_repo_relative_path(path: str) -> bool:
+        candidate = PurePosixPath(path.replace("\\", "/"))
+        return not candidate.is_absolute() and ".." not in candidate.parts
 
     def _candidate_paths(text: str) -> list[str]:
         paths: list[str] = []
@@ -224,6 +431,8 @@ def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | 
             if re.search(r"\s", normalized):
                 continue
             path_only = normalized.split(":", 1)[0]
+            if not _is_repo_relative_path(path_only):
+                continue
             if "/" in path_only or path_only.endswith((".py", ".yml", ".yaml", ".js")):
                 paths.append(path_only)
         return paths
@@ -243,17 +452,83 @@ def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | 
     if break_paths:
         return break_paths[0]
 
+    if re.search(r"ignore\s+extras", break_line, re.IGNORECASE):
+        mutation_targets: list[str] = []
+        for match in re.finditer(
+            r"mutation\s+target[^`\n]{0,120}`([^`]+)`",
+            markdown,
+            re.IGNORECASE,
+        ):
+            path = match.group(1).strip().split(":", 1)[0]
+            if path:
+                mutation_targets.append(path)
+        for path in mutation_targets:
+            if path != "pa_core/config.py":
+                return path
+        for match in re.finditer(
+            r"`(pa_core/config\.py)(?::\d+)?`",
+            markdown,
+            re.IGNORECASE,
+        ):
+            return match.group(1)
+
+    if re.search(r"\bcontract\b", break_line, re.IGNORECASE):
+        for path in _candidate_paths(named_line):
+            if path.lower().endswith(".md"):
+                return path
+
+    text_mutation = re.search(
+        r"\b(?:drop|remove|omit)\s+`[^`]+`\s+from\s+the\s+text\b", break_line, re.IGNORECASE
+    )
+    if text_mutation:
+        implementation_paths: list[str] = [
+            path
+            for path in re.findall(r"`(src/[^`:]+\.py)(?::[^`]+)?`", markdown)
+            if _is_repo_relative_path(path)
+        ]
+        metric_paths = [path for path in implementation_paths if "metric_facts" in path]
+        if metric_paths:
+            return metric_paths[0]
+        if implementation_paths:
+            return implementation_paths[0]
+
     ordered_paths: list[str] = []
     for text in (named_line, markdown):
         ordered_paths.extend(_candidate_paths(text))
 
-    github_workflow_paths = [path for path in ordered_paths if ".github/workflows/" in path]
+    snippet_break = (
+        "result.error" in break_line.lower() or "comparison_verdict" in break_line.lower()
+    )
+    if snippet_break and "pr_verifier" in named_line:
+        for path in ordered_paths:
+            if path.startswith("scripts/") and path.endswith(".py") and "pr_verifier" in path:
+                return path
+
+    github_workflow_paths = [
+        path for path in ordered_paths if ".github/workflows/" in path and not path.endswith("/")
+    ]
     if github_workflow_paths:
         return github_workflow_paths[0]
 
     yaml_paths = [path for path in ordered_paths if path.endswith((".yml", ".yaml"))]
     if yaml_paths:
         return yaml_paths[0]
+
+    implementation_paths = [
+        path
+        for path in ordered_paths
+        if not path.endswith("/")
+        and not _is_test_path(path)
+        and path.lower().endswith(implementation_suffixes)
+    ]
+    if implementation_paths:
+        return implementation_paths[0]
+
+    non_test_file_paths = [
+        path for path in ordered_paths if not _is_test_path(path) and _has_file_extension(path)
+    ]
+    if non_test_file_paths:
+        return non_test_file_paths[0]
 
     return ordered_paths[0] if ordered_paths else None
 
@@ -271,8 +546,8 @@ def parse_deliberate_break_spec(markdown: str) -> DeliberateBreakSpec | None:
 
 def _pytest_command(test_id: str) -> tuple[str, ...]:
     # This is a named-test proof, not a whole-suite coverage or plugin invocation.
-    # Keep repository configuration (including pythonpath), but clear addopts.
-    return (sys.executable, "-m", "pytest", test_id, "-o", "addopts=", "-q")
+    # Clear addopts and enable verbose reporting so skipped cases carry a node ID.
+    return (sys.executable, "-m", "pytest", test_id, "-o", "addopts=", "-v")
 
 
 def _supported_pyyaml_version(installed_version: str | None) -> bool:
@@ -826,9 +1101,9 @@ _COLLECTION_ERROR_RE = re.compile(
 
 
 _TEST_RESULT_RE = re.compile(r"""(?mx)
-    ^(?:(?P<summary_status>PASSED|FAILED)\s+(?P<summary_tail>.+)
+    ^(?:(?P<summary_status>PASSED|FAILED|SKIPPED)\s+(?P<summary_tail>.+)
       |(?P<verbose_node>.+)\s+
-       (?P<verbose_status>PASSED|FAILED)(?:\s+\[\s*\d+%\])?\s*)$
+       (?P<verbose_status>PASSED|FAILED|SKIPPED)(?:\ \(.*\))?(?:\s+\[\s*\d+%\])?\s*)$
     """)
 
 
@@ -882,6 +1157,72 @@ def _pytest_results_from_output(*streams: str | None) -> list[tuple[str, str]]:
         if node is not None and "::" in node:
             results.append((status, node))
     return results
+
+
+def _pytest_test_was_skipped(run: subprocess.CompletedProcess[str], selected: str) -> bool:
+    results = _pytest_results_from_output(run.stdout, run.stderr)
+    if results:
+        return any(
+            status == "SKIPPED" and _pytest_node_id_matches_selected(selected, node)
+            for status, node in results
+        )
+    # Quiet commands can omit node IDs and, with -qq, the final summary.
+    output = (run.stdout or "").strip()
+    summary = output.rpartition("\n")[2].strip("= ")
+    return run.returncode == 0 and bool(
+        re.fullmatch(r"\d+ skipped(?:, \d+ (?:deselected|warnings?))* in \d+(?:\.\d+)?s", summary)
+        or re.fullmatch(r"s+\s+\[100%\]", output)
+    )
+
+
+def _pytest_reported_no_collectors_for_selected(
+    *streams: str | None, selected_test_id: str
+) -> bool:
+    """Return whether pytest could not collect the selected node (Gate run 51989353264)."""
+
+    joined = "\n".join(stream for stream in streams if stream)
+    if not joined or "found no collectors" not in joined.casefold():
+        return False
+    if any(
+        _pytest_node_id_matches_selected(selected_test_id, node)
+        for _, node in _pytest_results_from_output(joined)
+    ):
+        return False
+    file_part, sep, name_part = selected_test_id.partition("::")
+    normalized = joined.replace("\\", "/")
+    if sep and name_part and f"{file_part}{sep}{name_part}" in normalized:
+        return True
+    if (
+        sep
+        and name_part
+        and f"::{name_part}" in normalized
+        and file_part.split("/")[-1] in normalized
+    ):
+        return True
+    return file_part in normalized
+
+
+def _missing_module_is_break_file(missing: str, break_file: str) -> bool:
+    """Return whether a collection-time missing module is the declared new break-file module.
+
+    Any dotted suffix of the break file's path counts (``src/pkg/mod.py`` may be imported as
+    ``pkg.mod``), as does a missing parent package of that path when the package itself is new.
+    """
+    path = PurePosixPath(break_file.replace("\\", "/"))
+    if path.suffix != ".py":
+        return False
+    parts = [*path.parent.parts, path.stem]
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    parts = [part for part in parts if part not in ("", ".")]
+    if not parts:
+        return False
+    for start in range(len(parts)):
+        candidate = parts[start:]
+        dotted = ".".join(candidate)
+        if missing == dotted or (len(candidate) > 1 and dotted.startswith(f"{missing}.")):
+            return True
+    return False
 
 
 def _missing_module_from_pytest_output(
@@ -960,14 +1301,237 @@ def _assertion_diff_lines(diff_text: str) -> Iterator[str]:
             yield line[:240]
 
 
+def _git_show_file(ref: str, test_file: str, cwd: Path) -> str | None:
+    """Return ``test_file`` as stored at ``ref``, or None when it does not exist there."""
+
+    try:
+        return _git(["show", f"{ref}:{test_file}"], cwd).stdout
+    except subprocess.CalledProcessError:
+        return None
+
+
+def _git_path_exists(ref: str, path: str, cwd: Path) -> bool:
+    """Return whether ``path`` exists at ``ref`` without reading (or decoding) its blob.
+
+    ``git cat-file -e`` exits non-zero for a missing path; timeouts and an unavailable git
+    propagate so the caller can report them as a structured BROKEN verdict.
+    """
+
+    try:
+        _git(["cat-file", "-e", f"{ref}:{path}"], cwd)
+    except subprocess.CalledProcessError:
+        return False
+    return True
+
+
+def _is_assertion_check(node: ast.AST) -> bool:
+    if isinstance(node, ast.Assert):
+        return True
+    if isinstance(node, ast.Call):
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr == "raises":
+            return True
+        if isinstance(func, ast.Name) and func.id == "raises":
+            return True
+    return False
+
+
+def _count_direct_body_assertions(node: ast.AST) -> int:
+    """Count assert/raises in a test function body, excluding nested ``def`` bodies."""
+
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return 0
+    count = 0
+    pending: list[ast.AST] = list(node.body)
+    while pending:
+        child = pending.pop()
+        # A nested function may never run, wherever it is defined.
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        count += _is_assertion_check(child)
+        pending.extend(ast.iter_child_nodes(child))
+    return count
+
+
+def _test_function_checks(source: str | None) -> dict[str, int] | None:
+    """Map each top-level (and class-level) test function to its assert/raises count."""
+
+    if source is None:
+        return {}
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    functions: dict[str, int] = {}
+
+    def _record(name: str, node: ast.AST) -> None:
+        functions[name] = _count_direct_body_assertions(node)
+
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            _record(node.name, node)
+        elif isinstance(node, ast.ClassDef):
+            for member in node.body:
+                if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    _record(f"{node.name}.{member.name}", member)
+    return functions
+
+
+def _diff_base(base: str, head: str, cwd: Path) -> str:
+    """Return the merge base that ``git diff base...head`` compares against."""
+
+    try:
+        return _git(["merge-base", base, head], cwd).stdout.strip() or base
+    except subprocess.CalledProcessError:
+        return base
+
+
+def _test_function_added(base: str, head: str, test_file: str, test_name: str, cwd: Path) -> bool:
+    """Return True when top-level ``test_name`` is absent at base and present at HEAD."""
+
+    function_name = test_name.split("[", 1)[0]
+    if not function_name:
+        return False
+    base_functions = _test_function_checks(
+        _git_show_file(_diff_base(base, head, cwd), test_file, cwd)
+    )
+    head_functions = _test_function_checks(_git_show_file(head, test_file, cwd))
+    if base_functions is None or head_functions is None:
+        return False
+    return function_name not in base_functions and function_name in head_functions
+
+
+def _existing_tests_keep_checks(base: str, head: str, test_file: str, cwd: Path) -> bool:
+    """Return True when every test function present at base keeps its assert/raises count."""
+
+    base_functions = _test_function_checks(
+        _git_show_file(_diff_base(base, head, cwd), test_file, cwd)
+    )
+    head_functions = _test_function_checks(_git_show_file(head, test_file, cwd))
+    if base_functions is None or head_functions is None:
+        return False
+    return all(head_functions.get(name, 0) >= count for name, count in base_functions.items())
+
+
+def _removed_assertion_base_lineno(diff_text: str) -> list[tuple[str, int]]:
+    """Return removed assertion diff lines with their 1-based base line numbers."""
+
+    removed_with_lineno: list[tuple[str, int]] = []
+    base_line = 0
+    for line in diff_text.splitlines():
+        if line.startswith("@@"):
+            match = re.match(r"@@ -(\d+)(?:,\d+)? \+", line)
+            if match:
+                base_line = int(match.group(1))
+            continue
+        if line.startswith("-") and not line.startswith("---"):
+            if ASSERTION_DIFF_RE.search(line):
+                removed_with_lineno.append((line[:240], base_line))
+            base_line += 1
+            continue
+        if line.startswith("+") and not line.startswith("+++"):
+            continue
+        if line.startswith(" "):
+            base_line += 1
+    return removed_with_lineno
+
+
+def _test_function_line_ranges(source: str | None) -> dict[str, tuple[int, int]]:
+    """Map tracked test functions to inclusive (start, end) line ranges of their direct body."""
+
+    if source is None:
+        return {}
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return {}
+
+    ranges: dict[str, tuple[int, int]] = {}
+
+    def _record(name: str, node: ast.AST) -> None:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return
+        # Get the direct body range, excluding nested functions
+        # start is the first line of the body
+        start = node.body[0].lineno if node.body else node.lineno
+        # end is the last line of the direct body (before any nested defs or the function end)
+        # We need to find the last line that's not inside a nested def
+        end = node.end_lineno or node.lineno
+        # For now, just use the whole function range
+        # The nested def check will be done separately in the exemption logic
+        ranges[name] = (start, end)
+
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            _record(node.name, node)
+        elif isinstance(node, ast.ClassDef):
+            for member in node.body:
+                if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    _record(f"{node.name}.{member.name}", member)
+    return ranges
+
+
+def _lineno_in_nested_def(lineno: int, source: str | None) -> bool:
+    """Check if a line number falls inside any nested function definition."""
+    if source is None:
+        return False
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return False
+
+    for node in ast.walk(tree):
+        # A nested function has a parent that is also a function or class.
+        if isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef)
+        ) and not _is_top_level_or_class_member(node, tree):
+            start = node.lineno
+            end = node.end_lineno or node.lineno
+            if start <= lineno <= end:
+                return True
+    return False
+
+
+def _is_top_level_or_class_member(node: ast.AST, tree: ast.AST) -> bool:
+    """Check if a node is at module level or a direct member of a class."""
+    # Walk from the node up to the root, checking if we hit a FunctionDef/AsyncFunctionDef
+    # before hitting the root or a ClassDef
+    parent = None
+
+    # Try to find the parent by walking the tree
+    for potential_parent in ast.walk(tree):
+        if (
+            isinstance(potential_parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            and node in potential_parent.body
+        ):
+            parent = potential_parent
+            break
+
+    # Module-level nodes and class members are top level; a node nested inside
+    # another function is not.
+    return not isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef))
+
+
+def _lineno_in_test_function(lineno: int, ranges: dict[str, tuple[int, int]]) -> bool:
+    return any(start <= lineno <= end for start, end in ranges.values())
+
+
 def _changed_assertions(
     base: str,
     head: str,
     test_file: str,
     cwd: Path,
-    pr_body: str | None = None,  # noqa: ARG001
+    pr_body: str | None = None,
+    *,
+    deliberate_test_name: str | None = None,
 ) -> list[str]:
-    """Keep the legacy body argument without letting PR text waive tamper checks."""
+    """Keep the legacy body argument without letting PR text waive tamper checks.
+
+    Removed assertion lines are reported unless the deliberate-break test function is new
+    on HEAD and every existing test function in ``test_file`` keeps at least as many
+    assert/raises checks as it had at base (a one-for-one expectation update).
+    """
+    del pr_body  # Legacy argument: PR text never waives a tamper check.
     status = _git(["diff", "--name-status", f"{base}...{head}", "--", test_file], cwd)
     if any(line.split("\t", 1)[0] == "A" for line in status.stdout.splitlines()):
         return []
@@ -975,7 +1539,40 @@ def _changed_assertions(
         ["diff", "--no-ext-diff", "--unified=0", f"{base}...{head}", "--", test_file],
         cwd,
     )
-    return list(_assertion_diff_lines(completed.stdout))
+    removed = list(_assertion_diff_lines(completed.stdout))
+    if (
+        removed
+        and deliberate_test_name
+        and _test_function_added(base, head, test_file, deliberate_test_name, cwd)
+        and _existing_tests_keep_checks(base, head, test_file, cwd)
+    ):
+        base_source = _git_show_file(_diff_base(base, head, cwd), test_file, cwd)
+        ranges = _test_function_line_ranges(base_source)
+        removed_with_lineno = _removed_assertion_base_lineno(completed.stdout)
+        # Build a mapping from line to list of line numbers (handles duplicates)
+        lineno_map: dict[str, list[int]] = {}
+        for line, lineno in removed_with_lineno:
+            if line not in lineno_map:
+                lineno_map[line] = []
+            lineno_map[line].append(lineno)
+
+        def _can_exempt(line: str) -> bool:
+            """Check if a removed assertion line can be exempted from tamper reporting."""
+            linenos = lineno_map.get(line)
+            if not linenos:
+                return False
+            for ln in linenos:
+                # Module-level or in nested def: must be reported, cannot exempt
+                if not _lineno_in_test_function(ln, ranges):
+                    return False
+                # In test function but also in nested def: must be reported
+                if _lineno_in_nested_def(ln, base_source):
+                    return False
+            # All occurrences are in test function direct bodies
+            return True
+
+        return [line for line in removed if not _can_exempt(line)]
+    return removed
 
 
 def _archive_ref(base: str, target: Path, cwd: Path) -> None:
@@ -1016,6 +1613,23 @@ def verify_spec(
     enforce_tamper: bool = True,
     pr_body: str | None = None,
 ) -> dict[str, object]:
+    result = _verify_spec(
+        spec, base=base, head=head, cwd=cwd, enforce_tamper=enforce_tamper, pr_body=pr_body
+    )
+    if result["verdict"] != VERDICT_PASS:
+        result["marker_hint"] = _format_marker_hint(spec)
+    return result
+
+
+def _verify_spec(
+    spec: DeliberateBreakSpec,
+    *,
+    base: str,
+    head: str,
+    cwd: Path | None,
+    enforce_tamper: bool,
+    pr_body: str | None,
+) -> dict[str, object]:
     repo = cwd or Path.cwd()
     test_path = repo / spec.test_file
     if not test_path.is_file():
@@ -1027,7 +1641,17 @@ def verify_spec(
 
     try:
         if enforce_tamper:
-            tampered = _changed_assertions(base, head, spec.test_file, repo, pr_body)
+            deliberate_test_name = (
+                spec.test_id.split("[", 1)[0].partition("::")[2].replace("::", ".") or None
+            )
+            tampered = _changed_assertions(
+                base,
+                head,
+                spec.test_file,
+                repo,
+                pr_body,
+                deliberate_test_name=deliberate_test_name,
+            )
             if tampered:
                 return _json_result(
                     VERDICT_BROKEN,
@@ -1078,6 +1702,16 @@ def verify_spec(
             detail=str(wrapped.error),
         )
 
+    is_pytest = _is_pytest_command(spec.command)
+    if is_pytest and _pytest_test_was_skipped(head_run, spec.test_id):
+        return _json_result(
+            VERDICT_BROKEN,
+            reason="test-skipped-on-this-runner",
+            phase="head",
+            test_id=spec.test_id,
+            stdout=head_run.stdout,
+            stderr=head_run.stderr,
+        )
     if head_run.returncode != 0:
         # "The test could not be collected" and "the test ran and failed" are different facts,
         # and reporting them under one reason made the gate unactionable: Deliverable-Render #20
@@ -1088,7 +1722,7 @@ def verify_spec(
             _missing_module_from_pytest_output(
                 head_run.stdout, head_run.stderr, executed_test_id=spec.test_id
             )
-            if _is_pytest_command(spec.command)
+            if is_pytest
             else None
         )
         if missing is not None:
@@ -1113,6 +1747,28 @@ def verify_spec(
             command=list(spec.command),
             stdout=head_run.stdout,
             stderr=head_run.stderr,
+        )
+
+    # When both the named test file and the break target are absent at the base ref, the
+    # base-archive replay cannot import the code under test. The replay still runs so a hollow
+    # test (one that passes without the new code) is reported HOLLOW; only a collection-time
+    # missing module is then accepted as the expected red-on-base for a new module.
+    try:
+        targets_new_on_head = not _git_path_exists(
+            base, spec.test_file, repo
+        ) and not _git_path_exists(base, spec.break_file, repo)
+    except subprocess.TimeoutExpired as exc:
+        return _json_result(
+            VERDICT_BROKEN,
+            reason="base-existence-check-timeout",
+            command=list(exc.cmd) if isinstance(exc.cmd, (tuple, list)) else str(exc.cmd),
+            timeout=exc.timeout,
+        )
+    except OSError as exc:
+        return _json_result(
+            VERDICT_BROKEN,
+            reason="base-existence-check-unavailable",
+            detail=str(exc),
         )
 
     try:
@@ -1161,6 +1817,15 @@ def verify_spec(
             detail=str(exc),
         )
 
+    if is_pytest and _pytest_test_was_skipped(base_run, spec.test_id):
+        return _json_result(
+            VERDICT_BROKEN,
+            reason="test-skipped-on-this-runner",
+            phase="base",
+            test_id=spec.test_id,
+            base_stdout=base_run.stdout,
+            base_stderr=base_run.stderr,
+        )
     if base_run.returncode == 0:
         return _json_result(
             VERDICT_HOLLOW,
@@ -1174,13 +1839,31 @@ def verify_spec(
         )
 
     # A test that never collected cannot establish sensitivity to the base behavior.
+    base_output = "\n".join(stream for stream in (base_run.stdout, base_run.stderr) if stream)
     missing = (
         _missing_module_from_pytest_output(
             base_run.stdout, base_run.stderr, executed_test_id=spec.test_id
         )
-        if _is_pytest_command(spec.command)
+        if is_pytest
         else None
     )
+    new_head_pass_fields = {
+        "test_id": spec.test_id,
+        "test_file": spec.test_file,
+        "break_file": spec.break_file,
+        "command": list(spec.command),
+    }
+    if (
+        missing is not None
+        and targets_new_on_head
+        and _missing_module_is_break_file(missing, spec.break_file)
+    ):
+        return _json_result(
+            VERDICT_PASS,
+            reason="head-passed-new-test-file-on-base",
+            missing_module=missing,
+            **new_head_pass_fields,
+        )
     if missing is not None:
         return _json_result(
             VERDICT_BROKEN,
@@ -1200,12 +1883,11 @@ def verify_spec(
     # With --continue-on-collection-errors, exit 1 also covers collection errors.
     # Collection diagnostics require evidence that the selected test actually ran;
     # collection-like text printed inside a selected FAILED test remains behavioral RED.
-    base_output = "\n".join(stream for stream in (base_run.stdout, base_run.stderr) if stream)
     unexecuted_collection = _COLLECTION_ERROR_RE.search(base_output) and not any(
         status == "FAILED" and _pytest_node_id_matches_selected(spec.test_id, node)
         for status, node in _pytest_results_from_output(base_output)
     )
-    if _is_pytest_command(spec.command) and (base_run.returncode != 1 or unexecuted_collection):
+    if is_pytest and (base_run.returncode != 1 or unexecuted_collection):
         return _json_result(
             VERDICT_BROKEN,
             reason="base-test-did-not-run",
@@ -1235,32 +1917,71 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pr-body-file")
     parser.add_argument("--pr-body-env", default="PR_BODY")
     parser.add_argument("--no-tamper-check", action="store_true")
+    parser.add_argument(
+        "--artifact-out", type=Path, help="Write gate-deliberate-break/v1 JSON for the verifier"
+    )
+    parser.add_argument("--pull-number", type=int)
+    parser.add_argument("--head-sha")
     args = parser.parse_args(argv)
 
-    body = ""
-    if args.pr_body_file:
-        body = Path(args.pr_body_file).read_text(encoding="utf-8")
+    try:
+        if args.pr_body_file:
+            body = Path(args.pr_body_file).read_text(encoding="utf-8")
+        else:
+            body = os.environ.get(args.pr_body_env, "")
+        spec = parse_deliberate_break_spec(body)
+    except (OSError, UnicodeError) as exc:
+        result = _json_result(VERDICT_BROKEN, reason="pr-body-unreadable", detail=str(exc))
+    except ValueError:
+        result = _json_result(VERDICT_BROKEN, reason="invalid-marker")
     else:
-        body = os.environ.get(args.pr_body_env, "")
+        if spec is None:
+            _write_github_output(has_marker="false", verdict=VERDICT_SKIPPED)
+            print(json.dumps(_json_result(VERDICT_SKIPPED, reason="no deliberate-break marker")))
+            print("skipped: no deliberate-break marker")
+            return 0
 
-    spec = parse_deliberate_break_spec(body)
-    if spec is None:
-        _write_github_output(has_marker="false", verdict=VERDICT_SKIPPED)
-        print(json.dumps(_json_result(VERDICT_SKIPPED, reason="no deliberate-break marker")))
-        print("skipped: no deliberate-break marker")
-        return 0
-
-    _write_github_output(has_marker="true")
-    result = verify_spec(
-        spec,
-        base=args.base,
-        head=args.head,
-        enforce_tamper=not args.no_tamper_check,
-        pr_body=body,
-    )
+        _write_github_output(has_marker="true")
+        result = verify_spec(
+            spec,
+            base=args.base,
+            head=args.head,
+            enforce_tamper=not args.no_tamper_check,
+            pr_body=body,
+        )
+    passed = result["verdict"] == VERDICT_PASS
+    if not passed:
+        marker_hint = result.setdefault("marker_hint", MARKER_HINT_TEMPLATE)
+        print(
+            "Add or update the explicit marker in the PR description with the intended "
+            "test and source file.",
+            file=sys.stderr,
+        )
+        print(marker_hint, file=sys.stderr)
     _write_github_output(verdict=str(result["verdict"]))
+    if args.artifact_out is not None and result.get("verdict") != VERDICT_SKIPPED:
+        helper_path = (
+            Path(__file__).resolve().parent / "verifier" / "gate_deliberate_break_evidence.py"
+        )
+        helper_spec = importlib.util.spec_from_file_location(
+            "gate_deliberate_break_evidence", helper_path
+        )
+        if helper_spec is None or helper_spec.loader is None:
+            raise ImportError(f"unable to load gate deliberate-break helper from {helper_path}")
+        helper = importlib.util.module_from_spec(helper_spec)
+        helper_spec.loader.exec_module(helper)
+        build_gate_artifact_document = helper.build_gate_artifact_document
+
+        pull_number = args.pull_number
+        if pull_number is None:
+            raw_pull = os.environ.get("GATE_PR_NUMBER") or os.environ.get("PR_NUMBER")
+            if raw_pull and str(raw_pull).isdigit():
+                pull_number = int(raw_pull)
+        head_sha = args.head_sha or os.environ.get("GATE_HEAD_SHA") or args.head
+        payload = build_gate_artifact_document(result, pull_number=pull_number, head_sha=head_sha)
+        args.artifact_out.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
     print(json.dumps(result, sort_keys=True))
-    return 0 if result["verdict"] == VERDICT_PASS else 1
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

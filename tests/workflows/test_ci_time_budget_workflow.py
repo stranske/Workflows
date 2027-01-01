@@ -3,6 +3,7 @@ import subprocess
 from pathlib import Path
 
 import yaml
+from scripts import ci_time_budget as budget
 
 WORKFLOW = Path(".github/workflows/health-85-ci-time-budget.yml")
 
@@ -20,11 +21,21 @@ def test_daily_budget_is_serialized_advisory_and_keeps_partial_evidence():
     assert (
         measurement["env"]["GH_TOKEN"] == "${{ secrets.OWNER_PR_PAT || secrets.SERVICE_BOT_PAT }}"
     )
+    assert measurement["env"]["PYTHONUNBUFFERED"] == "1"
     assert steps[0]["with"]["persist-credentials"] is False
     artifact = next(step for step in steps if "actions/upload-artifact@" in step.get("uses", ""))
     assert artifact["if"] == "always()"
     assert "docs/reports/ci-budget.json" in artifact["with"]["path"]
     assert artifact["with"]["retention-days"] == 30
+
+
+def test_health85_job_timeout_leaves_publish_headroom_after_backfill():
+    config = yaml.safe_load(WORKFLOW.read_text())
+    timeout_seconds = config["jobs"]["report"]["timeout-minutes"] * 60
+    assert (
+        timeout_seconds
+        >= budget.BACKFILL_WALL_CLOCK_BUDGET_SECONDS + budget.PUBLISH_HEADROOM_SECONDS
+    )
 
 
 def test_workflow_shell_propagates_reporter_failure_through_tee(tmp_path):

@@ -49,6 +49,14 @@ def test_dev_version_sync_fails_fast_and_checks_uv_lockfiles():
     assert "uv_lock_stale=true" in text
 
 
+def test_maint52_installs_uv_that_can_parse_package_exemptions():
+    """Named regression: reject uv 0.9.24 before any lock refresh runs."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+
+    assert text.count("'uv>=0.9.25'") == 4
+    assert "'uv>=0.5'" not in text
+
+
 def test_maint52_stages_managed_precommit_repairs():
     text = WORKFLOW.read_text(encoding="utf-8")
 

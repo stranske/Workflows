@@ -61,6 +61,23 @@ does not establish progress. Measured branch or checklist progress overrides the
 classification to `progressed`, including successful summaries quoting quota
 errors, and clears the provider backoff marker.
 
+GitHub refuses a push of a `.github/workflows/` file from the GitHub App without the
+`workflows` permission. The hosted runners push through `scripts/push_agent_changes.py`,
+which does not retry that refusal. It saves the refused changes to
+`refused-workflow-files.patch`, restores those files to the branch version and pushes
+the rest. The runner uploads the patch as a run artifact and keeps it in one PR comment
+that later rounds edit. A local agent has to apply the patch. The round records
+`workflow_file_refused`, which measured progress does not override, together with the
+refused files and the head the refusal is bound to: the verified delivery SHA, or for a
+refusal-only round the exact remote head the rejected push targeted. The later head observed
+for productivity is recorded separately, and a receipt that measured productive work still clears
+the provider backoff marker and `agents:tried-*` labels. Keepalive skips the next hosted round
+(`workflow-file-refused`), including an automatic failed-Gate fix or bypass round, while the PR
+head is still the refusal's head and every unchecked task needs only refused files. A task
+needs a refused file when it names it by its exact qualified path, or by a basename that
+identifies a single refused file, and names no other qualified path. Mentioning
+`.github/workflows/` alone does not match. An explicit retry bypasses the skip.
+
 On an eligible stalled PR carrying `agent:auto`, the [delegation policy](../../.github/scripts/agent_delegation_policy.js) chooses an untried, runnable provider. The tried labels and rate-limit receipts above govern subsequent selection.
 
 ### Gate and retry behavior
@@ -222,9 +239,10 @@ a 14-day search for new Actions bot PRs on orphan Cursor slug branches after
 protection described above remains active and is covered by
 `tests/workflows/test_cursor_run_no_agent_pr_creation.py`.
 
-To recover the historical checker and its tests, run from the root of a
-Workflows checkout with the repository's Python environment and pytest
-installed. Set `python_bin` to its absolute interpreter path.
+check_cursor_pr_outcome.py is not in the current tree; recover it from
+git history when you need the historical checker. From the root of a Workflows
+checkout with the repository's Python environment and pytest installed, set
+`python_bin` to its absolute interpreter path.
 
 ```bash
 python_bin="$PWD/.venv/bin/python"

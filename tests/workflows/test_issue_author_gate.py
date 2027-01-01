@@ -12,14 +12,15 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 SELF = ROOT / ".github/workflows"
 CONSUMER = ROOT / "templates/consumer-repo/.github/workflows"
+ROOT_INTAKE = SELF / "agents-63-issue-intake.yml"
+# Called by both intakes, so it has no ``issues`` trigger and no row in GATED. It asks for the author only.
+BRIDGE = SELF / "reusable-agents-issue-bridge.yml"
 GATED = [
-    (SELF / "agents-auto-label.yml", "auto-label"),
     (SELF / "agents-dedup.yml", "dedup"),
     (SELF / "agents-issue-format-guard.yml", "check"),
     (SELF / "agents-63-issue-intake.yml", "normalize_inputs"),
     (SELF / "agents-issue-optimizer.yml", "optimize_issue"),
     (SELF / "maint-71-auto-fix-integration.yml", "detect-and-fix"),
-    (CONSUMER / "agents-auto-label.yml", "auto-label"),
     (CONSUMER / "agents-dedup.yml", "dedup"),
     (CONSUMER / "agents-issue-format-guard.yml", "check"),
     (CONSUMER / "agents-issue-intake.yml", "route"),
@@ -81,13 +82,20 @@ def _evaluate(expression: str, github: dict) -> bool:
     return bool(eval(text, {"__builtins__": {}}))  # noqa: S307 - text comes from this repository
 
 
-def _event(login: str, association: str, *, sender: str | None = None, action: str = "opened"):
+def _event(
+    login: str,
+    association: str,
+    *,
+    sender: str | None = None,
+    action: str = "opened",
+    label_name: str = "agent:codex",
+):
     return {
         "event_name": "issues",
         "repository_owner": "stranske",
         "event": {
             "action": action,
-            "label": {"name": "agent:codex"},
+            "label": {"name": label_name},
             "sender": {"login": sender or login},
             "issue": {
                 "state": "open",
@@ -188,7 +196,8 @@ def test_closing_any_issue_runs_the_format_guard_for_cleanup_only(folder: Path) 
 
 
 def test_every_gate_names_the_same_accounts() -> None:
-    lists = {tuple(LISTED.findall(_condition(path, job))[:2]) for path, job in GATED}
+    gates = [*GATED, (BRIDGE, "bridge")]
+    lists = {tuple(LISTED.findall(_condition(path, job))[:2]) for path, job in gates}
     assert len(lists) == 1
 
 
@@ -305,6 +314,41 @@ def test_extra_issue_workflow_fails_inventory_comparison(
     assert discovered != {known}
 
 
+def test_root_intake_normalize_inputs_honors_trusted_labelers_on_labeled_events() -> None:
+    job = "normalize_inputs"
+    assert not _runs(ROOT_INTAKE, job, _event("someone-else", "NONE", action="labeled"))
+    assert _runs(
+        ROOT_INTAKE,
+        job,
+        _event("someone-else", "NONE", sender="stranske", action="labeled"),
+    )
+    assert _runs(
+        ROOT_INTAKE,
+        job,
+        _event(
+            "someone-else",
+            "NONE",
+            sender="stranske-automation-bot",
+            action="labeled",
+        ),
+    )
+    assert _runs(
+        ROOT_INTAKE,
+        job,
+        _event("someone-else", "CONTRIBUTOR", sender="repo-maintainer", action="labeled"),
+    )
+    assert not _runs(
+        ROOT_INTAKE,
+        job,
+        _event("someone-else", "NONE", sender="repo-maintainer", action="unlabeled"),
+    )
+    assert not _runs(
+        ROOT_INTAKE,
+        job,
+        _event("someone-else", "NONE", sender="repo-maintainer", action="reopened"),
+    )
+
+
 def test_consumer_intake_route_is_the_trust_gate_before_any_runner() -> None:
     jobs = yaml.safe_load(CONSUMER_INTAKE.read_text())["jobs"]
     assert next(iter(jobs)) == "route"
@@ -317,6 +361,31 @@ def test_consumer_intake_route_is_the_trust_gate_before_any_runner() -> None:
         CONSUMER_INTAKE,
         "route",
         _event("someone-else", "NONE", sender="stranske", action="labeled"),
+    )
+    assert _runs(
+        CONSUMER_INTAKE,
+        "route",
+        _event(
+            "someone-else",
+            "NONE",
+            sender="stranske-automation-bot",
+            action="labeled",
+        ),
+    )
+    assert _runs(
+        CONSUMER_INTAKE,
+        "route",
+        _event("someone-else", "CONTRIBUTOR", sender="repo-maintainer", action="labeled"),
+    )
+    assert not _runs(
+        CONSUMER_INTAKE,
+        "route",
+        _event("someone-else", "NONE", sender="repo-maintainer", action="unlabeled"),
+    )
+    assert not _runs(
+        CONSUMER_INTAKE,
+        "route",
+        _event("someone-else", "NONE", sender="repo-maintainer", action="reopened"),
     )
     assert _runs(CONSUMER_INTAKE, "route", _event("stranske", "OWNER"))
     assert _evaluate(_condition(CONSUMER_INTAKE, "route"), _dispatch_event())
@@ -334,3 +403,69 @@ def test_consumer_intake_check_labels_keeps_downstream_eligibility_filters() -> 
     assert not _evaluate_job(path, "check_labels", no_agent)
     assert _evaluate_job(path, "check_labels", _dispatch_event())
     assert _evaluate_job(path, "check_labels", _dispatch_event(mode="chatgpt_sync"))
+
+
+def test_non_agent_label_by_maintainer_does_not_vouch_external_form_issue() -> None:
+    """Non-agent labels from owner or maintainers must not vouch form-labeled external issues."""
+    for sender in ("stranske", "repo-maintainer"):
+        for label_name in ("wontfix", "agents:format"):
+            external_event = _event(
+                "someone-else",
+                "NONE",
+                sender=sender,
+                action="labeled",
+                label_name=label_name,
+            )
+            external_event["event"]["issue"]["labels"] = [{"name": "agent:codex"}]
+            assert not _evaluate(_condition(ROOT_INTAKE, "normalize_inputs"), external_event)
+            assert not _evaluate(_condition(CONSUMER_INTAKE, "route"), external_event)
+
+        agent_vouch = _event(
+            "someone-else",
+            "NONE",
+            sender=sender,
+            action="labeled",
+            label_name="agent:codex",
+        )
+        agent_vouch["event"]["issue"]["labels"] = [{"name": "agent:codex"}]
+        assert _evaluate(_condition(ROOT_INTAKE, "normalize_inputs"), agent_vouch)
+        assert _evaluate(_condition(CONSUMER_INTAKE, "route"), agent_vouch)
+
+
+@pytest.mark.parametrize("event_name", ["issues", "issue_comment"])
+@pytest.mark.parametrize("action", ["opened", "reopened", "labeled", "unlabeled"])
+@pytest.mark.parametrize("association", ["NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR"])
+@pytest.mark.parametrize("sender", ["someone-else", "stranske", "stranske-automation-bot"])
+def test_the_bridge_starts_nothing_for_an_outside_author(
+    event_name: str, action: str, association: str, sender: str
+) -> None:
+    """Neither the event nor the person who labels the issue changes who wrote it."""
+    event = _event("someone-else", association, sender=sender, action=action)
+    event["event_name"] = event_name
+    assert not _evaluate(_condition(BRIDGE, "bridge"), event)
+
+
+def test_the_bridge_starts_for_trusted_authors_and_for_a_start_by_hand() -> None:
+    condition = _condition(BRIDGE, "bridge")
+    for login, association in (
+        ("stranske", "OWNER"),
+        ("a-member", "MEMBER"),
+        ("stranske-automation-bot", "COLLABORATOR"),
+        ("github-actions[bot]", "NONE"),
+        ("agents-workflows-bot[bot]", "CONTRIBUTOR"),
+        ("stranske-keepalive[bot]", "NONE"),
+    ):
+        for action in ("opened", "labeled"):
+            assert _evaluate(condition, _event(login, association, action=action))
+    assert not _evaluate(condition, _event("github-actions", "NONE"))
+    assert _evaluate(condition, _dispatch_event())
+
+
+def test_the_bridge_says_why_it_started_nothing() -> None:
+    """A skipped job prints nothing, so a second job writes the reason and holds no permissions."""
+    job = yaml.safe_load(BRIDGE.read_text())["jobs"]["not_started"]
+    assert job["needs"] == "bridge"
+    assert "always()" in job["if"] and "needs.bridge.result == 'skipped'" in job["if"]
+    assert job["permissions"] == {}
+    assert "GITHUB_STEP_SUMMARY" in job["steps"][0]["run"]
+    assert "${{" not in job["steps"][0]["run"]

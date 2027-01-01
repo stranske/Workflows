@@ -151,7 +151,7 @@ def test_issue2_selftest_ci_runs_all_workflow_tests() -> None:
     assert probe["continue-on-error"] is True
     assert "steps.guide_scope.outcome == 'success'" in routing["outputs"]["guide_only"]
     assert "'conservative-full:'" in routing["outputs"]["is_docs_only"]
-    assert gate["jobs"]["python-ci"]["with"]["python-versions"] == '["3.13", "3.14"]'
+    assert gate["jobs"]["python-ci"]["with"]["python-versions"] == '["3.13", "3.14", "3.15"]'
     for job in (canonical, gate["jobs"]["python-ci"]):
         assert job["with"]["pytest-workers"] == "4"
         assert job["with"]["coverage-min"] == "70"

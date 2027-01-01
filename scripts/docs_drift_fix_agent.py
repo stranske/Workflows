@@ -11,7 +11,9 @@ small repair batches with:
 - a local verification checklist
 
 Default mode is read-only. ``--apply`` creates one issue per repair batch and
-never edits repository files.
+never edits repository files. ``--worst-page`` makes one batch per page, the page
+with the most findings first, and ``--apply`` then files only that page's repair,
+and only while the repository has no docs-drift repair issue open.
 """
 
 from __future__ import annotations
@@ -44,6 +46,7 @@ _TYPE_VALUE_ERRORS = (TypeError, ValueError)
 DEFAULT_REPO = "stranske/Workflows"
 DEFAULT_MAX_PER_BATCH = 8
 DEFAULT_DOCS_CONFIG = Path("config/source_of_truth_docs.yml")
+REPAIR_TITLE_PREFIX = "[Docs Drift] Repair "
 
 
 @dataclass(frozen=True)
@@ -276,6 +279,38 @@ def batch_findings(
     return batches
 
 
+# A file name that says the page records one moment (a PR's evaluation, an issue's plan, a dated
+# test note, a progress log): it cites files as they were, so "repairing" it would rewrite history.
+# The same rule HISTORICAL_DOC_DIRS applies to whole directories.
+DATED_RECORD_NAME = re.compile(
+    r"(?:^|[_-])(?:PR[_-]?\d+|issue[_-]?\d+|round[_-]?\d+)(?=[_.-])"
+    r"|20\d\d-\d\d|progress[_-]?log",
+    re.IGNORECASE,
+)
+
+
+def split_dated_records(findings: Sequence[Finding]) -> tuple[list[Finding], list[Finding]]:
+    """(findings on living pages, findings on pages whose name marks a dated record)."""
+    living: list[Finding] = []
+    dated: list[Finding] = []
+    for finding in findings:
+        name = Path(finding.doc_path).name
+        (dated if DATED_RECORD_NAME.search(name) else living).append(finding)
+    return living, dated
+
+
+def page_batches(findings: Sequence[Finding]) -> list[RepairBatch]:
+    """One batch per page, the page with the most findings first (ties by path)."""
+    pages: dict[str, list[Finding]] = {}
+    for finding in dedupe_findings(findings):
+        pages.setdefault(finding.doc_path, []).append(finding)
+    ordered = sorted(pages.items(), key=lambda item: (-len(item[1]), item[0]))
+    return [
+        RepairBatch(batch_id=f"docs-drift-{index:02d}", findings=tuple(rows))
+        for index, (_, rows) in enumerate(ordered, start=1)
+    ]
+
+
 def _docs_arg(docs: Sequence[str] | None) -> str:
     if not docs:
         return ""
@@ -439,6 +474,7 @@ def build_issue_body(
     docs_tasks = "\n".join(
         f"- [ ] Update `{doc}` so its cited claims match the current tree." for doc in docs
     )
+    edited_docs = ", ".join(f"`{doc}`" for doc in docs)
     check_items = "\n".join(
         f"- [ ] `{cmd}` passes after the repair."
         for cmd in (checks or verification_commands(findings=batch.findings))
@@ -469,10 +505,10 @@ Repair only the docs named in this issue for batch `{batch.batch_id}`:
 
 ## Tasks
 {docs_tasks}
-- [ ] Keep each edit tied to one listed finding and preserve unrelated wording.
+- [ ] Tie every edit in {edited_docs} to one listed finding and preserve unrelated wording.
 - [ ] Include the relevant before/after claim in the pull request body.
-- [ ] Run the bounded docs-drift and Python compile verification commands.
-- [ ] Refresh the full fix-agent plan as informational context.
+- [ ] Run `scripts/check_docs_drift.py` and the compile check exactly as the Acceptance Criteria give them.
+- [ ] Rerun `scripts/docs_drift_fix_agent.py` without `--apply` and read its plan as informational context.
 
 ## Acceptance Criteria
 {check_items}
@@ -679,6 +715,7 @@ def build_plan(
     max_per_batch: int = DEFAULT_MAX_PER_BATCH,
     all_docs: bool = False,
     require_history: bool = False,
+    worst_page: bool = False,
 ) -> dict[str, Any]:
     if docs is not None:
         docs_to_scan = list(docs)
@@ -692,11 +729,21 @@ def build_plan(
     history_filtered: list[Finding] = []
     if require_history:
         findings, history_filtered = filter_by_history(findings, repo_root)
-    batches = batch_findings(findings, max_per_batch=max_per_batch)
+    dated: list[Finding] = []
+    if worst_page:
+        living, dated = split_dated_records(findings)
+        batches = page_batches(living)
+    else:
+        batches = batch_findings(findings, max_per_batch=max_per_batch)
+
+    def issue_title(batch: RepairBatch) -> str:
+        what = batch.findings[0].doc_path if worst_page else batch.batch_id
+        return f"{REPAIR_TITLE_PREFIX}{what}"
 
     def batch_docs(batch: Any) -> list[str]:
-        # A whole-docs scan would otherwise paste every scanned doc into each batch's commands.
-        if not all_docs:
+        # A whole-docs scan would otherwise paste every scanned doc into each batch's commands, and
+        # a page's repair is judged on that page alone.
+        if not all_docs and not worst_page:
             return docs_to_scan
         return sorted({finding.doc_path for finding in batch.findings})
 
@@ -708,6 +755,10 @@ def build_plan(
         "history_filtered": [
             {**asdict(finding), "reason": HISTORY_FILTER_REASON} for finding in history_filtered
         ],
+        # Counted in finding_count and never filed: skipping a page must not read as repairing it.
+        "dated_record_count": len(dated),
+        "dated_records": [asdict(finding) for finding in dated],
+        "worst_page": worst_page,
         "docs": docs_to_scan,
         "max_per_batch": max_per_batch,
         "finding_count": len(findings),
@@ -725,7 +776,7 @@ def build_plan(
                     checks=verification_commands(batch_docs(batch), batch.findings),
                     informational_checks=informational_commands(batch_docs(batch)),
                 ),
-                "issue_title": f"[Docs Drift] Repair {batch.batch_id}",
+                "issue_title": issue_title(batch),
                 "issue_body": build_issue_body(
                     batch,
                     repo=repo,
@@ -755,11 +806,58 @@ def write_plan_outputs(plan: dict[str, Any], out_dir: Path) -> None:
         (out_dir / f"{batch_id}-pr-plan.md").write_text(batch["pr_plan"], encoding="utf-8")
 
 
+def open_repairs(repo: str) -> list[dict[str, Any]]:
+    """The repository's open docs-drift repair issues, by title. Raises when the read fails:
+    "cannot tell" must never read as "none open"."""
+    result = subprocess.run(
+        ["gh", "issue", "list", "--repo", repo, "--state", "open", "--label", "documentation"]
+        + ["--limit", "200", "--json", "number,title,url,createdAt"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"gh issue list failed: {result.stderr.strip()}")
+    rows = json.loads(result.stdout or "[]")
+    if not isinstance(rows, list):
+        raise ValueError("gh issue list returned a non-list payload")
+    return [row for row in rows if str(row.get("title") or "").startswith(REPAIR_TITLE_PREFIX)]
+
+
+def apply_worst_page(
+    plan: dict[str, Any], *, priority_label: str | None = None
+) -> list[dict[str, Any]]:
+    """File the first page's repair, unless a repair is already open here (one at a time).
+
+    What clears the hold is that issue closing: its merged PR, or the lanes' own closing of an
+    untouched parked item after 30 days. Neither needs this job. The result names the open issue,
+    since when, and how many pages wait behind it."""
+    if not plan["batches"]:
+        return []
+    waiting = open_repairs(plan["repo"])
+    if waiting:
+        oldest = min(waiting, key=lambda row: str(row.get("createdAt") or ""))
+        return [
+            {
+                "batch_id": batch["batch_id"],
+                "disposition": "waiting-for-open-repair",
+                "returncode": 0,
+                "stdout": str(oldest.get("url") or ""),
+                "open_since": str(oldest.get("createdAt") or ""),
+                "pages_waiting": len(plan["batches"]),
+                "stderr": "",
+            }
+            for batch in plan["batches"][:1]
+        ]
+    return apply_issues({**plan, "batches": plan["batches"][:1]}, priority_label=priority_label)
+
+
 def apply_issues(
     plan: dict[str, Any], *, priority_label: str | None = None
 ) -> list[dict[str, Any]]:
     created: list[dict[str, Any]] = []
-    existing_by_marker: dict[str, tuple[str, str]] = {}
+    existing_by_marker: dict[str, list[Any]] = {}
     legacy_markers = _legacy_markers_by_finding(plan)
     for batch in plan["batches"]:
         serialized_findings = batch.get("findings") or []
@@ -783,49 +881,42 @@ def apply_issues(
 
         covered_markers: dict[str, str] = {}
         covered_indexes: set[int] = set()
-        for marker, indexes in marker_indexes.items():
-            if marker in existing_by_marker:
-                body, url = existing_by_marker[marker]
-                matched_indexes = indexes
-                if marker in legacy_finding_markers:
-                    matched_indexes = {
-                        index
-                        for index in indexes
-                        if _legacy_v1_issue_body_contains_finding(body, findings[index])
-                    }
-                if matched_indexes or marker not in legacy_finding_markers:
-                    covered_markers[marker] = url
-                    covered_indexes.update(matched_indexes)
-                    continue
-            list_result = subprocess.run(
-                [
-                    "gh",
-                    "issue",
-                    "list",
-                    "--repo",
-                    plan["repo"],
-                    "--state",
-                    "open",
-                    "--label",
-                    "documentation",
-                    "--search",
-                    f'"{marker}" in:body',
-                    "--limit",
-                    "1",
-                    "--json",
-                    "body,url",
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=60,
-            )
-            if list_result.returncode != 0:
-                raise RuntimeError(f"gh issue list failed: {list_result.stderr.strip()}")
-            matches = json.loads(list_result.stdout or "[]")
-            if not isinstance(matches, list):
-                raise ValueError("gh issue list returned a non-list payload")
-            for row in matches:
+        # In worst-page mode apply_worst_page has just read that no repair is open, so no finding can
+        # be covered; one search per finding would spend about 100 calls on a 47-finding page.
+        for marker, indexes in () if plan.get("worst_page") else marker_indexes.items():
+            # A legacy marker can be shared by distinct findings in separate batches. Cache
+            # the search results (including misses), then match each batch's own findings.
+            if marker not in existing_by_marker:
+                list_result = subprocess.run(
+                    [
+                        "gh",
+                        "issue",
+                        "list",
+                        "--repo",
+                        plan["repo"],
+                        "--state",
+                        "open",
+                        "--label",
+                        "documentation",
+                        "--search",
+                        f'"{marker}" in:body',
+                        "--limit",
+                        "1",
+                        "--json",
+                        "body,url",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=60,
+                )
+                if list_result.returncode != 0:
+                    raise RuntimeError(f"gh issue list failed: {list_result.stderr.strip()}")
+                matches = json.loads(list_result.stdout or "[]")
+                if not isinstance(matches, list):
+                    raise ValueError("gh issue list returned a non-list payload")
+                existing_by_marker[marker] = matches
+            for row in existing_by_marker[marker]:
                 body = str(row.get("body") or "") if isinstance(row, Mapping) else ""
                 if isinstance(row, Mapping) and marker in body:
                     url = str(row.get("url") or "")
@@ -838,7 +929,6 @@ def apply_issues(
                         }
                     if not matched_indexes and marker in legacy_finding_markers:
                         continue
-                    existing_by_marker[marker] = (body, url)
                     covered_markers[marker] = url
                     covered_indexes.update(matched_indexes)
                     break
@@ -864,7 +954,7 @@ def apply_issues(
                 batch_id=str(batch["batch_id"]),
                 findings=uncovered_findings,
             )
-            if plan.get("scope") == "all-docs":
+            if plan.get("scope") == "all-docs" or plan.get("worst_page"):
                 docs = sorted({finding.doc_path for finding in uncovered_findings})
             else:
                 docs = plan.get("docs") or sorted(
@@ -880,6 +970,7 @@ def apply_issues(
         else:
             issue_body = legacy_issue_body
             issue_markers = [legacy_marker]
+        issue_body = f"{issue_body.rstrip()}\n\n{' '.join(issue_markers)}\n"
         result = subprocess.run(
             [
                 "gh",
@@ -890,7 +981,7 @@ def apply_issues(
                 "--title",
                 batch["issue_title"],
                 "--body",
-                f"{issue_body.rstrip()}\n\n{' '.join(issue_markers)}\n",
+                issue_body,
                 "--label",
                 "documentation",
                 # The opener orders work by priority:* labels; an issue filed without one is
@@ -902,12 +993,13 @@ def apply_issues(
             check=False,
             timeout=60,
         )
+        issue_url = result.stdout.strip()
         created.append(
             {
                 "batch_id": batch["batch_id"],
                 "disposition": "created",
                 "returncode": result.returncode,
-                "stdout": result.stdout.strip(),
+                "stdout": issue_url,
                 "stderr": result.stderr.strip(),
             }
         )
@@ -915,6 +1007,8 @@ def apply_issues(
             raise RuntimeError(
                 f"gh issue create failed for {batch['batch_id']}: {result.stderr.strip()}"
             )
+        for marker in issue_markers:
+            existing_by_marker.setdefault(marker, []).append({"body": issue_body, "url": issue_url})
     return created
 
 
@@ -1109,6 +1203,22 @@ def format_summary(plan: dict[str, Any], out_dir: Path | None = None) -> str:
             f"  filtered: {plan['history_filtered_count']} dangling reference(s) whose target "
             "never existed in this repository"
         )
+    if plan.get("dated_record_count"):
+        lines.append(
+            f"  not filed: {plan['dated_record_count']} finding(s) on pages that record one moment"
+        )
+    for row in plan.get("created_issues") or []:
+        if row.get("disposition") == "waiting-for-open-repair":
+            lines.append(
+                f"  apply: nothing filed; {row['stdout']} is still open since {row['open_since']}, "
+                f"{row['pages_waiting']} page(s) waiting"
+            )
+        elif row.get("returncode"):
+            lines.append(
+                f"  apply: FAILED for {row['batch_id']}: {row.get('stderr') or 'no reason'}"
+            )
+        else:
+            lines.append(f"  apply: {row['batch_id']} -> {row.get('stdout')}")
     if out_dir is not None:
         lines.append(f"Outputs: {out_dir}")
     return "\n".join(lines)
@@ -1132,6 +1242,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--all-docs",
         action="store_true",
         help="scan the configured docs plus every Markdown file under docs/ (archives excluded)",
+    )
+    parser.add_argument(
+        "--worst-page",
+        action="store_true",
+        help="one batch per page, most findings first; --apply files only the first page's repair, "
+        "and only while no docs-drift repair issue is open",
     )
     parser.add_argument(
         "--require-history",
@@ -1165,16 +1281,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_per_batch=args.max_per_batch,
             all_docs=args.all_docs,
             require_history=args.require_history,
+            worst_page=args.worst_page,
         )
         out_dir = args.out_dir.expanduser().resolve() if args.out_dir else None
         if out_dir is not None:
             write_plan_outputs(plan, out_dir)
         if args.apply:
-            plan["created_issues"] = apply_issues(plan, priority_label=args.priority_label)
+            apply = apply_worst_page if args.worst_page else apply_issues
+            plan["created_issues"] = apply(plan, priority_label=args.priority_label)
         if args.json:
             print(json.dumps(plan, indent=2))
         else:
             print(format_summary(plan, out_dir))
+        if any(row.get("returncode") for row in plan.get("created_issues") or []):
+            return 2  # a repair that was not filed must not look like a clean run
         return 0 if args.apply else 1 if plan["finding_count"] else 0
     except _OSERROR_VALUE_RUNTIME_JSON_ERRORS as exc:
         print(f"error: {exc}", file=sys.stderr)

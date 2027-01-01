@@ -47,6 +47,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -596,7 +597,10 @@ def invoke_codex(
     timeout: int,
     progress_files: tuple[Path, ...] = (),
     purpose: str = "review",
+    cancel_event: threading.Event | None = None,
 ) -> tuple[bool, str]:
+    if cancel_event is not None and cancel_event.is_set():
+        return False, f"codex cancelled before start (log: {log_file})"
     # Review and issue-body writing share this invoker but need different models.
     if purpose == "review":
         model_setting = "REPO_REVIEW_CODEX_MODEL"
@@ -653,6 +657,9 @@ def invoke_codex(
         "-c",
         f"model_reasoning_effort={json.dumps(reasoning_effort)}",
     ]
+    heartbeat_kwargs: dict[str, Any] = {}
+    if cancel_event is not None:
+        heartbeat_kwargs["cancel_event"] = cancel_event
     result = run_with_heartbeat(
         cmd,
         prompt=prompt,
@@ -664,9 +671,12 @@ def invoke_codex(
         stall_threshold=_STALL_THRESHOLD,
         label="codex",
         progress_files=progress_files,
+        **heartbeat_kwargs,
     )
     if result.succeeded:
         return True, str(log_file)
+    if getattr(result, "cancelled", False):
+        return False, f"codex cancelled ({result.note}; log: {log_file})"
     if result.stuck:
         return (
             False,
@@ -998,6 +1008,16 @@ def defer_for_claude_capacity(
     return True, f"deferred until {reset_at.isoformat()}"
 
 
+def claude_log_indicates_capacity(log_file: Path) -> bool:
+    """Return True if the Claude invocation log mentions a recognized capacity limit."""
+    try:
+        text = log_file.read_text(encoding="utf-8", errors="replace")[-16_000:]
+    except OSError:
+        return False
+    lowered = text.lower()
+    return any(marker in lowered for marker in _CLAUDE_CAPACITY_MARKERS)
+
+
 def invoke_claude(
     prompt: str,
     *,
@@ -1006,7 +1026,11 @@ def invoke_claude(
     log_file: Path,
     timeout: int,
     progress_files: tuple[Path, ...] = (),
+    wait_for_capacity: bool = True,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[bool, str]:
+    if cancel_event is not None and cancel_event.is_set():
+        return False, f"claude cancelled before start (log: {log_file})"
     binary = _resolve_claude_binary()
     if binary is None:
         return (
@@ -1024,6 +1048,9 @@ def invoke_claude(
         cmd.extend(["--add-dir", str(extra)])
     env = _build_claude_env()
     capacity_deferred = False
+    heartbeat_kwargs: dict[str, Any] = {}
+    if cancel_event is not None:
+        heartbeat_kwargs["cancel_event"] = cancel_event
     while True:
         result = run_with_heartbeat(
             cmd,
@@ -1036,10 +1063,20 @@ def invoke_claude(
             stall_threshold=_STALL_THRESHOLD,
             label="claude",
             progress_files=progress_files,
+            **heartbeat_kwargs,
         )
-        if result.succeeded or capacity_deferred:
+        if result.succeeded or getattr(result, "cancelled", False) or capacity_deferred:
             break
         reset_at = claude_capacity_reset_at(log_file)
+        if not wait_for_capacity:
+            if reset_at is not None:
+                return (
+                    False,
+                    f"claude capacity limit reached (resets at {reset_at.isoformat()}; log: {log_file})",
+                )
+            if claude_log_indicates_capacity(log_file):
+                return False, f"claude capacity limit reached (log: {log_file})"
+            break
         if reset_at is None:
             break
         deferred, note = defer_for_claude_capacity(log_file, reset_at)
@@ -1048,6 +1085,8 @@ def invoke_claude(
         capacity_deferred = True
     if result.succeeded:
         return True, str(log_file)
+    if getattr(result, "cancelled", False):
+        return False, f"claude cancelled ({result.note}; log: {log_file})"
     if result.stuck:
         return (
             False,
@@ -1068,6 +1107,8 @@ def invoke_agent(
     timeout: int,
     progress_files: tuple[Path, ...] = (),
     codex_purpose: str = "review",
+    wait_for_capacity: bool = True,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[bool, str]:
     """Dispatch to the right invoker by agent_label.
 
@@ -1085,6 +1126,7 @@ def invoke_agent(
             timeout=timeout,
             progress_files=progress_files,
             purpose=codex_purpose,
+            cancel_event=cancel_event,
         )
     if base == "claude":
         return invoke_claude(
@@ -1094,6 +1136,8 @@ def invoke_agent(
             log_file=log_file,
             timeout=timeout,
             progress_files=progress_files,
+            wait_for_capacity=wait_for_capacity,
+            cancel_event=cancel_event,
         )
     return False, f"unknown agent label {agent_label!r} (base {base!r})"
 
@@ -1346,14 +1390,38 @@ def validate_or_die(turn_data: dict[str, Any], path: Path, expected_repo: str) -
         raise SystemExit(f"Turn output {path} failed schema validation:\n{formatted}")
 
 
+def _get_round1_candidates_with_extend(path: Path) -> list[dict[str, Any]]:
+    """Get all candidates including extend_proposal."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    candidates = list(data.get("candidates") or [])
+    if data.get("extend_proposal") is not None:
+        candidates.append(data["extend_proposal"])
+    return candidates
+
+
+def _count_round1_candidates(path: Path) -> int:
+    """Count the total number of candidates including extend_proposal."""
+    return len(_get_round1_candidates_with_extend(path))
+
+
+def _count_round1_candidates_only(path: Path) -> int:
+    """Count only ordinary candidates, excluding extend_proposal.
+
+    This is used for no-new-work justification counting, where extend_proposal
+    should not affect whether an agent has "zero candidates".
+    """
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return len(list(data.get("candidates") or []))
+
+
 def index_round1_candidates(
     round1_paths: dict[str, Path],
 ) -> dict[CandidateKey, dict[str, Any]]:
     """Build a map of (source_agent, candidate_index) -> round-1 candidate dict."""
     index: dict[CandidateKey, dict[str, Any]] = {}
     for agent, path in round1_paths.items():
-        data = json.loads(path.read_text(encoding="utf-8"))
-        for i, candidate in enumerate(data.get("candidates") or [], start=1):
+        candidates = _get_round1_candidates_with_extend(path)
+        for i, candidate in enumerate(candidates, start=1):
             if isinstance(candidate, dict):
                 index[CandidateKey(agent, i)] = candidate
     return index
@@ -1604,18 +1672,192 @@ def candidate_for_resolution(
         # Should not happen — every key comes from a round-1 finding.
         raise SystemExit(f"BUG: round-1 candidate {resolution.key} missing from index")
     cand = dict(base)
-    cand["scope"] = "fix"
+    cand["scope"] = base.get("scope") or "fix"
     cand["origin"] = {
         "source_agent": resolution.key.source_agent,
         "round1_index": resolution.key.candidate_index,
         "merged_from": None,
     }
     if resolution.status == "converged-merge" and resolution.merge_proposal:
-        # Apply the merge proposal on top of the base — preserves design refs
-        # etc. while letting the merged framing override title/gap/etc.
-        cand.update({k: v for k, v in resolution.merge_proposal.items() if v is not None})
+        # Keep the round-1 scope when applying the merged framing. Audit scope
+        # is assigned through the separately validated meta-candidate path.
+        cand.update(
+            {k: v for k, v in resolution.merge_proposal.items() if v is not None and k != "scope"}
+        )
         cand["origin"]["merged_from"] = [resolution.merge_proposal.get("source", "")]
     return cand
+
+
+_EXTEND_ONLY_FIELDS = (
+    "product_contract",
+    "closest_code",
+    "searches",
+    "live_check",
+    "strongest_objection",
+)
+_EXTEND_COPY_TEXT_FIELDS = ("title", "required_change")
+_EXTEND_COPY_LIST_FIELDS = ("tasks", "acceptance_criteria")
+_EXTEND_SUBSTRING_MIN_CHARS = 15
+
+
+def _normalize_extend_text(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return re.sub(r"\s+", " ", value).strip().lower().rstrip(".,;:!?").strip()
+
+
+def _has_nonempty_extend_field(proposal: dict[str, Any]) -> bool:
+    for field_name in _EXTEND_ONLY_FIELDS:
+        value = proposal.get(field_name)
+        if isinstance(value, str):
+            if value.strip():
+                return True
+        elif isinstance(value, (list, dict)):
+            if value:
+                return True
+        elif value:
+            return True
+    return False
+
+
+def _text_copies_extend_field(
+    proposal_text: str,
+    extend_text: str,
+    base_text: str,
+) -> bool:
+    if not proposal_text or not extend_text:
+        return False
+    if proposal_text == extend_text and extend_text != base_text:
+        return True
+    return (
+        len(extend_text) >= _EXTEND_SUBSTRING_MIN_CHARS
+        and extend_text in proposal_text
+        and extend_text not in base_text
+    )
+
+
+def _list_copies_extend_field(
+    proposal_value: Any,
+    extend_value: Any,
+    base_value: Any,
+) -> bool:
+    if not isinstance(proposal_value, list) or not isinstance(extend_value, list):
+        return False
+    norm_proposal = [item for item in (_normalize_extend_text(v) for v in proposal_value) if item]
+    norm_extend = [item for item in (_normalize_extend_text(v) for v in extend_value) if item]
+    if not norm_proposal or not norm_extend:
+        return False
+    norm_base = (
+        [item for item in (_normalize_extend_text(v) for v in base_value) if item]
+        if isinstance(base_value, list)
+        else []
+    )
+    return norm_proposal == norm_extend and norm_extend != norm_base
+
+
+def _ref_points_to_extend(
+    ref_agent: Any,
+    ref_idx: Any,
+    round1_index: dict[CandidateKey, dict[str, Any]],
+) -> bool:
+    if ref_agent is None or ref_idx is None or isinstance(ref_idx, bool):
+        return False
+    try:
+        ref = round1_index.get(CandidateKey(str(ref_agent), int(ref_idx)))
+    except (ValueError, TypeError):
+        # Invalid candidate_index (e.g., "C1") - cannot resolve, treat as no match
+        return False
+    return bool(ref and _normalize_extend_text(ref.get("scope")) == "extend")
+
+
+def _proposal_references_extend(
+    proposal: dict[str, Any],
+    round1_index: dict[CandidateKey, dict[str, Any]],
+) -> bool:
+    ref_pairs: list[tuple[Any, Any]] = [
+        (proposal.get("source_agent"), proposal.get("candidate_index")),
+        (proposal.get("source_agent"), proposal.get("round1_index")),
+        (proposal.get("agent"), proposal.get("candidate_index")),
+        (proposal.get("agent"), proposal.get("round1_index")),
+    ]
+    source = proposal.get("source")
+    if isinstance(source, dict):
+        agent = source.get("source_agent") or source.get("agent")
+        ref_pairs.extend(
+            [
+                (agent, source.get("candidate_index")),
+                (agent, source.get("round1_index")),
+            ]
+        )
+    merged_from = proposal.get("merged_from")
+    if isinstance(merged_from, list):
+        for entry in merged_from:
+            if isinstance(entry, dict):
+                agent = entry.get("source_agent") or entry.get("agent")
+                ref_pairs.extend(
+                    [
+                        (agent, entry.get("candidate_index")),
+                        (agent, entry.get("round1_index")),
+                    ]
+                )
+    return any(
+        _ref_points_to_extend(ref_agent, ref_idx, round1_index) for ref_agent, ref_idx in ref_pairs
+    )
+
+
+def _resolution_without_extend_merge(
+    resolution: CandidateResolution,
+    round1_index: dict[CandidateKey, dict[str, Any]],
+) -> CandidateResolution:
+    """Drop extend-shaped merges; keep the regular round-1 candidate as agree-keep.
+
+    Marks can merge a monthly ``extend`` proposal into a fix candidate without carrying
+    ``scope: extend`` or source refs; normalize and match copied fields or extend-only
+    metadata so monthly extensions still route through ``extend_candidates`` and
+    ``--extend-pick`` upload (see #6358, #6756).
+    """
+    if resolution.status != "converged-merge" or not resolution.merge_proposal:
+        return resolution
+    proposal = resolution.merge_proposal
+    base_candidate = round1_index.get(resolution.key) or {}
+    extend_candidates = [
+        candidate
+        for candidate in round1_index.values()
+        if _normalize_extend_text(candidate.get("scope")) == "extend"
+    ]
+    # Merge marks can copy a monthly proposal with whitespace/casing edits or without
+    # its scope or source reference.
+    copies_extend = any(
+        any(
+            _text_copies_extend_field(
+                _normalize_extend_text(proposal.get(field_name)),
+                _normalize_extend_text(candidate.get(field_name)),
+                _normalize_extend_text(base_candidate.get(field_name)),
+            )
+            for field_name in _EXTEND_COPY_TEXT_FIELDS
+        )
+        or any(
+            _list_copies_extend_field(
+                proposal.get(field_name),
+                candidate.get(field_name),
+                base_candidate.get(field_name),
+            )
+            for field_name in _EXTEND_COPY_LIST_FIELDS
+        )
+        for candidate in extend_candidates
+    )
+    if (
+        _normalize_extend_text(proposal.get("scope")) == "extend"
+        or (bool(extend_candidates) and _has_nonempty_extend_field(proposal))
+        or copies_extend
+        or _proposal_references_extend(proposal, round1_index)
+    ):
+        return CandidateResolution(
+            key=resolution.key,
+            status="converged-keep",
+            marks_history=resolution.marks_history,
+        )
+    return resolution
 
 
 def meta_to_candidate(
@@ -1690,6 +1932,8 @@ def _collect_no_new_work_justifications(
 
     Returns a list of {agent, justification} dicts (empty string when absent).
     Only meaningful when round-1 produced 0 candidates on at least one side.
+    The candidate_count excludes extend_proposal for the purpose of determining
+    whether an agent found "no new work" (extend proposals are handled separately).
     """
     out: list[dict[str, str]] = []
     for agent, path in round1_paths.items():
@@ -1701,7 +1945,7 @@ def _collect_no_new_work_justifications(
         out.append(
             {
                 "agent": agent,
-                "candidate_count": len(data.get("candidates") or []),
+                "candidate_count": _count_round1_candidates_only(path),
                 "justification": justification,
             }
         )
@@ -1723,6 +1967,7 @@ def synthesize_converged(
     round1_index = index_round1_candidates(round1_paths)
 
     converged_candidates: list[dict[str, Any]] = []
+    extend_candidates: list[dict[str, Any]] = []
     deadlocked_candidates: list[dict[str, Any]] = []
     dropped_candidates: list[dict[str, Any]] = []
 
@@ -1734,6 +1979,21 @@ def synthesize_converged(
     merge_title_to_index: dict[str, int] = {}
 
     for key, resolution in final_resolutions.items():
+        if round1_index[key].get("scope") == "extend":
+            latest_by_family = {}
+            for mark in sorted(resolution.marks_history, key=lambda entry: entry["turn"]):
+                latest_by_family[mark["from_agent"].removeprefix("pilot-")] = mark["mark"]
+            if (
+                resolution.status == "converged-keep"
+                and any(
+                    family != key.source_agent.removeprefix("pilot-") and mark == "agree-keep"
+                    for family, mark in latest_by_family.items()
+                )
+                and not extend_candidates
+            ):
+                extend_candidates.append(candidate_for_resolution(resolution, round1_index))
+            continue
+        resolution = _resolution_without_extend_merge(resolution, round1_index)
         if resolution.status in ("converged-keep", "converged-merge"):
             cand = candidate_for_resolution(resolution, round1_index)
             if resolution.status == "converged-merge":
@@ -1790,6 +2050,11 @@ def synthesize_converged(
 
     meta_candidate: dict[str, Any] | None = None
     deadlocked_meta: dict[str, Any] | None = None
+    if meta_proposal and any(
+        round1_index.get(CandidateKey(agent, index), {}).get("scope") == "extend"
+        for agent, index in supporting_set(meta_proposal)
+    ):
+        meta_proposal, meta_status = None, "absent"
     if meta_proposal is not None and meta_status in ("converged", "single-side"):
         primary_agent = meta_proposal.get("primary_source_agent") or next(
             (
@@ -1842,13 +2107,12 @@ def synthesize_converged(
             {
                 "agent": agent,
                 "path": str(path.resolve()),
-                "candidate_count": len(
-                    json.loads(path.read_text(encoding="utf-8")).get("candidates") or []
-                ),
+                "candidate_count": _count_round1_candidates(path),
             }
             for agent, path in round1_paths.items()
         ],
         "converged_candidates": converged_candidates,
+        **({"extend_candidates": extend_candidates} if extend_candidates else {}),
         "deadlocked_candidates": deadlocked_candidates,
         "dropped_candidates": dropped_candidates,
         "meta_candidate": meta_candidate,
@@ -1913,7 +2177,8 @@ def run(args: argparse.Namespace) -> int:
     )
 
     turn_outputs: list[dict[str, Any]] = []
-    candidate_keys = list(index_round1_candidates(round1_paths).keys())
+    round1_index = index_round1_candidates(round1_paths)
+    candidate_keys = list(round1_index.keys())
     final_resolutions: dict[CandidateKey, CandidateResolution] = {}
     turns_completed = 0
     fully_converged = False
@@ -1986,7 +2251,11 @@ def run(args: argparse.Namespace) -> int:
         meta_by_agent = meta_proposals(turn_outputs)
         meta_proposal, meta_status = converge_meta(meta_by_agent, expected_marker_agents)
 
-        pending = [r for r in final_resolutions.values() if r.status == "pending"]
+        pending = [
+            r
+            for r in final_resolutions.values()
+            if r.status == "pending" and round1_index[r.key].get("scope") != "extend"
+        ]
         meta_pending = meta_status not in ("converged", "absent", "deadlocked", "single-side")
         if not pending and not meta_pending:
             print(

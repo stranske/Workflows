@@ -16,6 +16,9 @@ permissions:
 jobs:
   resolve-target:
     name: Resolve review target
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      contains(github.event.pull_request.labels.*.name, 'claude-review')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -231,7 +234,11 @@ jobs:
   skipped-not-opted-in:
     name: Skip review (not opted in)
     needs: resolve-target
-    if: ${{ needs.resolve-target.outputs.should_run != 'true' }}
+    if: >-
+      ${{
+        github.event_name == 'workflow_dispatch' &&
+        needs.resolve-target.outputs.should_run != 'true'
+      }}
     runs-on: ubuntu-latest
     steps:
       - name: Explain opt-in behavior

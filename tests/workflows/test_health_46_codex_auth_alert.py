@@ -418,6 +418,59 @@ def _run_health_46_workflow(
     )
 
 
+def test_rotation_policy_issue_not_selected_over_genuine_alert(tmp_path: Path) -> None:
+    """Unrelated auth-expiring issues mentioning CODEX_AUTH_JSON must not be overwritten."""
+    policy_issue = {
+        "number": 5000,
+        "title": "Rotation policy: schedule CODEX_AUTH_JSON credential rotation",
+        "body": "## Policy\n\nKeep this document unchanged by Health 46.\n",
+    }
+    genuine_alert = {
+        "number": 5894,
+        "title": "⚠️ CODEX_AUTH_JSON expires in 43 hours",
+        "body": "<!-- codex-auth-status: expiring-soon -->\nLegacy body.",
+    }
+    expired_secret = _make_codex_auth_json(exp_offset=timedelta(hours=-3))
+
+    # Policy listed first reproduces the old first-match-on-substring selection bug.
+    result = _run_health_46_workflow(
+        tmp_path,
+        raw_secret=expired_secret,
+        open_issues=[policy_issue, genuine_alert],
+    )
+
+    policy_after = next(i for i in result.open_issues if i["number"] == 5000)
+    assert policy_after["title"] == policy_issue["title"]
+    assert policy_after["body"] == policy_issue["body"]
+    assert result.created == []
+    assert len(result.updated) == 1
+    assert result.updated[0]["issue_number"] == 5894
+    assert "expired" in result.updated[0]["title"].lower()
+
+
+def test_rotation_policy_issue_untouched_when_only_non_alert_exists(tmp_path: Path) -> None:
+    """When no genuine alert exists, Health 46 creates a new issue without clobbering policy."""
+    policy_issue = {
+        "number": 5000,
+        "title": "Rotation policy: schedule CODEX_AUTH_JSON credential rotation",
+        "body": "Policy body must remain intact.",
+    }
+    expired_secret = _make_codex_auth_json(exp_offset=timedelta(hours=-3))
+
+    result = _run_health_46_workflow(
+        tmp_path,
+        raw_secret=expired_secret,
+        open_issues=[dict(policy_issue)],
+    )
+
+    policy_after = next(i for i in result.open_issues if i["number"] == 5000)
+    assert policy_after["title"] == policy_issue["title"]
+    assert policy_after["body"] == policy_issue["body"]
+    assert len(result.created) == 1
+    assert "CODEX_AUTH_JSON" in result.created[0]["title"]
+    assert result.created[0]["number"] != 5000
+
+
 def test_open_alert_escalates_when_login_expires(tmp_path: Path) -> None:
     """An open 'expiring' alert escalates to expired with one title update and one comment."""
     open_issues = [
@@ -839,6 +892,13 @@ def test_script_plan_alert_action_and_rendering_direct_without_actions() -> None
     assert codex_auth_alert.detect_existing_status("🚨 CODEX_AUTH_JSON is invalid") == "invalid"
     assert codex_auth_alert.detect_existing_status("🚨 CODEX_AUTH_JSON check error") == "error"
     assert codex_auth_alert.detect_existing_status("Unrelated title") is None
+    assert not codex_auth_alert.is_genuine_codex_auth_alert(
+        "Rotation policy: schedule CODEX_AUTH_JSON credential rotation"
+    )
+    assert codex_auth_alert.is_genuine_codex_auth_alert(
+        "⚠️ CODEX_AUTH_JSON expires in 12 hours",
+        "<!-- codex-auth-status: expiring-soon -->",
+    )
     assert (
         codex_auth_alert.detect_existing_status(
             "🚨 CODEX_AUTH_JSON has expired",

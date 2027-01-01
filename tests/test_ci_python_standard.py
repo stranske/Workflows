@@ -12,10 +12,14 @@ from scripts.select_consumer_sync_phase import select_phase
 from scripts.sync_manifest_compiler import CompiledManifest, compile_manifest
 
 from tests.workflows.github_scripts.consumer_primary_runtime_black import (
-    TRIP_PLANNER_BLACK_SHIPMENT_PATHS,
     primary_runtime_python_with_black,
     run_consumer_black_check,
     write_consumer_black_workspace,
+)
+from tests.workflows.github_scripts.consumer_primary_runtime_mypy import (
+    TRIP_PLANNER_MYPY_SHIPMENT_PATHS,
+    run_consumer_mypy_check,
+    write_consumer_mypy_workspace,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -30,7 +34,10 @@ def compiled_manifest() -> CompiledManifest:
 
 @pytest.fixture(scope="module")
 def trip_planner_shipment_sources(compiled_manifest: CompiledManifest) -> dict[str, Path]:
-    targets = (*TRIP_PLANNER_BLACK_SHIPMENT_PATHS, ".github/scripts/gate_summary.py")
+    """Every Python file the sync plan writes in trip-planner.
+
+    Read from the manifest: a list kept by hand missed the file that stopped trip-planner#2211.
+    """
     sources: dict[str, Path] = {}
     for entry in compiled_manifest.all_entries():
         if entry.include_repos and TRIP_PLANNER not in entry.include_repos:
@@ -39,18 +46,17 @@ def trip_planner_shipment_sources(compiled_manifest: CompiledManifest) -> dict[s
             continue
         if entry.sync_mode == "create_only" and TRIP_PLANNER not in entry.overwrite_repos:
             continue
-        for name in targets:
-            target = Path(name)
-            source = REPO_ROOT / entry.resolved_source
-            if entry.is_directory and target.is_relative_to(entry.target):
-                source /= target.relative_to(entry.target)
-            elif name != entry.target:
+        source = REPO_ROOT / entry.resolved_source
+        files = source.rglob("*.py") if entry.is_directory else [source]
+        for path in files:
+            if path.suffix != ".py" or "__pycache__" in path.parts:
                 continue
+            name = entry.target
+            if entry.is_directory:
+                name = (Path(name) / path.relative_to(source)).as_posix()
             assert name not in sources, f"multiple shipment sources for {name}"
-            assert source.is_file(), f"missing shipment source for {name}: {source}"
-            sources[name] = source
-    missing = sorted(set(targets) - sources.keys())
-    assert not missing, f"sync plan cannot refresh these trip-planner paths: {missing}"
+            assert path.is_file(), f"missing shipment source for {name}: {path}"
+            sources[name] = path
     return sources
 
 
@@ -75,6 +81,59 @@ def test_scheduled_canary_plan_selects_trip_planner_formatter_paths(
         "scripts/interop_self_check.py",
         ".github/scripts/gate_summary.py",
     } <= set(delivery["affected_paths"])
+
+
+@pytest.fixture(scope="module")
+def trip_planner_mypy_shipment_sources(compiled_manifest: CompiledManifest) -> dict[str, Path]:
+    sources: dict[str, Path] = {}
+    for name in TRIP_PLANNER_MYPY_SHIPMENT_PATHS:
+        entry = next(entry for entry in compiled_manifest.all_entries() if entry.target == name)
+        source = REPO_ROOT / entry.resolved_source
+        assert source.is_file(), f"missing shipment source for {name}: {source}"
+        sources[name] = source
+    return sources
+
+
+def test_mypy_matches_reusable_python_ci(
+    tmp_path: Path, trip_planner_mypy_shipment_sources: dict[str, Path]
+) -> None:
+    """Check mypy on shipped scripts matches reusable-10-ci-python's consumer gate."""
+    workspace = write_consumer_mypy_workspace(tmp_path, trip_planner_mypy_shipment_sources)
+    completed = run_consumer_mypy_check(workspace)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+def test_check_test_reversal_pre_typeguard_mypy_fails_consumer_primary_runtime(
+    tmp_path: Path, trip_planner_mypy_shipment_sources: dict[str, Path]
+) -> None:
+    """Deliberate-break guard: bool _is_test_function fails the matrix mypy gate (#6389)."""
+
+    def _revert_typeguard(_destination: Path, text: str) -> str:
+        return text.replace(
+            "def _is_test_function(node: ast.AST) -> TypeGuard[_TestFunc]:",
+            "def _is_test_function(node: ast.AST) -> bool:",
+        ).replace("from typing import TypeGuard\n", "")
+
+    workspace = write_consumer_mypy_workspace(
+        tmp_path, trip_planner_mypy_shipment_sources, mutate=_revert_typeguard
+    )
+    completed = run_consumer_mypy_check(workspace)
+    output = completed.stdout + completed.stderr
+    assert completed.returncode != 0, output
+    assert "scripts/check_test_reversal.py" in output
+    assert 'Incompatible types in "yield"' in output
+    assert '"stmt" has no attribute "name"' in output
+
+
+def test_black_check_covers_every_delivered_python_file(
+    trip_planner_shipment_sources: dict[str, Path],
+) -> None:
+    """Files of three delivery kinds are covered: a script, a directory's file, a workflow script."""
+    assert {
+        "scripts/verifier/gate_deliberate_break_evidence.py",
+        "scripts/runner_lib/core.py",
+        ".github/scripts/gate_summary.py",
+    } <= trip_planner_shipment_sources.keys()
 
 
 def test_black_format_matches_pre_commit_gate(

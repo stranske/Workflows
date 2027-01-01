@@ -75,6 +75,117 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  publish-gate-blocker:
+    name: Publish gate blocker facts
+    if: >-
+      ${{
+        github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'pull_request'
+      }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: write
+    env:
+      SERVICE_BOT_PAT: ${{ secrets.SERVICE_BOT_PAT }}
+      ACTIONS_BOT_PAT: ${{ secrets.ACTIONS_BOT_PAT }}
+      OWNER_PR_PAT: ${{ secrets.OWNER_PR_PAT }}
+      AGENTS_AUTOMATION_PAT: ${{ secrets.AGENTS_AUTOMATION_PAT }}
+      WORKFLOWS_APP_ID: ${{ secrets.WORKFLOWS_APP_ID }}
+      WORKFLOWS_APP_PRIVATE_KEY: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+      KEEPALIVE_APP_ID: ${{ secrets.KEEPALIVE_APP_ID }}
+      KEEPALIVE_APP_PRIVATE_KEY: ${{ secrets.KEEPALIVE_APP_PRIVATE_KEY }}
+      GH_APP_ID: ${{ secrets.GH_APP_ID }}
+      GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
+      APP_1_ID: ${{ secrets.APP_1_ID }}
+      APP_1_PRIVATE_KEY: ${{ secrets.APP_1_PRIVATE_KEY }}
+      APP_2_ID: ${{ secrets.APP_2_ID }}
+      APP_2_PRIVATE_KEY: ${{ secrets.APP_2_PRIVATE_KEY }}
+    steps:
+      - name: Checkout helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            tools/__init__.py
+            tools/ci_failure_triage.py
+            tools/post_ci_summary.py
+          sparse-checkout-cone-mode: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+
+      - name: Install API client dependencies
+        shell: bash
+        working-directory: .github/scripts
+        run: |
+          set -euo pipefail
+          if [ -d node_modules/@octokit/rest ] && [ -d node_modules/lru-cache ]; then
+            echo "@octokit dependencies already present"
+          else
+            export npm_config_ignore_scripts=true
+            NPM_INSTALL_DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/gate-blocker-npm.XXXXXX")
+            printf '%s\n' '{"private":true}' > "$NPM_INSTALL_DIR/package.json"
+            npm install --prefix "$NPM_INSTALL_DIR" --no-save --no-package-lock --location=project \
+              @octokit/rest@20.0.2 @octokit/plugin-retry@6.0.1 @octokit/plugin-paginate-rest@9.1.5 \
+              @octokit/auth-app@6.0.3 lru-cache@10.4.3
+            mkdir -p node_modules
+            cp -R "$NPM_INSTALL_DIR/node_modules/." node_modules/
+            rm -rf "$NPM_INSTALL_DIR"
+          fi
+
+      - name: Collect Gate blocker inputs
+        id: discover
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          GATE_JOB_LOGS_DIR: ${{ runner.temp }}/gate_job_logs
+          NODE_PATH: ${{ github.workspace }}/.github/scripts/node_modules
+        with:
+          script: |
+            const { prepareGateBlockerPublish } = require('./.github/scripts/maint-post-ci.js');
+            await prepareGateBlockerPublish({ github, context, core });
+
+      - name: Render gate blocker comment
+        if: ${{ steps.discover.outputs.gate_blocker_green != 'true' && steps.discover.outputs.head_sha != '' }}
+        id: render
+        env:
+          BLOCKER_ONLY: 'true'
+          RUNS_JSON: ${{ steps.discover.outputs.runs }}
+          HEAD_SHA: ${{ steps.discover.outputs.head_sha }}
+          COMMIT_STATUSES_JSON: ${{ steps.discover.outputs.statuses || '[]' }}
+          CHECK_RUNS_JSON: ${{ steps.discover.outputs.checks || '[]' }}
+          MERGEABLE_JSON: ${{ steps.discover.outputs.mergeable || '{}' }}
+          PR_FILES_JSON: ${{ steps.discover.outputs.pr_files_json }}
+          SOURCE_ISSUE_JSON: ${{ steps.discover.outputs.source_issue_json }}
+          GATE_STATE: ${{ steps.discover.outputs.gate_state || '' }}
+          GATE_DESCRIPTION: ${{ steps.discover.outputs.gate_description || '' }}
+        run: python -m tools.post_ci_summary
+
+      - name: Upsert gate blocker comment
+        if: ${{ steps.discover.outputs.head_sha != '' && steps.discover.outputs.pr_number != '' }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          SUMMARY_BODY: ${{ steps.render.outputs.body || '' }}
+          PR_NUMBER: ${{ steps.discover.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.discover.outputs.head_sha }}
+          NODE_PATH: ${{ github.workspace }}/.github/scripts/node_modules
+        with:
+          script: |
+            const { upsertGateBlockerComment } = require('./.github/scripts/maint-post-ci.js');
+            await upsertGateBlockerComment({
+              github,
+              context,
+              core,
+              prNumber: process.env.PR_NUMBER,
+              headSha: process.env.HEAD_SHA,
+              body: process.env.SUMMARY_BODY || '',
+            });
+
   evaluate:
     name: Evaluate keepalive loop
     # Avoid allocating a runner for unrelated label events and push-triggered
@@ -1242,305 +1353,6 @@ jobs:
           'agent-standard'
         }}
 
-  # Progress review: LLM-based check when agent is active but not completing tasks
-  # This catches "productive but unfocused" patterns where agent works on tangential items
-  progress-review:
-    name: Review agent progress alignment
-    needs: evaluate
-    if: needs.evaluate.outputs.action == 'review'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: write
-    environment: >-
-      ${{
-        needs.evaluate.outputs.has_high_privilege == 'true' &&
-        'agent-high-privilege' ||
-        'agent-standard'
-      }}
-    outputs:
-      recommendation: ${{ steps.review.outputs.recommendation }}
-      alignment_score: ${{ steps.review.outputs.alignment_score }}
-      feedback: ${{ steps.review.outputs.feedback }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: 24
-
-      - name: Setup API client
-        uses: ./.github/actions/setup-api-client
-        with:
-          service_bot_pat: ${{ secrets.SERVICE_BOT_PAT }}
-          actions_bot_pat: ${{ secrets.ACTIONS_BOT_PAT }}
-          owner_pr_pat: ${{ secrets.OWNER_PR_PAT }}
-          agents_automation_pat: ${{ secrets.AGENTS_AUTOMATION_PAT }}
-          workflows_app_id: ${{ secrets.WORKFLOWS_APP_ID }}
-          workflows_app_private_key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
-          keepalive_app_id: ${{ secrets.KEEPALIVE_APP_ID }}
-          keepalive_app_private_key: ${{ secrets.KEEPALIVE_APP_PRIVATE_KEY }}
-          gh_app_id: ${{ secrets.GH_APP_ID }}
-          gh_app_private_key: ${{ secrets.GH_APP_PRIVATE_KEY }}
-          app_1_id: ${{ secrets.APP_1_ID }}
-          app_1_private_key: ${{ secrets.APP_1_PRIVATE_KEY }}
-          app_2_id: ${{ secrets.APP_2_ID }}
-          app_2_private_key: ${{ secrets.APP_2_PRIVATE_KEY }}
-          github_token: ${{ github.token }}
-
-
-
-      - name: Setup Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.14'
-          cache: pip
-          # These requirements define the progress-review dependency family.
-          cache-dependency-path: tools/requirements-subscription-analysis.txt
-
-      - name: Install analysis dependencies
-        run: pip install -r tools/requirements-subscription-analysis.txt
-
-      - name: Setup Node for subscription analysis
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-
-      - name: Prepare subscription analysis CLI
-        env:
-          CODEX_AUTH_JSON: ${{ secrets.CODEX_AUTH_JSON }}
-        run: |
-          set -euo pipefail
-          if [ -n "$CODEX_AUTH_JSON" ]; then
-            npm ci --prefix .github/actions/maint78-codex-cli --ignore-scripts
-            mkdir -p "$HOME/.codex"
-            printf '%s' "$CODEX_AUTH_JSON" > "$HOME/.codex/auth.json"
-            chmod 600 "$HOME/.codex/auth.json"
-          fi
-
-      - name: Get recent commits
-        id: commits
-        uses: actions/github-script@v9
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          script: |
-            const prNumber = Number('${{ needs.evaluate.outputs.pr_number }}');
-            const { createTokenAwareRetry } =
-              require('./.github/scripts/github-api-with-retry.js');
-            const {
-              github: retryGithub,
-              withRetry,
-              paginateWithRetry,
-            } = await createTokenAwareRetry({
-              github,
-              core,
-              env: process.env,
-              task: 'keepalive-loop',
-              capabilities: ['pull-requests:read'],
-            });
-            const { data: commits } = await withRetry((client) =>
-              client.rest.pulls.listCommits({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                pull_number: prNumber,
-                per_page: 30,
-              })
-            );
-            const messages = commits.map(c => c.commit.message.split('\n')[0]);
-            const prFiles = await paginateWithRetry(
-              retryGithub.rest.pulls.listFiles,
-              {
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                pull_number: prNumber,
-                per_page: 100,
-              }
-            );
-            const files = [...new Set(prFiles.map(file => file.filename))];
-            core.setOutput('messages', JSON.stringify(messages));
-            core.setOutput('files', JSON.stringify(files.slice(0, 50)));
-
-
-      - name: Extract acceptance criteria
-        id: criteria
-        uses: actions/github-script@v9
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          script: |
-            const prNumber = Number('${{ needs.evaluate.outputs.pr_number }}');
-            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
-            const { github: retryGithub, withRetry } = await createTokenAwareRetry({
-              github,
-              core,
-              env: process.env,
-              task: 'keepalive-loop',
-              capabilities: ['pull-requests:read'],
-            });
-            const { data: pr } = await withRetry((client) =>
-              client.rest.pulls.get({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                pull_number: prNumber,
-              })
-            );
-            // Extract acceptance criteria from PR body
-            const body = pr.body || '';
-            const criteria = [];
-            const lines = body.split('\n');
-            const startIndex = lines.findIndex((line) =>
-              /^#{2,6}\s*Acceptance\s+criteria\b/i.test(line.trim())
-            );
-            if (startIndex !== -1) {
-              for (let i = startIndex + 1; i < lines.length; i += 1) {
-                const trimmed = lines[i].trim();
-                if (/^#{1,6}\s*(\S|$)/.test(trimmed)) {
-                  break;
-                }
-                const match = lines[i].match(/^\s*[-*+]\s*(?:\[[ xX]\]\s*)?(.+)/);
-                if (match) {
-                  criteria.push(match[1].trim());
-                }
-              }
-            }
-            core.setOutput('criteria', JSON.stringify(criteria));
-
-      - name: Run progress review
-        id: review
-        env:
-          WORKFLOWS_ANALYSIS_CLI: codex
-          CRITERIA: ${{ steps.criteria.outputs.criteria }}
-          COMMITS: ${{ steps.commits.outputs.messages }}
-          FILES: ${{ steps.commits.outputs.files }}
-          ROUNDS: ${{ needs.evaluate.outputs.rounds_without_task_completion }}
-        run: |
-          export PATH="$PWD/.github/actions/maint78-codex-cli/node_modules/.bin:$PATH"
-          mapfile -t criteria_array < <(printf '%s\n' "$CRITERIA" | jq -r '.[]')
-          mapfile -t commits_array < <(printf '%s\n' "$COMMITS" | jq -r '.[]')
-          mapfile -t files_array < <(printf '%s\n' "$FILES" | jq -r '.[]')
-
-          args=("scripts/langchain/progress_reviewer.py")
-
-          for c in "${criteria_array[@]}"; do
-            args+=("--acceptance-criteria" "$c")
-          done
-
-          for c in "${commits_array[@]}"; do
-            args+=("--recent-commits" "$c")
-          done
-
-          for f in "${files_array[@]}"; do
-            args+=("--files-changed" "$f")
-          done
-
-          args+=("--rounds-without-completion" "$ROUNDS" "--json")
-
-          python "${args[@]}" > review_result.json || true
-
-          # Parse results
-          if [ -f review_result.json ]; then
-            echo "recommendation=$(jq -r '.recommendation // "REDIRECT"' review_result.json)" \
-              >> "$GITHUB_OUTPUT"
-            echo "alignment_score=$(jq -r '.alignment_score // 5' review_result.json)" \
-              >> "$GITHUB_OUTPUT"
-            echo "feedback=$(jq -r '.feedback_for_agent // ""' review_result.json)" \
-              >> "$GITHUB_OUTPUT"
-            echo "summary=$(jq -r '.summary // ""' review_result.json)" >> "$GITHUB_OUTPUT"
-
-            cat review_result.json >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "recommendation=REDIRECT" >> "$GITHUB_OUTPUT"
-            echo "alignment_score=5" >> "$GITHUB_OUTPUT"
-            printf '%s\n' \
-              "feedback=Unable to analyze progress. Please review acceptance criteria." \
-              >> "$GITHUB_OUTPUT"
-          fi
-
-
-      - name: Evaluate whether to post review
-        id: review_guard
-        run: |
-          node .github/scripts/should-post-review.js review_result.json
-
-      - name: Post review feedback to PR
-        if: steps.review_guard.outputs.should_post_review == 'true'
-        uses: actions/github-script@v9
-        env:
-          REVIEW_FEEDBACK: ${{ steps.review.outputs.feedback }}
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          script: |
-            const prNumber = Number('${{ needs.evaluate.outputs.pr_number }}');
-            const recommendation = '${{ steps.review.outputs.recommendation }}';
-            const alignmentScore = '${{ steps.review.outputs.alignment_score }}';
-            const rounds = '${{ needs.evaluate.outputs.rounds_without_task_completion }}';
-            const feedback = process.env.REVIEW_FEEDBACK || '';
-            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
-            const { github: retryGithub, withRetry } = await createTokenAwareRetry({
-              github,
-              core,
-              env: process.env,
-              task: 'keepalive-loop',
-              capabilities: ['issues:write'],
-            });
-
-            const emojiMap = {
-              'CONTINUE': '✅',
-              'REDIRECT': '⚠️',
-              'STOP': '🛑'
-            };
-            const emoji = emojiMap[recommendation] || '❓';
-
-            const body = [
-              `## ${emoji} Progress Review (Round ${rounds})`,
-              '',
-              `**Recommendation:** ${recommendation}`,
-              `**Alignment Score:** ${alignmentScore}/10`,
-              '',
-              '### Feedback',
-              feedback || 'No specific feedback.',
-              '',
-              '---',
-              `_This review was triggered because the agent has been working for ${rounds} ` +
-                `rounds without completing any task checkboxes._`,
-              '_The review evaluates whether recent work is advancing toward ' +
-                'the acceptance criteria._',
-            ].join('\n');
-
-            await withRetry((client) =>
-              client.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: prNumber,
-                body,
-              })
-            );
-
-            // If STOP recommended, remove agent label to prevent further runs
-            if (recommendation === 'STOP') {
-              core.warning('Progress review recommends STOP - agent work appears unaligned');
-              const agentType = '${{ needs.evaluate.outputs.agent_type }}';
-              if (agentType) {
-                const agentLabel = `agent:${agentType}`;
-                try {
-                  await withRetry((client) =>
-                    client.rest.issues.removeLabel({
-                      owner: context.repo.owner,
-                      repo: context.repo.repo,
-                      issue_number: prNumber,
-                      name: agentLabel,
-                    })
-                  );
-                  core.info(`Removed ${agentLabel} label after STOP recommendation`);
-                } catch (e) {
-                  core.info(`Could not remove ${agentLabel} label: ${e.message}`);
-                }
-              }
-            }
-
   finish:
     name: Finish keepalive round
     needs:
@@ -1551,8 +1363,8 @@ jobs:
       - run-cursor
       - run-muse
       - run-gemini
-    # A review or stop decision is state-changing too: the summary resets the
-    # review counter, applies completion routing, and records recovery leases.
+    # A stop decision is state-changing too: the summary applies completion routing
+    # and records recovery leases.
     # Only a missing-routing-label wait/skip has no summary transition to make.
     if: |
       always() &&
@@ -2211,6 +2023,28 @@ jobs:
           REPORTED_MODEL: >-
             ${{ needs.run-codex.outputs.reported-model ||
                 needs.run-claude.outputs.reported-model || '' }}
+          # push_agent_changes.py: workflow_file_refused when GitHub refused a .github/workflows/
+          # file from the App and only the other changes were pushed (#6138);
+          # workflow_merge_push_refused when the push carried an unpushed merge that must not be
+          # flattened (#6414).
+          PUSH_OUTCOME: >-
+            ${{ needs.run-codex.outputs.push-outcome ||
+                needs.run-claude.outputs.push-outcome ||
+                needs.run-cursor.outputs.push-outcome ||
+                needs.run-muse.outputs.push-outcome ||
+                needs.run-gemini.outputs.push-outcome || '' }}
+          REFUSED_FILES: >-
+            ${{ needs.run-codex.outputs.refused-files ||
+                needs.run-claude.outputs.refused-files ||
+                needs.run-cursor.outputs.refused-files ||
+                needs.run-muse.outputs.refused-files ||
+                needs.run-gemini.outputs.refused-files || '' }}
+          REFUSAL_HEAD_SHA: >-
+            ${{ needs.run-codex.outputs.refusal-head-sha ||
+                needs.run-claude.outputs.refusal-head-sha ||
+                needs.run-cursor.outputs.refusal-head-sha ||
+                needs.run-muse.outputs.refusal-head-sha ||
+                needs.run-gemini.outputs.refusal-head-sha || '' }}
           JOB_RESULT: >-
             ${{ needs.run-codex.result != 'skipped' &&
                 needs.run-codex.result ||
@@ -2235,8 +2069,16 @@ jobs:
           fi
           COMPLETION_REASON=$(node -e '
             const { classifyCompletion } = require("./.github/scripts/keepalive_loop.js");
-            process.stdout.write(classifyCompletion(process.env.SUMMARY, process.env.EXIT_CODE));
+            process.stdout.write(classifyCompletion(
+              process.env.SUMMARY, process.env.EXIT_CODE, false, process.env.PUSH_OUTCOME));
           ')
+          refused_args=()
+          if [ -n "${REFUSED_FILES:-}" ]; then
+            refused_args=(--refused-files "$REFUSED_FILES")
+            if [ -n "${REFUSAL_HEAD_SHA:-}" ]; then
+              refused_args+=(--refused-head-sha "$REFUSAL_HEAD_SHA")
+            fi
+          fi
           python -m scripts.runner_lib record-completion \
             --provider "$PROVIDER" \
             --pr-number "$PR_NUMBER" \
@@ -2249,4 +2091,5 @@ jobs:
             --task-progress-after "$TASK_PROGRESS_AFTER" \
             --requested-model "$REQUESTED_MODEL" \
             --reported-model "$REPORTED_MODEL" \
+            ${refused_args[@]+"${refused_args[@]}"} \
             --storage auto

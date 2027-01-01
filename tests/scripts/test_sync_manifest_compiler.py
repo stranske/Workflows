@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import subprocess
 import sys
@@ -181,13 +182,29 @@ def test_model_policy_sync_documents_workflows_only_commands() -> None:
     assert "are not installed in consumer checkouts" in policy
 
 
+def test_model_policy_config_syncs_root_source_exact() -> None:
+    root = Path(__file__).parents[2]
+    compiled = compile_manifest(root / ".github" / "sync-manifest.yml", repo_root=root)
+    llm_config = {entry.target: entry for entry in compiled.section("llm_config")}
+    policy_entry = llm_config["config/model_selection_policy.json"]
+    assert policy_entry.resolved_source == "config/model_selection_policy.json"
+    assert policy_entry.source_tree == "root"
+    assert policy_entry.template_sync == "exact"
+
+    root_path = root / "config/model_selection_policy.json"
+    template_path = root / "templates/consumer-repo/config/model_selection_policy.json"
+    root_digest = hashlib.sha256(root_path.read_bytes()).hexdigest()
+    template_digest = hashlib.sha256(template_path.read_bytes()).hexdigest()
+    assert root_digest == template_digest
+    assert policy_entry.content_sha256 == f"sha256:{root_digest}"
+
+
 def test_langchain_workflows_and_canonical_requirements_share_delivery_plan() -> None:
     root = Path(__file__).parents[2]
     compiled = compile_manifest(root / ".github" / "sync-manifest.yml", repo_root=root)
     workflows = {entry.target: entry for entry in compiled.section("workflows")}
 
     for name in (
-        "agents-auto-label.yml",
         "agents-dedup.yml",
         "backplane-conformance.yml",
     ):
@@ -773,8 +790,6 @@ def test_real_manifest_compiles_every_declared_copy_entry() -> None:
         "docs/contracts/document-identity-conventions.md",
         "docs/contracts/document-mirror-v1.md",
         "docs/contracts/schemas/document-mirror-v1.schema.json",
-        "tools/verifier_proof_resource_plan.py",
-        "tools/verifier_artifact_capture.py",
     } <= {entry["target"] for entry in plan["entries"]}
     evidence_entries = [
         entry
@@ -795,6 +810,24 @@ def test_real_manifest_compiles_every_declared_copy_entry() -> None:
         ),
         ("src/manager_mosaic/schemas/evidence-object-v1.schema.json", ("stranske/Manager-Mosaic",)),
     }
+    tracked_variable_entries = [
+        entry
+        for entry in plan["entries"]
+        if entry["source"] == "docs/contracts/schemas/tracked-variable-v1.schema.json"
+    ]
+    assert ("docs/contracts/schemas/tracked-variable-v1.schema.json", ()) in {
+        (entry["target"], tuple(entry["include_repos"])) for entry in tracked_variable_entries
+    }
+    assert {
+        (entry["target"], tuple(entry["include_repos"]))
+        for entry in tracked_variable_entries
+        if entry["include_repos"]
+    } == {
+        (
+            "pa_core/contract_schemas/tracked-variable-v1.schema.json",
+            ("stranske/Portable-Alpha-Extension-Model",),
+        ),
+    }
     removals = {entry["target"] for entry in plan["removals"]}
     assert removals == {entry["target"] for entry in declared["removals"]}
     retired_autopilot_targets = {
@@ -811,6 +844,8 @@ def test_real_manifest_compiles_every_declared_copy_entry() -> None:
         ".github/scripts/verifier_correction_seed.js",
         ".github/scripts/verifier_correction_artifact_sdk/package.json",
         ".github/scripts/verifier_correction_artifact_sdk/package-lock.json",
+        "tools/verifier_proof_resource_plan.py",
+        "tools/verifier_artifact_capture.py",
         *retired_autopilot_targets,
     } <= removals
     assert retired_autopilot_targets.isdisjoint({entry["target"] for entry in plan["entries"]})

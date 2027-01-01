@@ -52,6 +52,13 @@ inputs:
   pr_number_env_name:
     description: Environment variable name that receives runner_pr_number.
     required: true
+  bootstrap_token:
+    description: >-
+      Optional App token scoped for stranske/Workflows checkouts (minted before
+      agent-run-base loads). Used for the .workflows-lib sparse checkout when
+      the runtime App token cannot read that repository.
+    required: false
+    default: ''
 
 outputs:
   checkout_token:
@@ -75,8 +82,15 @@ runs:
       continue-on-error: true
       uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
       with:
-        app-id: ${{ inputs.workflows_app_id || '0' }}
+        client-id: ${{ inputs.workflows_app_id || '0' }}
         private-key: ${{ inputs.workflows_app_private_key || 'dummy' }}
+        owner: ${{ github.repository_owner }}
+        repositories: ${{ github.event.repository.name }}
+        # Explicit least-privilege scopes: contents:write for branch pushes and
+        # pull-requests:read for pre-push open-PR verification (Codex
+        # branch_publisher, Cursor target_pr). Never request workflows:write.
+        permission-contents: write
+        permission-pull-requests: read
 
     - name: Select auth token
       id: auth_token
@@ -159,4 +173,4 @@ runs:
           .github
           tools
           scripts
-        token: ${{ steps.auth_token.outputs.checkout_token }}
+        token: ${{ inputs.bootstrap_token || steps.auth_token.outputs.checkout_token }}

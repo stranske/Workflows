@@ -40,6 +40,23 @@ TRANSITION_MARKER_RE = re.compile(
 )
 
 
+def is_genuine_codex_auth_alert(title: str, body: str = "") -> bool:
+    """Return True when an open ``auth-expiring`` issue is Health 46's own CODEX alert.
+
+    Unrelated issues (for example rotation-policy docs) may mention ``CODEX_AUTH_JSON`` in
+    the title while sharing the ``auth-expiring`` label with Cursor or Muse alerts.
+    """
+    title_text = title or ""
+    if any(title_text.startswith(prefix) for prefix in ALERT_TITLE_PREFIXES):
+        return True
+    body_text = body or ""
+    if STATUS_MARKER_RE.search(body_text):
+        return True
+    return bool(
+        TRANSITION_MARKER_RE.search(body_text) or TRANSITION_SEQ_MARKER_RE.search(body_text)
+    )
+
+
 @dataclass(frozen=True)
 class TokenCheckResult:
     """Outcome of inspecting the CODEX_AUTH_JSON secret."""

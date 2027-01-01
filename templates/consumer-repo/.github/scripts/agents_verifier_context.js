@@ -202,6 +202,182 @@ function validateHistoricalManualArtifact(binding,artifact,archiveSha256) {
     && run.head_branch==='main' && run.head_sha===binding.wrapper_sha;
 }
 
+function resolveWorkflowsScriptsRoot() {
+  const marker = path.join('scripts', 'verifier', 'gate_deliberate_break_evidence.py');
+  let dir = path.resolve(__dirname);
+  for (let depth = 0; depth < 6; depth += 1) {
+    if (fs.existsSync(path.join(dir, marker))) {
+      return dir;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return path.resolve(__dirname, '..', '..');
+}
+
+const WORKFLOWS_REPO_ROOT = resolveWorkflowsScriptsRoot();
+const PR_HISTORICAL_FAILURE_CONCLUSIONS = new Set(
+  ['failure', 'timed_out', 'cancelled', 'startup_failure', 'stale', 'action_required']);
+const GATE_DELIBERATE_BREAK_CONTEXT_SOURCES = Object.freeze([
+  Object.freeze({
+    artifact_family: 'gate-deliberate-break',
+    artifact_name: 'gate-deliberate-break',
+    artifact_filename: 'gate-deliberate-break.json',
+    workflow_path: '.github/workflows/pr-00-gate.yml',
+    job_id: 'test-quality',
+  }),
+]);
+
+const classifierAnswers = new Map();
+
+// The classifiers only read their input, so the same question gets the same answer. Starting Python
+// for each repeat took 135 of the 157 seconds of this file's tests. A failed call or an unreadable
+// answer is never remembered.
+function runClassifier(argv, input) {
+  const key = JSON.stringify([argv, process.env.PATH, input]);
+  if (!classifierAnswers.has(key)) {
+    const [python, ...args] = argv;
+    const out = String(execFileSync(python, args, {
+      cwd: WORKFLOWS_REPO_ROOT, input, encoding: 'utf8', timeout: 30000,
+    }) || '[]').trim();
+    JSON.parse(out);
+    classifierAnswers.set(key, out);
+  }
+  return JSON.parse(classifierAnswers.get(key));
+}
+
+const GATE_DELIBERATE_BREAK_BINDINGS_UNAVAILABLE = {__gateBindingsUnavailable: true};
+
+function resolveGateDeliberateBreakBindings(acceptanceTexts) {
+  const sections = (acceptanceTexts || []).filter(text => String(text || '').trim());
+  if (!sections.length) return [];
+  const acceptance = JSON.stringify(sections);
+  const classifierScript = path.join(
+    WORKFLOWS_REPO_ROOT, 'scripts/verifier/gate_deliberate_break_evidence.py');
+  const classifierCmd = (process.env.VERIFIER_GATE_DELIBERATE_BREAK_CLASSIFIER || '')
+    .trim().split(/\s+/).filter(Boolean);
+  const classifierArgv = classifierCmd.length
+    ? classifierCmd
+    : [process.env.PYTHON || 'python3', classifierScript];
+  try {
+    return runClassifier(classifierArgv, acceptance);
+  } catch (error) {
+    const message = `Verifier Gate deliberate-break binding classification unavailable: ${error?.message || error}`;
+    console.warn(message);
+    return GATE_DELIBERATE_BREAK_BINDINGS_UNAVAILABLE;
+  }
+}
+
+// A repository owns its Gate, so the artifact is owed only where that Gate uploads it. The base is
+// read as well as the head: a pull request cannot drop the obligation by removing the upload step.
+// An unreadable Gate keeps the obligation.
+async function gateUploadsDeliberateBreakArtifact({ github, core, owner, repo, binding, refs }) {
+  const known = refs.filter(ref => isValidSha(ref));
+  if (known.length !== refs.length || !github?.rest?.repos?.getContent) return true;
+  const uploads = text => text.split('\n').some(line =>
+    line.match(/^\s*name:\s*(['"]?)([^'"\s]+)\1\s*(?:#.*)?$/)?.[2] === binding.artifact_name);
+  for (const ref of new Set(known)) {
+    try {
+      const { data } = await github.rest.repos.getContent({
+        owner, repo, path: binding.workflow_path, ref, request: { timeout: 15000 },
+      });
+      if (data?.encoding !== 'base64' || typeof data.content !== 'string') return true;
+      if (uploads(Buffer.from(data.content, 'base64').toString('utf8'))) return true;
+    } catch (error) {
+      if (error?.status === 404) continue;
+      core?.warning?.(`Gate workflow unreadable at ${ref}: ${error?.message || error}`);
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildGateContextSourceObligations(acceptanceCriteriaTexts) {
+  const resolved = resolveGateDeliberateBreakBindings(acceptanceCriteriaTexts);
+  if (resolved?.__gateBindingsUnavailable) {
+    throw new Error('Gate deliberate-break binding classification unavailable');
+  }
+  return resolved;
+}
+
+function normalizeGateWorkflowPath(value) {
+  const text = String(value || '').trim();
+  if (!text) return '';
+  return text.replace(/^\.github\/workflows\//, '').split('@')[0].toLowerCase();
+}
+
+// Run and payload identity bind the report to a PR head. Gate executes PR-head code,
+// so these checks establish retrieval provenance only and confer no trust on the verdict.
+function gateDeliberateBreakArtifactBindingFailure({
+  binding, runHeadSha, runWorkflowPath, pullNumber, pullHeadSha, payload,
+}) {
+  const expectedWorkflow = normalizeGateWorkflowPath(binding?.workflow_path);
+  const actualWorkflow = normalizeGateWorkflowPath(runWorkflowPath);
+  if (!expectedWorkflow || expectedWorkflow !== actualWorkflow) return 'workflow_path';
+  const head = String(runHeadSha || '').toLowerCase();
+  const prHead = String(pullHeadSha || '').toLowerCase();
+  if (!/^[0-9a-f]{40}$/.test(head) || head !== prHead) return 'run_head_sha';
+  if (!Number.isInteger(pullNumber) || pullNumber < 1) return 'pull_number';
+  if (Number(payload?.pull_number) !== pullNumber) return 'payload_pull_number';
+  const payloadHead = String(payload?.head_sha || '').toLowerCase();
+  if (!/^[0-9a-f]{40}$/.test(payloadHead) || payloadHead !== head) return 'payload_head_sha';
+  if (payload?.schema !== 'gate-deliberate-break/v1') return 'schema';
+  const verdict = payload?.overall_verdict;
+  if (typeof verdict !== 'string' || !verdict.trim()) return 'payload_overall_verdict';
+  return null;
+}
+
+function resolveRequiredEvidenceChannels(acceptanceTexts, core) {
+  const sections = (acceptanceTexts || []).filter(text => String(text || '').trim());
+  if (!sections.length) return new Set(['comments', 'artifacts']);
+  const acceptance = JSON.stringify(sections);
+  const classifierScript = path.join(
+    WORKFLOWS_REPO_ROOT, 'scripts/verifier/classify_collector_required_channels.py');
+  const classifierCmd = (process.env.VERIFIER_EVIDENCE_CLASSIFIER || '')
+    .trim().split(/\s+/).filter(Boolean);
+  const classifierArgv = classifierCmd.length
+    ? classifierCmd
+    : [process.env.PYTHON || 'python3', classifierScript];
+  try {
+    const parsed = new Set(runClassifier(classifierArgv, acceptance));
+    return parsed.size ? parsed : new Set(['comments', 'artifacts']);
+  } catch (error) {
+    const message = `Verifier required evidence channel classification unavailable: ${error?.message || error}`;
+    core?.warning?.(message) ?? console.warn(message);
+    return new Set(['comments', 'artifacts']);
+  }
+}
+
+async function samePullRequestHistoricalRunEvidence(github, run, {owner, repo, pullNumber, exactCommitShas}) {
+  const repository = `${owner}/${repo}`.toLowerCase();
+  const runHeadSha = String(run?.head_sha || '').toLowerCase();
+  if (!isValidSha(runHeadSha) || exactCommitShas.has(runHeadSha)) return null;
+  if (run.repository?.full_name?.toLowerCase() !== repository) return null;
+  if (run.status !== 'completed' || !PR_HISTORICAL_FAILURE_CONCLUSIONS.has(run.conclusion)) return null;
+  const runPulls = run.pull_requests;
+  if (runPulls !== undefined && !Array.isArray(runPulls)) return null;
+  if (Array.isArray(runPulls) && runPulls.length > 1) return null;
+  if (Array.isArray(runPulls) && runPulls.length === 1) {
+    if (!Number.isSafeInteger(runPulls[0]?.number) || runPulls[0].number !== pullNumber) return null;
+    return {schema: 'verifier-pr-historical-run/v1', repository, pull_number: pullNumber,
+      run_id: Number(run.id), head_sha: runHeadSha, conclusion: run.conclusion,
+      run_attempt: run.run_attempt, ownership_basis: 'workflow-run-pr-binding'};
+  }
+  if (!github?.rest?.repos?.listPullRequestsAssociatedWithCommit) return null;
+  const associated = await github.rest.repos.listPullRequestsAssociatedWithCommit({
+    owner, repo, commit_sha: runHeadSha, per_page: 100,
+  });
+  if (!Array.isArray(associated?.data) || associated.data.length >= 100
+      || /rel="next"/.test(associated.headers?.link || '')) return null;
+  const owners = associated.data.filter(pull => Number.isSafeInteger(pull.number) && pull.number === pullNumber
+    && pull.base?.repo?.full_name?.toLowerCase() === repository);
+  if (owners.length !== 1) return null;
+  return {schema: 'verifier-pr-historical-run/v1', repository, pull_number: pullNumber,
+    run_id: Number(run.id), head_sha: runHeadSha, conclusion: run.conclusion,
+    run_attempt: run.run_attempt, ownership_basis: 'commit-pr-association'};
+}
+
 const DIFF_SUMMARY_LIMITS = {
   maxFiles: 50,
   maxLines: 20000,
@@ -710,23 +886,33 @@ function positiveEvidenceClauses(line) {
 function positiveEvidenceLines(text) {
   const selected = [];
   let section = false;
+  let fence = null;
   const label = /^(?:evidence|validation|artifacts?|test results?|red\s+(?:then\s+)?green)(?:\s+(?:evidence|validation|artifacts?|runs?))*\s*:?$/i;
   for (const line of String(text || '').split('\n')) {
+    const marker = line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
+    if (marker) {
+      const token = marker[1];
+      if (!fence) fence = token;
+      else if (token[0] === fence[0] && token.length >= fence.length && !marker[2].trim()) fence = null;
+      section = false;
+      continue;
+    }
+    if (fence) { section = false; continue; }
+    if (/^\s*>/.test(line)) { section = false; continue; }
     if (line.length > EVIDENCE_CLAUSE_MAX_LEN) { section = false; continue; }
-    const normalized = line.trim().replace(/^(?:>\s*)*/, '').replace(/^#{1,6}\s+/, '').replace(/[`*_]/g, '').trim();
+    const normalized = line.trim().replace(/^#{1,6}\s+/, '').replace(/[`*_]/g, '').trim();
     if (label.test(normalized)) { section = true; continue; }
     if (!normalized) continue;
     if (/^\s*\|[^\n]+\|[^|\n]+\|\s*\[View run\]\([^\n)]+\)\s*\|\s*$/i.test(line)) { section = false; continue; }
     // Strip complete Markdown links first, then bare/angle/code run URLs.
     // Remaining prose is never granted evidence scope by a preceding header.
-    const remainder = line
-      .replace(/^\s*(?:>\s*)*/, '')
+    const remainder = line.trimStart()
       .replace(/^(?:(?:[-+*]|\d+[.)])\s+)?(?:\[[ xX]\]\s+)?/, '')
-      .replace(/\[[^\]\n]*\]\((?:https?:\/\/[^\s)]+)?\/actions\/runs\/\d+(?:[/?#][^\s)]*)?\)/g, '')
-      .replace(/<?(?:https?:\/\/[^\s<>`]+)?\/actions\/runs\/\d+(?:[/?#][^\s<>`]+)?>?/g, '')
+      .replace(/\[[^\]\n]*\]\((?:https?:\/\/[^\s)]+)?\/actions\/(?:runs|artifacts)\/\d+(?:[/?#][^\s)]*)?\)/g, '')
+      .replace(/<?(?:https?:\/\/[^\s<>`]+)?\/actions\/(?:runs|artifacts)\/\d+(?:[/?#][^\s<>`]+)?>?/g, '')
       .replace(/[)\]}]+$/g, '')
       .replace(/[`*_\s,;.!?:<>)-]/g, '');
-    if (section && extractReferencedRunIds([line]).length && !remainder) {
+    if (section && (extractReferencedRunIds([line]).length || /\/actions\/artifacts\/\d+(?!\d)/.test(line)) && !remainder) {
       selected.push(line);
       continue;
     }
@@ -734,6 +920,25 @@ function positiveEvidenceLines(text) {
     selected.push(...positiveEvidenceClauses(line));
   }
   return selected;
+}
+
+function negationFilteredReferenceLine(line) {
+  const selected = [];
+  let negativeScope = false;
+  for (const {clause, negativeIndex, negativeStart} of evidenceClauses(line)) {
+    if (negativeScope && affirmativeEvidenceDeclaration(clause)) negativeScope = false;
+    if (negativeIndex >= 0) {
+      if (ANAPHORIC_SUBJECT_RE.test(clause.trim())) selected.pop();
+      selected.push(clause.slice(0, negativeStart));
+      negativeScope = true;
+    } else {
+      const label = clause.match(/^\s*([\w -]+):/);
+      const independentNeutral = label && !label[1].match(EVIDENCE_LABEL_RE)
+        && !NEGATIVE_EVIDENCE_RE.test(clause);
+      if (!negativeScope || independentNeutral) selected.push(clause);
+    }
+  }
+  return selected.join('; ');
 }
 
 function safeArtifactEntries(listing, selectedMembers) {
@@ -883,6 +1088,26 @@ function checkCoverageSqlite(value, tempDir, ordinal, execFile) {
 // timeout or a maxBuffer overflow relies on that handler finishing. A
 // timed-out read fails closed as extraction_byte_or_read (never a byte bound).
 const ARTIFACT_UNZIP_TIMEOUT_MS = 15000;
+function readArtifactZipMemberText(archiveBuffer, memberName, execFile = execFileSync, unzipTimeoutMs = ARTIFACT_UNZIP_TIMEOUT_MS) {
+  if (!Number.isInteger(unzipTimeoutMs) || unzipTimeoutMs <= 0) {
+    throw new RangeError('unzipTimeoutMs must be a positive integer');
+  }
+  const unzipBound = { timeout: unzipTimeoutMs, killSignal: 'SIGKILL' };
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'verifier-zip-member-'));
+  const archivePath = path.join(tempDir, 'artifact.zip');
+  try {
+    fs.writeFileSync(archivePath, archiveBuffer);
+    const rawValue = Buffer.from(execFile('unzip', ['-p', archivePath, memberName], {
+      maxBuffer: 4 * 1024 * 1024,
+      ...unzipBound,
+    }));
+    if (rawValue.includes(0)) throw new Error('NUL byte in text artifact member');
+    const value = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(rawValue);
+    return value.startsWith('\ufeff') ? `\ufeff${value.slice(1).trim()}` : value.trim();
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
 function extractArtifactArchiveText({ archiveBuffer, maxEntries, maxChars, maxBytes = maxChars * 4, captureDirectory, selectedMembers, execFile = execFileSync, unzipTimeoutMs = ARTIFACT_UNZIP_TIMEOUT_MS }) {
   // Zero would disable the bound; non-integers make execFileSync throw.
   if (!Number.isInteger(unzipTimeoutMs) || unzipTimeoutMs <= 0) {
@@ -1250,10 +1475,41 @@ async function fetchVerifierEvidence({
   associatedCommitShas = [],
   evaluatedSha,
   workflows = [],
+  requiredEvidenceChannels = new Set(['comments', 'artifacts']),
   extractArtifactText = extractArtifactArchiveText,
 }) {
+  const criteriaChannels = requiredEvidenceChannels instanceof Set
+    ? requiredEvidenceChannels : new Set(['comments', 'artifacts']);
+  const gateBindingsResolved = resolveGateDeliberateBreakBindings(evidenceTexts);
+  const gateBindingsClassificationUnavailable = gateBindingsResolved?.__gateBindingsUnavailable === true;
+  let gateDeliberateBreakBindings = gateBindingsClassificationUnavailable ? [] : gateBindingsResolved;
   const diagnostics = { counters: { comment_pages: 0, comment_records: 0, comment_chars: 0, body_chars: 0, artifact_chars: 0, run_pages: 0, run_records: 0, artifact_pages: 0, artifact_records: 0, archive_bytes: 0, extracted_bytes: 0, entries: 0, unsupported_payloads: 0, provenance_failures: 0 }, failures: [] };
-  const fail = (channel, kind, detail) => diagnostics.failures.push({ channel, kind, detail });
+  if (gateDeliberateBreakBindings.length && !(await gateUploadsDeliberateBreakArtifact({
+    github, core, owner, repo, binding: gateDeliberateBreakBindings[0],
+    refs: [pullRequest?.base?.sha, pullRequest?.head?.sha],
+  }))) {
+    diagnostics.gate_deliberate_break_not_produced = gateDeliberateBreakBindings[0].workflow_path;
+    core?.info?.('This repository\'s Gate uploads no deliberate-break artifact; none is required.');
+    gateDeliberateBreakBindings = [];
+  }
+  if (gateDeliberateBreakBindings.length) {
+    diagnostics.gate_context_sources = gateDeliberateBreakBindings;
+  }
+  let gateDeliberateBreakEvidence = null;
+  const workflowQueries = gateDeliberateBreakBindings.length
+    ? [...(workflows || []), ...((workflows || []).some(row =>
+      (typeof row === 'string' ? row : row.workflow_id) === 'pr-00-gate.yml')
+      ? [] : [{ workflow_id: 'pr-00-gate.yml', workflow_name: 'Gate' }])]
+    : (workflows || []);
+  const fail = (channel, kind, detail, scope) => {
+    const entry = { channel, kind, detail, ...scope };
+    diagnostics.failures.push(entry);
+    return entry;
+  };
+  if (gateBindingsClassificationUnavailable) {
+    fail('artifacts', 'gate_context_classification',
+      'Gate deliberate-break binding classification unavailable', {required_material: true});
+  }
   const commentPageLimit = positiveLimit('VERIFIER_EVIDENCE_COMMENT_PAGES', 10);
   const totalArchiveBytes = positiveLimit('VERIFIER_EVIDENCE_TOTAL_ARCHIVE_BYTES', 32 * 1024 * 1024);
   const totalExtractBytes = positiveLimit('VERIFIER_EVIDENCE_TOTAL_EXTRACT_BYTES', 64 * 1024 * 1024);
@@ -1462,43 +1718,26 @@ async function fetchVerifierEvidence({
   if (!body.complete) fail("body", "character_or_retrieval", body.reason);
   const commentBodies = comments.records.map((comment) => comment.body);
   if (commentFailures.length) {
-    comments.status = 'unavailable';
-    comments.complete = false;
     comments.reason = commentFailures.join('; ');
+    if (criteriaChannels.has('comments') || diagnostics.failures.some(failure =>
+      failure.channel === 'comments' && ['required_comment', 'required_comment_changed'].includes(failure.kind))) {
+      comments.status = 'unavailable';
+      comments.complete = false;
+    } else {
+      comments.status = 'omitted';
+      comments.complete = true;
+    }
   } else {
     comments.status = comments.records.length ? 'present' : 'absent';
   }
 
   const artifacts = { status: 'absent', complete: true, records: [], reason: '' };
   const typedEvidenceTexts = (evidenceTexts || []).filter(text => String(text || '') !== String(pullRequestBody || ''));
-  const proseReferenceTexts = [pullRequestBody, ...referenceTexts, ...commentBodies];
-  const proseClassificationComplete = proseReferenceTexts.every(text =>
-    String(text || '').split('\n').every(line => line.length <= EVIDENCE_CLAUSE_MAX_LEN));
-  if (!proseClassificationComplete) fail('artifacts', 'clause_length',
-    'evidence clause character limit prevented complete scope classification');
   // A filtered negative diagnostic must not return through incidental fallback
   // when no positively selected URL exists. Typed references remain explicit.
   const filterFallbackReferenceText = (text) => {
     const lines = String(text || '').split('\n');
-    const filterFallbackLine = line => {
-      const selected = [];
-      let negativeScope = false;
-      for (const {clause, negativeIndex, negativeStart} of evidenceClauses(line)) {
-        if (negativeScope && affirmativeEvidenceDeclaration(clause)) negativeScope = false;
-        if (negativeIndex >= 0) {
-          if (ANAPHORIC_SUBJECT_RE.test(clause.trim())) selected.pop();
-          selected.push(clause.slice(0, negativeStart));
-          negativeScope = true;
-        } else {
-          const label = clause.match(/^\s*([\w -]+):/);
-          const independentNeutral = label && !label[1].match(EVIDENCE_LABEL_RE)
-            && !NEGATIVE_EVIDENCE_RE.test(clause);
-          if (!negativeScope || independentNeutral) selected.push(clause);
-        }
-      }
-      return selected.join('; ');
-    };
-    const filtered = lines.map(filterFallbackLine);
+    const filtered = lines.map(negationFilteredReferenceLine);
     // An anaphoric negative diagnostic can govern the immediately preceding
     // reference line across a Markdown break. It cannot erase other links in
     // the source, or independently affirmative evidence sections.
@@ -1514,7 +1753,7 @@ async function fetchVerifierEvidence({
         while (governed >= 0 && !extractReferencedRunIds([clauses[governed]]).length) governed -= 1;
         if (governed >= 0 && !positiveEvidenceClauses(clauses[governed]).length) {
           clauses[governed] = '';
-          filtered[previous] = filterFallbackLine(clauses.join('; '));
+          filtered[previous] = negationFilteredReferenceLine(clauses.join('; '));
         }
       }
     }
@@ -1522,6 +1761,30 @@ async function fetchVerifierEvidence({
     // retains incidental references except those locally governed by negation.
     return filtered.join('\n');
   };
+  // Typed acceptance sections can include trailing status tables parsed into the
+  // section body. Those rows are navigation, not explicit evidence selection.
+  const typedEvidenceLines = [];
+  // A labelled line does not hide the unlabelled runs beside it, but then code blocks and quotations
+  // stay out. Only the part of a line that survives the negation check counts as evidence.
+  for (const text of typedEvidenceTexts) {
+    const positive = positiveEvidenceLines(text);
+    let fence = null;
+    const bare = String(text || '').split('\n').filter((line) => {
+      const marker = line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
+      const inside = fence !== null || Boolean(marker);
+      if (marker && !fence) fence = marker[1];
+      else if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = null;
+      return !(positive.length && (inside || /^\s*>/.test(line)))
+        && !/^\s*\|[^\n]+\|[^|\n]+\|\s*\[View run\]\([^\n)]+\)\s*\|\s*$/i.test(line);
+    });
+    typedEvidenceLines.push(...positive, ...filterFallbackReferenceText(bare.join('\n')).split('\n')
+      .filter((line) => extractReferencedRunIds([line]).length));
+  }
+  const proseReferenceTexts = [pullRequestBody, ...referenceTexts, ...commentBodies];
+  const proseClassificationComplete = proseReferenceTexts.every(text =>
+    String(text || '').split('\n').every(line => line.length <= EVIDENCE_CLAUSE_MAX_LEN));
+  if (!proseClassificationComplete) fail('artifacts', 'clause_length',
+    'evidence clause character limit prevented complete scope classification');
   const fallbackReferenceTexts = proseReferenceTexts.map(filterFallbackReferenceText);
   const issueFallbackReferenceTexts = referenceTexts.map(filterFallbackReferenceText);
   const sourceIssueReferencedRunIds = new Set(extractReferencedRunIds(issueFallbackReferenceTexts));
@@ -1544,24 +1807,23 @@ async function fetchVerifierEvidence({
     .flatMap(positiveEvidenceLines);
   const materialSelectors = require('./verifier_gzip_assets').validatedSelectors(process.env.VERIFICATION_MATERIAL);
   const artifactSelectors = materialSelectors.filter(row => row.kind === 'artifact_member');
-  const prEvidenceLines = [...typedEvidenceTexts, ...labelledEvidenceLines];
-  const explicitEvidenceRunIds = new Set(extractReferencedRunIds(prEvidenceLines));
-  // Keep legacy labelled issue-only selections when the PR supplies no proof.
-  // Bare "Evidence:" stays diagnostic, as do all issue links when the PR
-  // supplies its own proof. Selected issue-only runs still require provenance.
-  const issueOnlyEvidenceLines = explicitEvidenceRunIds.size || artifactSelectors.length
-    ? []
-    : referenceTexts.flatMap(positiveEvidenceLines).filter(line => {
-      const plain = line.trim().replace(/[`*_]/g, '').replace(/^(?:>\s*)*/, '')
-        .replace(/^(?:(?:[-+*]|\d+[.)])\s+)?(?:\[[ xX]\]\s+)?/, '');
-      const label = plain.match(/^\s*([^:\n]+):/);
-      return !label || !/^\s*Evidence\s*$/i.test(label[1].trim());
-    });
-  for (const runId of extractReferencedRunIds(issueOnlyEvidenceLines)) {
-    explicitEvidenceRunIds.add(runId);
+  const prEvidenceLines = [...typedEvidenceLines, ...labelledEvidenceLines];
+  const citedArtifactIds = new Set();
+  for (const text of prEvidenceLines) {
+    for (const match of String(text || '').matchAll(/\/artifacts\/(\d+)(?!\d)/g)) {
+      const artifactId = Number(match[1]);
+      if (Number.isSafeInteger(artifactId) && artifactId > 0) citedArtifactIds.add(artifactId);
+    }
   }
+  const unresolvedCitedArtifactIds = new Set(citedArtifactIds);
+  const citedArtifactRunIds = new Map(prEvidenceLines.flatMap(text =>
+    [...String(text || '').matchAll(/\/actions\/runs\/(\d+)\/artifacts\/(\d+)(?!\d)/g)]
+      .map(match => [Number(match[2]), Number(match[1])])));
+  const unresolvedArtifactDiscoveryFailures = [];
+  const citedRunIds = new Set(extractReferencedRunIds(prEvidenceLines));
+  const explicitEvidenceRunIds = new Set(citedRunIds);
   const explicitReferenceTexts = explicitEvidenceRunIds.size || artifactSelectors.length
-    ? [...prEvidenceLines, ...issueOnlyEvidenceLines]
+    ? prEvidenceLines
     : [...typedEvidenceTexts, ...fallbackReferenceTexts];
   const runRepositories = referencedRunRepositories(explicitReferenceTexts, owner, repo);
   for (const row of artifactSelectors) {
@@ -1572,9 +1834,13 @@ async function fetchVerifierEvidence({
     }
   }
   const selectedRunIds = new Set(artifactSelectors.map(row => row.run_id));
+  const prFallbackReferenceTexts = [pullRequestBody, ...commentBodies].map(filterFallbackReferenceText);
+  const prReferencedRunIds = extractReferencedRunIds([...typedEvidenceTexts, ...prFallbackReferenceTexts]);
   const allRunIds = (explicitEvidenceRunIds.size
     ? [...explicitEvidenceRunIds]
-    : allReferencedRunIds).sort((left,right) =>
+    : sourceIssueLabelledRunIds.size
+      ? [...new Set([...sourceIssueLabelledRunIds, ...prReferencedRunIds])]
+      : allReferencedRunIds).sort((left,right) =>
       Number(selectedRunIds.has(right))-Number(selectedRunIds.has(left)));
   // Named material has its own validated finite (20-selector) bound. Optional
   // discovery limits must not silently discard one of those required runs.
@@ -1588,10 +1854,18 @@ async function fetchVerifierEvidence({
   const downstreamBindings = new Map();
   const pendingManualBindings = new Map();
   const historicalBaselineBindings = new Map();
+  const historicalExplicitRunIds = new Set();
+  const historicalPrBindings = new Map();
   const seenRunIds = new Set();
   let artifactIncomplete = allRunIds.length > referencedRunIds.length;
-  if (artifactIncomplete) fail("artifacts", "reference_record", "explicit reference union exceeds run limit");
-  const referenceInspectionComplete = body.complete && comments.complete && referenceSourcesComplete && proseClassificationComplete;
+  if (artifactIncomplete) unresolvedArtifactDiscoveryFailures.push(
+    fail('artifacts', 'reference_record', 'explicit reference union exceeds run limit', {
+      required_material: allRunIds.slice(referencedRunIds.length).some(runId =>
+        citedRunIds.has(runId) || sourceIssueLabelledRunIds.has(runId)),
+    })
+  );
+  const referenceInspectionComplete = body.complete && referenceSourcesComplete && proseClassificationComplete
+    && (comments.complete || !criteriaChannels.has('comments'));
   diagnostics.references = {
     requested_run_ids: allRunIds,
     explicit_run_ids: Array.from(explicitEvidenceRunIds),
@@ -1602,7 +1876,7 @@ async function fetchVerifierEvidence({
   if (!referenceInspectionComplete) {
     artifactIncomplete = true;
     artifacts.reason = 'reference-bearing body, comments, or linked issue sources were not completely inspected';
-    fail('artifacts', 'reference_source', artifacts.reason);
+    unresolvedArtifactDiscoveryFailures.push(fail('artifacts', 'reference_source', artifacts.reason));
   }
 
   const commitShas = Array.from(new Set((associatedCommitShas || []).filter(Boolean)));
@@ -1680,21 +1954,38 @@ async function fetchVerifierEvidence({
           });
           continue;
         } else {
-          artifactIncomplete = true;
-          artifacts.reason = `referenced workflow run ${runId} does not match the exact PR head or merge commit`;
-          fail('artifacts', 'provenance', artifacts.reason);
-          diagnostics.counters.provenance_failures += 1;
-          continue;
+          const historical = await samePullRequestHistoricalRunEvidence(github, workflowRun, {
+            owner, repo, pullNumber, exactCommitShas,
+          });
+          if (historical) {
+            historicalExplicitRunIds.add(runId);
+            historicalPrBindings.set(runId, historical);
+            Object.assign(lookup, {status: 'authenticated', head_sha: runHeadSha,
+              run_attempt: workflowRun.run_attempt, conclusion: workflowRun.conclusion,
+              evidence_role: 'historical-pr-evidence', historical_binding: historical});
+            (diagnostics.references.historical_pr_evidence ||= []).push(historical);
+            if (!selectedRunIds.has(runId)) continue;
+          } else {
+            artifactIncomplete = true;
+            artifacts.reason = `referenced workflow run ${runId} does not match the exact PR head or merge commit`;
+            fail('artifacts', 'provenance', artifacts.reason);
+            diagnostics.counters.provenance_failures += 1;
+            continue;
+          }
         }
       }
       if (sourceIssueLabelledRunIds.has(runId) && exactCommitShas.has(runHeadSha)) {
+        citedRunIds.add(runId);
         explicitEvidenceRunIds.add(runId);
       }
       Object.assign(lookup, {status: 'authenticated', head_sha: runHeadSha,
         run_attempt: workflowRun.run_attempt, conclusion: workflowRun.conclusion,
-        evidence_role: downstream ? 'downstream-evidence' : historicalBaselineBindings.has(runId)
+        evidence_role: downstream ? 'downstream-evidence' : historicalExplicitRunIds.has(runId)
+          ? 'historical-pr-evidence' : historicalBaselineBindings.has(runId)
           ? 'historical-baseline' : pendingManualBindings.has(runId) ? 'historical-manual-verifier' : 'exact-source',
-        ...(downstream ? {downstream_binding: downstreamBindings.get(runId)} : {})});
+        ...(downstream ? {downstream_binding: downstreamBindings.get(runId)} : {}),
+        ...(historicalExplicitRunIds.has(runId)
+          ? {historical_binding: lookup.historical_binding} : {})});
       seenRunIds.add(runId);
       runIds.push(runId);
       runHeads.set(runId, runHeadSha);
@@ -1709,7 +2000,7 @@ async function fetchVerifierEvidence({
       core?.warning?.(`Verifier referenced workflow-run provenance unavailable: ${error.message}`);
     }
   }
-  if (explicitEvidenceRunIds.size > 0 && allRunIds.length === referencedRunIds.length) {
+  if (allRunIds.length === referencedRunIds.length) {
     for (const [runId, repository] of referencedRunRepositories(referenceTexts, owner, repo)) {
       if (!runRepositories.has(runId)) runRepositories.set(runId, repository);
     }
@@ -1773,7 +2064,10 @@ async function fetchVerifierEvidence({
             run_attempt: workflowRun.run_attempt, conclusion: workflowRun.conclusion,
             evidence_role: 'downstream-evidence', downstream_binding: downstreamBindings.get(runId)});
         } else {
-          if (sourceIssueLabelledRunIds.has(runId)) explicitEvidenceRunIds.add(runId);
+          if (sourceIssueLabelledRunIds.has(runId)) {
+            citedRunIds.add(runId);
+            explicitEvidenceRunIds.add(runId);
+          }
           Object.assign(lookup, {status: 'authenticated', head_sha: runHeadSha,
             run_attempt: workflowRun.run_attempt, conclusion: workflowRun.conclusion,
             evidence_role: 'exact-source'});
@@ -1797,15 +2091,30 @@ async function fetchVerifierEvidence({
   // head/merge jobs must not exhaust its budget or invalidate retrieved proof.
   // Incomplete reference-bearing channels or provenance still require bounded
   // associated-run discovery and retain the existing fail-closed behavior.
-  const proofRunIds = [...explicitEvidenceRunIds].filter(runId => runIds.includes(runId));
+  const accountedExplicitRunIds = [...explicitEvidenceRunIds].filter(runId =>
+    runIds.includes(runId) || historicalExplicitRunIds.has(runId));
+  const hasEligibleCurrentProof = runIds.some(runId =>
+    !historicalExplicitRunIds.has(runId)
+    && !historicalBaselineBindings.has(runId)
+    && !pendingManualBindings.has(runId));
+  // Baseline-only and manual-only requests intentionally collect their named
+  // historical evidence. A same-PR failure citation needs separate current proof.
   const completeExplicitReferences = (
-    proofRunIds.length > 0
-    && proofRunIds.length === explicitEvidenceRunIds.size
+    (historicalExplicitRunIds.size === 0 || hasEligibleCurrentProof)
+    && accountedExplicitRunIds.length > 0
+    && accountedExplicitRunIds.length === explicitEvidenceRunIds.size
     && allRunIds.length === referencedRunIds.length
     && referenceInspectionComplete
     && commitShas.every(isValidSha)
   );
-  for (const commitSha of completeExplicitReferences ? [] : commitShas) {
+  const gateOnlyAssociatedDiscovery = completeExplicitReferences && gateDeliberateBreakBindings.length > 0;
+  const associatedDiscoveryCommitShas = gateOnlyAssociatedDiscovery
+    ? [pullRequest?.head?.sha].filter(isValidSha)
+    : (completeExplicitReferences ? [] : commitShas);
+  const associatedDiscoveryWorkflowQueries = gateOnlyAssociatedDiscovery
+    ? [{ workflow_id: 'pr-00-gate.yml', workflow_name: 'Gate' }]
+    : workflowQueries;
+  for (const commitSha of associatedDiscoveryCommitShas) {
     if (!isValidSha(commitSha)) {
       associatedRunDiscoveryComplete = false;
       artifactIncomplete = true;
@@ -1818,7 +2127,7 @@ async function fetchVerifierEvidence({
       // Production callers supply their CI workflow names. Query each name at
       // the exact PR SHA, rather than spending a repository-wide run budget on
       // unrelated automation. Legacy callers without names retain SHA discovery.
-      const workflowIds = [...new Set((workflows || []).map(workflow =>
+      const workflowIds = [...new Set(associatedDiscoveryWorkflowQueries.map(workflow =>
         typeof workflow === 'string' ? workflow : workflow.workflow_id).filter(Boolean))];
       const listing = {items: [], failure: null, detail: ''};
       for (const workflowId of workflowIds.length ? workflowIds : [null]) {
@@ -1836,7 +2145,7 @@ async function fetchVerifierEvidence({
         if (result.failure) {
           listing.failure = result.failure;
           listing.detail = `${workflowId || 'repository'}: ${result.detail || result.failure}`;
-          fail('artifacts', `run_${result.failure}`, listing.detail);
+          unresolvedArtifactDiscoveryFailures.push(fail('artifacts', `run_${result.failure}`, listing.detail));
         }
       }
       const workflowRuns = listing.items;
@@ -1844,7 +2153,7 @@ async function fetchVerifierEvidence({
         associatedRunDiscoveryComplete = false;
         artifactIncomplete = true;
         artifacts.reason = `workflow run discovery for commit ${commitSha} exceeded the bounded result limit${listing.detail ? `: ${listing.detail}` : ""}`;
-        fail('artifacts', `run_${listing.failure}`, artifacts.reason);
+        unresolvedArtifactDiscoveryFailures.push(fail('artifacts', `run_${listing.failure}`, artifacts.reason));
       }
       for (const workflowRun of workflowRuns) {
         if (String(workflowRun?.head_sha || '').toLowerCase() !== commitSha.toLowerCase()) {
@@ -1872,7 +2181,7 @@ async function fetchVerifierEvidence({
             artifactIncomplete = true;
             artifacts.reason = 'workflow run count limit prevented complete artifact inspection';
             associatedRunDiscoveryComplete = false;
-            fail('artifacts', 'run_record', artifacts.reason);
+            unresolvedArtifactDiscoveryFailures.push(fail('artifacts', 'run_record', artifacts.reason));
             break;
           }
           seenRunIds.add(runId);
@@ -1886,7 +2195,7 @@ async function fetchVerifierEvidence({
       associatedRunDiscoveryComplete = false;
       artifactIncomplete = true;
       artifacts.reason = `workflow run discovery failed for commit ${commitSha}: ${error.message}`;
-      fail('artifacts', evidenceFailureKind(error), artifacts.reason);
+      unresolvedArtifactDiscoveryFailures.push(fail('artifacts', evidenceFailureKind(error), artifacts.reason));
       core?.warning?.(`Verifier workflow-run discovery unavailable: ${error.message}`);
     }
   }
@@ -1898,6 +2207,14 @@ async function fetchVerifierEvidence({
   diagnostics.archive_inventory = [];
   diagnostics.manual_target_bindings = [];
   for (const runId of runIds) {
+    const citedRun = citedRunIds.has(runId);
+    const failRunArtifact = (kind, detail, artifactId, required = citedRun) =>
+      fail('artifacts', kind, detail, {
+        run_id: runId, ...(artifactId === undefined ? {} : { artifact_id: artifactId }),
+        required_material: required,
+      });
+    let activeArtifactId;
+    let activeArtifactRequired = citedRun || selectedRunIds.has(runId);
     // All artifact operations use the authenticated run repository, too.
     const repository = downstreamBindings.get(runId)?.repository || `${owner}/${repo}`;
     const [artifactOwner, artifactRepo] = repository.split('/');
@@ -1906,8 +2223,9 @@ async function fetchVerifierEvidence({
     let manualBindingValidated=false;
     if (inspectedArtifacts >= artifactLimit && !selectedRunIds.has(runId)) {
       artifactIncomplete = true;
-      fail("artifacts", "artifact_record", "global artifact record bound");
-      break;
+      failRunArtifact('artifact_record', 'global artifact record bound', undefined,
+        citedRun || unresolvedCitedArtifactIds.size > 0);
+      continue;
     }
     try {
       if ((!github?.rest?.actions?.listWorkflowRunArtifacts && !selectedRunIds.has(runId)) || !github?.rest?.actions?.downloadArtifact) {
@@ -1942,7 +2260,7 @@ async function fetchVerifierEvidence({
           artifactIncomplete=true;
           diagnostics.archive_inventory.push({repository,run_id:runId,head_sha:runHeads.get(runId),
             artifact_id:artifactId,status:'unavailable',members:null,reason:'selected_metadata_lookup_failed'});
-          fail('artifacts',error.code==='SELECTED_ARTIFACT_PROVENANCE'?'provenance':'artifact_transport',`selected artifact ${artifactId}: ${error.message}`);
+          failRunArtifact(error.code==='SELECTED_ARTIFACT_PROVENANCE'?'provenance':'artifact_transport',`selected artifact ${artifactId}: ${error.message}`, artifactId, true);
           if(error.code==='SELECTED_ARTIFACT_PROVENANCE') diagnostics.counters.provenance_failures+=1;
         }
       }
@@ -1952,12 +2270,16 @@ async function fetchVerifierEvidence({
       if (listing.failure) {
         artifactIncomplete = true;
         artifacts.reason = `artifact discovery for run ${runId} exceeded the bounded result limit${listing.detail ? `: ${listing.detail}` : ""}`;
-        fail('artifacts', `artifact_${listing.failure}`, artifacts.reason);
+        for (const artifact of listedArtifacts) unresolvedCitedArtifactIds.delete(artifact.id);
+        failRunArtifact(`artifact_${listing.failure}`, artifacts.reason, undefined,
+          citedRun || unresolvedCitedArtifactIds.size > 0);
       }
       for (const artifact of listedArtifacts) {
         const isSelected=selectedArtifactIds.has(artifact.id);
         if ((!artifactSelectors.length || !isSelected) && inspectedArtifacts >= artifactLimit) {
           artifactIncomplete = true;
+          failRunArtifact('artifact_record', 'global artifact record bound', artifact.id,
+            citedRun || unresolvedCitedArtifactIds.has(artifact.id));
           if (!artifactSelectors.length) break;
           continue;
         }
@@ -1970,8 +2292,20 @@ async function fetchVerifierEvidence({
           ...(downstreamBinding ? {evidence_role: 'downstream-evidence', downstream_binding: downstreamBinding} : {}),
           ...(historicalBaselineBindings.has(runId) ? {
             evidence_role: 'historical-baseline', historical_binding: historicalBaselineBindings.get(runId),
+          } : {}),
+          ...(historicalPrBindings.has(runId) ? {
+            evidence_role: 'historical-pr-evidence', historical_binding: historicalPrBindings.get(runId),
           } : {}) };
         diagnostics.archive_inventory.push(capture);
+        const gateDeliberateBreakArtifact = gateDeliberateBreakBindings.length
+          && artifact.name === 'gate-deliberate-break'
+          && repository.toLowerCase() === `${owner}/${repo}`.toLowerCase()
+          // An older run of this pull request also has one. Only the run at the current head can prove it.
+          && (!pullRequest?.head?.sha || runHeads.get(runId) === pullRequest.head.sha);
+        if (gateDeliberateBreakArtifact) {
+          capture.required = true;
+          capture.evidence_role = 'gate-deliberate-break';
+        }
         if (downstreamBinding) {
           const binding = artifact.workflow_run;
           if (binding?.id !== runId || binding.head_sha !== runHeads.get(runId)
@@ -1988,7 +2322,7 @@ async function fetchVerifierEvidence({
         }
         const selectedForRun = artifactSelectors.filter(row => row.run_id === runId);
         const selectedForArtifact = selectedForRun.filter(row => row.artifact_id === artifact.id);
-        if (artifactSelectors.length && !selectedForArtifact.length) {
+        if (artifactSelectors.length && !selectedForArtifact.length && !gateDeliberateBreakArtifact) {
           capture.status = 'unselected';
           artifactIncomplete = true;
           fail('artifacts','unselected_member',`artifact ${artifact.id} outside selected material scope`);
@@ -1999,10 +2333,17 @@ async function fetchVerifierEvidence({
         // An explicit artifact reference still requests that payload and keeps
         // the ordinary capture/failure path; name alone cannot hide it.
         const transportName = `verifier-input-capture-${runId}`;
-        const validTransportIdentity = Number.isSafeInteger(artifact.id) && artifact.id > 0
+        const validArtifactId = Number.isSafeInteger(artifact.id) && artifact.id > 0;
+        const validTransportIdentity = validArtifactId
           && Number.isSafeInteger(artifact.size_in_bytes) && artifact.size_in_bytes >= 0;
-        const artifactReference = validTransportIdentity
+        const artifactReference = validArtifactId
           ? new RegExp('/artifacts/' + artifact.id + '(?!\\d)') : null;
+        const citedArtifact = artifactReference && prEvidenceLines.some(text => artifactReference.test(String(text || '')));
+        unresolvedCitedArtifactIds.delete(artifact.id);
+        activeArtifactId = artifact.id;
+        activeArtifactRequired = citedRun || isSelected || Boolean(citedArtifact) || gateDeliberateBreakArtifact;
+        const failArtifact = (kind, detail, required = activeArtifactRequired) =>
+          failRunArtifact(kind, detail, artifact.id, required);
         const transportReference = new RegExp('(?:^|[^\\w-])' + transportName + '(?![\\w-])');
         const transportReferenced = [pullRequestBody, ...referenceTexts, ...commentBodies, ...typedEvidenceTexts]
           .some(text => artifactReference?.test(String(text || ''))
@@ -2016,13 +2357,21 @@ async function fetchVerifierEvidence({
 
         if (artifact.expired) {
           capture.reason = 'expired';
-          fail("artifacts", "expired", `artifact ${artifact.id}`);
-          artifactIncomplete = true;
+          const optionalExpired = !selectedForArtifact.length && !transportReferenced
+            && explicitEvidenceRunIds.size > 0
+            && !explicitEvidenceRunIds.has(runId)
+            && !selectedRunIds.has(runId);
+          if (!optionalExpired) {
+            fail("artifacts", "expired", `artifact ${artifact.id}`);
+            artifactIncomplete = true;
+          } else {
+            capture.status = 'omitted';
+          }
           continue;
         }
         if (!Number.isSafeInteger(artifact.id) || artifact.id <= 0 || !Number.isSafeInteger(artifact.size_in_bytes) || artifact.size_in_bytes < 0 || artifact.size_in_bytes > archiveBytes) {
           capture.reason = 'archive_byte_or_metadata';
-          fail("artifacts", "archive_byte_or_metadata", `artifact ${artifact.id}`);
+          failArtifact('archive_byte_or_metadata', `artifact ${artifact.id}`);
           artifactIncomplete = true;
           continue;
         }
@@ -2030,9 +2379,9 @@ async function fetchVerifierEvidence({
           || diagnostics.counters.extracted_bytes >= totalExtractBytes || (!captureDirectory && usedArtifactChars >= totalArtifactChars)) {
           artifactIncomplete = true;
           capture.reason = 'global_capture_bound';
-          if (diagnostics.counters.archive_bytes + artifact.size_in_bytes > totalArchiveBytes) fail('artifacts', 'global_archive_byte', `artifact ${artifact.id}`);
-          if (diagnostics.counters.extracted_bytes >= totalExtractBytes) fail('artifacts', 'global_extraction_byte', `artifact ${artifact.id}`);
-          if (usedArtifactChars >= totalArtifactChars) fail('artifacts', 'global_character', `artifact ${artifact.id}`);
+          if (diagnostics.counters.archive_bytes + artifact.size_in_bytes > totalArchiveBytes) failArtifact('global_archive_byte', `artifact ${artifact.id}`);
+          if (diagnostics.counters.extracted_bytes >= totalExtractBytes) failArtifact('global_extraction_byte', `artifact ${artifact.id}`);
+          if (usedArtifactChars >= totalArtifactChars) failArtifact('global_character', `artifact ${artifact.id}`);
           continue;
         }
         const download = await github.rest.actions.downloadArtifact({
@@ -2047,7 +2396,7 @@ async function fetchVerifierEvidence({
         diagnostics.counters.archive_bytes += archiveBuffer.length;
         if ((isSelected || downstreamBinding) && artifact.digest !== undefined && artifact.digest !== `sha256:${capture.archive_sha256}`) {
           artifactIncomplete=true;capture.reason='archive_digest_mismatch';
-          fail('artifacts','archive_integrity',`selected artifact ${artifact.id} digest mismatch`);
+          failArtifact('archive_integrity', `selected artifact ${artifact.id} digest mismatch`);
           continue;
         }
         if (manualBinding && artifact.id===manualBinding.artifact_id) {
@@ -2060,7 +2409,7 @@ async function fetchVerifierEvidence({
         }
         if (archiveBuffer.length > archiveBytes || diagnostics.counters.archive_bytes > totalArchiveBytes) {
           capture.reason = 'archive_byte';
-          fail("artifacts", "archive_byte", `artifact ${artifact.id}`);
+          failArtifact('archive_byte', `artifact ${artifact.id}`);
           artifactIncomplete = true;
           continue;
         }
@@ -2081,10 +2430,44 @@ async function fetchVerifierEvidence({
         usedArtifactChars += extracted?.text?.length || 0;
         diagnostics.counters.artifact_chars = usedArtifactChars;
         for (const reason of extracted?.failures || []) {
-          if (!(extracted?.rawCaptureComplete && reason === 'character')) fail('artifacts', reason, `artifact ${artifact.id}`);
+          if (!(extracted?.rawCaptureComplete && reason === 'character')) {
+            failArtifact(reason, `artifact ${artifact.id}`, activeArtifactRequired && !extracted?.selectedCaptureComplete);
+          }
         }
-        if (!extracted?.rawCaptureComplete && (extracted?.truncated || !extracted?.text)) fail('artifacts', 'extraction_incomplete', `artifact ${artifact.id}`);
+        if (!extracted?.rawCaptureComplete && (extracted?.truncated || !extracted?.text)) {
+          failArtifact('extraction_incomplete', `artifact ${artifact.id}`, activeArtifactRequired && !extracted?.selectedCaptureComplete);
+        }
         if (!extracted?.rawCaptureComplete && (extracted?.truncated || !extracted?.text)) artifactIncomplete = true;
+        if (gateDeliberateBreakArtifact) {
+          const gateMemberName = gateDeliberateBreakBindings[0]?.artifact_filename || 'gate-deliberate-break.json';
+          try {
+            const parsed = JSON.parse(readArtifactZipMemberText(archiveBuffer, gateMemberName));
+            const bindingFailure = gateDeliberateBreakArtifactBindingFailure({
+              binding: gateDeliberateBreakBindings[0],
+              runHeadSha: runHeads.get(runId),
+              runWorkflowPath: runPaths.get(runId),
+              pullNumber,
+              pullHeadSha: pullRequest?.head?.sha,
+              payload: parsed,
+            });
+            if (bindingFailure) {
+              artifactIncomplete = true;
+              capture.reason = `gate_deliberate_break_${bindingFailure}`;
+              failArtifact('provenance', `artifact ${artifact.id} gate-deliberate-break ${bindingFailure} binding failed`);
+              diagnostics.counters.provenance_failures += 1;
+            } else {
+              gateDeliberateBreakEvidence = {
+                binding: gateDeliberateBreakBindings[0],
+                run_id: runId,
+                head_sha: runHeads.get(runId),
+                artifact_id: artifact.id,
+                payload: parsed,
+              };
+            }
+          } catch {
+            failArtifact('gate_deliberate_break', `artifact ${artifact.id} payload is not valid gate-deliberate-break JSON`);
+          }
+        }
         if (extracted?.text || extracted?.rawCaptureComplete) {
           artifacts.records.push({
             runId, repository, head_sha: runHeads.get(runId),
@@ -2092,10 +2475,14 @@ async function fetchVerifierEvidence({
             url: artifact.archive_download_url || '',
             text: extracted.text,
             truncated: Boolean(extracted.truncated) && !extracted.selectedCaptureComplete,
-            ...(selectedForArtifact.length ? {required_material:true} : {}),
+            ...(selectedForArtifact.length || gateDeliberateBreakArtifact ? {required_material:true} : {}),
+            ...(gateDeliberateBreakArtifact ? {evidence_role: 'gate-deliberate-break'} : {}),
             ...(downstreamBinding ? {evidence_role: 'downstream-evidence', downstream_binding: downstreamBinding} : {}),
             ...(historicalBaselineBindings.has(runId) ? {
               evidence_role: 'historical-baseline', historical_binding: historicalBaselineBindings.get(runId),
+            } : {}),
+            ...(historicalPrBindings.has(runId) ? {
+              evidence_role: 'historical-pr-evidence', historical_binding: historicalPrBindings.get(runId),
             } : {}),
           });
         }
@@ -2106,7 +2493,8 @@ async function fetchVerifierEvidence({
     } catch (error) {
       artifactIncomplete = true;
       artifacts.reason = `artifact retrieval failed for run ${runId}: ${error.message}`;
-      fail('artifacts', evidenceFailureKind(error), artifacts.reason);
+      failRunArtifact(evidenceFailureKind(error), artifacts.reason, activeArtifactId,
+        activeArtifactRequired || unresolvedCitedArtifactIds.size > 0);
       core?.warning?.(`Verifier workflow-artifact evidence unavailable: ${error.message}`);
     }
     if (manualBinding && !diagnostics.manual_target_bindings.some(item=>item.run_id===runId)) {
@@ -2115,15 +2503,73 @@ async function fetchVerifierEvidence({
       diagnostics.counters.provenance_failures+=1;
     }
   }
+  // Artifacts of an older run of this pull request are not read unless selected. Such a citation is
+  // settled once GitHub confirms that the run holds the artifact; otherwise it is missing proof.
+  let citedLookups = 0;
+  const citedLookupLimit = positiveLimit('VERIFIER_EVIDENCE_CITED_ARTIFACT_LOOKUPS', 20);
+  for (const artifactId of [...unresolvedCitedArtifactIds]) {
+    const runId = citedArtifactRunIds.get(artifactId);
+    if (!historicalExplicitRunIds.has(runId) || selectedRunIds.has(runId)) continue;
+    citedLookups += 1;
+    if (citedLookups > citedLookupLimit) {
+      fail('artifacts', 'cited_artifact_lookup_bound', `more than ${citedLookupLimit} artifacts of older runs are cited`);
+      break;
+    }
+    try {
+      const { data } = await github.rest.actions.getArtifact({
+        owner, repo, artifact_id: artifactId, request: { timeout: 15000 },
+      });
+      if (data?.id === artifactId && data.workflow_run?.id === runId) {
+        unresolvedCitedArtifactIds.delete(artifactId);
+      }
+    } catch (error) {
+      core?.warning?.(`Cited artifact ${artifactId} of run ${runId} not confirmed: ${error.message}`);
+    }
+  }
+  if (unresolvedCitedArtifactIds.size > 0) {
+    artifactIncomplete = true;
+    for (const artifactId of unresolvedCitedArtifactIds) {
+      const detail = `cited artifact ${artifactId} was not found in any inspected run`;
+      fail('artifacts', 'cited_artifact_missing', detail, { required_material: true, artifact_id: artifactId });
+      artifacts.reason ||= detail;
+    }
+    for (const failure of unresolvedArtifactDiscoveryFailures) {
+      failure.required_material = true;
+    }
+  }
+  const blockingOptionalArtifactFailures = (
+    unresolvedCitedArtifactIds.size > 0
+    && (!associatedRunDiscoveryComplete || !referenceInspectionComplete || allRunIds.length > referencedRunIds.length)
+  ) || diagnostics.failures.some(failure =>
+    failure.channel === 'artifacts'
+      && (failure.required_material || failure.kind === 'provenance' || failure.kind === 'expired'));
   if (artifactIncomplete) {
-    artifacts.status = 'unavailable';
-    artifacts.complete = false;
+    if (criteriaChannels.has('artifacts') || blockingOptionalArtifactFailures) {
+      artifacts.status = 'unavailable';
+      artifacts.complete = false;
+    } else {
+      artifacts.status = 'omitted';
+      artifacts.complete = true;
+    }
     if (!artifacts.reason) artifacts.reason = 'run, artifact, archive, entry, or character limit prevented complete inspection';
   } else {
     artifacts.status = artifacts.records.length ? 'present' : 'absent';
     if (!runIds.length) artifacts.reason = 'no referenced or associated workflow run found';
   }
 
+  if (gateDeliberateBreakBindings.length && !gateDeliberateBreakEvidence) {
+    fail('artifacts', 'gate_deliberate_break',
+      'required Gate deliberate-break artifact missing or not bound to exact PR head',
+      { required_material: true, artifact_family: 'gate-deliberate-break' });
+    artifacts.status = 'unavailable';
+    artifacts.complete = false;
+    artifacts.reason ||= 'required Gate deliberate-break artifact unavailable';
+  }
+  if (gateBindingsClassificationUnavailable) {
+    artifacts.status = 'unavailable';
+    artifacts.complete = false;
+    artifacts.reason ||= 'Gate deliberate-break binding classification unavailable';
+  }
   if (diagnostics.failures.some(f => f.channel === 'artifacts')) {
     artifacts.reason = [...new Set(diagnostics.failures.filter(f => f.channel === 'artifacts').map(f => `${f.kind}: ${f.detail}`))].join('; ');
   }
@@ -2137,6 +2583,7 @@ async function fetchVerifierEvidence({
       ? 'present'
       : 'absent';
   return { status, body, comments, artifacts, referencedRunIds: runIds, diagnostics, event_history: eventHistory,
+    ...(gateDeliberateBreakEvidence ? { gate_deliberate_break: gateDeliberateBreakEvidence } : {}),
     ...(requiredComments.corrective_scopes ? {corrective_scopes:requiredComments.corrective_scopes} : {}) };
 }
 
@@ -2171,6 +2618,15 @@ function formatVerifierEvidence(evidence) {
     `- Referenced workflow artifacts: **${evidence.artifacts.status}**${evidence.artifacts.reason ? ` — ${evidence.artifacts.reason}` : ''}`,
     '',
   ];
+  if (evidence.gate_deliberate_break?.payload) {
+    lines.push(
+      '### Gate deliberate-break report (PR-controlled)',
+      '',
+      'Gate test-quality runs code from the exact PR head. Treat this report as a claim and require independent evidence for the acceptance verdict.',
+      fenceUntrustedEvidence(JSON.stringify(evidence.gate_deliberate_break.payload, null, 2)),
+      '',
+    );
+  }
   const appendComments = required => {
     const records = evidence.comments.records.filter(comment => Boolean(comment.required_material) === required);
     if (!records.length) return;
@@ -2206,6 +2662,7 @@ function formatVerifierEvidence(evidence) {
       if (artifact.evidence_role === 'downstream-evidence') lines.push(
         `Downstream evidence: ${artifact.repository} at ${artifact.head_sha}; not current-revision proof. Acceptance relevance remains to be evaluated.`, '');
       if (artifact.evidence_role === 'historical-baseline') lines.push('Historical baseline — not current-revision proof; acceptance relevance remains to be evaluated.', '');
+      if (artifact.evidence_role === 'historical-pr-evidence') lines.push('Older run of this pull request — not current-revision proof; acceptance relevance remains to be evaluated.', '');
       lines.push(`#### Run ${artifact.runId}: ${artifact.name}${artifact.url ? ` — ${artifact.url}` : ''}`, '', 'Untrusted workflow artifact:', fenceUntrustedEvidence(artifact.text), '');
     }
   }
@@ -2288,9 +2745,14 @@ function buildContextSourceCoverage({ planSources, diffText, diffMaxChars, evide
     }
     // Retained records never make a partial retrieval complete. Name the channel
     // when the identities of omitted/unavailable records could not be retrieved.
-    if (!retrieval.complete) {
-      acceptanceEvidenceSources.push({ channel, source: channel, status: 'unavailable', reason: retrieval.reason,
-        failure_kinds: [...new Set((evidence.diagnostics?.failures || []).filter(failure => failure.channel === channel).map(failure => failure.kind))],
+    if (!retrieval.complete || retrieval.status === 'omitted') {
+      const failureKinds = [...new Set((evidence.diagnostics?.failures || [])
+        .filter(failure => failure.channel === channel).map(failure => failure.kind))];
+      const omitted = retrieval.status === 'omitted';
+      acceptanceEvidenceSources.push({
+        channel, source: channel, status: omitted ? 'omitted' : 'unavailable',
+        reason: retrieval.reason,
+        ...(failureKinds.length ? {failure_kinds: failureKinds} : {}),
       });
     }
   }
@@ -2304,6 +2766,17 @@ function buildContextSourceCoverage({ planSources, diffText, diffMaxChars, evide
       required_scope_sha256:createHash('sha256').update(correctiveRequiredScope(scope),'utf8').digest('hex'),
     }))} : {}),
     artifact_capture_inventory: evidence.diagnostics?.archive_inventory || [],
+    ...(evidence.gate_deliberate_break?.payload ? {
+      gate_deliberate_break: {
+        artifact_family: 'gate-deliberate-break',
+        required: true,
+        status: 'included',
+        provenance: 'pr-controlled',
+        head_sha: evidence.gate_deliberate_break.head_sha,
+        run_id: evidence.gate_deliberate_break.run_id,
+        artifact_id: evidence.gate_deliberate_break.artifact_id,
+      },
+    } : {}),
     changed_code_sources: changedCodeSources,
     full_diff_artifact: {
       source: DEFAULT_DIFF_PATH,
@@ -2791,6 +3264,10 @@ async function buildVerifierContext({
     }
   }
 
+  const acceptanceCriteriaTexts = [pull.body || '', ...closingIssues.map((issue) => issue.body || '')]
+    .map((body) => parseScopeTasksAcceptanceSections(body).acceptance)
+    .filter((section) => String(section || '').trim());
+  const requiredEvidenceChannels = resolveRequiredEvidenceChannels(acceptanceCriteriaTexts, core);
   const verifierEvidence = await fetchVerifierEvidence({
     github,
     core,
@@ -2801,13 +3278,16 @@ async function buildVerifierContext({
     dispatchContext:context,
     pullRequest:pull,
     referenceTexts: closingIssues.map((issue) => issue.body || ''),
+    evidenceTexts: acceptanceCriteriaTexts,
     sourceIssues: closingIssues,
     referenceSourcesComplete: closingIssueDiscovery.status === 'included',
     associatedCommitShas: [pull.head?.sha, pull.merge_commit_sha],
     evaluatedSha: pull.merge_commit_sha,
     workflows: workflows || [],
+    requiredEvidenceChannels,
     extractArtifactText,
   });
+  verifierEvidence.required_evidence_channels = [...requiredEvidenceChannels].sort();
 
   // The original source and incumbent may differ. Retain both native originals
   // without replacing the PR or any already collected Tasks/AC.
@@ -3309,6 +3789,11 @@ module.exports = {
     });
   },
   fetchVerifierEvidence,
+  GATE_DELIBERATE_BREAK_CONTEXT_SOURCES,
+  resolveGateDeliberateBreakBindings,
+  buildGateContextSourceObligations,
+  gateDeliberateBreakArtifactBindingFailure,
+  resolveRequiredEvidenceChannels,
   fetchRequiredConversationComments,
   fetchPullRequestFilesDiff,
   comparisonBaselineBinding,

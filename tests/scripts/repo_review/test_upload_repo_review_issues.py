@@ -224,7 +224,7 @@ def test_main_refuses_held_queue_before_any_github_operation(tmp_path, monkeypat
 
     path = tmp_path / "queue.json"
     path.write_text(json.dumps({"issues": [], "intake_hold": {"active": True}}))
-    args = argparse.Namespace(queue=path, apply=True, gh_prefix="gh", repo=[])
+    args = argparse.Namespace(queue=path, apply=True, gh_prefix="gh", repo=[], top_up=False)
     monkeypatch.setattr(uploader, "parse_args", lambda: args)
     monkeypatch.setattr(uploader, "upload_issues", lambda *a, **k: pytest.fail("must not upload"))
     assert uploader.main() == 2
@@ -250,7 +250,7 @@ def test_main_refuses_unresolved_approved_scope_conflicts_before_github(
     monkeypatch.setattr(
         uploader,
         "parse_args",
-        lambda: argparse.Namespace(queue=path, apply=True, gh_prefix="gh", repo=[]),
+        lambda: argparse.Namespace(queue=path, apply=True, gh_prefix="gh", repo=[], top_up=False),
     )
     monkeypatch.setattr(uploader, "upload_issues", lambda *a, **k: pytest.fail("must not upload"))
     assert uploader.main() == 2
@@ -753,7 +753,7 @@ def test_main_validates_metadata_and_delegates_with_parsed_filter(tmp_path, monk
         uploader,
         "parse_args",
         lambda: argparse.Namespace(
-            queue=bad, apply=False, gh_prefix="gh", repo=[], authoring_dir=None
+            queue=bad, apply=False, gh_prefix="gh", repo=[], authoring_dir=None, top_up=False
         ),
     )
     assert uploader.main() == 2
@@ -771,6 +771,7 @@ def test_main_validates_metadata_and_delegates_with_parsed_filter(tmp_path, monk
             gh_prefix="gh --hostname github.test",
             repo=["owner/repo"],
             authoring_dir=tmp_path / "authoring",
+            top_up=False,
         ),
     )
     monkeypatch.setattr(
@@ -927,7 +928,7 @@ def test_main_refuses_invalid_upload_permission(monkeypatch, tmp_path: Path, cap
         uploader,
         "parse_args",
         lambda: argparse.Namespace(
-            queue=queue, apply=False, gh_prefix="gh", repo=[], authoring_dir=None
+            queue=queue, apply=False, gh_prefix="gh", repo=[], authoring_dir=None, top_up=False
         ),
     )
     assert uploader.main() == 2

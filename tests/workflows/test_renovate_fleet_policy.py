@@ -1,5 +1,9 @@
 import json
+import tomllib
 from pathlib import Path
+
+import pytest
+from scripts import sync_dev_dependencies as sdd
 
 PRESET_PATH = Path(__file__).resolve().parents[2] / "renovate-presets" / "fleet.json"
 REPO_ROOT = PRESET_PATH.parents[1]
@@ -40,12 +44,56 @@ def test_fleet_renovate_intake_budget_is_bounded_to_the_weekly_window() -> None:
     assert preset["minimumReleaseAge"] == "3 days"
 
 
-def test_trusted_action_digests_are_grouped() -> None:
-    rule = _rule(_preset(), matchManagers=["github-actions"])
+def _assert_github_actions_digest_pin_skips_release_age(preset: dict) -> None:
+    digest_pin = _rule(
+        preset,
+        matchManagers=["github-actions"],
+        matchUpdateTypes=["digest", "pin"],
+    )
+    minor_patch = _rule(
+        preset,
+        matchManagers=["github-actions"],
+        matchUpdateTypes=["minor", "patch"],
+    )
 
-    assert rule["matchUpdateTypes"] == ["digest", "pin", "minor", "patch"]
-    assert rule["groupName"] == "github-actions"
-    assert rule["automerge"] is True
+    assert "minimumReleaseAge" in digest_pin and digest_pin["minimumReleaseAge"] is None
+    assert minor_patch["minimumReleaseAge"] == preset["minimumReleaseAge"] == "3 days"
+    assert "6540" in digest_pin["description"]
+
+
+def test_trusted_action_digests_are_grouped() -> None:
+    preset = _preset()
+    digest_pin = _rule(
+        preset,
+        matchManagers=["github-actions"],
+        matchUpdateTypes=["digest", "pin"],
+    )
+    minor_patch = _rule(
+        preset,
+        matchManagers=["github-actions"],
+        matchUpdateTypes=["minor", "patch"],
+    )
+
+    for rule in (digest_pin, minor_patch):
+        assert rule["groupName"] == "github-actions"
+        assert rule["automerge"] is True
+
+
+def test_action_digests_do_not_wait_for_a_release_age() -> None:
+    _assert_github_actions_digest_pin_skips_release_age(_preset())
+
+
+def test_deliberate_break_github_actions_digest_without_null_fails_release_age_policy() -> None:
+    """Acceptance deliberate-break: dropping minimumReleaseAge: null lets digests inherit the 3-day wait."""
+    preset = _preset()
+    digest_pin = _rule(
+        preset,
+        matchManagers=["github-actions"],
+        matchUpdateTypes=["digest", "pin"],
+    )
+    digest_pin.pop("minimumReleaseAge", None)
+    with pytest.raises(AssertionError):
+        _assert_github_actions_digest_pin_skips_release_age(preset)
 
 
 def test_fleet_preset_keeps_workflows_owned_dev_tool_pins_out_of_renovate() -> None:
@@ -91,6 +139,29 @@ def test_lock_file_maintenance_has_the_same_explicit_weekly_cadence() -> None:
         "groupName": "weekly lock file maintenance",
         "schedule": _preset()["schedule"],
     }
+
+
+def test_python_lock_refreshes_do_not_share_a_branch_with_npm_and_cargo() -> None:
+    """renovate/stability-days is one status per branch, so an npm or cargo entry, which keeps
+    the Renovate age check, holds every Python refresh that shares its branch."""
+    preset = _preset()
+
+    def effective(manager: str) -> dict:
+        config = dict(preset["lockFileMaintenance"])
+        config["minimumReleaseAge"] = preset["minimumReleaseAge"]
+        for rule in preset["packageRules"]:  # Renovate applies matching rules in order
+            if "lockFileMaintenance" in rule.get("matchUpdateTypes", []) and manager in rule.get(
+                "matchManagers", []
+            ):
+                config.update({k: v for k, v in rule.items() if not k.startswith("match")})
+        return config
+
+    python = [effective("pip-compile"), effective("pep621")]
+    other = [effective("npm"), effective("cargo")]
+    assert {c["groupName"] for c in python} == {"weekly lock file maintenance"}
+    assert {c["groupName"] for c in other} == {"weekly npm and cargo lock file maintenance"}
+    assert {c["minimumReleaseAge"] for c in python} == {None}
+    assert {c["minimumReleaseAge"] for c in other} == {"3 days"}
 
 
 def test_workflows_and_consumer_entrypoints_share_the_bounded_fleet_policy() -> None:
@@ -146,7 +217,7 @@ def test_workflows_has_no_private_pr_creation_override() -> None:
 
 def test_fleet_python_runtime_stays_inside_policy() -> None:
     """2026-12-03: the non-major group auto-merged trip-planner#2092 (Python 3.14 -> 3.15, a "minor" update to
-    Renovate), which put trip-planner past every hosted agent runner's Python. The cap follows ci-python-versions.env.
+    Renovate), which put trip-planner past every hosted agent runner's Python. The cap follows CI_PYTHON_VERSION.
     """
     preset = _preset()
     env = dict(
@@ -156,10 +227,9 @@ def test_fleet_python_runtime_stays_inside_policy() -> None:
         .splitlines()
         if line and not line.startswith("#")
     )
-    allowed = sorted(
-        env["CI_PYTHON_VERSIONS"].split(","), key=lambda v: tuple(map(int, v.split(".")))
-    )
-    major, minor = map(int, allowed[-1].split("."))
+    # Cap at the primary runtime, not the newest tested one: 3.15 is an added CI leg, and
+    # raising the cap would let Renovate rewrite the fleet's 3.14 pins to 3.15.
+    major, minor = map(int, env["CI_PYTHON_VERSION"].split("."))
     cap = _rule(
         preset,
         matchPackageNames=["python", "actions/python-versions"],
@@ -175,3 +245,110 @@ def test_fleet_python_runtime_stays_inside_policy() -> None:
     )
     assert trip["allowedVersions"] == "<3.16"
     assert preset["packageRules"].index(trip) > preset["packageRules"].index(cap)
+
+
+def test_backup_runtime_jobs_are_not_bumped_away() -> None:
+    """Orchestrator#1947 carried 3.13 -> 3.14 for the only whole-suite 3.13 job in that repo."""
+    preset = _preset()
+    keep = _rule(preset, matchCurrentValue="3.13")
+    assert keep["allowedVersions"] == "<3.14"
+    assert set(keep["matchPackageNames"]) == {"python", "actions/python-versions"}
+    # The last matching rule wins, so this must follow the fleet cap it narrows.
+    cap = _rule(preset, allowedVersions="<3.15")
+    assert preset["packageRules"].index(keep) > preset["packageRules"].index(cap)
+
+
+def test_lock_refresh_age_limit_lives_in_uv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6136: Renovate's age check can never clear on a whole-lock refresh, so the preset
+    drops it for lock maintenance only and uv enforces the same age instead.
+    The two settings are one change: the preset may drop its own age check only while the
+    sync rule writes the same limit into the product pyproject.toml.
+    """
+    preset = _preset()
+    limit = preset["minimumReleaseAge"]
+    assert limit == "3 days"
+
+    # Renovate side: lock maintenance and grouped github-actions digest/pin drop the age.
+    dropped = [
+        rule
+        for rule in preset["packageRules"]
+        if "minimumReleaseAge" in rule and rule["minimumReleaseAge"] is None
+    ]
+    assert len(dropped) == 2
+    lock_rule = _rule(
+        preset,
+        matchManagers=["pip-compile", "pep621"],
+        matchUpdateTypes=["lockFileMaintenance"],
+        minimumReleaseAge=None,
+    )
+    assert lock_rule["matchUpdateTypes"] == ["lockFileMaintenance"]
+    actions_digest = _rule(
+        preset,
+        matchManagers=["github-actions"],
+        matchUpdateTypes=["digest", "pin"],
+        minimumReleaseAge=None,
+    )
+    assert actions_digest["groupName"] == "github-actions"
+    rule = lock_rule
+    # requirements.lock and uv.lock share one refresh branch, and both resolve through uv.
+    assert rule["matchManagers"] == ["pip-compile", "pep621"]
+    assert set(rule) <= {
+        "description",
+        "matchRepositories",
+        "matchManagers",
+        "matchUpdateTypes",
+        "minimumReleaseAge",
+    }
+    assert preset["vulnerabilityAlerts"]["minimumReleaseAge"] is None
+    assert "minimumReleaseAge" not in preset["lockFileMaintenance"]
+
+    # uv side: the sync rule writes the same limit, exempting Workflows-pinned dev tools.
+    assert limit == sdd.UV_EXCLUDE_NEWER
+    # Drive the sync rule's real entry point, as Maint 52 runs it in each product.
+    pin_file = tmp_path / "autofix-versions.env"
+    pin_file.write_text("RUFF_VERSION=0.1.0\n", encoding="utf-8")
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        '[project]\nname = "product"\nversion = "0"\n\n'
+        '[project.optional-dependencies]\ndev = ["ruff==0.1.0"]\n',
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    assert sdd.main(["--check", "--pin-file", str(pin_file)]) == 1
+    assert sdd.main(["--apply", "--pin-file", str(pin_file)]) == 0
+    assert sdd.main(["--check", "--pin-file", str(pin_file)]) == 0
+    uv = tomllib.loads(pyproject.read_text(encoding="utf-8"))["tool"]["uv"]
+    assert uv["exclude-newer"] == limit
+    tools = {name for names in sdd.TOOL_MAPPING.values() for name in names}
+    assert uv["exclude-newer-package"] == dict.fromkeys(tools, False)
+    assert sdd.sync_uv_age_limit(pyproject, apply=True) == ([], [])
+
+    # Every checked-in product pyproject template carries the limit.
+    for template in (
+        REPO_ROOT / "pyproject.toml",
+        REPO_ROOT / "templates" / "integration-repo" / "pyproject.toml",
+    ):
+        assert sdd.sync_uv_age_limit(template, apply=False) == ([], []), template
+
+
+def test_uv_age_limit_sync_preserves_an_existing_uv_table(tmp_path: Path) -> None:
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        '[project]\nname = "product"\nversion = "0"\n\n'
+        '[tool.uv]\nexclude-newer = "2026-01-01T00:00:00Z"\n'
+        'exclude-newer-package = { "local-pkg" = false }\n'
+        'index-strategy = "first-index"\n\n[tool.ruff]\nline-length = 100\n',
+        encoding="utf-8",
+    )
+    changes, errors = sdd.sync_uv_age_limit(pyproject, apply=True)
+    assert errors == []
+    assert changes
+    data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    uv = data["tool"]["uv"]
+    assert uv["exclude-newer"] == sdd.UV_EXCLUDE_NEWER
+    assert uv["exclude-newer-package"]["local-pkg"] is False
+    assert uv["exclude-newer-package"]["ruff"] is False
+    assert uv["index-strategy"] == "first-index"
+    assert data["tool"]["ruff"] == {"line-length": 100}

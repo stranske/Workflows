@@ -302,6 +302,7 @@ def test_pinned_models_issue_lifecycle_create_update_and_close(
         # Stale pins plus fleet declaration gaps; these cases have no gaps.
         "ISSUE_ITEMS": str(stale_count),
         "PIN_SUMMARY": summary,
+        "CATALOGS_NOT_READ": "",
     }
     subprocess.run(["bash", "-e", "-c", issue_step["run"]], cwd=tmp_path, env=env, check=True)
 
@@ -312,6 +313,70 @@ def test_pinned_models_issue_lifecycle_create_update_and_close(
     assert "tracker:durable" not in raw_args
     if stale_count == 0 and existing_issue:
         assert "pinned models: 0 stale of 31 pins" in raw_args
+
+
+def _close_step_calls(tmp_path: Path, catalogs_not_read: list[str]) -> tuple[list[str], str]:
+    """Run the real check step, then the real issue step, for an open issue and zero stale pins."""
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["pinned-models"]["steps"]
+    check = next(s for s in steps if s.get("id") == "pins")
+    issue = next(s for s in steps if s.get("name") == "Open, update, or close pinned-models issue")
+
+    report = {
+        "stale_count": 0,
+        "issue_items": 0,
+        "summary": "pinned models: 0 stale of 31 pins",
+        "api_catalogs_not_read": catalogs_not_read,
+        "fleet": {"summary": "fleet clean"},
+    }
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "check_model_pins.py").write_text(
+        f"open('pin-check.json', 'w').write({json.dumps(report)!r})\n", encoding="utf-8"
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "python3").symlink_to(sys.executable)
+    gh = bin_dir / "gh"
+    gh.write_text(
+        "#!/bin/sh\n"
+        'printf "%s %s\\n" "$1" "$2" >> "$GH_CALLS"\n'
+        'if [ "$2" = list ]; then echo 5800; fi\n',
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    output = tmp_path / "output"
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "GH_CALLS": str(tmp_path / "gh.calls"),
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+    }
+    subprocess.run(["bash", "-e", "-c", check["run"]], cwd=tmp_path, env=env, check=True)
+    outputs = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+    for name, value in issue["env"].items():
+        if "steps.pins.outputs." in value:
+            env[name] = outputs[value.split("steps.pins.outputs.")[1].split()[0]]
+    ran = subprocess.run(
+        ["bash", "-e", "-c", issue["run"]],
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return (tmp_path / "gh.calls").read_text(encoding="utf-8").splitlines(), ran.stdout
+
+
+def test_the_pin_issue_stays_open_when_a_catalog_was_not_read(tmp_path: Path) -> None:
+    made, printed = _close_step_calls(tmp_path, ["openai"])
+    assert made == ["issue list"]
+    assert "#5800 open" in printed
+    assert "openai" in printed
+
+
+def test_the_pin_issue_closes_after_a_complete_read(tmp_path: Path) -> None:
+    made, _printed = _close_step_calls(tmp_path, [])
+    assert made == ["issue list", "issue close"]
 
 
 def test_fleet_clone_only_exposes_successful_checkouts(tmp_path: Path) -> None:
@@ -460,3 +525,56 @@ def test_fleet_pinned_models_issue_lifecycle(tmp_path: Path, case: str) -> None:
     if case == "github-failure":
         assert "stranske/Alpha: could not update #42" in result.stdout
         assert "::error::1 fleet issue reads or writes failed" in result.stdout
+
+
+def test_clone_fleet_repositories_authenticates_private_repos_via_credential_helper(
+    tmp_path: Path,
+) -> None:
+    """Private fleet repos (e.g. stranske/Counter_Risk) must clone via OWNER_PR_PAT helper."""
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["pinned-models"]["steps"]
+    clone_step = next(s for s in steps if s.get("name") == "Clone fleet repositories")
+    assert clone_step["env"]["GH_TOKEN"] == "${{ secrets.OWNER_PR_PAT }}"
+    assert clone_step["env"]["GIT_TERMINAL_PROMPT"] == "0"
+    script = str(clone_step["run"])
+    assert "x-access-token:${" not in script
+    assert "credential.helper=" in script
+
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "fleet_model_pins.json").write_text(
+        json.dumps({"repos": {"stranske/Counter_Risk": {}}}),
+        encoding="utf-8",
+    )
+    git = tmp_path / "git"
+    git.write_text(
+        "#!/bin/bash\n"
+        'printf "%s\\n" "$*" >> git.calls\n'
+        'dest="${@: -1}"\n'
+        'mkdir -p "$dest"\n',
+        encoding="utf-8",
+    )
+    git.chmod(0o755)
+    isolated_home = tmp_path / "home"
+    isolated_home.mkdir()
+    empty_gitconfig = tmp_path / "empty-gitconfig"
+    empty_gitconfig.write_text("", encoding="utf-8")
+    result = subprocess.run(
+        ["bash", "-e", "-c", script],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "HOME": str(isolated_home),
+            "GIT_CONFIG_GLOBAL": str(empty_gitconfig),
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "GH_TOKEN": "test-secret-token",
+            "GIT_TERMINAL_PROMPT": "0",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "fleet" / "Counter_Risk").is_dir()
+    calls = (tmp_path / "git.calls").read_text(encoding="utf-8")
+    assert "-c credential.helper=" in calls
+    assert "https://github.com/stranske/Counter_Risk.git" in calls
+    assert "test-secret-token" not in calls

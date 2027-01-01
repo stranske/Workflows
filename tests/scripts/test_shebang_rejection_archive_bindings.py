@@ -4,6 +4,8 @@ import io
 import json
 import runpy
 import shutil
+import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -155,7 +157,7 @@ def test_delivered_archives_and_current_bindings_match_the_note():
     assert all(item["member_mismatches"] == [] for item in archives)
     assert all(item["members"] > 0 for item in archives)
     assert report["problems"] == []
-    assert report["historical_input_mismatches"] > 0
+    assert report["historical_archive_input_rows"] > 0
     assert report["matched_comparison"] == {
         "added": 8,
         "removed": 0,
@@ -186,31 +188,71 @@ def test_delivered_archives_and_current_bindings_match_the_note():
         assert str(value) in note
 
 
-@pytest.mark.parametrize("defect", ["current-binding", "note"])
-def test_validate_rejects_isolated_current_binding_and_note_corruption(tmp_path, defect):
+def test_verifier_cli_requires_explicit_note_refresh(tmp_path):
+    evidence = tmp_path / EVIDENCE.relative_to(ROOT)
+    shutil.copytree(EVIDENCE, evidence)
+    note = evidence / NOTE.name
+    original = note.read_text(encoding="utf-8")
+    stale = original + "Stale note.\n"
+    note.write_text(stale, encoding="utf-8")
+    command = [sys.executable, str(evidence / VERIFIER.name)]
+
+    result = subprocess.run(command, capture_output=True, text=True)
+
+    assert result.returncode == 1
+    assert "current-acceptance.md does not match the verified report" in result.stderr
+    assert note.read_text(encoding="utf-8") == stale
+
+    subprocess.run([*command, "--write-note"], check=True, capture_output=True, text=True)
+    assert note.read_text(encoding="utf-8") == original
+    subprocess.run(command, check=True, capture_output=True, text=True)
+
+
+def test_comment_only_change_does_not_break_the_archive(tmp_path):
     module = load_verifier()
     evidence_rel = module["EVIDENCE"]
     shutil.copytree(EVIDENCE, tmp_path / evidence_rel)
-    relatives = set()
-    for summary_path in (*module["HISTORICAL"], *module["CURRENT"]):
-        summary = json.loads((ROOT / summary_path).read_text())
-        relatives.update(summary["input_sha256"])
-    validation = runpy.run_path(str(EVIDENCE / "capture_validation_run.py"))
-    relatives.update(validation["HISTORICAL_PATHS"])
-    for relative in sorted(relatives):
-        source, target = ROOT / relative, tmp_path / relative
-        if source.is_file() and not target.exists():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, target)
-    # The unmodified isolated tree must validate before its single corruption.
+    for relative in (
+        "scripts/check_deliberate_break.py",
+        "templates/consumer-repo/scripts/check_deliberate_break.py",
+    ):
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / relative, target)
+    helper = tmp_path / "scripts/check_deliberate_break.py"
+    helper.write_bytes(helper.read_bytes() + b"\n# comment-only change\n")
+
     assert module["validate"](tmp_path)["problems"] == []
-    if defect == "current-binding":
-        helper = tmp_path / "scripts/check_deliberate_break.py"
-        helper.write_bytes(helper.read_bytes() + b"\n# corrupted current binding\n")
-        message = "current binding drifted: scripts/check_deliberate_break.py"
+    acceptance = runpy.run_path(str(tmp_path / evidence_rel / "capture_acceptance_run.py"))
+    assert acceptance["validate_retained"](tmp_path)["pair_count"] == 8
+    validation = runpy.run_path(str(tmp_path / evidence_rel / "capture_validation_run.py"))
+    assert validation["validate_retained"](tmp_path)["measured_file_counts"]
+
+
+@pytest.mark.parametrize("defect", ["archived-input", "recorded-bindings", "note"])
+def test_validate_rejects_isolated_archive_binding_and_note_corruption(tmp_path, defect):
+    module = load_verifier()
+    evidence_rel = module["EVIDENCE"]
+    shutil.copytree(EVIDENCE, tmp_path / evidence_rel)
+    # The unmodified isolated archive tree must validate before its single corruption.
+    assert module["validate"](tmp_path)["problems"] == []
+    if defect == "archived-input":
+        archived = (
+            tmp_path
+            / evidence_rel
+            / "acceptance-run/mutation-proof/inputs/scripts/check_deliberate_break.py"
+        )
+        archived.write_bytes(archived.read_bytes() + b"\n# corrupted archived copy\n")
+        message = "acceptance-run archived input copy drifted: scripts/check_deliberate_break.py"
+    elif defect == "recorded-bindings":
+        bindings_path = tmp_path / evidence_rel / "matched-comparison/input-bindings.json"
+        payload = json.loads(bindings_path.read_text(encoding="utf-8"))
+        payload["scripts/check_deliberate_break.py"]["sha256"] = "0" * 64
+        bindings_path.write_text(json.dumps(payload), encoding="utf-8")
+        message = "matched input-bindings.json drifted from summary"
     else:
         note = tmp_path / module["DOC"]
-        note.write_text(note.read_text() + "Stale note.\n")
+        note.write_text(note.read_text(encoding="utf-8") + "Stale note.\n", encoding="utf-8")
         message = "current-acceptance.md does not match the verified report"
     with pytest.raises(ValueError, match=message):
         module["validate"](tmp_path)

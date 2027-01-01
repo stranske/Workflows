@@ -232,6 +232,23 @@ rerun would cancel it. At `CANCELLED_GATE_MAX_ATTEMPT` (3) the request stops and
 prints `cancelled Gate rerun exhausted (<k>/3); drainable=0`. Only a new head
 event or the owner can clear it after that.
 
+Every completed exact-head Gate prints
+`seal: <repo>#<n> gate run=<id> conclusion=<c> attempt=<k>/<bound> drainable=<d>`.
+Re-runs of a completed Gate on one head stop at `PASSING_GATE_MAX_ATTEMPT` (6),
+well below GitHub's 50-attempt limit. When the bound is reached, or the latest
+attempt ended `startup_failure` (no resolver job, so freshness can never be
+proven), `evaluateSealedGate` returns status `base_refresh_required` instead of
+`unknown`, and Maint 71 reports `stable_base_refresh_required` for Maint 68. The
+refresh creates a new head, which resets the count. A Gate that already
+evaluated the current seal is still accepted; an older one never is.
+
+A strict-checks restage of a behind delivery records the head it was requested
+for in `review_evidence.base_refresh_head_sha`. While that head is unchanged and
+still behind, the integration-only staging pass reports
+`stable_base_refresh_required` again (with promotion evidence on a promoted
+branch) and does not reseal or re-run the Gate. Maint 71 never calls
+`updateBranch` on a generated delivery; Maint 68 owns its head.
+
 Gate summaries that read `GITHUB_EVENT_PATH` must refresh that file from the
 identity-checked `resolve-pr` snapshot in the **same `run` action** that invokes
 `gate_summary.py`. The runner restores the original event between actions, so a
@@ -1266,31 +1283,49 @@ the workflow is the source of truth.
 
 ### Drift coverage states
 
-Health 68 measures on the drain's cadence: its 06:15 schedule, the scheduled (05:30)
-Maint 71 janitor pass, and manual dispatch. It has no push trigger, and dispatched Maint 71
-continuations end its run `skipped` (round-2 A2). It classifies each
-consumer as `converged`, `covered`, `pending_delivery`, `blocked`, `untracked_drift`, or
-`stale`. `pending_delivery` means main moved after the last successful Maint 68 promote,
-which ran within the lease, so the next delivery covers it. Uncovered drift is aged from
-when Maint 68 first delivered the current plan (read from Maint 68's own run history) and is
-blocking only past the lease; an unreadable history makes it blocking at once. An open
-sync PR covers drift only when it matches the current compiled plan and is within the
-36-hour coverage lease. Configured canaries use the stable `sync/workflows-candidate`
-branch; promoted non-canaries use the stable `sync/workflows-delivery` branch. Fully covered drift
-exits zero and does not append a durable-tracker comment; stale (including expired
-coverage), blocked (including global/lookup failures), and untracked states past the lease
-remain actionable failures. The run summary prints `Gate: blocking N repo(s) ...;
-drainable M (...)` so a stuck gate shows its drain.
+Health 68 compares the fleet daily at 06:15 UTC, after a successful scheduled
+Maint 71 pass on `main` (scheduled at 05:30 UTC), and on manual dispatch. A
+dispatched Maint 71 continuation leaves the comparison job skipped.
+
+The drift coverage lease is 108 hours (`SYNC_COVERAGE_MAX_AGE` in the
+[drift checker](../../scripts/consumer_sync/check_consumer_sync_drift.py)). That
+allows delivery across the longest [scheduled Maint 68 gap](SYNC_DEPENDENCY_CAMPAIGN.md#consumer-sync-entry-points)
+plus a delivery margin. A covering PR must belong to the consumer and match the
+current compiled plan. Configured canaries use `sync/workflows-candidate` and
+promoted non-canaries use `sync/workflows-delivery`.
+
+| State | Meaning | Actionable |
+|-------|---------|------------|
+| `converged` | The consumer matches the compiled plan. | No |
+| `covered` | A matching PR is open and its `created_at` age is within the lease. | No |
+| `pending_delivery` | Maint 68 has yet to deliver the current plan and the oldest undelivered source change is within the lease. When Git cannot establish the change time, the checker falls back to the last successful Maint 68 promotion. | If the cached uncovered clock exceeds the lease |
+| `stuck` | A matching PR is open past the lease, measured from `created_at`. | Yes |
+| `unknown` | A matching PR has no readable `created_at`. | Yes |
+| `blocked` | A comparison, lookup, or content error prevented classification. | Yes |
+| `untracked_drift` | No PR covers the drift, and Maint 68 already delivered the current plan, the undelivered change has exceeded the lease, or the checker lacks enough history to establish coverage. | Past the lease, or immediately if delivery history is unreadable or neither a source-change time nor a recent delivery is available for an undelivered plan |
+
+Before the first delivery of a plan, the checker uses the oldest undelivered
+source change for each consumer, regardless of the age of the last promotion.
+When it finds the source change, the report names the file and its commit time.
+After the first delivery, the checker uses that delivery time for the plan.
+
+Covered drift exits zero and stays out of alert comments. Fleet comparisons
+cache when each repository was first observed uncovered. That
+clock resets when the repo is `converged` or `covered`. The checker uses the
+earlier of this clock and the timestamp from source or delivery history where
+both exist, so a later or scoped promotion cannot renew an expired lease. The
+run summary lists blocking and drainable repos. Blocking drift fails the comparison.
+A blocking fleet comparison opens or refreshes one transient alert. A clean
+fleet comparison closes the alert. The report's
+`counts.unmeasured_create_only` is informational.
 
 ### Adding a New Consumer Repo
 
 1. Add the repo to `REGISTERED_CONSUMER_REPOS` in
-   `.github/workflows/maint-68-sync-consumer-repos.yml` (§10.1 in
-   `templates/consumer-repo/docs/SETUP_CHECKLIST.md`). Maint 52 and most fleet
+   `.github/workflows/maint-68-sync-consumer-repos.yml` (Phase 10 in the
+   [consumer setup checklist](../../templates/consumer-repo/docs/SETUP_CHECKLIST.md#phase-10-register-for-automatic-sync-recommended)). Maint 52 and most fleet
    tooling derive from this list via `scripts/list_registered_consumer_repos.py`.
-2. Update every coupled inventory below. The pytest suite encodes these
-   dependencies; registering only in maint-68 leaves multiple failures (see Phase
-   11 in the consumer setup checklist).
+2. Update the inventories and complete the applicable manual reviews in the table below.
 3. Run the bootstrap plan, including the load-bearing priority labels:
 
    ```bash
@@ -1304,24 +1339,36 @@ drainable M (...)` so a stuck gate shows its drain.
    Consumer Repos"` with `-f phase=preview` for a dry-run on a non-canary repo;
    see the setup checklist §10.4).
 
-**Files and configs that must move with a new registration** (each row names a
-test that fails when the repo is missing from that surface):
+#### Registration updates and checks
 
-| Surface | Path | Guard test |
-|---------|------|------------|
-| Consumer sync registry | `.github/workflows/maint-68-sync-consumer-repos.yml` | `tests/scripts/test_fleet_list_single_source.py` |
-| LangSmith classification | `config/langsmith_fleet_registry.json` **or** `config/langsmith_fleet_allowlist.json` | `tests/scripts/test_langsmith_fleet.py` |
-| Model-pin fleet coverage | `config/fleet_model_pins.json` | `tests/tools/test_check_model_pins.py` |
-| Source-of-truth doc index | `config/source_of_truth_docs.yml` | `tests/workflows/test_target_work_environment_template.py` |
-| Renovate ownership preset | `renovate-presets/consumer-managed-paths.json` (generated) | `tests/scripts/test_generate_consumer_renovate_ownership.py`, `tests/workflows/test_dependency_bot_conditions.py` |
-| Routing labels (Maint 69) | `.github/labels-core.yml` | manual review; see setup checklist §11.5 |
-| Agent-runner contract (manifest source) | `docs/contracts/agent-runner-output.md` | setup checklist §11.5 |
-| Optional context skip | `.github/sync-manifest.yml` (`skip_repos` on `CLAUDE.md` / `AGENTS.md`) | setup checklist §11.7 |
-| Explicit LangSmith dashboard allowlist | `tests/workflows/test_langsmith_metrics_dashboard.py` | only when adding a deliberate non-traced exemption (§11.4) |
+The table identifies what the automated
+tests verify, what to review manually, and which changes depend on the consumer.
+
+| Surface | Path | Check |
+|---------|------|-------|
+| Consumer sync registry | `.github/workflows/maint-68-sync-consumer-repos.yml` | Register the repo here. `tests/scripts/test_fleet_list_single_source.py` verifies that label cleanup and LangSmith tooling derive their consumer lists from Maint 68. |
+| Maint 68 scoped receipt | `.github/scripts/consumer_sync/maint68_scoped_receipt.js` and `.github/scripts/__tests__/maint68-scoped-receipt.test.js` | Automated. The scoped receipt helper verifies plan ID, scope, and source commit before Maint 71 or canary promotion trusts a Maint 68 artifact. Run `node --test .github/scripts/__tests__/maint68-scoped-receipt.test.js` when changing admission or receipt parsing. |
+| LangSmith classification | `config/langsmith_fleet_registry.json` **or** `config/langsmith_fleet_allowlist.json` | Automated. `tests/scripts/test_langsmith_fleet.py` requires every managed consumer to appear in exactly one of these files. |
+| Model-pin fleet coverage | `config/fleet_model_pins.json` | Automated. `tests/tools/test_check_model_pins.py` requires every registered consumer to appear in either `repos` or `not_covered_here`. |
+| Source-of-truth doc index | `config/source_of_truth_docs.yml` | Automated. `tests/workflows/test_target_work_environment_template.py` requires a `docs/TARGET_WORK_ENVIRONMENT.md` entry with the expected focus for each registered consumer. |
+| Weekly repo-review registry | `config/repo_review_registry.json` | `tests/scripts/repo_review/test_repo_review_registry_active_code_repos.py::test_every_registered_consumer_is_reviewed` checks membership for the whole registered fleet. |
+| Repo-review profiles and active-code expectations | `config/repo_review_profiles.json` and `ACTIVE_CODE_REPOS` in `tests/scripts/repo_review/test_repo_review_registry_active_code_repos.py` | For an active code repo, provide its review profile and review the `ACTIVE_CODE_REPOS` expectations. `test_recent_product_code_repos_are_in_weekly_review` checks profiles, active status, weekly cadence, and decision anchors for the repos named there. |
+| First-party consumer list | `README.md` | Update the list. `tests/workflows/test_registered_consumer_repos_helper.py::test_manager_diagnostics_is_registered_everywhere` checks the Manager-Diagnostics entry. |
+| Product user sessions | `config/product_user_sessions.json` | For an active product, update the session inventory. `tests/scripts/test_product_user_session.py::test_shipped_config_lists_the_fifteen_products_and_due_order` checks its membership against the active review roster, excluding Workflows and Orchestrator. Update its expected count and due order when those expectations change. |
+| Renovate ownership preset | `renovate-presets/consumer-managed-paths.json` (generated) | Run `python3 scripts/generate_consumer_renovate_ownership.py` and commit the preset. `tests/scripts/test_generate_consumer_renovate_ownership.py` checks the committed preset against generator output. `tests/workflows/test_dependency_bot_conditions.py` checks Renovate ownership for specific workflow paths. |
+| Routing labels (Maint 69) | `.github/labels-core.yml` | Manual. Confirm the shared routing labels are defined here for Maint 69 to sync. |
+| Agent-runner contract (manifest source) | `docs/contracts/agent-runner-output.md` | Manual, if the contract needs a change. Edit the manifest-selected root document. |
+| Optional context skip | `.github/sync-manifest.yml` (`skip_repos` on `CLAUDE.md` / `AGENTS.md`) | Conditional, based on manual review. Add a skip with a reason if the consumer must keep its own context file. |
+| Explicit LangSmith dashboard allowlist | `tests/workflows/test_langsmith_metrics_dashboard.py` | Conditional and automated. Update the expected membership only when adding a deliberate observability exemption. |
 
 `scripts/cleanup_labels.py` and `scripts/langsmith_fleet.py` already read
 maint-68 via `extract_repos` (`MANAGED_CONSUMER_REPOS` is derived); do not add a
 second literal list in either script (`tests/scripts/test_fleet_list_single_source.py`).
+
+For a consumer that hosts fleet tooling, review which detectors derive their
+subject list from the sync registry. For example, `consumer_sync_artifact_ingest`
+derives its drift cohort from Maint 68. Exclude the host from its detector's
+subject list when self-measurement would feed its own promotion gate.
 
 #### Priority labels are an opener reachability contract
 
@@ -1408,6 +1455,14 @@ Other scoped consumer exceptions do not imply a custom Gate:
 
 Other files listed in the sync manifest continue to sync normally; these
 exceptions are limited to the named repositories and files.
+
+`.github/workflows/agents-gate-pending.yml` has no exception. It posts a pending
+`Gate / gate` until the Gate reports, so a Gate that is held and never runs holds
+up an automatic merge in a repository without a required check (#6573). In
+`Manager-Database` and `Manager-Diagnostics` no workflow publishes the verdict
+again for the repository's own pull requests. If the placeholder and the verdict
+are written in the same few seconds there, the pull request can stay pending;
+rerun the Gate to clear it.
 
 Maint 68 implements these exceptions through each entry's typed manifest
 `skip_repos` rules. There is no separate hard-coded custom-Gate list in the
@@ -1649,9 +1704,11 @@ Validated fields for each sync entry:
 | `delivery` | `"copy"` or absent | Runtime-fetched files belong under `runtime_fetched`, not a copy section |
 | `requires` | list of manifest targets, optional | Transitive co-delivery dependencies for source-delta plans; targets must exist and cycles are rejected |
 
-**LMS pilot workflows.** Maint 68 selects the canonical [PR 46 contract](../../templates/consumer-repo/.github/workflows/pr-46-dependency-repair-contract.yml) and [Health 45 Guard](../../templates/consumer-repo/.github/workflows/agents-guard.yml) for `stranske/learning-management-system`. The [peer override directory](../../templates/consumer-repo/overrides/pr46-legacy/) supplies those two paths to the other 15 receivers. Its directory overlay preserves neighboring workflows. Both Guard sources declare the agent registry dependency.
+**Agents guard and PR 46 contract.** Every receiver gets the same [Health 45 Guard](../../templates/consumer-repo/.github/workflows/agents-guard.yml) and [PR 46 contract](../../templates/consumer-repo/.github/workflows/pr-46-dependency-repair-contract.yml). Both run on `pull_request_target`, including when a label is added or removed, so a routing-label change on an unchanged head produces a new guard result. The trial in learning-management-system that kept a second copy ended with #6559; the comparison is in [workflow decisions](../reports/workflow-decisions.md#one-version-of-the-two-receiver-checks-29-december-2026).
 
-[LMS #894](https://github.com/stranske/learning-management-system/pull/894) delivered PR 46. Its [bot-only](https://github.com/stranske/learning-management-system/actions/runs/47193150198/job/144563940265) and [mixed-author](https://github.com/stranske/learning-management-system/actions/runs/47193105829/job/144563787496) runs exercised both outcomes. Health 45 has a separate acceptance check. After signed delivery, verify that an ordinary routing-label change on an unchanged PR head reaches the installed Event Hub and that the Guard publishes a new status ID and matching policy fingerprint on that head. Keep each peer override until the corresponding fleet rollout is authorized and its receiving scopes are reconciled.
+**Agents-guard.yml pin-only product-edit drift.** When Maint 68 files an upstream issue titled exactly `Carry product edit upstream: templates/consumer-repo/.github/workflows/agents-guard.yml` and the reported diff is pin-only (for example stale `actions/create-github-app-token` or `stranske/Workflows/.github/actions/setup-api-client` SHAs in a consumer copy), treat it as **product-only** drift. Keep or refresh the canonical fleet pins in the Workflows consumer template; do not adopt older SHAs from Portable-Alpha-Extension-Model, Travel-Plan-Permission, trip-planner, or other products. Those receivers realign on the next Maint 68 sync once they no longer hold a qualifying product edit for that manifest path.
+
+**`SIM108` in `tools/resolve_mypy_pin.py`.** Workflows carries trip-planner's no-inline-`# noqa: SIM108` intent using `output_version = mypy_version or (matrix_version or "3.14")`, which needs no suppression or per-file ignore, so Ruff `SIM108` passes here and in `SIM`-enabled consumers. `stranske/trip-planner`'s `if`/`else` without `# noqa: SIM108` behaves the same; product repos may keep that form for byte alignment with trip-planner. It is treated as product-only and is not adopted, because SIM-enabled consumers would fail on it. Maint 68 sees trip-planner's copy as a conflicting edit. It writes the Workflows version only while an open issue titled exactly `Carry product edit upstream: tools/resolve_mypy_pin.py` names trip-planner and records that diff. Keep that issue open, and do not use a closing keyword, until the sync PR carrying the replacement has merged in trip-planner and `detect()` in `scripts/consumer_sync/detect_product_edits.py` returns `not_edited` for its copy. Maint 68 keeps a replaced entry recorded on later syncs and does not close the issue itself, so then close it by hand with the product-only reason.
 
 For the reviewed LMS Health 45 source range `8048bdff..1cbb2e93`, start Maint 71 on the default branch with the ordinary `candidate` selector, the immutable source-delta handoff and `cleanup_branches=false`. Its native preview binds the one Guard file, the current receiving base, and all three canary policies. The ordinary signer advances the merged LMS #895 ref using its observed head. If publication was interrupted after signing, rerunning the same stage recovers the matching signed head. Maint 71 applies the usual seal, review, checks and commit authorization. A changed canary or receiver requires fresh qualification. [Source qualification](https://github.com/stranske/Workflows/actions/runs/47234426287)
 
@@ -1806,9 +1863,23 @@ writing canary PRs; Maint 71 dispatches `phase=promote` only after the persisted
 evidence is complete and every candidate exact head is prepared or safely
 recovered. Candidate PRs stay open. A successful promotion dispatches the
 `campaign` selector, which prepares the stable candidate and delivery PRs for
-the same plan across the entire registered non-admin fleet. Maint 71 emits a
-commit authorization only when every repository is exact-head ready or proven
-unchanged, then rechecks the authorized heads and merges the batch. Generated-branch Gate
+the same plan across the entire registered non-admin fleet. Every configured
+canary must be exact-head ready, already merged for that plan, or proven
+unchanged. An open, unfinished non-canary delivery for that plan covers its
+repository in the preflight. Maint 71 lists it under `not_ready` with its
+current status and leaves it open to finish independently. A missing PR without
+verified no-change or merge evidence still blocks authorization. Maint 71
+rechecks each authorized head before merging it.
+
+A non-canary whose GitHub Actions is disabled cannot produce a Gate result.
+Maint 71 records it as `consumer_actions_disabled`, excludes it from the
+required set, lists it under `not_delivered`, and names it in the step summary
+(`owner=repository-owner; next=enable-consumer-actions`).
+The permission is read afresh on every pass and never cached, so a repository
+whose Actions is enabled again rejoins the next pass with no manual step. A
+permission that cannot be read does not exclude anything: the repository keeps
+its ordinary `error` row, which still blocks, with the read failure in
+`actions_permission_error`. Generated-branch Gate
 completions provide event-driven wakeups through the synced Gate-followups hub.
 Maint 68 binds that handoff to the exact plan ID, plan scope, source range, and
 source commit. A canary that already matches the plan contributes explicit
@@ -1821,6 +1892,10 @@ merged candidate and promote stale content. If no open candidate, current
 no-change evidence, or same-plan merged candidate exists, the evidence pass
 fails closed. The remediation is to rerun Maint 68 for the intended immutable
 full plan or source range, never to reuse an older evidence artifact. These
+Maint 68 reads its existing native plan artifact through
+[the scoped receipt helper](../../.github/scripts/consumer_sync/maint68_scoped_receipt.js),
+which verifies the plan ID, scope, and source commit before any receipt is
+trusted. These
 rules are enforced by [the sync run contract](../../.github/scripts/consumer_sync/sync_run_contract.js),
 [the Maint 71 merge helper](../../.github/scripts/consumer_sync/maint71_merge_sync_prs.js)
 and [the sync PR merge contract](../../.github/scripts/consumer_sync/sync_pr_merge_contract.js).
@@ -2539,6 +2614,9 @@ the `harness` version (`ASSESSMENT_HARNESS` in `maint71_finding_assessment.js`);
 only an attempt by the current harness ends retries, so a harness repair
 assesses each handed-off finding once more (a verification posted before that
 older hand-off is not re-dispatched; the new assessment publishes its own).
+Harness 4 compares tests by their file's path inside the tree. Node 24.12 and later
+write the absolute path in the JUnit report, and the trees are different directories,
+so no `node --test` command could give a negative control before.
 Harness 3 asks the assessment for a test that the fix commit alone makes pass
 (the bracket the runner applies when the revert conflicts; named test files stay
 at head). The assessment's sandbox is read-only, so it checks this by reading
@@ -2557,9 +2635,11 @@ the hand-off quotes Maint 71's rejection reasons. After four dispatch receipts
 without enough proof receipts, the finding is handed off as
 `maint71_runs_unconfirmed`. The Codex connector rotates
 the cheer after its stock summary, so the known cheers are listed in
-`inline_targeted_stock_completion.summary_variants`. A receipt-shaped reply with
-an unlisted cheer still counts as an answer, and Maint 90 reports it as
-`unknown_stock_summary` so the list can be extended. Maint 90 prints
+`inline_targeted_stock_completion.summary_variants`. It also has more than one
+ending below the reviewed commit; `details` holds the first and
+`details_variants` each further one, line by line. A receipt-shaped reply with
+an unlisted cheer or ending still counts as an answer, and Maint 90 reports it
+as `unknown_stock_summary` so the lists can be extended. Maint 90 prints
 `findings held N, drainable now M` on every run.
 
 Pass the normal resolution proof with
@@ -3477,6 +3557,10 @@ the preview and PR change summary for transitive-only updates.
 The propagation-script digest participates in the wave hash, so this repair
 produces a replacement wave even when the canonical tool versions are unchanged.
 
+Maint 52 installs uv 0.9.25 or later at every lock-refresh entrypoint. That is
+the first version that parses the generated `[tool.uv.exclude-newer-package]`
+table; an older uv can warn and continue without applying the age-limit policy.
+
 Consumer repos receive those pins through `maint-52-sync-dev-versions.yml`, not
 the general `maint-68-sync-consumer-repos.yml` template sync. Keep
 `.github/workflows/autofix-versions.env` out of `.github/sync-manifest.yml` so a
@@ -3731,13 +3815,8 @@ promoted PRs with Maint 71 using `active_sync_hash=delivery`.
 ### Drift Detection
 
 Workflows runs **Health 68 Consumer Sync Drift Check** to detect divergence between
-templates/manifest entries and the registered consumer repos. It runs daily after the
-Maint 68 delivery and the scheduled Maint 71 pass (see Drift coverage states).
-
-Actionable `stale`, `blocked`, or `untracked_drift` (past the lease) states create or
-refresh one transient alert. `converged`, `covered` and `pending_delivery` states, and
-uncovered drift within the lease, exit cleanly; the clean run
-closes any open alert so a recovered incident cannot remain as a stale red issue.
+templates and manifest entries and the registered consumer repos. See
+[Drift coverage states](#drift-coverage-states) for its triggers and alert rules.
 
 - Files marked with `sync_mode: create_only` are excluded, except for repos
   listed in the entry's `overwrite_repos` override.

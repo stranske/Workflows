@@ -21,6 +21,16 @@ const CANARY_SEALED_REFRESH_WAIT_MS = 60 * 60 * 1000;
 // A cancelled exact-head Gate reached no verdict. Full reruns may replace it
 // until this attempt number; the next one must come from a new head event.
 const CANCELLED_GATE_MAX_ATTEMPT = 3;
+// A completed exact-head Gate may be re-run for a newer seal on the same head
+// until this attempt number. Past it (or after a startup_failure, which leaves
+// no resolver job to prove freshness) the only drain is a base refresh from
+// Maint 68: the refresh creates a new head, which starts the count again.
+// GitHub refuses attempts past 50, so the bound stays well below that.
+const PASSING_GATE_MAX_ATTEMPT = 6;
+// The named evaluateSealedGate status that asks for a base refresh.
+const GATE_BASE_REFRESH_STATUS = 'base_refresh_required';
+// review_evidence key naming the head a strict base refresh was requested for.
+const BASE_REFRESH_HEAD_EVIDENCE = 'base_refresh_head_sha';
 const deliveryPayload = require('./consumer_delivery_digest');
 const { reconcileLegacyCanaryHistory, coveredByCurrentBaseline,
   currentBaselineOwnerConflict } = require('./canary_history_reconciliation');
@@ -269,14 +279,14 @@ async function readRefreshPayload(sha, candidates, refreshPlan) {
   }
 }
 
-function shaRefreshFallback(state, now) {
+function shaRefreshFallback(state, now, runningDelivery = false) {
   if (state.refresh_plan?.plan_scope === 'source-delta') {
     return Object.assign(state, { eligible: false, state: 'unknown', producer_succeeded: false,
       queue_reason: 'scoped payload cannot fall back to a source-only receipt' });
   }
   return Object.assign(state, canaryRefreshDecision({ runs: state.runs || [], sha: state.sha,
     candidates: state.candidates, defaultBranch: state.default_branch || 'main',
-    driftKey: state.drift_key, now }), { queue_reason: undefined });
+    driftKey: state.drift_key, runningDelivery, now }), { queue_reason: undefined });
 }
 
 // Only behind canaries need this extra live read. Cache the promise (including
@@ -450,7 +460,7 @@ function newestRefreshExecution(a, b) {
 // The latest delivered payload is reusable across SHAs. Older payload receipts
 // cannot mask a rollback after a different payload was delivered. The retry
 // window bounds failed producers; an active writer never expires into a second writer.
-function canaryRefreshDecision({ runs, sha, candidates, defaultBranch = 'main', driftKey = '', deliveryDigest = '', refreshPlan = null, now = Date.now() }) {
+function canaryRefreshDecision({ runs, sha, candidates, defaultBranch = 'main', driftKey = '', deliveryDigest = '', refreshPlan = null, runningDelivery = false, now = Date.now() }) {
   const key = candidateSet(candidates).join(',');
   const valid = runs.flatMap((run) => {
     const title = String(run.display_title || '').trim().replace(/\s+/g, ' ');
@@ -494,7 +504,13 @@ function canaryRefreshDecision({ runs, sha, candidates, defaultBranch = 'main', 
         : latestSuccess.source_commit === sha))
     && identityMatches(run) && run.status === 'completed' && run.conclusion === 'success');
   const active = matching.find((run) => !run.refresh_ignore_current_writer && ACTIVE_SYNC_STATES.includes(run.status));
-  const writer = runs.find((run) => !run.refresh_ignore_current_writer && ACTIVE_SYNC_STATES.includes(run.status)
+  // A Maint 68 run deciding whether to build its own delivery holds the shared
+  // concurrency group, so another Maint 68 run that is not yet in_progress is
+  // waiting behind it and cannot be writing. Callers that only decide whether
+  // to start a run keep counting every active state so they do not queue
+  // duplicates.
+  const writerStates = runningDelivery ? ['in_progress'] : ACTIVE_SYNC_STATES;
+  const writer = runs.find((run) => !run.refresh_ignore_current_writer && writerStates.includes(run.status)
     && /^Maint 68 (canary|promote) /.test(run.display_title || ''));
   // A later same-payload success means the producer ran past an older failure
   // or cancellation. That stale non-success must not hold a new recovery key
@@ -928,6 +944,8 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, re
   if (!/^[a-f0-9]{40}$/.test(source.sha || '')) throw new Error('canary_refresh_main_sha_unknown');
   if (sourceSha && /^[a-f0-9]{40}$/.test(sourceSha) && source.sha !== sourceSha) throw new Error('canary_refresh_source_changed');
   const refreshPlan = refreshPlanContext({ planId, planScope, scopeBaseSha, sourceSha: source.sha, plan });
+  // Inside a running Maint 68 the shared concurrency group is held by this run.
+  const runningDelivery = Boolean(ignoreRunId);
   if (refreshPlan.plan_scope === 'source-delta' && ignoreRunId
     && (!Number.isSafeInteger(ignoreRunAttempt) || ignoreRunAttempt < 1)) {
     throw new Error('canary_refresh_current_attempt_unknown');
@@ -1128,7 +1146,7 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, re
     ? await reconcileLegacyCanaryHistory({ withRetry, context, runs: observed, candidates,
       refreshPlan, payload, verifyPlan: verifiedCanaryRefreshPlan, ignoreRunId, ignoreRunAttempt }) : null;
   const state = canaryRefreshDecision({ runs: observed, sha: source.sha, candidates,
-    defaultBranch: branch, driftKey, deliveryDigest: payload?.digest, refreshPlan, now });
+    defaultBranch: branch, driftKey, deliveryDigest: payload?.digest, refreshPlan, runningDelivery, now });
   if (refreshPlan.plan_scope === 'source-delta' && !payload) {
     Object.assign(state, { eligible: false, state: 'unknown', producer_succeeded: false,
       queue_reason: 'compiled scoped payload unavailable' });
@@ -1136,7 +1154,7 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, re
   state.default_branch = branch;
   state.registered_repositories = digestRepositories;
   if (historyReconciliation) state.history_reconciliation = historyReconciliation;
-  if (state.eligible && payload) await deferSealedCanaryRefresh({ state, payload, withRetry, now });
+  if (state.eligible && payload) await deferSealedCanaryRefresh({ state, payload, withRetry, runningDelivery, now });
   const baselineSha = state.unchanged_since || state.prior_delivered_source;
   await annotateNonCanaryRefreshScope(state, payload, registeredRepositories, candidates, baselineSha);
   return state;
@@ -1145,7 +1163,7 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, re
 
 // The seal timestamp is a durable queue clock: repeated observations or newer
 // main SHAs never restart the wait. A refresh always covers the whole set.
-async function deferSealedCanaryRefresh({ state, payload, withRetry, now = Date.now() }) {
+async function deferSealedCanaryRefresh({ state, payload, withRetry, runningDelivery = false, now = Date.now() }) {
   const { parseDeliveryRecord } = require('../sync_pr_lease_contract');
   const waiting = [];
   const openCanaryCandidates = [];
@@ -1167,7 +1185,7 @@ async function deferSealedCanaryRefresh({ state, payload, withRetry, now = Date.
         || record.repository !== repository || record.head_observed_sha !== pr.head?.sha) continue;
       const priorRepos = state.registered_repositories?.length ? state.registered_repositories : state.candidates;
       const prior = await readRefreshPayload(record.source_commit, priorRepos);
-      if (!prior) return shaRefreshFallback(state, now);
+      if (!prior) return shaRefreshFallback(state, now, runningDelivery);
       if (state.refresh_plan?.plan_scope !== 'source-delta'
         && prior.digest === payload.digest && !state.drift_key) {
         waiting.push({ reason: 'unchanged', repository, source: record.source_commit,
@@ -1916,6 +1934,46 @@ function adoptFinalCheckEvidence(deliveryContext, gate) {
     state: evidence.declaredContexts?.state || 'none',
     ...(evidence.classification?.declared_contexts || {}),
   };
+  const failureScope = String(evidence.classification?.failure_scope || '').trim();
+  if (failureScope) {
+    deliveryContext.failure_scope = failureScope;
+  }
+}
+
+function exactHeadCheckGateDispositionFields(reason, classification = {}) {
+  if (reason === 'checks_pending') {
+    return {
+      delivery_disposition: 'awaiting-checks',
+      blocker_owner: 'consumer',
+      next_command: 'rerun-after-gate-completes',
+    };
+  }
+  if (reason !== 'checks_failed') {
+    return {};
+  }
+  const failureScope = String(classification.failure_scope || '').trim().toLowerCase();
+  if (failureScope === 'shared-source') {
+    return {
+      delivery_disposition: 'shared-source-failure',
+      blocker_owner: 'source',
+      next_command: 'repair-shared-source-and-redeliver',
+      failure_scope: 'shared-source',
+    };
+  }
+  if (failureScope === 'repo-local') {
+    return {
+      delivery_disposition: 'repo-local-failure',
+      blocker_owner: 'repo',
+      next_command: 'repair-required-checks',
+      failure_scope: 'repo-local',
+    };
+  }
+  return {
+    delivery_disposition: 'check-failed',
+    blocker_owner: 'consumer',
+    next_command: 'repair-failing-gate',
+    ...(failureScope ? { failure_scope: failureScope } : {}),
+  };
 }
 
 function hasCompleteReviewThreadEvidence(connection) {
@@ -2186,12 +2244,28 @@ async function evaluateSealedGate({ owner, repo, pr, withRetry, sealedAt, missin
       // run would cancel it in a cancel-in-progress concurrency group.
       const active = exact.find(run => run.status !== 'completed');
       if (active) return { mode: 'existing', run_id: active.id };
-      if (sealedAt && latest.conclusion === 'cancelled') {
+      const attempt = Number(latest.run_attempt || 1);
+      const cancelled = Boolean(sealedAt) && latest.conclusion === 'cancelled';
+      const bound = cancelled ? CANCELLED_GATE_MAX_ATTEMPT : PASSING_GATE_MAX_ATTEMPT;
+      const startupFailure = latest.conclusion === 'startup_failure';
+      const drainable = startupFailure ? 0 : Math.max(0, bound - attempt);
+      console.log(`${identity} gate run=${latest.id} conclusion=${latest.conclusion} `
+        + `attempt=${attempt}/${bound} drainable=${drainable}`);
+      // The same head cannot clear this Gate any more: a startup_failure has no
+      // resolver job to prove freshness, and the rerun ceiling forbids another
+      // attempt. Ask Maint 68 for a base refresh; its new head resets the count.
+      const baseRefresh = why => {
+        const reason = `${why} (attempt ${attempt}/${PASSING_GATE_MAX_ATTEMPT}); drainable=0 on this head — base refresh required`;
+        console.log(`${identity} ${reason}`);
+        return { mode: 'failed', status: GATE_BASE_REFRESH_STATUS, run_id: latest.id,
+          attempt, max_attempt: PASSING_GATE_MAX_ATTEMPT, drainable: 0, reason };
+      };
+      if (startupFailure) return baseRefresh('Gate ended startup_failure');
+      if (cancelled) {
         // A superseded event (e.g. a label in a cancel-in-progress group)
         // cancels its resolver before it reads the PR, so its freshness is
         // never provable. It evaluated nothing: a full rerun is its only
         // drain. An older success is never accepted in its place.
-        const attempt = Number(latest.run_attempt || 1);
         if (!(attempt < CANCELLED_GATE_MAX_ATTEMPT)) {
           const reason = `cancelled Gate rerun exhausted (${attempt}/${CANCELLED_GATE_MAX_ATTEMPT}); drainable=0 — needs a new head event or owner rerun`;
           console.log(`${identity} ${reason}`);
@@ -2201,8 +2275,11 @@ async function evaluateSealedGate({ owner, repo, pr, withRetry, sealedAt, missin
       } else if (sealedAt) {
         const evaluated = await gateRunEvaluatesSeal({ owner, repo, run: latest, sealedAt, withRetry });
         if (evaluated === true) return { mode: 'existing', run_id: latest.id };
+        if (!(attempt < PASSING_GATE_MAX_ATTEMPT)) return baseRefresh('Gate rerun ceiling reached');
         if (evaluated === null) return { mode: 'failed', status: 'unknown',
           run_id: latest.id, reason: 'Gate resolver freshness unproven; no request sent' };
+      } else if (!(attempt < PASSING_GATE_MAX_ATTEMPT)) {
+        return baseRefresh('Gate rerun ceiling reached');
       }
       try {
         // Full reruns must execute the resolver again; failed-jobs reruns cache
@@ -2447,8 +2524,74 @@ async function requestSealedGate(args) {
       result.forced_restage = { state: 'failed', reason: error.message };
       console.log(`seal: ${args.owner}/${args.repo}#${args.pr.number} forced restage failed: ${error.message}`);
     }
+  } else if (result.status === GATE_BASE_REFRESH_STATUS && args.context) {
+    try {
+      result.forced_restage = await requestForcedSealRestage(args);
+    } catch (error) {
+      result.forced_restage = { state: 'failed', reason: error.message };
+      console.log(`seal: ${args.owner}/${args.repo}#${args.pr.number} forced restage failed: ${error.message}`);
+    }
   }
   return result;
+}
+
+// A strict base refresh was requested for this exact head and the head is
+// still behind. Sealing it again re-runs a Gate that cannot make the merge
+// result current; only Maint 68's new head can drain it.
+function baseRefreshPendingOnHead({ pr, record, requiredContexts, willMerge }) {
+  const { requiresStrictGateBranchUpdate } = require('./sync_pr_merge_contract');
+  const head = pr?.head?.sha;
+  return Boolean(head && record?.review_evidence?.[BASE_REFRESH_HEAD_EVIDENCE] === head
+    && requiresStrictGateBranchUpdate({ pr, requiredContexts, willMerge }));
+}
+
+// The refresh request row for a stable delivery, with promotion evidence on a
+// promoted branch. A promoted head without valid signed evidence cannot be
+// replayed by Maint 68 and reports that instead.
+async function stableBaseRefreshResult({ owner, repo, pr, metadata, deliveryContext, withRetry, extra = {} }) {
+  const { parsePromotionEvidenceFromCommitMessage } = require('./sync_pr_merge_contract');
+  let promotionEvidence = null;
+  if (metadata?.sync_phase === 'promote') {
+    const { data: signedHead } = await withRetry((client) => client.rest.repos.getCommit({
+      owner, repo, ref: pr.head.sha,
+    }));
+    const verification = signedHead?.commit?.verification || {};
+    promotionEvidence = parsePromotionEvidenceFromCommitMessage(signedHead?.commit?.message || '');
+    if (verification.verified !== true || verification.reason !== 'valid' || !promotionEvidence) {
+      return {
+        ...deliveryContext,
+        delivery_disposition: 'awaiting-promotion-evidence',
+        blocker_owner: 'maint-68',
+        next_command: 'rerun-phase-promote-from-original-evidence-artifact',
+        status: 'delivery_promotion_evidence_missing',
+      };
+    }
+  }
+  return {
+    ...deliveryContext,
+    delivery_disposition: 'awaiting-base-refresh',
+    blocker_owner: 'maint-68',
+    next_command: metadata?.sync_phase === 'canary'
+      ? 'dispatch-maint-68-phase-canary-no-filter'
+      : 'rerun-maint-68-phase-promote-with-same-evidence',
+    promotion_evidence: promotionEvidence,
+    status: 'stable_base_refresh_required',
+    ...extra,
+  };
+}
+
+// One integration-only pass over a staging/reviewing delivery. A head that is
+// still waiting for its requested base refresh is reported again instead of
+// being resealed, so the Gate is not re-run on an unchanged head.
+async function integrationStagingPass({ owner, repo, pr, record, metadata, deliveryContext,
+  requiredContexts, willMerge, withRetry, prepare }) {
+  if (baseRefreshPendingOnHead({ pr, record, requiredContexts, willMerge })) {
+    console.log(`seal: ${owner}/${repo}#${pr.number} base refresh pending on unchanged head `
+      + `${pr.head.sha}; not resealing`);
+    return { result: await stableBaseRefreshResult({ owner, repo, pr, metadata, deliveryContext,
+      withRetry, extra: { refresh_reason: 'strict_base_behind_unchanged_head' } }) };
+  }
+  return { sealed: await prepare() };
 }
 
 // This prepares the exact delivery for consumer CI; it is not a PASS or merge.
@@ -4339,8 +4482,8 @@ function sealedPromotionHealth({ candidates = [], runs = [], now = Date.now(), d
 
 // Publish an independent check: an overdue health verdict must not turn the
 // recovery promotion itself red, which would prevent a successful receipt.
-async function publishPromotionHealthCheck({ github, context, health }) {
-  return github.rest.checks.create({
+async function publishPromotionHealthCheck({ github, context, health, withRetry }) {
+  const checkParams = {
     owner: context.repo.owner,
     repo: context.repo.repo,
     name: 'health-71',
@@ -4353,7 +4496,10 @@ async function publishPromotionHealthCheck({ github, context, health }) {
       title: health?.line || 'plans sealed awaiting promotion: UNKNOWN',
       summary: health?.line || 'Promotion health could not be measured; inspect the Maint 68 summary.',
     },
-  });
+  };
+  return withRetry
+    ? withRetry((client) => client.rest.checks.create(checkParams))
+    : github.rest.checks.create(checkParams);
 }
 
 async function reportSealedPromotionHealth({ withRetry, context, core, expectedCanaries, now = Date.now() }) {
@@ -4442,6 +4588,21 @@ const APP_REST_READS = new Set([
 const OWNER_ONLY = Symbol('maint71-owner-only');
 const APP_READ_COOLDOWN = Symbol('maint71-app-read-cooldown');
 
+// Read a consumer's GitHub Actions permission afresh on every pass. Nothing
+// caches this answer, so a repository whose Actions is enabled again rejoins
+// the delivery on the next pass without a manual step (#6311).
+async function readConsumerActionsPermission({ owner, repo, withRetry }) {
+  try {
+    const { data } = await withRetry((client) =>
+      client.rest.actions.getGithubActionsPermissionsRepository({ owner, repo }));
+    if (data?.enabled === false) return { state: 'disabled' };
+    if (data?.enabled === true) return { state: 'enabled' };
+    return { state: 'unreadable', error: 'response did not state whether Actions is enabled' };
+  } catch (error) {
+    return { state: 'unreadable', error: String(error?.message || error) };
+  }
+}
+
 function ownerOnly(what) {
   const error = new Error(`owner-only: ${what}`);
   error[OWNER_ONLY] = true;
@@ -4503,16 +4664,36 @@ function createAppReadClient({ github, getOctokit, token }) {
   return null;
 }
 
+const APP_RATE_LIMIT_FALLBACK_PAUSE_MS = 60 * 1000;
+
 function appRetryAfterMs(error) {
   const status = error?.status || error?.response?.status;
+  const retryHelper = require('../github-api-with-retry');
   if (status !== 429 && !(status === 403 &&
-      require('../github-api-with-retry').isSecondaryRateLimitError(error))) {
+      (retryHelper.isRateLimitError(error) || retryHelper.isSecondaryRateLimitError(error)))) {
     return 0;
   }
-  const headers = error.response?.headers || error.headers || {};
-  const seconds = String(headers['retry-after'] ?? headers['Retry-After'] ?? '').trim();
+  const rawHeaders = error.response?.headers || error.headers;
+  const headers = {};
+  if (rawHeaders && typeof rawHeaders === 'object') {
+    for (const [key, value] of Object.entries(rawHeaders)) {
+      headers[String(key).toLowerCase()] = value;
+    }
+  }
+  const seconds = String(headers['retry-after'] ?? '').trim();
   const delay = Number(seconds) * 1000;
-  return /^\d+$/.test(seconds) && Number.isSafeInteger(delay) ? delay : 0;
+  if (/^\d+$/.test(seconds) && delay > 0 && Number.isSafeInteger(delay)) {
+    return delay;
+  }
+  // Use x-ratelimit-reset when present and in the future (Unix timestamp in seconds).
+  const resetSeconds = String(headers['x-ratelimit-reset'] ?? '').trim();
+  const resetMs = Number(resetSeconds) * 1000;
+  if (/^\d+$/.test(resetSeconds) && Number.isSafeInteger(resetMs)) {
+    const waitMs = resetMs - Date.now();
+    if (waitMs > 0) return waitMs;
+  }
+  // Otherwise pause for 60 seconds when a rate-limit reply has no usable wait header.
+  return APP_RATE_LIMIT_FALLBACK_PAUSE_MS;
 }
 
 // Same contract as the owner withRetry: (fn, options) where fn receives a client. Without an App
@@ -5537,14 +5718,18 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
     return { reviewStartedAt, body: latestBody, dryRun: false };
   }
 
-  async function restageStableDelivery({ owner, repo, pr, record, dryRunMode }) {
+  async function restageStableDelivery({ owner, repo, pr, record, dryRunMode, baseRefreshHeadSha = '' }) {
+    // A strict base refresh records the head it was requested for, so the next
+    // pass reports it again instead of resealing the same head.
+    const restagedEvidence = baseRefreshHeadSha
+      ? { [BASE_REFRESH_HEAD_EVIDENCE]: baseRefreshHeadSha } : {};
     if (dryRunMode) {
       const body = replaceDeliveryRecord(pr.body || '', {
         delivery_state: 'staging',
         review_started_at: '',
         sealed_at: '',
         sealed_head_sha: '',
-        review_evidence: {},
+        review_evidence: restagedEvidence,
       });
       return { body, dryRun: true };
     }
@@ -5573,7 +5758,7 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
       review_started_at: '',
       sealed_at: '',
       sealed_head_sha: '',
-      review_evidence: {},
+      review_evidence: restagedEvidence,
     });
     await withRetry((client) => client.rest.pulls.update({
       owner,
@@ -5863,6 +6048,24 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
     });
   
     console.log(`\n=== ${owner}/${repo} ===`);
+
+    // A consumer with GitHub Actions disabled can never produce a Gate result,
+    // so waiting cannot clear it. Record it by name instead of as a generic
+    // error that blocks every other repository (#6311).
+    const actionsPermission = await readConsumerActionsPermission({ owner, repo, withRetry });
+    if (actionsPermission.state === 'disabled') {
+      console.log(`✗ ${repository}: GitHub Actions is disabled; not delivered this pass`);
+      results.push({
+        owner,
+        repo,
+        status: 'consumer_actions_disabled',
+        repository,
+        error: `GitHub Actions is disabled for ${repository}; it cannot produce a Gate result`,
+        blocker_owner: 'repository-owner',
+        next_command: 'enable-consumer-actions',
+      });
+      continue;
+    }
 
     if (!requestedSyncHash || requestedSyncHash === 'dev-tool') {
       devToolCandidates.push(await readDevToolCandidateAccounting({
@@ -6943,7 +7146,9 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
               next_command: 'rerun-with-auto-merge-to-prepare-integration-checks' });
             continue;
           }
-          const sealed = await prepareIntegrationDelivery({ pr, record: deliveryRecord, dryRun,
+          const pass = await integrationStagingPass({ owner, repo, pr, record: deliveryRecord,
+            metadata, deliveryContext, requiredContexts, willMerge: autoMerge || dryRun, withRetry,
+            prepare: () => prepareIntegrationDelivery({ pr, record: deliveryRecord, dryRun,
             hold: async () => {
               await holdReadyStableDelivery({ owner, repo, pr, expectedRecord: deliveryRecord });
               await withRetry((client) => client.rest.issues.addLabels({
@@ -6963,9 +7168,20 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
             },
             seal: ({ pr: current, record, settlement }) => sealStableDelivery({
               owner, repo, pr: current, record, settlement, dryRunMode: false }),
-          });
+          }) });
+          if (pass.result) {
+            results.push(pass.result);
+            continue;
+          }
+          const { sealed } = pass;
           if (canary) canary.seal_state = dryRun ? 'pending(dry-run)'
             : sealed.gateRequest?.blocked ? 'blocked(rerun-refused)' : 'sealed';
+          if (sealed.gateRequest?.status === GATE_BASE_REFRESH_STATUS) {
+            results.push(await stableBaseRefreshResult({ owner, repo, pr, metadata, deliveryContext,
+              withRetry, extra: { gate_request: sealed.gateRequest,
+                refresh_reason: 'gate_unclearable_on_head', review_mode: 'integration-only' } }));
+            continue;
+          }
           results.push({ ...deliveryContext,
             status: dryRun ? 'dry_run_seal' : 'delivery_sealed_checks_pending',
             gate_request: sealed.gateRequest,
@@ -7169,6 +7385,12 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
           console.log(
             `Sealed exact delivery head ${pr.head.sha} with reviewer result ${settlement.reason}`,
           );
+          if (sealed.gateRequest?.status === GATE_BASE_REFRESH_STATUS) {
+            results.push(await stableBaseRefreshResult({ owner, repo, pr, metadata, deliveryContext,
+              withRetry, extra: { gate_request: sealed.gateRequest,
+                refresh_reason: 'gate_unclearable_on_head', reviewer_settlement: settlement } }));
+            continue;
+          }
           results.push({
             ...deliveryContext,
             delivery_disposition: 'awaiting-sealed-gate',
@@ -7266,6 +7488,14 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
             missingDeclaredContexts: classification.declared_contexts?.never_started, context })
           : undefined;
         currentGateRequest = gateRequest;
+        if (gateRequest?.status === GATE_BASE_REFRESH_STATUS) {
+          // The sealed head cannot clear its Gate. Keep the seal (no reseal,
+          // no rerun) and ask Maint 68 for the new head that resets the count.
+          if (canary) canary.seal_state = 'sealed';
+          results.push(await stableBaseRefreshResult({ owner, repo, pr, metadata, deliveryContext,
+            withRetry, extra: { gate_request: gateRequest, refresh_reason: 'gate_unclearable_on_head' } }));
+          continue;
+        }
         if (expectedPresealGateHold || gateRequest?.blocked || (gateRequest && gateRequest.mode !== 'existing')) {
           if (canary) canary.seal_state = gateRequest?.blocked ? 'blocked(rerun-refused)' : 'sealed';
           results.push({ ...deliveryContext, status: 'delivery_sealed_checks_pending',
@@ -7387,45 +7617,11 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
               pr,
               record: deliveryRecord,
               dryRunMode: false,
+              baseRefreshHeadSha: pr.head.sha,
             });
-            let promotionEvidence = null;
-            if (metadata?.sync_phase === 'promote') {
-              const { data: signedHead } = await withRetry((client) =>
-                client.rest.repos.getCommit({
-                  owner,
-                  repo,
-                  ref: pr.head.sha,
-                }),
-              );
-              const verification = signedHead?.commit?.verification || {};
-              promotionEvidence = parsePromotionEvidenceFromCommitMessage(
-                signedHead?.commit?.message || '',
-              );
-              if (
-                verification.verified !== true
-                || verification.reason !== 'valid'
-                || !promotionEvidence
-              ) {
-                results.push({
-                  ...deliveryContext,
-                  delivery_disposition: 'awaiting-promotion-evidence',
-                  blocker_owner: 'maint-68',
-                  next_command: 'rerun-phase-promote-from-original-evidence-artifact',
-                  status: 'delivery_promotion_evidence_missing',
-                });
-                continue;
-              }
-            }
-            results.push({
-              ...deliveryContext,
-              delivery_disposition: 'awaiting-base-refresh',
-              blocker_owner: 'maint-68',
-              next_command: metadata?.sync_phase === 'canary'
-                ? 'dispatch-maint-68-phase-canary-no-filter'
-                : 'rerun-maint-68-phase-promote-with-same-evidence',
-              promotion_evidence: promotionEvidence,
-              status: 'stable_base_refresh_required',
-            });
+            results.push(await stableBaseRefreshResult({
+              owner, repo, pr, metadata, deliveryContext, withRetry,
+            }));
             continue;
           }
           const devToolRefresh = devToolBaseRefreshResult(deliveryContext);
@@ -7561,13 +7757,7 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
           const finalClassification = finalGate.finalCheckEvidence?.classification || {};
           results.push({
             ...deliveryContext,
-            delivery_disposition: finalGate.reason === 'checks_failed'
-              ? 'check-failed'
-              : 'awaiting-checks',
-            blocker_owner: 'consumer',
-            next_command: finalGate.reason === 'checks_failed'
-              ? 'repair-failing-gate'
-              : 'rerun-after-gate-completes',
+            ...exactHeadCheckGateDispositionFields(finalGate.reason, finalClassification),
             status: finalGate.reason,
             failed_checks: (finalClassification.failed || []).map((check) => check.name),
             pending_checks: (finalClassification.pending || []).map((check) => check.name),
@@ -7783,8 +7973,15 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
     } catch (e) {
       const message = e.graphqlFallbackError
         ? `${e.message}; GraphQL fallback unavailable: ${e.graphqlFallbackError}` : e.message;
-      console.log(`✗ Error processing ${repo}: ${message}`);
-      results.push({ owner, repo, status: 'error', error: message });
+      // Keep `error` byte-identical to today's value (callers match on it);
+      // an unreadable Actions permission is reported in its own field.
+      const errorRow = { owner, repo, status: 'error', error: message };
+      if (actionsPermission.state === 'unreadable') {
+        errorRow.actions_permission_error = `Actions permission could not be read: ${actionsPermission.error}`;
+      }
+      const permissionNote = errorRow.actions_permission_error ? `; ${errorRow.actions_permission_error}` : '';
+      console.log(`✗ Error processing ${repo}: ${message}${permissionNote}`);
+      results.push(errorRow);
 
       // A primary rate-limit error that reaches this outer catch is always
       // terminal: withRetry already tried token rotation and found no
@@ -7857,6 +8054,9 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
   fs.mkdirSync(path.dirname(reportPath), { recursive: true });
   fs.mkdirSync(path.dirname(canaryEvidencePath), { recursive: true });
   fs.writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+  // Later refresh steps run when this report exists, even if another
+  // repository's error fails this step (#6311).
+  core.setOutput?.('report_written', 'true');
   fs.writeFileSync(
     canaryEvidencePath,
     `${JSON.stringify({
@@ -7939,6 +8139,15 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
   console.log(`Failed: ${failed}`);
   console.log(`Pending: ${pending}`);
   console.log(`Ready (not auto-merged): ${ready}`);
+  const actionsDisabled = results
+    .filter((result) => result.status === 'consumer_actions_disabled')
+    .map((result) => `${result.owner}/${result.repo}`);
+  const refreshable = results.filter((result) => result.status === 'stable_base_refresh_required');
+  const exclusionLine = 'Consumers excluded (Actions disabled): '
+    + `${actionsDisabled.length ? actionsDisabled.join(', ') : 'none'}; `
+    + `blocking: ${blockingFailures.length}; refreshable: ${refreshable.length}`;
+  console.log(exclusionLine);
+  if (actionsDisabled.length > 0) core.notice(exclusionLine);
   if (dryRun && blockingFailures.length > 0) {
     core.notice(
       `Dry run observed ${blockingFailures.length} blocking result(s); ` +
@@ -7955,6 +8164,7 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
 }
 
 module.exports = {
+  readConsumerActionsPermission,
   readDevToolCandidateAccounting,
   runAgentsGuardRecoveryTargets,
   recoverCancelledAgentsGuard,
@@ -7972,6 +8182,12 @@ module.exports = {
   CANARY_REFRESH_DEBOUNCE_MS,
   CANARY_SEALED_REFRESH_WAIT_MS,
   CANCELLED_GATE_MAX_ATTEMPT,
+  PASSING_GATE_MAX_ATTEMPT,
+  GATE_BASE_REFRESH_STATUS,
+  BASE_REFRESH_HEAD_EVIDENCE,
+  baseRefreshPendingOnHead,
+  integrationStagingPass,
+  stableBaseRefreshResult,
   deferSealedCanaryRefresh,
   canaryRefreshDecision,
   refreshPlanContext,

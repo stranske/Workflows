@@ -14,6 +14,7 @@ _LANGSMITH_FILTER = (
     "use inspect[.]iscoroutinefunction[(][)] instead:DeprecationWarning:"
     "langsmith[.]_internal[.]_beta_decorator$"
 )
+_UNRAISABLE_FILTER = "ignore::pytest.PytestUnraisableExceptionWarning"
 
 
 def test_pytest_config_keeps_warnings_as_errors_except_langsmith_startup() -> None:
@@ -21,6 +22,7 @@ def test_pytest_config_keeps_warnings_as_errors_except_langsmith_startup() -> No
     filters = project["tool"]["pytest"]["ini_options"]["filterwarnings"]
     assert filters[0] == "error"
     assert _LANGSMITH_FILTER in filters
+    assert _UNRAISABLE_FILTER in filters
 
 
 def test_unmodified_pytest_collects_with_repository_warning_filters() -> None:

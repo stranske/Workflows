@@ -37,6 +37,8 @@ SKIP_FILES = {
     ROOT / ".github" / "workflows" / "health-claude-cli-auth-debug.yml",
     ROOT / "archives" / "diagnostics" / "health-keepalive-auth-diagnostic.yml",
     ROOT / "archives" / "diagnostics" / "health-claude-cli-auth-debug.yml",
+    # Status-only pull_request_target placeholder: no checkout, github.token + statuses:write only.
+    ROOT / "templates" / "consumer-repo" / ".github" / "workflows" / "agents-gate-pending.yml",
 }
 
 DIRECT_PATTERNS = [
@@ -56,6 +58,7 @@ WRAPPER_HINTS = (
     "github-rate-limited-wrapper.js",
     "createTokenAwareRetry",
     "paginateWithRetry",
+    "withRetry",
     "github-api-with-retry.js",
 )
 

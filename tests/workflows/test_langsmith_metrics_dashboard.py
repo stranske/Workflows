@@ -133,6 +133,7 @@ def test_every_maintained_consumer_has_an_observability_state() -> None:
         "stranske/Doc-Lineage",
         "stranske/Deliverable-Render",
         "stranske/Manager-Mosaic",
+        "stranske/Manager-Diagnostics",
     }
     assert {entry["status"] for entry in allowlist["repos"]} == {"not-applicable"}
 

@@ -31,19 +31,32 @@ def test_consumer_template_labels_doc_is_the_manifest_source() -> None:
 WORKFLOWS_ONLY_LABELS = {
     "agent-high-privilege",
     "agent:copilot",
+    "agent:paused",
+    "agent:vibe",
     "agents",
     "agents:activated",
+    "agents:auto-pilot",
     "agents:pause",
+    "agents:tried-<agent>",
     "autofix:applied",
+    "autofix:patch",
     "cross-repo",
+    "do-not-merge",
     "epic",
+    "goal-drift",
+    "hold",
+    "instrument-finding",
+    "intake:held",
     "priority:high",
     "refactor",
     "reminder",
     "risk:low",
+    "runtime-ac:reopened",
+    "sync",
+    "sync:delivery-ready",
+    "sync:delivery-staging",
     "testgen",
     "tracker:durable",
-    "autofix:patch",
 }
 
 
@@ -60,6 +73,22 @@ def test_labels_divergence_between_workflows_and_consumer_copy_is_declared() -> 
 
     assert template - root == set(), "consumer LABELS.md documents labels the Workflows copy lacks"
     assert root - template == WORKFLOWS_ONLY_LABELS
+
+
+def test_agent_retry_docs_match_gate_followups_label_handler() -> None:
+    root = Path("docs/LABELS.md").read_text(encoding="utf-8")
+    quick = Path("docs/QUICK_REFERENCE.md").read_text(encoding="utf-8")
+    workflow = Path(
+        "templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml"
+    ).read_text(encoding="utf-8")
+
+    assert "pull_request_target" in workflow
+    assert "github.event.label.name == 'agent:retry'" in workflow
+    retry_section = root.split("### `agent:retry`", 1)[1].split("\n---", 1)[0]
+    assert "USE_CONSOLIDATED_WORKFLOWS" in retry_section
+    assert "filters `agent:retry` label events out" not in retry_section
+    retry_row = next(line for line in quick.splitlines() if line.startswith("| `agent:retry`"))
+    assert "consolidated" in retry_row.lower()
 
 
 def test_consumer_template_labels_exclude_workflows_only_retry_surfaces() -> None:
@@ -138,3 +167,43 @@ def test_label_sync_inventory_docs_name_the_consumer_source() -> None:
     ):
         text = path.read_text(encoding="utf-8")
         assert "templates/consumer-repo/docs/LABELS.md" in text, path
+
+
+def test_consumer_maintenance_doc_names_maint68_scoped_receipt() -> None:
+    doc = Path("docs/ops/CONSUMER_REPO_MAINTENANCE.md").read_text(encoding="utf-8")
+    assert "maint68_scoped_receipt.js" in doc
+    assert Path(".github/scripts/consumer_sync/maint68_scoped_receipt.js").exists()
+
+
+_MAINT68_SCOPED_RECEIPT_HELPER = ".github/scripts/consumer_sync/maint68_scoped_receipt.js"
+_MAINT68_SCOPED_RECEIPT_TEST = ".github/scripts/__tests__/maint68-scoped-receipt.test.js"
+
+
+def _registration_table_lists_maint68_scoped_receipt(doc: str) -> bool:
+    _, _, registration = doc.partition("\n#### Registration updates and checks\n")
+    section = re.split(r"^#{1,4} ", registration, maxsplit=1, flags=re.MULTILINE)[0]
+    path_cells = re.findall(r"^\|[^|\n]+\|([^|\n]+)\|", section, re.MULTILINE)
+    return any(
+        f"`{_MAINT68_SCOPED_RECEIPT_HELPER}`" in cell
+        and f"`{_MAINT68_SCOPED_RECEIPT_TEST}`" in cell
+        for cell in path_cells
+    )
+
+
+def test_registration_table_lists_maint68_scoped_receipt() -> None:
+    doc = Path("docs/ops/CONSUMER_REPO_MAINTENANCE.md").read_text(encoding="utf-8")
+    assert _registration_table_lists_maint68_scoped_receipt(doc)
+    assert Path(_MAINT68_SCOPED_RECEIPT_HELPER).is_file()
+    assert Path(_MAINT68_SCOPED_RECEIPT_TEST).is_file()
+
+
+def test_registration_table_missing_maint68_row_is_reported() -> None:
+    doc = Path("docs/ops/CONSUMER_REPO_MAINTENANCE.md").read_text(encoding="utf-8")
+    broken, removed = re.subn(
+        r"^\| Maint 68 scoped receipt \|[^\n]*\n",
+        "",
+        doc,
+        flags=re.M,
+    )
+    assert removed == 1
+    assert not _registration_table_lists_maint68_scoped_receipt(broken)

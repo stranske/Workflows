@@ -68,14 +68,15 @@ function validTimestamp(value, nowMs) {
  * Split drift into what an open delivery PR already covers and what nothing covers.
  *
  * Maint 68 is the drain. A repo whose drift waits for the next Maint 68 delivery
- * (`pending_delivery`: main moved after the last delivery) counts with the covered ones.
- * Uncovered drift younger than the coverage lease is still being delivered and needs
- * nobody; only uncovered drift older than the lease is blocking. The report decides
- * both: each state carries `blocking`, and `uncovered_since` is measured from when
- * Maint 68 first delivered the current plan. Older reports without those fields fall
- * back to this issue's own marker, where a new episode starts every repo at "now".
- * Returns `measured: false` when the report has no per-repo states, so "unmeasured" can
- * never read as "zero uncovered".
+ * (`pending_delivery` while not blocking) counts with the covered ones; once the
+ * report's uncovered clock flips a `pending_delivery` repo to `blocking: true`, it is
+ * tracked as uncovered and blocking. Uncovered drift younger than the coverage lease is
+ * still being delivered and needs nobody; only uncovered drift older than the lease is
+ * blocking. The report decides both: each state carries `blocking`, and `uncovered_since`
+ * is measured from the oldest undelivered source change (or when Maint 68 first delivered
+ * the current plan). Older reports without those fields fall back to this issue's own
+ * marker, where a new episode starts every repo at "now". Returns `measured: false` when
+ * the report has no per-repo states, so "unmeasured" can never read as "zero uncovered".
  */
 function coverageLedger(report, options = {}) {
   const remediation = report && report.sync_remediation ? report.sync_remediation : {};
@@ -111,7 +112,7 @@ function coverageLedger(report, options = {}) {
     if (state === 'converged') {
       continue;
     }
-    if (state === 'covered' || state === 'pending_delivery') {
+    if (state === 'covered' || (state === 'pending_delivery' && entry.blocking !== true)) {
       covered.push({ repo, pr: entry.pr || null, state });
       continue;
     }
@@ -121,11 +122,11 @@ function coverageLedger(report, options = {}) {
     const since = new Date(sinceMs).toISOString();
     uncoveredSince[repo] = since;
     const ageHours = (nowMs - sinceMs) / 3600000;
-    // The report's own verdict wins. Without one, a stale PR has already outlived its own
-    // lease without moving: blocking at once.
+    // The report's own verdict wins. Without one, a stuck, unknown, or legacy stale PR
+    // is blocking at once.
     const blocking = typeof entry.blocking === 'boolean'
       ? entry.blocking
-      : state === 'stale' || ageHours >= leaseHours;
+      : state === 'stuck' || state === 'unknown' || state === 'stale' || ageHours >= leaseHours;
     uncovered.push({
       repo,
       state,
@@ -161,10 +162,18 @@ function coverageLine(ledger) {
 
 function blockingActionLine(item) {
   const age = `${Math.floor(item.ageHours)}h`;
-  if (item.state === 'stale' && item.pr) {
+  if ((item.state === 'stuck' || item.state === 'stale') && item.pr) {
     const prLabel = item.pr.number ? `${item.repo}#${item.pr.number}` : item.repo;
-    return `- \`${prLabel}\`: the delivery PR has not moved for over the lease. ` +
+    const detail = item.state === 'stuck' && item.reason
+      ? item.reason
+      : 'the delivery PR has not moved for over the lease';
+    return `- \`${prLabel}\`: ${detail}. ` +
       'Read its checks and the Maint 71 / Maint 82 runs for it.';
+  }
+  if (item.state === 'unknown' && item.pr) {
+    const prLabel = item.pr.number ? `${item.repo}#${item.pr.number}` : item.repo;
+    return `- \`${prLabel}\`: ${item.reason || 'the delivery PR has no readable creation time'}. ` +
+      'Read its checks and the latest Health 68 run log for this repo.';
   }
   if (item.state === 'blocked') {
     return `- \`${item.repo}\`: comparison blocked for ${age} (${item.reason || 'unknown reason'}). ` +

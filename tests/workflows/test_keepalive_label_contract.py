@@ -12,7 +12,10 @@ RETIRED_LABELS = {"agents:max-parallel:<K>", "agent:codex-invite", "agent:aider"
 DISABLED_LABELS: set[str] = set()
 # Labels whose executable surface is local automation outside this repository, named here so the exemption is
 # deliberate. Each must say in docs/LABELS.md which local system owns it.
-LOCAL_AUTOMATION_LABELS = {"agents:local-loop": "stranske/Orchestrator"}
+LOCAL_AUTOMATION_LABELS = {
+    "agent:paused": "stranske/Orchestrator",
+    "agents:local-loop": "stranske/Orchestrator",
+}
 AUTOMATION_ROOTS = (Path(".github/workflows"), Path(".github/scripts"))
 AUTOMATION_SUFFIXES = {".js", ".py", ".sh", ".yml", ".yaml"}
 SWEEP_PATHS = (

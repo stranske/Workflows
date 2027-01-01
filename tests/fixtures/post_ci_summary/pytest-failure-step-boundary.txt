@@ -1,0 +1,6 @@
+2026-12-28T01:00:00.1000000Z ##[group]Run pytest tests/tools/test_widget.py
+2026-12-28T01:00:00.2000000Z python -m pytest tests/tools/test_widget.py -q
+2026-12-28T01:00:01.0000000Z FAILED tests/tools/test_widget.py::test_reports_expected_value - AssertionError: widget mismatch in src/widgets/widget.py
+2026-12-28T01:00:01.2000000Z = widget mismatch details =
+2026-12-28T01:00:02.0000000Z ##[group]Publish test results
+2026-12-28T01:00:02.1000000Z echo "publishing results from an unrelated step"

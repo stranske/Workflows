@@ -14,7 +14,7 @@ This document describes all labels that trigger automated workflows or affect CI
 | `agent:muse` | Issue or PR labeled | Routes consumer Gate-followup keepalive and autofix to the Muse runner (subscription login key)
 | `agent:gemini` | Issue or PR labeled | Routes consumer Gate-followup keepalive to the Gemini runner
 | `agent:auto` | Issue or PR labeled | Delegates routing to the auto-delegation policy; may sit alongside one concrete `agent:<name>` label, which keepalive routing overrides
-| `agent:retry` | PR labeled | Consolidated consumers require a manual Gate-followups dispatch; the root/non-consolidated keepalive workflow forces a retry and clears recovery labels
+| `agent:retry` | PR labeled | In consolidated repos (`USE_CONSOLIDATED_WORKFLOWS == 'true'`), forces a bounded keepalive retry and clears recovery labels when `agents:keepalive` is present; non-consolidated repos must use `workflow_dispatch` of `agents-81-gate-followups.yml` with `force_retry=true`
 | `agent:rate-limited` | Auto-applied | Marks a PR as backing off from a rate-limit failure
 | ~~`agent:codex-invite`~~ | *(deprecated)* | No workflow, script, or tool references this label by name; the generic `agent:<name>-invite` mechanism in `reusable-agents-issue-bridge.yml` still works but this specific label is unmaintained — see detail section below
 | `agent:needs-attention` | Auto-applied | Indicates agent needs human intervention
@@ -129,7 +129,7 @@ This document describes all labels that trigger automated workflows or affect CI
 
 **Lifecycle:** Applied at issue claim / PR creation by an opener that already has Claude capacity. Removed when work completes (PR merged or issue closed). Co-applied with `agents:keepalive` on the PR so keepalive is enabled.
 
-**Workflow:** `agents-auto-label.yml`, `agents-81-gate-followups.yml` and `agents-guard.yml`. Agents 80 calls [the Workflows-hosted PR-context reusable](https://github.com/stranske/Workflows/blob/main/.github/workflows/reusable-pr-context.yml) for PR metadata. The runner is `reusable-claude-run.yml` per `.github/agents/registry.yml`.
+**Workflow:** `agents-81-gate-followups.yml` and `agents-guard.yml`. Agents 80 calls [the Workflows-hosted PR-context reusable](https://github.com/stranske/Workflows/blob/main/.github/workflows/reusable-pr-context.yml) for PR metadata. The runner is `reusable-claude-run.yml` per `.github/agents/registry.yml`.
 
 ---
 
@@ -209,7 +209,7 @@ This document describes all labels that trigger automated workflows or affect CI
 
 **Lifecycle:** Applied at PR creation by the opener lane, alongside the concrete `agent:<name>` label that records which seat opened the PR, or manually or by the closer when a PR is capacity-stuck. The delegation policy reads it on keepalive ticks and either keeps the current runner choice or switches the runner decision for that dispatch.
 
-**Workflow:** `agents-auto-label.yml` and `agents-guard.yml`. Agents 80 calls [the Workflows-hosted PR-context reusable](https://github.com/stranske/Workflows/blob/main/.github/workflows/reusable-pr-context.yml) for PR metadata. The policy is implemented in `.github/scripts/agent_delegation_policy.js`.
+**Workflow:** `agents-guard.yml`. Agents 80 calls [the Workflows-hosted PR-context reusable](https://github.com/stranske/Workflows/blob/main/.github/workflows/reusable-pr-context.yml) for PR metadata. The policy is implemented in `.github/scripts/agent_delegation_policy.js`.
 
 ---
 
@@ -217,19 +217,20 @@ This document describes all labels that trigger automated workflows or affect CI
 
 **Applies to:** Pull Requests
 
-**Trigger:** Recovery marker only; applying the label does not trigger a retry by itself
+**Trigger:** In consolidated repositories (`USE_CONSOLIDATED_WORKFLOWS == 'true'`), when applied to a PR with `agents:keepalive`, a `pull_request_target` `labeled` event for `agent:retry` starts a forced keepalive evaluation.
 
 **Effect:**
-1. Records that a retry was requested
-2. Does not set `force_retry` or remove recovery labels merely by being applied
+1. Sets `force_retry=true` for the evaluation path so iteration/failure guards and deferred Gate handling can be bypassed within normal policy limits
+2. Attempts to remove both `agent:retry` and `agent:rate-limited` after consumption
+3. Does not bypass `needs-human`, `agents:paused`, or other human/operator stop labels
 
 **Prerequisites:**
-- PR has a concrete `agent:codex` or `agent:claude` label so a runner can be re-dispatched
+- PR has a concrete registry-backed `agent:<name>` label (`agent:codex`, `agent:claude`, `agent:cursor`, `agent:muse`, or `agent:gemini`) so a runner can be re-dispatched
 - PR has `agents:keepalive`
 
-**Recovery:** Force a bounded retry by manually dispatching `agents-81-gate-followups.yml` with `pr_number=<PR>` and `force_retry=true`; after the run is confirmed, remove stale recovery labels manually if they remain.
+**Recovery:** In consolidated repositories, add `agent:retry` to the PR; non-consolidated repositories must manually dispatch `agents-81-gate-followups.yml` with `pr_number=<PR>` and `force_retry=true`.
 
-**Workflow:** `agents-81-gate-followups.yml` accepts the explicit `force_retry` dispatch input; no Workflows-local fallback is attempted.
+**Workflow:** `agents-81-gate-followups.yml` implements label-driven retry and cleanup for consolidated repos and accepts an explicit `force_retry` `workflow_dispatch` input for all repositories.
 
 ---
 
@@ -537,8 +538,8 @@ when the Orchestrator router starts the work on the owner's machine (`router.cho
 **Effect:**
 1. The Orchestrator's local keepalive loop (`src/local_loop.py` in stranske/Orchestrator, run on every
    controller pass) owns the PR. It re-runs the agent on CI results with the failing lines, gives it the source
-   issue's tasks, runs the issue's acceptance commands on a green head, and rotates agents after two
-   unproductive rounds.
+   issue's tasks, runs the issue's acceptance commands on a green head, and rotates agents after one
+   unproductive round (each agent may stall twice before hand-off).
 2. One owner per PR: a PR with this label never carries `agents:keepalive`, and the local label sweep does not
    add hosted labels. The hosted side also enforces the label itself: hosted keepalive (`keepalive_loop.js`)
    ends with `skip`/`local-loop` before any label write, runner reservation or comment, and hosted autofix
@@ -788,8 +789,8 @@ These labels are used for categorization but do not trigger workflows.
 | `agent:codex` | `agent:auto` | `agent:auto` wins: when no current agent is recorded, the available `agent:codex` label seeds initial selection; subsequent routing uses `agent_delegation_policy.js`; keep both labels
 | `agent:claude` | `agent:auto` | `agent:auto` wins: when no current agent is recorded, the available `agent:claude` label seeds initial selection; subsequent routing uses `agent_delegation_policy.js`; keep both labels
 | `agent:codex` | `agent:claude` | Invalid mixed routing: two concrete labels resolve no route, so keepalive does not dispatch; keep exactly one concrete label
-| `agent:<name>` + `agents:keepalive` | `agent:retry` | Consolidated: records a recovery request; root/non-consolidated: forces the keepalive retry and cleanup handler
-| `agent:retry` | Manual Gate-followups dispatch | Consolidated only: forces the retry and does not imply automatic label cleanup
+| `agent:<name>` + `agents:keepalive` | `agent:retry` | In consolidated repos (`USE_CONSOLIDATED_WORKFLOWS == 'true'`), forces the Gate-followups keepalive evaluation with `force_retry=true`; the label is consumed and removed after dispatch
+| `agent:retry` | Manual `agents-81-gate-followups.yml` dispatch with `force_retry=true` | Same forced retry path for non-consolidated repos without relying on the `labeled` event for `agent:retry`
 | `agent:rate-limited` | Later progressed completion | Keepalive automatically removes the provider backoff marker
 | `agent:codex` | `agent:codex-invite` | Selects issue-bridge `invite` mode for `agent:codex` when `force_mode: false`; with the default forced input mode, the requested mode still wins
 | `agent:codex` | `status:ready` | Historical marker only; start depends on current opener admission

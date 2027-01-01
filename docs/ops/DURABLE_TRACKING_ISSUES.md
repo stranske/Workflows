@@ -34,7 +34,6 @@ listed below. Closing it interrupts the handoff to the local watcher.
 | Issue | Title | Source workflow | Cadence | Update style |
 |-------|-------|-----------------|---------|--------------|
 | [#2211](https://github.com/stranske/Workflows/issues/2211) | Agent metrics weekly summary | [`agents-weekly-metrics.yml`](../../.github/workflows/agents-weekly-metrics.yml) | Mondays 06:00 UTC | New comment per run |
-| [#499](https://github.com/stranske/Counter_Risk/issues/499) | Agent metrics weekly summary | [`agents-weekly-metrics.yml`](https://github.com/stranske/Counter_Risk/blob/main/.github/workflows/agents-weekly-metrics.yml) | Mondays 06:00 UTC | New comment per run |
 | [#330](https://github.com/stranske/Inv-Man-Intake/issues/330) | Agent metrics weekly summary | [`agents-weekly-metrics.yml`](https://github.com/stranske/Inv-Man-Intake/blob/main/.github/workflows/agents-weekly-metrics.yml) | Mondays 06:00 UTC | New comment per run |
 | [#343](https://github.com/stranske/Pension-Data/issues/343) | Agent metrics weekly summary | [`agents-weekly-metrics.yml`](https://github.com/stranske/Pension-Data/blob/main/.github/workflows/agents-weekly-metrics.yml) | Mondays 06:00 UTC | New comment per run |
 | [#3926](https://github.com/stranske/Workflows/issues/3926) | Sync/Dependency campaign queue | [`maint-82-sync-dependency-campaign.yml`](../../.github/workflows/maint-82-sync-dependency-campaign.yml) + [`.github/scripts/consumer_sync/sync_dependency_campaign.js`](../../.github/scripts/consumer_sync/sync_dependency_campaign.js) | Every 10 minutes + Mondays 10:30 UTC | Body rewritten in place; due transient delivery lanes are serialized, while actionable delivery blockers do not suppress corrective candidate work |
@@ -43,12 +42,12 @@ listed below. Closing it interrupts the handoff to the local watcher.
 | [#2905](https://github.com/stranske/Workflows/issues/2905) | LLM model registry needs evidence review | [`maint-77-model-registry-freshness.yml`](../../.github/workflows/maint-77-model-registry-freshness.yml) | Mondays 05:20 UTC + manual dispatch | Body rewritten in place while findings persist; comment appended only when a provider added a model since the recorded baseline, or on a structural finding |
 | [#3123](https://github.com/stranske/Workflows/issues/3123) | 🔭 LangSmith Observability Health | [`health-84-langsmith-observability.yml`](../../.github/workflows/health-84-langsmith-observability.yml) | Daily 10:15 UTC + manual dispatch | Body rewritten in place; comment appended on health transition |
 | [#3218](https://github.com/stranske/Workflows/issues/3218) | [health] repository self-check | [`health-40-repo-selfcheck.yml`](../../.github/workflows/health-40-repo-selfcheck.yml) | Mondays 06:20 UTC + manual dispatch | Body rewritten in place and issue kept pinned |
-| [#3249](https://github.com/stranske/Workflows/issues/3249) | Health 68 comparison liveness tracker | [`health-68-consumer-sync-drift.yml`](../../.github/workflows/health-68-consumer-sync-drift.yml) | Daily 06:15 UTC + scheduled Maint 68 pass + manual dispatch | Comment appended on Health 71 execution-liveness failure |
+| [#3249](https://github.com/stranske/Workflows/issues/3249) | Health 68 comparison liveness tracker | [`health-68-consumer-sync-drift.yml`](../../.github/workflows/health-68-consumer-sync-drift.yml) | Daily 06:15 UTC + successful scheduled Maint 71 pass on `main` + manual dispatch | Comment appended on Health 71 execution-liveness failure |
 
 The signal flow each tracker carries:
 
 - **#2211** — health check on the weekly metrics pipeline. Healthy state is `Parse errors: 0` and non-zero terminal disposition records. A regression here usually means a producer is emitting a malformed artifact, not that the dashboard itself is broken.
-- **Consumer metrics trackers (#499, #330, #343)** — Health 71 checks each consumer's scheduled `agents-weekly-metrics.yml` independently. A tracker comment includes the last successful write plus the count of held/missed zero-job runs; the hold diagnosis is emitted by [`scripts/check_durable_tracker_liveness.py`](../../scripts/check_durable_tracker_liveness.py) and is not a quiet week. To remediate: open the affected consumer workflow run in the GitHub web UI, choose **Approve and run**, and confirm the next scheduled Monday run appends a new tracker comment. GitHub's suspicious-workflow protection re-arms whenever `agents-weekly-metrics.yml` changes (including a template sync), so repeat that approval after each edit before relying on the next scheduled write.
+- **Consumer metrics trackers (#330, #343)** — Health 71 checks each consumer's scheduled `agents-weekly-metrics.yml` independently. A tracker comment includes the last successful write plus the count of held/missed zero-job runs; the hold diagnosis is emitted by [`scripts/check_durable_tracker_liveness.py`](../../scripts/check_durable_tracker_liveness.py) and is not a quiet week. To remediate: open the affected consumer workflow run in the GitHub web UI, choose **Approve and run**, and confirm the next scheduled Monday run appends a new tracker comment. GitHub's suspicious-workflow protection re-arms whenever `agents-weekly-metrics.yml` changes (including a template sync), so repeat that approval after each edit before relying on the next scheduled write.
 - **#3926** — work queue for items the local Codex watcher should claim. The body holds the live queue state with a sync hash, repo counts, and per-item status. Active campaigns must not be closed; the controller treats a closed campaign as "stop work."
 - **#2897** — Health 83 dependency/sync maintenance-efficiency advisory evidence. Comments append only when the material-evidence fingerprint changes; the campaign queue has its own tracker.
 - **#2905** — model-registry freshness and provider-catalog evidence. Catalog
@@ -155,41 +154,13 @@ addressed. Examples:
   removes any legacy durable marker/label, adds recovery evidence, and closes
   the alert as completed. A later incident creates a new alert.
 
-- **#2210 / Health 68 consumer drift alerts** — fan-out alerts across registered
-  consumer repos. Health 68 creates or refreshes one open issue only while drift
-  is actionable and closes it on the next clean comparison. A later incident
-  creates a new issue instead of reopening a permanent red dashboard. Since
-  #2878 the checker classifies each consumer as `converged`, `covered`,
-  `pending_delivery`, `blocked`, `untracked_drift`, or `stale`. Since round-2 A2
-  (2026-11-28) Health 68 measures on Maint 68's cadence (the daily schedule and
-  the scheduled Maint 71 pass), not on every push, and ages uncovered drift from
-  Maint 68's own delivery history:
-
-  | State | Meaning | Exit code | Opens or refreshes an alert |
-  |-------|---------|-----------|-----------------------------|
-  | `converged` | No drift against the compiled plan | 0 | No |
-  | `covered` | Drift exists, but an open stable candidate/delivery PR matches the current plan and is inside the 36-hour coverage lease | 0 | No |
-  | `pending_delivery` | Main moved after the last successful Maint 68 promote (within the lease), so the current plan has not been delivered yet | 0 | No |
-  | `stale` | A plan-matching sync PR is open but has not been updated inside the lease | non-zero | Yes |
-  | `blocked` | A global comparison error, or a per-repo lookup/content error, prevented classification | non-zero | Yes |
-  | `untracked_drift` | Drift with no open PR on the current plan's branch. Uncovered since Maint 68 first delivered the current plan: within the lease it drains (exit 0, no alert); past the lease, or when the delivery history cannot be read, it is blocking | non-zero once blocking | Only when blocking |
-
-  The run summary prints the gate as one line: blocking repos AND drainable repos
-  (covered, pending delivery, or uncovered within the lease) with the status.
-  Health 68 also keeps an "uncovered clock" (an Actions cache file): when it first
-  saw each repo uncovered, reset only when the repo is converged or covered. A repo
-  uncovered past the lease by that clock is blocking even if a later or scoped
-  Maint 68 promotion would otherwise call it `pending_delivery`.
-
-  Drift alone is not a red signal: expected in-flight propagation is `covered`,
-  exits zero, and is deliberately silent. A gap in comments means "nothing
-  actionable," not that the workflow stopped running. Confirm liveness from the
+- **#2210 / Health 68 consumer drift alerts** — one transient issue covers
+  actionable drift across registered consumers. A later incident gets a new
+  issue after the previous alert closes. See the
+  [drift coverage states](CONSUMER_REPO_MAINTENANCE.md#drift-coverage-states) for
+  when Health 68 opens or closes an alert. Confirm comparison liveness from the
   workflow run history and the `workflow-liveness` job in
-  [`health-40-sweep.yml`](../../.github/workflows/health-40-sweep.yml). The full
-  state and SLO contract lives in
-  [`CONSUMER_REPO_MAINTENANCE.md`](CONSUMER_REPO_MAINTENANCE.md#drift-coverage-states).
-  Health 68 also reports `counts.unmeasured_create_only`; those positions remain
-  visibility-only and do not change the exit code.
+  [`health-40-sweep.yml`](../../.github/workflows/health-40-sweep.yml).
 
 - `⚠️ CODEX_AUTH_JSON expires in N hours` — transient alert, fresh issue per
   expiry window. Close after token rotation.

@@ -31,6 +31,7 @@ const {
 const {
   buildMarkdownSummary,
   buildCampaignCommitAuthorization,
+  formatCampaignAuthorizationLogLine,
   formatCampaignCommitSummary,
   buildDeliveryHandoff,
   buildMergeReport,
@@ -487,6 +488,141 @@ test('campaign commit authorization binds every prepared exact head', () => {
   }).authorized, false);
 });
 
+function campaignWithOneUnfinishedDelivery() {
+  const expectedCanaries = ['stranske/Travel', 'stranske/Portable', 'stranske/Planner'];
+  const expectedRepositories = [
+    ...expectedCanaries,
+    ...Array.from({ length: 13 }, (_, index) => `stranske/Merged-${index + 1}`),
+    'stranske/Unfinished',
+  ];
+  const planId = 'plan-abc';
+  const sourceCommit = 'source-abc';
+  const canaries = new Set(expectedCanaries);
+  const report = {
+    inputs: { sync_hash: 'campaign', registered_repos: expectedRepositories },
+    results: expectedRepositories.map((repository, index) => {
+      const [owner, repo] = repository.split('/');
+      const canary = canaries.has(repository);
+      return {
+        owner, repo, pr: index + 1,
+        branch: canary ? 'sync/workflows-candidate' : 'sync/workflows-delivery',
+        head_sha: `head-${index + 1}`, delivery_generation: `generation-${index + 1}`,
+        plan_id: planId, source_commit: sourceCommit,
+        status: canary ? 'campaign_prepared' : 'merged',
+      };
+    }),
+  };
+  report.results.at(-1).status = 'checks_failed';
+  return { report, expectedRepositories, expectedCanaries, planId, sourceCommit };
+}
+
+test('one unfinished delivery does not hold the canaries', () => {
+  const inputs = campaignWithOneUnfinishedDelivery();
+  const { report, expectedRepositories } = inputs;
+  const authorization = buildCampaignCommitAuthorization(inputs);
+  assert.equal(authorization.authorized, true, authorization.errors.join(', '));
+  for (const result of report.results.slice(0, 3)) {
+    assert.equal(campaignAuthorizationAllowsMerge({ authorization, result }), true, result.repo);
+  }
+  assert.equal(campaignAuthorizationAllowsMerge({ authorization, result: report.results.at(-1) }), false);
+  assert.deepEqual(authorization.not_ready, [{ repository: 'stranske/Unfinished', status: 'checks_failed' }]);
+  assert.deepEqual(authorization.not_delivered, []);
+  const summary = formatCampaignCommitSummary({ report, authorization, expectedRepositories });
+  assert.match(summary, /drainable now 3\/17, already merged 13/);
+  assert.match(summary, /stranske\/Unfinished: checks_failed/);
+});
+
+test('config canaries ready authorizes while an unfinished non-canary delivery is not ready', () => {
+  const canaryConfig = JSON.parse(
+    fs.readFileSync(path.join(__dirname, '../../../config/consumer_sync_canaries.json'), 'utf8'),
+  );
+  const expectedCanaries = (canaryConfig.canaries || []).map((entry) => entry.repo);
+  assert.equal(expectedCanaries.length, 3);
+  const expectedRepositories = [...expectedCanaries, 'stranske/Unfinished'];
+  const planId = 'plan-abc';
+  const sourceCommit = 'source-abc';
+  const canaries = new Set(expectedCanaries);
+  const report = {
+    inputs: { sync_hash: 'campaign', registered_repos: expectedRepositories },
+    results: expectedRepositories.map((repository, index) => {
+      const [owner, repo] = repository.split('/');
+      const canary = canaries.has(repository);
+      return {
+        owner, repo, pr: index + 1,
+        branch: canary ? 'sync/workflows-candidate' : 'sync/workflows-delivery',
+        head_sha: `head-${index + 1}`, delivery_generation: `generation-${index + 1}`,
+        plan_id: planId, source_commit: sourceCommit,
+        status: canary ? 'campaign_prepared' : 'checks_failed',
+      };
+    }),
+  };
+  const authorization = buildCampaignCommitAuthorization({
+    report, expectedRepositories, expectedCanaries, planId, sourceCommit,
+  });
+  // This is the condition under which maint-71 logs
+  // `Authorized exact-head fleet commit` for the campaign.
+  assert.equal(authorization.authorized, true, authorization.errors.join(', '));
+  assert.deepEqual(authorization.not_ready, [
+    { repository: 'stranske/Unfinished', status: 'checks_failed' },
+  ]);
+  assert.deepEqual(authorization.not_delivered, []);
+  for (const result of report.results.slice(0, expectedCanaries.length)) {
+    assert.equal(campaignAuthorizationAllowsMerge({ authorization, result }), true, result.repo);
+  }
+  assert.equal(
+    campaignAuthorizationAllowsMerge({ authorization, result: report.results.at(-1) }),
+    false,
+  );
+  const summary = formatCampaignCommitSummary({ report, authorization, expectedRepositories });
+  assert.match(summary, /drainable now 3\/4/);
+  assert.match(summary, /not ready 1/);
+  assert.match(summary, /stranske\/Unfinished: checks_failed/);
+  // The maint-71 log line must prove authorization and the not_ready list together.
+  assert.equal(
+    formatCampaignAuthorizationLogLine(authorization),
+    'Authorized exact-head fleet commit for plan-abc; not_ready=stranske/Unfinished=checks_failed',
+  );
+  assert.match(
+    formatCampaignAuthorizationLogLine({ authorized: false, errors: ['held'], not_ready: [] }),
+    /^Fleet commit remains held: held; not_ready=none$/,
+  );
+  // Deliberate break: an unfinished canary must hold the fleet commit.
+  report.results[0].status = 'checks_failed';
+  assert.equal(buildCampaignCommitAuthorization({
+    report, expectedRepositories, expectedCanaries, planId, sourceCommit,
+  }).authorized, false);
+});
+
+test('a red or unsealed canary holds all canaries', () => {
+  const inputs = campaignWithOneUnfinishedDelivery();
+  const canaries = inputs.report.results.slice(0, 3);
+  for (const status of ['checks_failed', 'delivery_review_not_started', 'consumer_actions_disabled']) {
+    canaries[0].status = status;
+    const authorization = buildCampaignCommitAuthorization(inputs);
+    assert.equal(authorization.authorized, false, status);
+    for (const result of canaries) {
+      assert.equal(campaignAuthorizationAllowsMerge({ authorization, result }), false, result.repo);
+    }
+  }
+});
+
+test('missing delivery evidence holds the canaries', () => {
+  const inputs = campaignWithOneUnfinishedDelivery();
+  const { results } = inputs.report;
+  const unfinished = results.pop();
+  for (const result of [
+    { ...unfinished, pr: undefined, status: 'target_missing' },
+    { ...unfinished, status: 'stale_closed' },
+    { ...unfinished, plan_id: 'another-plan' },
+  ]) {
+    results.push(result);
+    const authorization = buildCampaignCommitAuthorization(inputs);
+    assert.equal(authorization.authorized, false);
+    assert.match(authorization.errors.join(', '), /stranske\/Unfinished: campaign is not prepared/);
+    results.pop();
+  }
+});
+
 test('campaign commit summary pairs prepared and drainable counts from the exact roster', () => {
   const expectedRepositories = [
     'stranske/Travel', 'stranske/Trend', 'stranske/AlreadyMerged', 'stranske/NoChange',
@@ -521,6 +657,151 @@ test('campaign commit summary pairs prepared and drainable counts from the exact
   assert.match(summarize(expectedRepositories.slice(1)), /registered roster mismatch/);
   report.results = report.results.map(row => ({ ...row, pr: undefined, status: 'campaign_no_change_verified' }));
   assert.match(summarize(), /awaiting merge 0\/4, drainable now 0\/4, already merged 0, verified no change 4/);
+});
+
+test('campaign authorization excludes a consumer with Actions disabled and names it', () => {
+  const expectedRepositories = ['stranske/Travel', 'stranske/Disabled'];
+  const prepared = { owner: 'stranske', repo: 'Travel', pr: 11, branch: 'sync/workflows-delivery',
+    head_sha: 'head-11', delivery_generation: 'generation-11', status: 'campaign_prepared',
+    plan_id: 'plan-abc', source_commit: 'source-abc' };
+  const build = (other) => {
+    const report = { inputs: { sync_hash: 'campaign', registered_repos: expectedRepositories },
+      results: [prepared, other] };
+    const authorization = buildCampaignCommitAuthorization({
+      report, expectedRepositories, planId: 'plan-abc', sourceCommit: 'source-abc',
+    });
+    return { authorization,
+      summary: formatCampaignCommitSummary({ report, authorization, expectedRepositories }) };
+  };
+  const disabled = build({ owner: 'stranske', repo: 'Disabled', status: 'consumer_actions_disabled',
+    error: 'GitHub Actions is disabled for stranske/Disabled' });
+  assert.equal(disabled.authorization.authorized, true, disabled.authorization.errors.join(', '));
+  assert.deepEqual(disabled.authorization.rows.map((row) => row.repository), ['stranske/Travel']);
+  assert.deepEqual(disabled.authorization.not_delivered,
+    [{ repository: 'stranske/Disabled', reason: 'consumer_actions_disabled' }]);
+  assert.equal(hasCampaignCommitAuthorization(disabled.authorization), true);
+  assert.match(disabled.summary, /drainable now 1\/2, already merged 0, verified no change 0, not delivered 1/);
+  assert.match(disabled.summary, /stranske\/Disabled: not delivered \(consumer_actions_disabled\)/);
+
+  const errored = build({ owner: 'stranske', repo: 'Disabled', status: 'error',
+    error: 'HttpError: Resource not accessible by personal access token' });
+  assert.equal(errored.authorization.authorized, false);
+  assert.deepEqual(errored.authorization.not_delivered, []);
+  assert.match(errored.authorization.errors.join(','), /stranske\/Disabled: campaign is not prepared \(error\)/);
+  assert.match(errored.summary, /drainable now 0\/2/);
+  assert.match(errored.summary, /- stranske\/Disabled: error; owner=maint-71/);
+});
+
+test('campaign authorization authorizes sealed canaries while a delivery has repo-local checks_failed', () => {
+  const planId = 'sha256:6415-plan';
+  const sourceCommit = 'a'.repeat(40);
+  const expectedRepositories = [
+    'stranske/Portable-Alpha-Extension-Model',
+    'stranske/Travel-Plan-Permission',
+    'stranske/trip-planner',
+    'stranske/Ready',
+    'stranske/Pension-Data',
+  ];
+  const prepared = (repo, pr, head) => ({
+    owner: 'stranske', repo, pr, branch: 'sync/workflows-candidate', head_sha: head,
+    delivery_generation: '6415gen', plan_id: planId, source_commit: sourceCommit,
+    status: 'campaign_prepared',
+  });
+  const report = {
+    inputs: { sync_hash: 'campaign', registered_repos: expectedRepositories },
+    results: [
+      prepared('Portable-Alpha-Extension-Model', 2493, 'b'.repeat(40)),
+      prepared('Travel-Plan-Permission', 1739, 'c'.repeat(40)),
+      prepared('trip-planner', 2024, 'e'.repeat(40)),
+      {
+        owner: 'stranske', repo: 'Ready', pr: 677, branch: 'sync/workflows-delivery',
+        head_sha: 'd'.repeat(40), delivery_generation: '6415gen', plan_id: planId,
+        source_commit: sourceCommit, status: 'merged',
+      },
+      {
+        owner: 'stranske', repo: 'Pension-Data', pr: 1026, branch: 'sync/workflows-delivery',
+        head_sha: 'f'.repeat(40), delivery_generation: '6415gen', plan_id: planId,
+        source_commit: sourceCommit, status: 'checks_failed', check_state: 'checks_failed',
+        delivery_disposition: 'repo-local-failure', blocker_owner: 'repo',
+        next_command: 'repair-required-checks',
+      },
+    ],
+  };
+  const authorization = buildCampaignCommitAuthorization({
+    report, expectedRepositories, planId, sourceCommit,
+  });
+  assert.equal(authorization.authorized, true, authorization.errors.join(', '));
+  assert.deepEqual(authorization.not_delivered, [
+    { repository: 'stranske/Pension-Data', reason: 'delivery_checks_failed' },
+  ]);
+  assert.match(
+    formatCampaignCommitSummary({ report, authorization, expectedRepositories }),
+    /stranske\/Pension-Data: not delivered \(delivery_checks_failed\)/,
+  );
+});
+
+test('campaign authorization still blocks shared-source delivery checks_failed', () => {
+  const planId = 'plan-abc';
+  const sourceCommit = 'source-abc';
+  const expectedRepositories = ['stranske/Travel', 'stranske/Orchestrator'];
+  const report = {
+    inputs: { sync_hash: 'campaign' },
+    results: [
+      {
+        owner: 'stranske', repo: 'Travel', pr: 11, branch: 'sync/workflows-candidate',
+        head_sha: 'head-11', delivery_generation: 'generation-11', plan_id: planId,
+        source_commit: sourceCommit, status: 'campaign_prepared',
+      },
+      {
+        owner: 'stranske', repo: 'Orchestrator', pr: 99, branch: 'sync/workflows-delivery',
+        head_sha: 'head-99', delivery_generation: 'generation-99', plan_id: planId,
+        source_commit: sourceCommit, status: 'checks_failed',
+        delivery_disposition: 'shared-source-failure', blocker_owner: 'source',
+        next_command: 'repair-shared-source-and-redeliver', failure_scope: 'shared-source',
+      },
+    ],
+  };
+  const authorization = buildCampaignCommitAuthorization({
+    report, expectedRepositories, planId, sourceCommit,
+  });
+  assert.equal(authorization.authorized, false);
+  assert.match(authorization.errors.join(','), /Orchestrator: campaign is not prepared \(checks_failed\)/);
+});
+
+test('campaign authorization does not defer final exact-head check-failed without repo-local evidence', () => {
+  const planId = 'plan-abc';
+  const sourceCommit = 'source-abc';
+  const expectedRepositories = ['stranske/Travel', 'stranske/Orchestrator'];
+  const build = (deliveryRow) => {
+    const report = {
+      inputs: { sync_hash: 'campaign' },
+      results: [
+        {
+          owner: 'stranske', repo: 'Travel', pr: 11, branch: 'sync/workflows-candidate',
+          head_sha: 'head-11', delivery_generation: 'generation-11', plan_id: planId,
+          source_commit: sourceCommit, status: 'campaign_prepared',
+        },
+        deliveryRow,
+      ],
+    };
+    return buildCampaignCommitAuthorization({
+      report, expectedRepositories, planId, sourceCommit,
+    });
+  };
+  const maint71FinalGateRow = {
+    owner: 'stranske', repo: 'Orchestrator', pr: 99, branch: 'sync/workflows-delivery',
+    head_sha: 'head-99', delivery_generation: 'generation-99', plan_id: planId,
+    source_commit: sourceCommit, status: 'checks_failed',
+    delivery_disposition: 'check-failed', blocker_owner: 'consumer',
+    next_command: 'repair-failing-gate',
+  };
+  assert.equal(build(maint71FinalGateRow).authorized, false);
+
+  const scopedSharedSource = {
+    ...maint71FinalGateRow,
+    failure_scope: 'shared-source',
+  };
+  assert.equal(build(scopedSharedSource).authorized, false);
 });
 
 test('hasCampaignCommitAuthorization rejects empty or partial authorization payloads', () => {
@@ -2589,7 +2870,7 @@ test('manifest source resolution maps files inside root-owned and template-owned
 workflows:
   - source: .github/workflows/pr-00-gate.yml
 scripts:
-  - source: overrides/pr46-legacy
+  - source: overrides/sample-pilot
     source_tree: template
     target: .github/workflows
     is_directory: true

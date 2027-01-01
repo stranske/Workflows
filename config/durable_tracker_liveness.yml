@@ -6,10 +6,6 @@ trackers:
     repo: stranske/Workflows
     max_age_hours: 336
   - workflow: agents-weekly-metrics.yml
-    issue: 499
-    repo: stranske/Counter_Risk
-    max_age_hours: 336
-  - workflow: agents-weekly-metrics.yml
     issue: 330
     repo: stranske/Inv-Man-Intake
     max_age_hours: 336
@@ -57,3 +53,4 @@ execution_liveness:
     issue: 3249
     max_age_hours: 48
     require_step: Compare consumer repos to templates
+    completed_step: Record completed comparison
