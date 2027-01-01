@@ -436,12 +436,18 @@ def _log_text_by_step_time(
         return None
 
     if failed_idx + 1 < len(steps):
-        next_started = str(steps[failed_idx + 1].get("started_at") or "")[:_SECOND_LENGTH]
-        if started < next_started <= completed:
-            # The next step can announce itself in the failed step's final second.
-            # Stop at the first header in that second, keeping any output before it.
+        next_step = steps[failed_idx + 1]
+        next_started = str(next_step.get("started_at") or "")[:_SECOND_LENGTH]
+        if started <= next_started <= completed and str(next_step.get("name")).startswith(
+            "Upload "
+        ):
+            # Inner steps of a failed composite can also announce themselves in this
+            # second. Match the upload action's header before cutting off its output.
             for index, block in enumerate(blocks):
-                if block[0][0] == next_started:
+                second, header = block[0]
+                if second == next_started and _clean_log_line(header).startswith(
+                    "##[group]Run actions/upload-artifact@"
+                ):
                     blocks = blocks[:index]
                     break
 

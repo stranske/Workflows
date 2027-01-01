@@ -496,6 +496,24 @@ def test_alarm_excludes_upload_started_in_unannounced_clones_completion_second(
     assert "HTTP 503" not in desc.failure_details_markdown
 
 
+def test_excerpt_preserves_composite_inner_step_in_upload_start_second() -> None:
+    log = """\
+2026-12-27T20:47:26.0000000Z ##[group]Run ./.github/actions/setup-api-client
+2026-12-27T20:47:26.1000000Z ##[endgroup]
+2026-12-27T20:47:28.1000000Z ##[group]Run actions/github-script@v9
+2026-12-27T20:47:28.2000000Z ##[endgroup]
+2026-12-27T20:47:28.3000000Z ##[error]Unhandled error: HttpError: API rate limit exceeded
+2026-12-27T20:47:28.7000000Z ##[group]Run actions/upload-artifact@v7
+2026-12-27T20:47:28.8000000Z ##[endgroup]
+2026-12-27T20:47:29.1000000Z ##[error]Failed to upload artifact: HTTP 503
+"""
+    steps = [
+        _step("Setup promotion health API client", "failure", "26", "28"),
+        _step("Upload sync run report", "failure", "28", "29"),
+    ]
+    assert _excerpt(steps, log) == ("Unhandled error: HttpError: API rate limit exceeded",)
+
+
 def test_unattributable_failure_is_unreadable_not_another_steps_error() -> None:
     """Report an unreadable cause when the log does not show the named step's error."""
     untimed = [
