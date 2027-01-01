@@ -92,7 +92,8 @@ test('isSecondaryRateLimitError recognizes HTTP 429 secondary throttling while k
   assert.equal(isSecondaryRateLimitError(permission403WithQuota), false);
 });
 
-test('withRetry retries HTTP 429 secondary throttling instead of failing fast', async () => {
+test('withRetry retries HTTP 429 secondary throttling instead of failing fast', async (t) => {
+  t.mock.method(globalThis, 'setTimeout', (callback) => callback());
   const os = require('node:os');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'secondary-429-test-'));
   const incidentLogPath = path.join(tmpDir, 'incidents.ndjson');
@@ -156,6 +157,56 @@ test('withRetry retries HTTP 429 secondary throttling instead of failing fast', 
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('withRetry uses Retry-After as the minimum delay for secondary HTTP 429', async (t) => {
+  const now = Date.UTC(2027, 0, 1);
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(Math, 'random', () => 0.5);
+  const delays = [];
+  t.mock.method(globalThis, 'setTimeout', (callback, delay) => {
+    delays.push(delay);
+    callback();
+  });
+
+  const cases = [
+    { header: '60', delay: 60_000 },
+    { header: new Date(now + 45_000).toUTCString(), delay: 45_000 },
+    { header: '1', delay: 2_300 },
+  ];
+  for (const { header, delay } of cases) {
+    let calls = 0;
+    const result = await withRetry(async () => {
+      if (++calls === 1) {
+        throw Object.assign(new Error('Too Many Requests'), {
+          response: { status: 429, headers: { 'Retry-After': header } },
+        });
+      }
+      return 'recovered';
+    }, { maxRetries: 1 });
+
+    assert.equal(result, 'recovered');
+    assert.equal(calls, 2);
+    assert.equal(delays.pop(), delay, `Retry-After: ${header}`);
+  }
+});
+
+test('withRetry stops when secondary HTTP 429 Retry-After exceeds maxDelay', async (t) => {
+  const error = Object.assign(new Error('Too Many Requests'), {
+    response: { status: 429, headers: { 'retry-after': '60' } },
+  });
+  const sleep = t.mock.method(globalThis, 'setTimeout', (callback) => callback());
+  const onRetry = t.mock.fn();
+  let calls = 0;
+
+  await assert.rejects(withRetry(async () => {
+    calls += 1;
+    throw error;
+  }, { maxRetries: 2, maxDelay: 59_999, onRetry }), (thrown) => thrown === error);
+
+  assert.equal(calls, 1);
+  assert.equal(sleep.mock.callCount(), 0);
+  assert.equal(onRetry.mock.callCount(), 0);
 });
 
 test('GraphQL quota errors rotate but permission errors do not', () => {
