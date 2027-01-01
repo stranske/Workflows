@@ -1452,6 +1452,14 @@ Other scoped consumer exceptions do not imply a custom Gate:
   It still receives the managed `.github/renovate.json`; its
   `jsonschema<4.23.0` exception is centralized in `renovate-presets/fleet.json`
   with a repository-scoped package rule.
+- `Manager-Database` and `Manager-Diagnostics` skip
+  `.github/workflows/agents-gate-pending.yml`, which posts a pending `Gate / gate`
+  until the Gate reports. A placeholder written in the same moment as the verdict
+  hides it until `pr-00-gate-fork-status.yml` publishes the verdict again.
+  `Manager-Database` has no such workflow, and the create-only copy in
+  `Manager-Diagnostics` skips the repository's own pull requests, so the pending
+  status would stay. End an exception once the repository has a publisher that
+  covers its own pull requests.
 
 Other files listed in the sync manifest continue to sync normally; these
 exceptions are limited to the named repositories and files.
