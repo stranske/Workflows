@@ -1342,12 +1342,14 @@ def _count_direct_body_assertions(node: ast.AST) -> int:
     if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return 0
     count = 0
-    for child in node.body:
+    pending: list[ast.AST] = list(node.body)
+    while pending:
+        child = pending.pop()
+        # A nested function may never run, wherever it is defined.
         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-        for sub in ast.walk(child):
-            if _is_assertion_check(sub):
-                count += 1
+        count += _is_assertion_check(child)
+        pending.extend(ast.iter_child_nodes(child))
     return count
 
 

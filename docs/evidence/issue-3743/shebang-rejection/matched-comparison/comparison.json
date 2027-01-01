@@ -1,8 +1,8 @@
 {
-  "baseline_nodes": 403,
-  "candidate_nodes": 411,
-  "baseline_pass": 403,
-  "candidate_pass": 411,
+  "baseline_nodes": 413,
+  "candidate_nodes": 421,
+  "baseline_pass": 413,
+  "candidate_pass": 421,
   "added_nodes": [
     [
       "tests.scripts.test_check_deliberate_break_shebang_rejection",
@@ -52,26 +52,26 @@
   "universes_identical": true,
   "universes": {
     "scripts/check_deliberate_break.py": {
-      "baseline_statements": 1042,
-      "candidate_statements": 1042,
-      "baseline_branches": 512,
-      "candidate_branches": 512,
-      "statement_universe": 1042,
-      "candidate_statement_universe": 1042,
-      "branch_universe": 512,
-      "candidate_branch_universe": 512,
+      "baseline_statements": 1043,
+      "candidate_statements": 1043,
+      "baseline_branches": 508,
+      "candidate_branches": 508,
+      "statement_universe": 1043,
+      "candidate_statement_universe": 1043,
+      "branch_universe": 508,
+      "candidate_branch_universe": 508,
       "statements_identical": true,
       "branches_identical": true
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "baseline_statements": 1042,
-      "candidate_statements": 1042,
-      "baseline_branches": 512,
-      "candidate_branches": 512,
-      "statement_universe": 1042,
-      "candidate_statement_universe": 1042,
-      "branch_universe": 512,
-      "candidate_branch_universe": 512,
+      "baseline_statements": 1043,
+      "candidate_statements": 1043,
+      "baseline_branches": 508,
+      "candidate_branches": 508,
+      "statement_universe": 1043,
+      "candidate_statement_universe": 1043,
+      "branch_universe": 508,
+      "candidate_branch_universe": 508,
       "statements_identical": true,
       "branches_identical": true
     }
@@ -125,35 +125,35 @@
     }
   },
   "baseline_totals": {
-    "covered_lines": 1629,
-    "num_statements": 2084,
-    "percent_covered": 75.22522522522523,
+    "covered_lines": 1630,
+    "num_statements": 2086,
+    "percent_covered": 75.20954223081883,
     "percent_covered_display": "75",
-    "missing_lines": 455,
+    "missing_lines": 456,
     "excluded_lines": 0,
-    "percent_statements_covered": 78.16698656429942,
+    "percent_statements_covered": 78.13998082454458,
     "percent_statements_covered_display": "78",
-    "num_branches": 1024,
-    "num_partial_branches": 119,
-    "covered_branches": 709,
-    "missing_branches": 315,
-    "percent_branches_covered": 69.23828125,
+    "num_branches": 1016,
+    "num_partial_branches": 121,
+    "covered_branches": 703,
+    "missing_branches": 313,
+    "percent_branches_covered": 69.19291338582677,
     "percent_branches_covered_display": "69"
   },
   "candidate_totals": {
-    "covered_lines": 1637,
-    "num_statements": 2084,
-    "percent_covered": 75.64350064350064,
+    "covered_lines": 1638,
+    "num_statements": 2086,
+    "percent_covered": 75.62862669245648,
     "percent_covered_display": "76",
-    "missing_lines": 447,
+    "missing_lines": 448,
     "excluded_lines": 0,
-    "percent_statements_covered": 78.55086372360844,
+    "percent_statements_covered": 78.52348993288591,
     "percent_statements_covered_display": "79",
-    "num_branches": 1024,
-    "num_partial_branches": 116,
-    "covered_branches": 714,
-    "missing_branches": 310,
-    "percent_branches_covered": 69.7265625,
+    "num_branches": 1016,
+    "num_partial_branches": 118,
+    "covered_branches": 708,
+    "missing_branches": 308,
+    "percent_branches_covered": 69.68503937007874,
     "percent_branches_covered_display": "70"
   },
   "expected_added_nodes": [
@@ -375,6 +375,56 @@
       [
         "tests.scripts.test_check_deliberate_break",
         "test_assertion_tamper_is_flagged",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_assertions_moved_into_a_function_defined_inside_a_block_are_not_counted[async def-for item in items:]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_assertions_moved_into_a_function_defined_inside_a_block_are_not_counted[async def-if enabled:]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_assertions_moved_into_a_function_defined_inside_a_block_are_not_counted[async def-match value:]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_assertions_moved_into_a_function_defined_inside_a_block_are_not_counted[async def-try:]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_assertions_moved_into_a_function_defined_inside_a_block_are_not_counted[async def-with context():]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_assertions_moved_into_a_function_defined_inside_a_block_are_not_counted[def-for item in items:]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_assertions_moved_into_a_function_defined_inside_a_block_are_not_counted[def-if enabled:]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_assertions_moved_into_a_function_defined_inside_a_block_are_not_counted[def-match value:]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_assertions_moved_into_a_function_defined_inside_a_block_are_not_counted[def-try:]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_assertions_moved_into_a_function_defined_inside_a_block_are_not_counted[def-with context():]",
         "passed"
       ],
       [
@@ -2392,6 +2442,56 @@
       [
         "tests.scripts.test_check_deliberate_break",
         "test_assertion_tamper_is_flagged",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_assertions_moved_into_a_function_defined_inside_a_block_are_not_counted[async def-for item in items:]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_assertions_moved_into_a_function_defined_inside_a_block_are_not_counted[async def-if enabled:]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_assertions_moved_into_a_function_defined_inside_a_block_are_not_counted[async def-match value:]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_assertions_moved_into_a_function_defined_inside_a_block_are_not_counted[async def-try:]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_assertions_moved_into_a_function_defined_inside_a_block_are_not_counted[async def-with context():]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_assertions_moved_into_a_function_defined_inside_a_block_are_not_counted[def-for item in items:]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_assertions_moved_into_a_function_defined_inside_a_block_are_not_counted[def-if enabled:]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_assertions_moved_into_a_function_defined_inside_a_block_are_not_counted[def-match value:]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_assertions_moved_into_a_function_defined_inside_a_block_are_not_counted[def-try:]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_assertions_moved_into_a_function_defined_inside_a_block_are_not_counted[def-with context():]",
         "passed"
       ],
       [

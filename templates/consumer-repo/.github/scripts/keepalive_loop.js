@@ -433,17 +433,18 @@ function mergePushRefusedBlocksHead(completion, headSha) {
 
 const WORKFLOW_CONFLICT_PREFIX = '.github/workflows/';
 
-/** True when `main` changed a workflow file since the PR merge base. */
+/** True when the PR's base branch changed a workflow file since the PR merge base. */
 async function mainChangedWorkflowFilesSinceMergeBase(github, context, pr) {
   if (!github?.rest?.repos?.compareCommits || !pr?.head?.sha) return false;
-  let defaultBranch = pr.base?.repo?.default_branch || context.payload?.repository?.default_branch;
-  if (!defaultBranch) {
+  let baseBranch = pr.base?.ref || pr.base?.repo?.default_branch
+    || context.payload?.repository?.default_branch;
+  if (!baseBranch) {
     try {
       const { data: repo } = await github.rest.repos.get({
         owner: context.repo.owner,
         repo: context.repo.repo,
       });
-      defaultBranch = repo.default_branch;
+      baseBranch = repo.default_branch;
     } catch {
       return false;
     }
@@ -453,17 +454,17 @@ async function mainChangedWorkflowFilesSinceMergeBase(github, context, pr) {
       owner: context.repo.owner,
       repo: context.repo.repo,
       base: pr.head.sha,
-      head: defaultBranch,
+      head: baseBranch,
     });
     const mergeBase = span.merge_base_commit?.sha;
     if (!mergeBase) return false;
-    const { data: onMain } = await github.rest.repos.compareCommits({
+    const { data: onBase } = await github.rest.repos.compareCommits({
       owner: context.repo.owner,
       repo: context.repo.repo,
       base: mergeBase,
-      head: defaultBranch,
+      head: baseBranch,
     });
-    return (onMain.files || []).some((file) => String(file.filename || '')
+    return (onBase.files || []).some((file) => String(file.filename || '')
       .startsWith(WORKFLOW_CONFLICT_PREFIX));
   } catch {
     return false;
@@ -4322,7 +4323,7 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
         reason = 'workflow-merge-push-refused';
       } else if (await mainChangedWorkflowFilesSinceMergeBase(github, context, pr)) {
         core?.info?.(
-          'Main changed workflow files since the merge base; handing conflict resolution to a local agent.',
+          'The base branch changed workflow files since the merge base; handing conflict resolution to a local agent.',
         );
         action = 'skip';
         reason = 'main-workflow-conflict-handoff';
@@ -5095,10 +5096,11 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       const liveTasksCompletedSinceLastRound =
         liveCompletionDelta > 0 ? liveCompletionDelta : 0;
       const prevRounds = toNumber(previousState?.rounds_without_task_completion, 0);
-      const agentRoundFinished =
-        AGENT_EXECUTION_ACTIONS.has(action) &&
-        runResult &&
-        !['skipped', 'cancelled'].includes(runResult);
+      const agentRoundFinished = agentRoundRanForZeroActivity({
+        action,
+        runResult,
+        agentExecutionStarted,
+      });
       const recalculated = liveTasksCompletedSinceLastRound > 0
         ? 0
         : agentRoundFinished

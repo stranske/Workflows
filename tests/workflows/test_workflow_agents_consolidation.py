@@ -1724,3 +1724,13 @@ def test_langchain_workflows_do_not_depend_on_optional_extra_declarations():
             assert "tomllib.loads" in text
             assert '"project" in data or "build-system" in data' in text
             assert "Missing canonical tools/requirements-llm.txt" in text
+
+
+def test_blocker_report_renders_after_every_gate_result_with_read_access() -> None:
+    path = Path("templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml")
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+    job = workflow["jobs"]["publish-gate-blocker"]
+    assert job["permissions"]["issues"] == "read"
+    assert job["permissions"]["statuses"] == "read"
+    render = next(step for step in job["steps"] if step.get("id") == "render")
+    assert render["if"] == "${{ steps.discover.outputs.head_sha != '' }}"

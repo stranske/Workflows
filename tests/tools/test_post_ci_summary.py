@@ -1657,3 +1657,89 @@ def test_failing_test_text_stops_at_the_pytest_summary(log_name: str) -> None:
     assert "Publish test results" not in rendered
     assert "unrelated step" not in rendered
     assert "##[" not in rendered
+
+
+def test_failing_test_ids_keep_parameter_labels_with_spaces() -> None:
+    log = "\n".join(
+        [
+            "FAILED tests/test_a.py::test_value[a b] - AssertionError: x[1] - y",
+            "FAILED tests/test_a.py::test_value[a c] - assert 1 == 2",
+            "FAILED tests/test_a.py::test_list[[1, 2]]",
+            "FAILED tests/test_a.py::TestThing::test_plain - ValueError",
+            "FAILED tests/test_b.py - ImportError",
+        ]
+    )
+    assert [test_id for test_id, _ in post_ci_summary._iter_pytest_failures(log)] == [
+        "tests/test_a.py::test_value[a b]",
+        "tests/test_a.py::test_value[a c]",
+        "tests/test_a.py::test_list[[1, 2]]",
+        "tests/test_a.py::TestThing::test_plain",
+        "tests/test_b.py",
+    ]
+
+
+def test_root_level_files_named_in_errors_are_reported_without_guessing() -> None:
+    files = ["planner.py", "pyproject.toml", "src/app/planner.py", "src/app/views.py"]
+
+    def named(error: str) -> list[str]:
+        return post_ci_summary._pr_files_named_in_errors([error], files)
+
+    assert named("planner.py:10: error") == ["planner.py"]
+    assert named("invalid key in pyproject.toml") == ["pyproject.toml"]
+    assert named("/home/runner/work/repo/repo/planner.py:3") == ["planner.py"]
+    assert named("/home/runner/work/repo/repo/src/app/planner.py:3") == ["src/app/planner.py"]
+    assert named("app/views.py:3") == ["src/app/views.py"]
+    # Another file with a similar name, or the same name in another folder, is not this file.
+    assert named("trip_planner.py lib/trip_planner.py lib/planner.py") == []
+
+
+def test_blocker_comment_after_a_passing_gate_lists_only_what_still_blocks() -> None:
+    def comment(merge_state: str, *checks: dict[str, str], gate: str = "success") -> str:
+        return post_ci_summary.build_blocker_comment(
+            runs=[],
+            check_runs=checks,
+            mergeable={"mergeable_state": merge_state, "base_ref": "main"},
+            gate_verdict={"state": gate, "description": "Gate"},
+        )
+
+    failed = {"name": "Security scan", "status": "completed", "conclusion": "failure"}
+    waiting = {"name": "Verifier", "status": "queued", "conclusion": ""}
+
+    assert "Check **Security scan** is failure" in comment("blocked", failed)
+    assert "The branch conflicts with `main`" in comment("dirty")
+    # GitHub allows this merge, so a failed optional check does not block it.
+    assert comment("unstable", failed) == ""
+    # Nothing would remove this line when the check finishes.
+    assert comment("blocked", waiting) == ""
+    assert "Check **Verifier** is queued" in comment("blocked", waiting, gate="failure")
+
+
+@pytest.mark.parametrize("source", ["check_runs", "commit_statuses", "jobs"])
+def test_waiting_checks_from_every_source_are_dropped_after_a_passing_gate(source: str) -> None:
+    def comment(gate: str) -> str:
+        names = {"Verifier": ("queued", ""), "Security scan": ("completed", "failure")}
+        checks = [
+            {"name": name, "status": status, "conclusion": conclusion}
+            for name, (status, conclusion) in names.items()
+        ]
+        inputs: dict[str, list[dict[str, object]]] = {
+            "check_runs": list(checks),
+            "commit_statuses": [
+                {"context": "Verifier", "state": "pending"},
+                {"context": "Security scan", "state": "failure"},
+            ],
+            "jobs": list(checks),
+        }
+        return post_ci_summary.build_blocker_comment(
+            runs=[{"jobs": inputs["jobs"]}] if source == "jobs" else [],
+            check_runs=inputs["check_runs"] if source == "check_runs" else None,
+            commit_statuses=inputs["commit_statuses"] if source == "commit_statuses" else None,
+            mergeable={"mergeable_state": "blocked", "base_ref": "main"},
+            gate_verdict={"state": gate, "description": "Gate"},
+        )
+
+    passed, failed = comment("success"), comment("failure")
+    assert "Security scan" in passed
+    assert "Verifier" not in passed
+    assert "Security scan" in failed
+    assert "Verifier" in failed

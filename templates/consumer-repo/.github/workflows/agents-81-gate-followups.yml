@@ -76,7 +76,9 @@ jobs:
       actions: read
       checks: read
       contents: read
+      issues: read
       pull-requests: write
+      statuses: read
     env:
       SERVICE_BOT_PAT: ${{ secrets.SERVICE_BOT_PAT }}
       ACTIONS_BOT_PAT: ${{ secrets.ACTIONS_BOT_PAT }}
@@ -140,7 +142,8 @@ jobs:
             await prepareGateBlockerPublish({ github, context, core });
 
       - name: Render gate blocker comment
-        if: ${{ steps.discover.outputs.gate_blocker_green != 'true' && steps.discover.outputs.head_sha != '' }}
+        # Also after a passing Gate: a conflict or another failed check can still block the merge.
+        if: ${{ steps.discover.outputs.head_sha != '' }}
         id: render
         env:
           BLOCKER_ONLY: 'true'

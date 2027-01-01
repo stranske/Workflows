@@ -1,78 +1,78 @@
 {
   "README.md": {
-    "sha256": "e314246e62ed6b3b908f37f2378490c77c422e35609e49b961932546c5c5be12",
-    "bytes": 1184
+    "sha256": "9381c0ae19cb5f4ea8bcb48fcee2bbbff1cdcee5b2fd79cdfb37b85f90ec8e7c",
+    "bytes": 1165
   },
   "baseline-command.json": {
-    "sha256": "d04a08ca7cfde799b7c3dd05b55760dd194ecf327ead1efb1af40feb7364a028",
-    "bytes": 1531
+    "sha256": "b7cb4f3566c7824d1c0ee8ef60f2642ced003a9254cda80ccc7511cf9cb8a897",
+    "bytes": 1528
   },
   "baseline-command.stderr": {
     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "bytes": 0
   },
   "baseline-command.stdout": {
-    "sha256": "21c8a623a30f8b4579df4494b0d6c9e479a3f2ed6938ef2443bc1e8dcb6be976",
+    "sha256": "5cfd11b06e85c54a2a2027043cc3787bd29476b35d260aa55dbce3357b55a725",
     "bytes": 512
   },
   "baseline-json-command.json": {
-    "sha256": "3cd0e3f01340e620063d3f7bb038c270ba2e89b1cbb7cd4fa96af6e7fb177c51",
-    "bytes": 635
+    "sha256": "ee3e8c686227596bfc7c8324c0983df9fe2598253c25d549f4e472f99ea89ba9",
+    "bytes": 632
   },
   "baseline-json-command.stderr": {
-    "sha256": "d59e765654357a9db24b5b9ac7d44173b6ef02f94599e3239742487c45e946a5",
-    "bytes": 154
+    "sha256": "fa778910a79aaf3d52f886ee2f9d08f60781ad4de40243de76712694c7e9db4c",
+    "bytes": 151
   },
   "baseline-json-command.stdout": {
     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "bytes": 0
   },
   "baseline.json": {
-    "sha256": "7a783a5cbf15caa3be7a68f7440cfe5c79d6f45953cbbcce97f706c1ace62ac3",
-    "bytes": 166215
+    "sha256": "29ad11b27893bca11c06da7e340b887a45f4a5ebe9bf2978c349dd1b60f16244",
+    "bytes": 165973
   },
   "baseline.xml": {
-    "sha256": "eaf679887cf0e6ec858494ac3ad511bd065a27905ca84c7305a22be4e4a39338",
-    "bytes": 64014
+    "sha256": "61bcd19326515ec8b0221e9460d01a11b31442e1eb9f314f83e2438c2ea8bc42",
+    "bytes": 65853
   },
   "candidate-command.json": {
-    "sha256": "2901234b3b1e535ecd23431d8c1573796f33ab182735ea387a028ee8b85ed677",
-    "bytes": 1602
+    "sha256": "3e2fc880bc2feaa41ccd687068f80ea114c4ee20dc325ad4c5a492cd9fac0a7d",
+    "bytes": 1600
   },
   "candidate-command.stderr": {
     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "bytes": 0
   },
   "candidate-command.stdout": {
-    "sha256": "2c42e4acdfd5cb852cd7a71f5a49d91a4ffd75f94220f77912d3743139e81e3e",
+    "sha256": "d7d7051121252920dc14955b8c7704c6f5b29097a77b0eceda5bf2d24129ac25",
     "bytes": 512
   },
   "candidate-json-command.json": {
-    "sha256": "8988aae58ff9da595a0f73c036467500becda060b491a5b114600f1615f0c407",
-    "bytes": 637
+    "sha256": "e4d917fbe49ca195609f13dbf1f564ad3ba97f15c6f4fa4fb361cac54d032bb6",
+    "bytes": 634
   },
   "candidate-json-command.stderr": {
-    "sha256": "e04fe8224b97ae919f6cefdc00418c9c99ff38250624054412fe7d355630c173",
-    "bytes": 155
+    "sha256": "2bb6b4a1caad302899af648f6a7a57ee297510980ab1a1a2c11da9a8fd2e3785",
+    "bytes": 152
   },
   "candidate-json-command.stdout": {
     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "bytes": 0
   },
   "candidate.json": {
-    "sha256": "1e3bb5585edca343311ef5a5a342e0f5999ca17d8bedba1ef2a793b389b567e3",
-    "bytes": 166198
+    "sha256": "990012e60f70a1aeef3e5fcc0292b03aa53ccb301fc2a0d4ee15e46dc7832180",
+    "bytes": 165960
   },
   "candidate.xml": {
-    "sha256": "515a6595696ba76eec2ffb9c5f90e1faba250a8997539aef5a9c2089eb322aa0",
-    "bytes": 65219
+    "sha256": "cf05ded013ba29bd97035461617f95d0bd2641e7d73407827130b2548bfede9c",
+    "bytes": 67059
   },
   "comparison.json": {
-    "sha256": "4b3a57c84ea8c51b2b476dcf168efedd09a9b5963367a1d8485f12a458ae6bfd",
-    "bytes": 143840
+    "sha256": "bfdc098785c588222956de8069d17d5bad5791640461f8ae7d8841e13266e5df",
+    "bytes": 147773
   },
   "input-bindings.json": {
-    "sha256": "4f258d11d1c4bf8ce7e71d9e46e16b1d7a1d92efd96f18d186c4b6758afeead2",
+    "sha256": "18e5b819011dc1c10359b5e6871265f44c833fb44f97de779dad6e09b86d2cc9",
     "bytes": 2899
   }
 }
