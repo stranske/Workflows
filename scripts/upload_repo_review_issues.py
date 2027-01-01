@@ -32,6 +32,7 @@ try:
     )
     from scripts.repo_review_publication.issue_quality import (
         issue_body_quality_errors,
+        markdown_section,
         review_evidence_trace_errors,
     )
 except ModuleNotFoundError:  # pragma: no cover - supports direct script execution.
@@ -43,6 +44,7 @@ except ModuleNotFoundError:  # pragma: no cover - supports direct script executi
         )
         from repo_review_publication.issue_quality import (  # type: ignore[no-redef]
             issue_body_quality_errors,
+            markdown_section,
             review_evidence_trace_errors,
         )
     except ModuleNotFoundError:  # pragma: no cover - module not available
@@ -51,6 +53,7 @@ except ModuleNotFoundError:  # pragma: no cover - supports direct script executi
         candidate_is_deadlock_derived = None
         candidate_priority = None
         issue_body_quality_errors = None
+        markdown_section = None
         review_evidence_trace_errors = None
 
 
@@ -95,6 +98,7 @@ ORCHESTRATOR_MIRROR = Path.home() / ".codex" / "orchestrator-mirror"
 DEFAULT_PRODUCT_SESSIONS_STATE = Path("docs/reports/repo-review/product-sessions.json")
 TOP_UP_ORIGIN_APPROVED = "approved_queue"
 TOP_UP_ORIGIN_SESSION = "product_session"
+PRODUCT_SESSION_SOURCE = "product-user-session"
 SESSION_TOP_UP_MAX_AGE_DAYS = 28
 
 SEMANTIC_DUPLICATE_LABEL = "repo-review-approved"
@@ -371,6 +375,17 @@ def duplicate_tokens(text: str) -> set[str]:
 
 
 def duplicate_text(issue: dict[str, Any]) -> str:
+    title = str(issue.get("title") or "")
+    body = str(issue.get("body") or "")
+    if issue.get("source") == PRODUCT_SESSION_SOURCE or PRODUCT_SESSION_SOURCE in issue_labels(
+        issue
+    ):
+        # The opening Scope paragraph is the confirmed fault statement in both the
+        # queue and GitHub. The rest includes instructions shared by every session item.
+        scope = markdown_section(body, "## Scope") if markdown_section is not None else ""
+        statement = re.split(r"\n\s*\n", scope, maxsplit=1)[0]
+        return f"{title}\n{statement}"
+
     trace = issue.get("review_evidence_trace") if isinstance(issue, dict) else None
     trace_text = ""
     if isinstance(trace, dict):
@@ -380,13 +395,7 @@ def duplicate_text(issue: dict[str, Any]) -> str:
             for value in [trace.get(key)]
             if value
         )
-    return "\n".join(
-        [
-            str(issue.get("title") or ""),
-            str(issue.get("body") or ""),
-            trace_text,
-        ]
-    )
+    return "\n".join([title, body, trace_text])
 
 
 def duplicate_similarity(candidate: dict[str, Any], existing: dict[str, Any]) -> float:
@@ -1062,14 +1071,14 @@ def upload_top_up_issues(
     try:
         from scripts.repo_review_publication.approval_ledger import (
             finding_id,
-            queue_item_for_identity,
-            record_top_up_filing,
+            prepare_top_up_filing,
+            record_prepared_top_up_filing,
         )
     except ModuleNotFoundError:  # pragma: no cover
         from repo_review_publication.approval_ledger import (  # type: ignore[no-redef]
             finding_id,
-            queue_item_for_identity,
-            record_top_up_filing,
+            prepare_top_up_filing,
+            record_prepared_top_up_filing,
         )
 
     target = int(top_up["target"])
@@ -1113,7 +1122,8 @@ def upload_top_up_issues(
         "semantic_reports": [],
     }
     pending: list[dict[str, Any]] = []
-    pending_meta: list[dict[str, Any]] = []
+    pending_filings: list[tuple[str, dict[str, Any]]] = []
+    labels_by_repo: dict[str, list[str]] = {}
     for notice in session_skip_notices or []:
         print(notice)
 
@@ -1130,9 +1140,10 @@ def upload_top_up_issues(
             1 for item in eligible if item.get("top_up_origin") == TOP_UP_ORIGIN_SESSION
         )
         selected_this_run: list[dict[str, Any]] = []
-        labels = sorted({label for issue in eligible for label in issue.get("labels", [])})
         if apply and slots:
-            ensure_labels(repo, labels, prefix)
+            labels_by_repo[repo] = sorted(
+                {label for issue in eligible for label in issue.get("labels", [])}
+            )
 
         for issue in eligible:
             title = str(issue["title"])
@@ -1174,19 +1185,21 @@ def upload_top_up_issues(
                 )
                 summary["semantic_reports"].append(report)
                 print(report)
-            identity = finding_id(repo, title)
-            source_path = Path(issue.get("top_up_source_path") or queue_path or "")
             if apply:
-                if source_path.is_file() and queue_item_for_identity(source_path, identity) is None:
-                    raise ValueError("Top-up filing does not match a queue item")
+                source_path = issue.get("top_up_source_path")
+                if source_path:
+                    identity = finding_id(repo, title)
+                    filing = prepare_top_up_filing(
+                        identity=identity,
+                        source_queue_path=Path(source_path),
+                        source_cycle=source_cycle,
+                        authority="repo-review top-up upload",
+                        source_origin=issue["top_up_origin"],
+                    )
+                    pending_filings.append((identity, filing))
+                elif ledger_path is not None:
+                    raise ValueError(f"Top-up filing requires a source queue for {repo}: {title}")
                 pending.append(issue)
-                pending_meta.append(
-                    {
-                        "identity": identity,
-                        "source_path": source_path,
-                        "source_origin": str(issue.get("top_up_origin") or TOP_UP_ORIGIN_APPROVED),
-                    }
-                )
             else:
                 summary["would_create"].append({"repo": repo, "title": title})
                 if not from_session:
@@ -1218,6 +1231,8 @@ def upload_top_up_issues(
         )
         summary["repo_lines"].append(line)
 
+    for repo, labels in labels_by_repo.items():
+        ensure_labels(repo, labels, prefix)
     if pending and apply:
         authored, receipt = author_issue_batch(
             pending, output_root=authoring_dir or Path("docs/reports/repo-review/prompt-authoring")
@@ -1226,16 +1241,10 @@ def upload_top_up_issues(
         for index, issue in enumerate(authored):
             url = create_issue(issue, prefix)
             summary["created"].append({"repo": issue["repo"], "title": issue["title"], "url": url})
-            meta = pending_meta[index]
             if ledger_path is not None:
-                record_top_up_filing(
-                    ledger_path,
-                    identity=meta["identity"],
-                    issue_url=url,
-                    source_queue_path=meta["source_path"],
-                    source_cycle=source_cycle,
-                    authority="repo-review top-up upload",
-                    source_origin=meta["source_origin"],
+                identity, filing = pending_filings[index]
+                record_prepared_top_up_filing(
+                    ledger_path, identity=identity, issue_url=url, filing=filing
                 )
                 summary["ledger_updated"] = True
             record_authoring_delivery(receipt, index, url)
