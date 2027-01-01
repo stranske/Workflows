@@ -145,13 +145,11 @@ contract delivery. No template-owned duplicate schema is maintained.
 Declare `mosaic-core/v1` in an active consumer registry entry's `ingests` list
 and pass one record to `scripts/validate_run_contract.py`. The production
 validator checks all four record types and enforces `checked_at` date-time
-format. In a consumer checkout, install the standalone validator dependencies
-explicitly: `python -m pip install jsonschema rfc3339-validator rfc3986-validator`.
-The consumer's `.[dev]` extra does not necessarily include them. The Workflows
-source development environment and reusable backplane conformance workflow
-provide these dependencies separately. The RFC 3339 checker is required, not
-an optional validation step. Existing satellite schema validation behavior is
-unchanged.
+format. Date-times are always checked. The validator applies the RFC 3339 rule
+itself when `rfc3339-validator` is not installed, so a consumer checkout needs
+only `jsonschema` for this contract. The consumer's `.[dev]` extra does not
+necessarily include it: `python -m pip install jsonschema`. Existing satellite
+schema validation behavior is unchanged.
 
 ## Workflows source validation evidence
 
