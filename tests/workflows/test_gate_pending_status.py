@@ -415,6 +415,34 @@ def test_the_placeholder_waits_in_the_queue_of_the_verdict_publisher() -> None:
     assert queue(pending["concurrency"], "github.event.pull_request.head.sha") != shared
 
 
+def test_the_placeholder_runs_only_where_the_verdict_is_published_again() -> None:
+    """A placeholder written late is lifted by the publisher alone, so it must cover the head."""
+    from scripts.consumer_sync.check_consumer_sync_drift import manifest_skip_reason
+    from scripts.list_registered_consumer_repos import extract_repos
+    from scripts.sync_manifest_compiler import compile_manifest
+
+    pending = yaml.safe_load(PENDING_WORKFLOW.read_text(encoding="utf-8"))
+    (job,) = pending["jobs"].values()
+    conditions = [part.strip() for part in job["if"].split("&&")]
+    base = "github.event.pull_request.base.ref == github.event.repository.default_branch"
+    assert base in conditions
+
+    entries = {
+        entry.target: entry
+        for entry in compile_manifest(
+            REPO_ROOT / ".github/sync-manifest.yml", repo_root=REPO_ROOT
+        ).section("workflows")
+    }
+    repos = extract_repos(MAINT68)
+    without = {
+        repo for repo in repos if manifest_skip_reason(entries[PENDING_WORKFLOW_TARGET], repo)
+    }
+    publisher = entries[".github/workflows/pr-00-gate-fork-status.yml"]
+    assert {repo for repo in repos if manifest_skip_reason(publisher, repo)} <= without
+    # Its own, older copy of the publisher skips the repository's own pull requests.
+    assert "stranske/Manager-Diagnostics" in without
+
+
 def test_an_undisturbed_placeholder_warns_about_nothing() -> None:
     warnings: list[str] = []
     placeholder = {**_verdict("pending", "Gate has not reported yet"), "target_url": None}
@@ -430,8 +458,9 @@ def test_the_status_of_another_check_does_not_count_as_a_gate_report() -> None:
 
 def test_forks_are_left_to_the_workflow_that_publishes_for_them() -> None:
     pending = yaml.safe_load(PENDING_WORKFLOW.read_text(encoding="utf-8"))
-    condition = "github.event.pull_request.head.repo.full_name == github.repository"
-    assert [job["if"] for job in pending["jobs"].values()] == [condition]
+    (job,) = pending["jobs"].values()
+    conditions = [part.strip() for part in job["if"].split("&&")]
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in conditions
 
     publisher = yaml.safe_load(FORK_STATUS_WORKFLOW.read_text(encoding="utf-8"))
     triggers = publisher.get("on", publisher.get(True))
