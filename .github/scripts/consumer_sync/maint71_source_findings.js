@@ -120,8 +120,11 @@ async function fileSourceFindings({ github, core, source, receivers, reviewerLog
           const comments = thread.comments.nodes;
           const byReviewer = (comment) => comment.author?.__typename === 'Bot'
             && reviewers.has(comment.author.login.toLowerCase());
+          // The automation writes as the owner's account, so only this step's own answer is recognised.
+          const ownReply = (comment) => actors.has(String(comment.author?.login || '').toLowerCase())
+            && String(comment.body).startsWith(REPLY_MARKER);
           if (!comments.length || thread.comments.pageInfo.hasNextPage || !byReviewer(comments[0])
-            || !comments.every((comment) => byReviewer(comment) || actors.has(String(comment.author?.login || '').toLowerCase()))) {
+            || !comments.every((comment) => byReviewer(comment) || ownReply(comment))) {
             leave('a person takes part'); continue;
           }
           const { repository } = await withRetry((client) => client.graphql(
@@ -131,7 +134,7 @@ async function fileSourceFindings({ github, core, source, receivers, reviewerLog
           if (!sources) { leave('file differs from the source'); continue; }
           found.push({ repository: receiver, pr: pr.number, thread: thread.id, path: thread.path, sources,
             body: comments[0].body, url: comments[0].url,
-            replied: comments.some((comment) => String(comment.body).includes(REPLY_MARKER)) });
+            replied: comments.some(ownReply) });
         }
       }
     } catch (error) {

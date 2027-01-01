@@ -153,7 +153,7 @@ blocking counts with the reasons.
 "The same" means that the file at the pull request head has the same Git blob as a
 file in the delivery's source commit, and that this commit is on main. These keep
 blocking: failed checks, a file that the receiver changed or that is generated per
-receiver, a thread in which a person takes part, and every finding in a private
+receiver, a thread with any answer that this step did not write, and every finding in a private
 receiver, because Workflows issues are public. To undo the decision, revert the
 change that added the step.
 

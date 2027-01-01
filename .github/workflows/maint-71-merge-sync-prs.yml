@@ -436,7 +436,7 @@ jobs:
       # Before any evidence is read: a reviewer's finding on a delivered file that is the same as in
       # this repository gets a source issue here and stops blocking its delivery.
       - name: File findings on source files and resolve their threads
-        if: ${{ github.ref == 'refs/heads/main' && !inputs.dry_run }}
+        if: ${{ github.ref == 'refs/heads/main' && !inputs.dry_run && format('{0}', github.event.client_payload.dry_run) != 'true' }}
         continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
