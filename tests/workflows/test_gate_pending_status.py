@@ -409,6 +409,8 @@ def test_the_placeholder_waits_in_the_queue_of_the_verdict_publisher() -> None:
     publisher = yaml.safe_load(FORK_STATUS_WORKFLOW.read_text(encoding="utf-8"))
     shared = queue(job["concurrency"], "github.event.pull_request.head.sha")
     assert shared == queue(publisher["concurrency"], "github.event.workflow_run.head_sha")
+    # By default GitHub keeps one waiting run and cancels it for the next: the verdict could go.
+    assert job["concurrency"]["queue"] == publisher["concurrency"]["queue"] == "max"
     # GitHub cancels a run whose workflow and job ask for the same group.
     assert queue(pending["concurrency"], "github.event.pull_request.head.sha") != shared
 

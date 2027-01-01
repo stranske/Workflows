@@ -35,6 +35,8 @@ jobs:
     concurrency:
       group: gate-fork-status-${{ github.event.pull_request.head.sha || github.run_id }}
       cancel-in-progress: false
+      # Without this a newly queued run cancels the one that waits, which may hold the verdict.
+      queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

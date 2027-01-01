@@ -20,6 +20,8 @@ permissions:
 concurrency:
   group: gate-fork-status-${{ github.event.workflow_run.head_sha || github.run_id }}
   cancel-in-progress: false
+  # agents-gate-pending.yml waits here too: a queued run must never cancel the one before it.
+  queue: max
 
 jobs:
   publish:
