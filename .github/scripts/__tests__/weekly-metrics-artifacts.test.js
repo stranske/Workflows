@@ -1083,6 +1083,38 @@ test('computeWindowLastPage does not collapse when a stale tail widens first-pag
   );
 });
 
+test('computeWindowLastPage ignores an isolated close pair when estimating density', () => {
+  const selectionWindowMs = NOW - 7 * 24 * 60 * 60 * 1000;
+  const hourMs = 60 * 60 * 1000;
+  const pageOneArtifacts = Array.from({ length: 100 }, (_, index) => {
+    if (index === 0) {
+      return artifact(1, 'agents-autofix-metrics', new Date(NOW).toISOString());
+    }
+    if (index === 1) {
+      return artifact(
+        2,
+        'agents-autofix-metrics',
+        new Date(NOW - 1000).toISOString()
+      );
+    }
+    return artifact(
+      index + 1,
+      'agents-autofix-metrics',
+      new Date(NOW - index * hourMs).toISOString()
+    );
+  });
+  const windowLastPage = computeWindowLastPage({
+    firstPageArtifacts: pageOneArtifacts,
+    totalCount: 1000,
+    perPage: 100,
+    selectionWindowMs,
+  });
+  assert.ok(
+    windowLastPage < 5,
+    `expected median-gap density to avoid overshooting the window, got ${windowLastPage}`
+  );
+});
+
 function autofixPageWithLongTail(artifactsPerTimestamp = 1) {
   return Array.from({ length: 100 }, (_, index) => {
     const ageMinutes = index === 99 ? 48 * 60 : Math.floor(index / artifactsPerTimestamp) * 15;
@@ -1097,15 +1129,33 @@ function autofixPageWithLongTail(artifactsPerTimestamp = 1) {
 test('F1 uses the median gap to reach page 7 on a long-tailed first page', () => {
   const selectionWindowMs = NOW - 7 * 24 * 60 * 60 * 1000;
   const firstPageArtifacts = autofixPageWithLongTail();
+  const wideSpanOnly = computeWindowLastPage({
+    firstPageArtifacts,
+    totalCount: 2500,
+    perPage: 100,
+    selectionWindowMs,
+  });
+  const sparseEven = Array.from({ length: 100 }, (_, index) =>
+    artifact(
+      index + 1,
+      'agents-autofix-metrics',
+      new Date(NOW - index * 6 * 60 * 60 * 1000).toISOString()
+    )
+  );
+  const sparseEstimate = computeWindowLastPage({
+    firstPageArtifacts: sparseEven,
+    totalCount: 2500,
+    perPage: 100,
+    selectionWindowMs,
+  });
+  assert.ok(wideSpanOnly > sparseEstimate);
+
   const newestMs = Date.parse(firstPageArtifacts[0].created_at);
   const oldestMs = Date.parse(firstPageArtifacts.at(-1).created_at);
   const spanOnlyLastPage = Math.ceil((newestMs - selectionWindowMs) / (newestMs - oldestMs));
 
   assert.equal(spanOnlyLastPage, 4);
-  assert.equal(
-    computeWindowLastPage({ firstPageArtifacts, totalCount: 2500, perPage: 100, selectionWindowMs }),
-    7
-  );
+  assert.equal(wideSpanOnly, 7);
 });
 
 test('computeWindowLastPage still reaches page 7 with a single one-second gap on the long-tailed page', () => {
@@ -1187,19 +1237,36 @@ test('collectRepoArtifacts reaches the fixed page 7 autofix listing after a long
 });
 
 test('collectRepoArtifacts reads beyond page one when autofix listings cluster on the first page', async () => {
+  const selectionWindowMs = NOW - 7 * 24 * 60 * 60 * 1000;
   const firstPageArtifacts = autofixPageWithLongTail();
   firstPageArtifacts[99] = artifact(100, 'agents-autofix-metrics', '2026-04-17T12:00:00Z');
+  const windowLastPage = computeWindowLastPage({
+    firstPageArtifacts,
+    totalCount: 2500,
+    perPage: 100,
+    selectionWindowMs,
+  });
+  const inWindowDeepId = 701;
   const { artifacts, autofixCalls } = await collectAutofixReplay(
     {
-      7: [artifact(701, 'agents-autofix-metrics', '2026-04-16T12:00:00Z', {
+      7: [artifact(inWindowDeepId, 'agents-autofix-metrics', '2026-04-16T12:00:00Z', {
         updated_at: '2026-04-19T12:00:00Z',
       })],
     },
     { firstPageArtifacts }
   );
 
+  const ids = artifacts.map((item) => Number(item.id));
+  assert.ok(windowLastPage > 1);
+  assert.ok(
+    ids.includes(inWindowDeepId),
+    `expected window-bound page ${windowLastPage} in-window autofix artifact, pages=${autofixCalls.join(',')}`
+  );
+  assert.deepEqual(
+    autofixCalls.filter((page, index, pages) => pages.indexOf(page) === index).sort((a, b) => a - b),
+    [1, windowLastPage]
+  );
   assert.deepEqual(autofixCalls, [1, 7]);
-  assert.ok(artifacts.some(({ id }) => id === 701));
 });
 
 test('collectRepoArtifacts recovers an in-window autofix artifact from the midpoint of a stale sample', async () => {
@@ -1259,6 +1326,16 @@ test('collectRepoArtifacts keeps the original budget when the terminal page meet
   });
 
   assert.deepEqual(autofixCalls, [1, 25]);
+});
+
+test('collectRepoArtifacts does not request page one again when page two is stale', async () => {
+  const { autofixCalls, collectionReport } = await collectAutofixReplay(
+    { 2: [artifact(101, 'agents-autofix-metrics', '2026-04-10T12:00:00Z')] },
+    { totalCount: 200 }
+  );
+
+  assert.deepEqual(autofixCalls, [1, 2]);
+  assert.equal(collectionReport.listing_api_calls, EXACT_METRICS_ARTIFACTS.size + 2);
 });
 
 test('collectRepoArtifacts keeps the original budget when page one has no known in-window timestamps', async () => {
