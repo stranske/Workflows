@@ -1192,9 +1192,16 @@ test('computeWindowLastPage still reaches page 7 when most artifacts share times
 
 async function collectAutofixReplay(
   pages,
-  { totalCount = 2500, sampleSize = 2, firstPageArtifacts, retry = (fn, client) => fn(client) } = {}
+  {
+    totalCount = 2500,
+    sampleSize = 2,
+    firstPageArtifacts,
+    prefixArtifacts = [],
+    retry = (fn, client) => fn(client),
+  } = {}
 ) {
   const autofixCalls = [];
+  const otherCalls = [];
   const collectionReport = {};
   const firstPage = firstPageArtifacts ?? Array.from({ length: 100 }, (_, index) =>
     artifact(
@@ -1207,7 +1214,10 @@ async function collectAutofixReplay(
     rest: {
       actions: {
         listArtifactsForRepo: async ({ name, page }) => {
-          if (name !== 'agents-autofix-metrics') return emptyExactNameListingResponse();
+          if (name !== 'agents-autofix-metrics') {
+            otherCalls.push(name);
+            return name ? emptyExactNameListingResponse() : { data: { artifacts: prefixArtifacts } };
+          }
           autofixCalls.push(page);
           const pageArtifacts = page === 1 ? firstPage : pages[page];
           if (pageArtifacts instanceof Error) throw pageArtifacts;
@@ -1230,7 +1240,7 @@ async function collectAutofixReplay(
     withRetry: (fn) => retry(fn, client),
     collectionReport,
   });
-  return { artifacts, autofixCalls, collectionReport };
+  return { artifacts, autofixCalls, otherCalls, collectionReport };
 }
 
 test('collectRepoArtifacts reaches the fixed page 7 autofix listing after a long first-page gap', async () => {
@@ -1301,30 +1311,63 @@ test('collectRepoArtifacts probes only once when the terminal page and midpoint 
   assert.deepEqual(autofixCalls, [1, 25, 13]);
 });
 
-test('collectRepoArtifacts retries a failed midpoint and reports that exact-name listing as unavailable', async (t) => {
-  const { withRetry } = require('../github-api-with-retry.js');
-  const error = Object.assign(new Error('Service unavailable'), {
+function serviceUnavailable() {
+  return Object.assign(new Error('Service unavailable'), {
     status: 503,
     request: { method: 'GET' },
   });
+}
+
+test('collectRepoArtifacts continues the remaining listings after a midpoint exhausts its retries', async (t) => {
+  const { withRetry } = require('../github-api-with-retry.js');
   t.mock.method(console, 'error', () => {});
-  const { artifacts, autofixCalls, collectionReport } = await collectAutofixReplay(
-    { 13: error },
+  const { artifacts, autofixCalls, otherCalls, collectionReport } = await collectAutofixReplay(
+    { 13: serviceUnavailable() },
     {
       retry: (fn, client) => withRetry(fn, {
         github: client, maxRetries: 1, initialDelay: 0, maxDelay: 0,
       }),
+      prefixArtifacts: [artifact(9101, 'codex-cli-freshness-9101', '2026-04-21T12:00:00Z')],
     }
   );
 
   assert.deepEqual(autofixCalls, [1, 25, 13, 13]);
-  assert.equal(collectionReport.listing_api_calls, 2);
+  const laterNames = [...EXACT_METRICS_ARTIFACTS].filter((name) => name !== 'agents-autofix-metrics');
+  assert.deepEqual(otherCalls, [...laterNames.sort(), undefined]);
+  assert.equal(collectionReport.listing_api_calls, EXACT_METRICS_ARTIFACTS.size + 2);
+  assert.equal(collectionReport.repo_listing_unavailable, undefined);
+  assert.deepEqual(collectionReport.window_probes_unavailable, [
+    { status: 503, page: 13, name: 'agents-autofix-metrics' },
+  ]);
+  assert.ok(artifacts.some(({ id }) => id === 1));
+  assert.ok(artifacts.some(({ id }) => id === 9101));
+
+  const report = { ...selectMetricsArtifacts(artifacts, { now_ms: NOW }), ...collectionReport };
+  assert.match(
+    formatSelectionMarkdown(report),
+    /Recovery probe unavailable: agents-autofix-metrics \(HTTP 503, page 13\)/
+  );
+});
+
+test('collectRepoArtifacts still stops exact-name listing when a required sample page is unavailable', async () => {
+  const { autofixCalls, otherCalls, collectionReport } = await collectAutofixReplay({
+    25: serviceUnavailable(),
+  });
+
+  assert.deepEqual(autofixCalls, [1, 25]);
+  assert.deepEqual(otherCalls, []);
   assert.deepEqual(collectionReport.repo_listing_unavailable, {
     status: 503,
-    page: 13,
+    page: 25,
     name: 'agents-autofix-metrics',
   });
-  assert.ok(artifacts.some(({ id }) => id === 1));
+  assert.equal(collectionReport.window_probes_unavailable, undefined);
+});
+
+test('collectRepoArtifacts still rejects when the midpoint fails with a client error', async () => {
+  const error = Object.assign(new Error('Bad credentials'), { status: 401 });
+
+  await assert.rejects(collectAutofixReplay({ 13: error }), (caught) => caught === error);
 });
 
 test('collectRepoArtifacts keeps the original budget when the terminal page meets the cutoff', async () => {
