@@ -1142,7 +1142,7 @@ test('computeWindowLastPage reaches page 7 when span-only extrapolation stops at
 
 async function collectAutofixReplay(
   pages,
-  { totalCount = 2500, sampleSize = 2, firstPageArtifacts } = {}
+  { totalCount = 2500, sampleSize = 2, firstPageArtifacts, retry = (fn, client) => fn(client) } = {}
 ) {
   const autofixCalls = [];
   const collectionReport = {};
@@ -1159,9 +1159,9 @@ async function collectAutofixReplay(
         listArtifactsForRepo: async ({ name, page }) => {
           if (name !== 'agents-autofix-metrics') return emptyExactNameListingResponse();
           autofixCalls.push(page);
-          return {
-            data: { total_count: totalCount, artifacts: page === 1 ? firstPage : pages[page] ?? [] },
-          };
+          const pageArtifacts = page === 1 ? firstPage : pages[page];
+          if (pageArtifacts instanceof Error) throw pageArtifacts;
+          return { data: { total_count: totalCount, artifacts: pageArtifacts ?? [] } };
         },
         listWorkflowRuns: async () => ({ data: { workflow_runs: [] } }),
       },
@@ -1177,7 +1177,7 @@ async function collectAutofixReplay(
       exact_name_pages_per_name: sampleSize,
       per_page: 100,
     },
-    withRetry: (fn) => fn(client),
+    withRetry: (fn) => retry(fn, client),
     collectionReport,
   });
   return { artifacts, autofixCalls, collectionReport };
@@ -1227,6 +1227,32 @@ test('collectRepoArtifacts probes only once when the terminal page and midpoint 
   const { autofixCalls } = await collectAutofixReplay({});
 
   assert.deepEqual(autofixCalls, [1, 25, 13]);
+});
+
+test('collectRepoArtifacts retries a failed midpoint and reports that exact-name listing as unavailable', async (t) => {
+  const { withRetry } = require('../github-api-with-retry.js');
+  const error = Object.assign(new Error('Service unavailable'), {
+    status: 503,
+    request: { method: 'GET' },
+  });
+  t.mock.method(console, 'error', () => {});
+  const { artifacts, autofixCalls, collectionReport } = await collectAutofixReplay(
+    { 13: error },
+    {
+      retry: (fn, client) => withRetry(fn, {
+        github: client, maxRetries: 1, initialDelay: 0, maxDelay: 0,
+      }),
+    }
+  );
+
+  assert.deepEqual(autofixCalls, [1, 25, 13, 13]);
+  assert.equal(collectionReport.listing_api_calls, 2);
+  assert.deepEqual(collectionReport.repo_listing_unavailable, {
+    status: 503,
+    page: 13,
+    name: 'agents-autofix-metrics',
+  });
+  assert.ok(artifacts.some(({ id }) => id === 1));
 });
 
 test('collectRepoArtifacts keeps the original budget when the terminal page meets the cutoff', async () => {
