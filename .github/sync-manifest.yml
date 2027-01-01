@@ -57,14 +57,9 @@ workflows:
         reason: "Maintains a fully custom Gate workflow; never overwrite (replaces the hard-coded custom_gate_repos list in maint-68)."
 
   - source: .github/workflows/pr-00-gate-fork-status.yml
-    description: "Trusted default-branch publisher for exact-head Gate / gate statuses on fork pull requests; confirmed same-repository runs skip before checkout. Create-only during staged rollout so consumer policy can be audited before replacement."
-    sync_mode: create_only
-    overwrite_repos:
-      - stranske/Template
-
-    skip_repos:
-      - repo: stranske/Manager-Database
-        reason: "Maintains a fully custom Gate workflow and is excluded with the canonical Gate source."
+    description: "Managed trusted publisher for exact-head Gate / gate statuses on forks and completed same-repository Gate runs, including compatible custom Gate workflows."
+    requires:
+      - .github/scripts/gate-fork-status-publication.js
 
   - source: .github/workflows/agents-guard-fork-status.yml
     description: "Trusted default-branch publisher for exact-head Health 45 Agents Guard / guard statuses on fork pull requests; centrally managed so existing consumers receive the required context."
@@ -93,8 +88,9 @@ workflows:
 
   - source: .github/workflows/agents-gate-pending.yml
     description: "PR-target placeholder that posts pending Gate / gate on the head when the Gate has not reported yet, so bots see a visible wait state without requiring branch protection"
-    # Every receiver gets it. Where nothing publishes the verdict again, a placeholder written late
-    # stays until the Gate is rerun; without it, a Gate that never ran does not hold up a merge.
+    # Deliver the publisher in the same plan so it can restore a verdict covered by a late pending write.
+    requires:
+      - .github/workflows/pr-00-gate-fork-status.yml
 
   - source: .github/workflows/agents-keepalive-sweep.yml
     description: "Keepalive sweep - periodic level-based resync; dispatches the loop for open agent PRs so silent zero-commit stalls resurface"

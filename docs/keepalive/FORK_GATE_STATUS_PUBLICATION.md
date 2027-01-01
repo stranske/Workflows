@@ -103,22 +103,26 @@ URL in the rollout issue. For a live negative rehearsal, force-push after a Gate
 run or change a protected control path; capture the blocking error status and
 prove no stale success was written.
 
-The sync manifest keeps Gate publication `create_only`, with an explicit
-overwrite for `Template` and an exception for the custom Gate in
-`Manager-Database`. The initial rollout plan recorded this order:
+The sync manifest overwrite-manages `pr-00-gate-fork-status.yml` for every
+registered consumer, including Manager-Database, which keeps its custom
+`pr-00-gate.yml`. Make publisher changes in Workflows. Consumer sync can
+overwrite receiver-local publisher edits. A sync that selects
+`agents-gate-pending.yml` also selects the publisher and its
+`gate-fork-status-publication.js` helper.
 
-1. `Template`, `Travel-Plan-Permission`, `trip-planner`, `Pension-Data`;
-2. `Inv-Man-Intake`, `Ready`, `learning-management-system`,
-   `Portable-Alpha-Extension-Model`;
-3. `Trend_Model_Project`, `Counter_Risk`, `Fine-Art-Archive`, `Orchestrator`;
-4. `Doc-Lineage`, `Deliverable-Render`, `Manager-Mosaic`.
+Rollout of this payload requires a sealed Workflows source commit and its
+full-scope Maint 68/71 sync plan. Validate the installed pair in
+Portable-Alpha-Extension-Model with an ordinary same-repository Gate completion.
+Wait for the configured canaries to pass on that plan before promoting the
+same source commit and plan to Manager-Database and Manager-Diagnostics. Verify
+the installed files on each receiver's default branch before relying on the
+updated publisher.
 
-`Manager-Database` remains excluded with its custom Gate workflow. When validating an installation,
-record the current required contexts, one exact-head positive rehearsal, and one
-stale-head/control-surface negative rehearsal before continuing. Roll back by
-disabling or removing `pr-00-gate-fork-status.yml`; do not weaken branch
-protection. Existing Gate behavior remains the fallback while the publisher is
-`create_only`.
+When validating an installation, record the current required contexts, one
+exact-head positive rehearsal, and one stale-head/control-surface negative
+rehearsal before continuing. If an older receiver payload leaves a head pending,
+rerun the Gate run named in the placeholder warning. Coordinate any publisher
+rollback through the managed Workflows source and keep branch protection in place.
 
 
 Health 45 direct label-event publishing and canonical completed `pull_request` guard publishers share a non-cancelling, head-SHA concurrency group. Before joining that group, a read-only classifier re-fetches the triggering run and workflow by numeric ID and requires strict JavaScript equality for the canonical workflow path and name, event, completed status, repository identity, and positive matching workflow IDs. This safely accepts either canonical or `workflow_path@ref` run-path form while refusing case variants, lookalike paths, missing IDs, and unavailable API evidence. Noncanonical or unclassifiable runs skip the publish job, so they cannot replace a pending direct label-event corrective under GitHub's one-pending scheduler. The publisher reconciles current policy receipts before trusting an old guard result; each direct label-event writer also rechecks current policy labels before publication.

@@ -32,7 +32,7 @@ If a file is synced from Workflows, fix it in Workflows first.
 ## Current Consumer Defaults
 
 - First-party consumers currently reference reusable workflows with `@main`. Match that unless you are intentionally pinning to an exact commit SHA for a controlled reason.
-- `ci.yml`, `pr-00-gate.yml`, `pr-00-gate-fork-status.yml` and `cross-repo-smoke.yml` are create-only. The receiver owns existing copies subject to the manifest's explicit exceptions. Keep Gate aligned with the standard unless this repo has a documented reason to diverge.
+- `ci.yml`, `pr-00-gate.yml` and `cross-repo-smoke.yml` are create-only. The receiver owns existing copies subject to the manifest's explicit exceptions. Keep Gate aligned with the standard unless this repo has a documented reason to diverge.
 - `.github/workflows/autofix-versions.env` is repo-specific. The shared `.github/workflows/ci-python-versions.env` is managed.
 - Synced workflows, prompts, scripts, and consumer docs are managed through `.github/sync-manifest.yml` in Workflows.
 
@@ -49,9 +49,9 @@ Usually edit locally only when the file is repo-specific:
 
 | File | Default owner | Notes |
 |------|---------------|-------|
-| `ci.yml`, `pr-00-gate.yml`, `pr-00-gate-fork-status.yml`, `cross-repo-smoke.yml` | Consumer repo | Workflows seeds standard files under create-only delivery |
+| `ci.yml`, `pr-00-gate.yml`, `cross-repo-smoke.yml` | Consumer repo | Workflows seeds standard files under create-only delivery |
 | `autofix-versions.env` | Consumer repo | Repo-specific dependency pins |
-| Manifest-managed workflow files | Workflows | Update the canonical Workflows source |
+| Manifest-managed workflow files, including `pr-00-gate-fork-status.yml` | Workflows | Update the canonical Workflows source; sync overwrites local edits |
 | `autofix.yml` | Workflows | Fix in Workflows, not here |
 | `.github/codex/` prompts | Workflows | Fix in Workflows, not here |
 | synced scripts/docs | Workflows | Fix in Workflows, not here |

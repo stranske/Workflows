@@ -1458,11 +1458,15 @@ exceptions are limited to the named repositories and files.
 
 `.github/workflows/agents-gate-pending.yml` has no exception. It posts a pending
 `Gate / gate` until the Gate reports, so a Gate that is held and never runs holds
-up an automatic merge in a repository without a required check (#6573). In
-`Manager-Database` and `Manager-Diagnostics` no workflow publishes the verdict
-again for the repository's own pull requests. If the placeholder and the verdict
-are written in the same few seconds there, the pull request can stay pending;
-rerun the Gate to clear it.
+up an automatic merge in a repository without a required check (#6573). Sync
+delivers it together with the managed `pr-00-gate-fork-status.yml`, which
+publishes the verdict again for every registered consumer, including
+`Manager-Database` with its custom Gate. Until that
+[rollout](../keepalive/FORK_GATE_STATUS_PUBLICATION.md#validation-and-rollout)
+reaches `Manager-Database` and `Manager-Diagnostics`, no workflow there does so
+for the repository's own pull requests. If the placeholder and the verdict are
+written in the same few seconds, the pull request can stay pending; rerun the
+Gate to clear it.
 
 Maint 68 implements these exceptions through each entry's typed manifest
 `skip_repos` rules. There is no separate hard-coded custom-Gate list in the

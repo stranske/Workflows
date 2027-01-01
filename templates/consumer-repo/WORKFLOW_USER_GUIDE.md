@@ -4,7 +4,7 @@
 
 This guide explains how to use the automated workflows in your repository. The central Workflows repository distributes shared workflows. Each consumer also owns its repository-specific configuration.
 
-Use the [template workflow index](https://github.com/stranske/Workflows/blob/main/docs/ci/WORKFLOWS.md#template-workflow-index) to look up any receiving workflow by its Actions name or YAML path. The [sync manifest](https://github.com/stranske/Workflows/blob/main/.github/sync-manifest.yml) controls which files receive shared updates. Workflows seeds `ci.yml`, `pr-00-gate.yml`, `pr-00-gate-fork-status.yml` and `cross-repo-smoke.yml` as create-only defaults. The receiving repository owns existing copies, subject to the manifest's explicit exceptions. The receiver also owns `.github/workflows/autofix-versions.env` and its coverage baseline. Shared callers use Workflows reusables at `@main` by default.
+Use the [template workflow index](https://github.com/stranske/Workflows/blob/main/docs/ci/WORKFLOWS.md#template-workflow-index) to look up any receiving workflow by its Actions name or YAML path. The [sync manifest](https://github.com/stranske/Workflows/blob/main/.github/sync-manifest.yml) controls which files receive shared updates. Workflows seeds `ci.yml`, `pr-00-gate.yml` and `cross-repo-smoke.yml` as create-only defaults. The receiving repository owns existing copies, subject to the manifest's explicit exceptions. Workflows manages `pr-00-gate-fork-status.yml`, and sync overwrites local edits to it. The receiver also owns `.github/workflows/autofix-versions.env` and its coverage baseline. Shared callers use Workflows reusables at `@main` by default.
 
 ---
 
