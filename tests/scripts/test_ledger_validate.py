@@ -909,28 +909,25 @@ def test_main_reports_no_ledgers(tmp_path: Path, monkeypatch, capsys) -> None:
 
 def test_main_prints_errors_to_stderr(tmp_path: Path, monkeypatch, capsys) -> None:
     ledger_validate = _load_module(monkeypatch, tmp_path)
-    ledger_path = tmp_path / "ledger.yml"
-    ledger_path.write_text(
-        yaml.safe_dump(
-            {
-                "version": 1,
-                "issue": "nope",
-                "base": "main",
-                "branch": "feature",
-                "tasks": [
-                    {"id": "task-1", "title": "Ok", "status": "todo"},
-                ],
-            }
-        ),
+    first_ledger = tmp_path / "z.yml"
+    first_ledger.write_text(
+        "version: 0\nissue: invalid\nbase: main\nbranch: feature\ntasks: []\n",
         encoding="utf-8",
     )
+    second_ledger = tmp_path / "a.yml"
+    second_ledger.write_text("[]\n", encoding="utf-8")
 
-    monkeypatch.setattr(ledger_validate, "find_ledgers", lambda paths: [ledger_path])
-
-    exit_code = ledger_validate.main([])
+    exit_code = ledger_validate.main([str(first_ledger), str(second_ledger)])
 
     assert exit_code == 1
-    assert "issue must be an integer" in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines() == [
+        f"{first_ledger}: version must be 1",
+        f"{first_ledger}: issue must be an integer",
+        f"{first_ledger}: tasks must be a non-empty list",
+        f"{second_ledger}: top-level document must be a mapping",
+    ]
 
 
 def test_main_json_output_includes_errors(tmp_path: Path, monkeypatch, capsys) -> None:
