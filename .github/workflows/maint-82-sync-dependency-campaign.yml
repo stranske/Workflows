@@ -107,6 +107,31 @@ jobs:
             echo "max_repos=${max_repos}"
           } >> "$GITHUB_OUTPUT"
 
+      # A reviewer's finding on a delivered file that is the same as in this repository gets a source
+      # issue here and stops blocking its delivery. This runs on the timer, before the queue is read:
+      # Maint 71 is not started for a plan with active threads, so there it could never clear them.
+      - name: File findings on source files and resolve their threads
+        if: ${{ github.ref == 'refs/heads/main' && steps.inputs.outputs.dry_run == 'false' }}
+        continue-on-error: true
+        uses: actions/github-script@v9
+        env:
+          RECEIVERS: ${{ steps.registered.outputs.repos }}
+        with:
+          github-token: ${{ secrets.OWNER_PR_PAT }}
+          script: |
+            const { fileSourceFindings } = require('./.github/scripts/consumer_sync/sync_source_findings.js');
+            // No token registry: it could pick a token that may not write issues here or in the receivers.
+            const api = require('./.github/scripts/github-api-with-retry.js');
+            const withRetry = (call) => api.withRetry(call, { github, core });
+            const policy = require('./config/consumer_sync_review_policy.json');
+            await fileSourceFindings({
+              github, core, withRetry, source: 'stranske/Workflows',
+              receivers: process.env.RECEIVERS.split(',').map((name) => name.trim())
+                .filter((name) => name && name !== 'stranske/Collab-Admin'),
+              reviewerLogins: policy.reviewers.flatMap((reviewer) => reviewer.logins),
+              trustedActors: ['stranske', 'stranske-automation-bot'],
+            });
+
       - name: Refresh campaign issue
         id: campaign
         uses: actions/github-script@v9
