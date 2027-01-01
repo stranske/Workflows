@@ -790,7 +790,9 @@ jobs:
           GATE_PR_NUMBER: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).number }}
           GATE_HEAD_SHA: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).head.sha }}
       - name: Upload Gate deliberate-break verdict artifact
-        if: ${{ always() && steps.deliberate_break.outputs.verdict != 'SKIPPED' }}
+        if: >-
+          ${{ always() && steps.deliberate_break.outputs.verdict != ''
+          && steps.deliberate_break.outputs.verdict != 'SKIPPED' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: gate-deliberate-break
