@@ -1228,16 +1228,16 @@ def test_tamper_timeout_has_distinct_reason(tmp_path, monkeypatch) -> None:
 
 def test_nested_function_assertions_do_not_preserve_parent_counts() -> None:
     source = (
-        "def test_outer():\n" "    def _helper():\n" "        assert False\n" "    assert True\n"
+        "def test_outer():\n" "    def _helper():\n" "        assert invalid\n" "    assert ready\n"
     )
     relocated = (
-        "def test_outer():\n" "    def _helper():\n" "        assert False\n" "    _helper()\n"
+        "def test_outer():\n" "    def _helper():\n" "        assert invalid\n" "    _helper()\n"
     )
-    base = deliberate_break._test_function_checks(source)
-    head = deliberate_break._test_function_checks(relocated)
+    base = deliberate_break._test_functions(source)
+    head = deliberate_break._test_functions(relocated)
     assert base is not None and head is not None
-    assert base["test_outer"] == 1
-    assert head["test_outer"] == 0
+    assert list(deliberate_break._test_function_checks(base["test_outer"]).values()) == [[4]]
+    assert deliberate_break._test_function_checks(head["test_outer"]) == {}
 
 
 @pytest.mark.parametrize(
@@ -1254,8 +1254,12 @@ def test_assertions_moved_into_a_function_defined_inside_a_block_are_not_counted
     moved = (
         f"def test_outer():\n    {block}\n{inner}{definition} unused():\n{step}assert ready\n{tail}"
     )
-    assert deliberate_break._test_function_checks(direct) == {"test_outer": 1}
-    assert deliberate_break._test_function_checks(moved) == {"test_outer": 0}
+    direct_functions = deliberate_break._test_functions(direct)
+    moved_functions = deliberate_break._test_functions(moved)
+    assert direct_functions is not None and moved_functions is not None
+    checks = deliberate_break._test_function_checks(direct_functions["test_outer"])
+    assert list(checks.values()) == [[4 if block.startswith("match") else 3]]
+    assert deliberate_break._test_function_checks(moved_functions["test_outer"]) == {}
 
 
 def test_module_level_assertion_removal_still_reported_with_new_deliberate_test(
@@ -1282,6 +1286,93 @@ def test_module_level_assertion_removal_still_reported_with_new_deliberate_test(
         base, "HEAD", "tests/test_app.py", repo, deliberate_test_name="test_new"
     )
     assert removed == ["-assert setup_complete"]
+
+
+def test_deliberate_break_detects_relocation_hidden_by_git_alignment(tmp_path: Path) -> None:
+    _init_repo(tmp_path)
+    test_file = tmp_path / "test_app.py"
+    retained = "    assert response.valid  # original result"
+    moved = "    assert response.valid  # check repeated after the refresh"
+    body = f"    response = run()\n{retained}\n    response.refresh()\n{moved}\n"
+    test_file.write_text(f"def test_source():\n{body}", encoding="utf-8")
+    base = _commit(tmp_path, "original source test")
+    test_file.write_text(
+        f"def test_break(case):\n{body}\n\ndef test_source():\n    response = run()\n{retained}\n",
+        encoding="utf-8",
+    )
+    head = _commit(tmp_path, "relocate the source assertion above the original test")
+    diff = deliberate_break._git(
+        ["diff", "--unified=0", f"{base}...{head}", "--", test_file.name], tmp_path
+    ).stdout
+
+    assert list(deliberate_break._assertion_diff_lines(diff)) == []
+    assert deliberate_break._changed_assertions(
+        base, head, test_file.name, tmp_path, deliberate_test_name="test_break[case]"
+    ) == [f"-{moved}"]
+
+
+def test_deliberate_break_reports_only_the_removed_duplicate_check(tmp_path: Path) -> None:
+    _init_repo(tmp_path)
+    test_file = tmp_path / "test_app.py"
+    source_header = "def test_source():\n    prepare()\n"
+    moved = "    assert ready  # before the refresh"
+    retained = "    assert ready  # after the refresh"
+    test_file.write_text(f"{source_header}{moved}\n{retained}\n    cleanup()\n", encoding="utf-8")
+    base = _commit(tmp_path, "original source checks")
+    test_file.write_text(
+        f"def test_break():\n    assert ready\n\n\n{source_header}{retained}\n    cleanup()\n",
+        encoding="utf-8",
+    )
+    head = _commit(tmp_path, "relocate the first check")
+
+    assert deliberate_break._changed_assertions(
+        base, head, test_file.name, tmp_path, deliberate_test_name="test_break"
+    ) == [f"-{moved}"]
+
+
+@pytest.mark.parametrize(
+    ("source_checks", "allowed"),
+    [
+        ("    assert replacement\n", False),
+        ("    assert replacement\n    assert other_replacement\n", True),
+        ("    assert ready\n    pytest.raises(ValueError, invoke)\n", True),
+        (
+            "    assert replacement\n    if enabled:\n        async def helper():\n"
+            "            assert other_replacement\n",
+            False,
+        ),
+        ("    assert replacement\n    assert True\n", False),
+        ("    assert replacement\n    assert ready == ready\n", False),
+        ("    assert replacement\n    assert not (ready != ready)\n", False),
+    ],
+    ids=["partial", "replaced", "retained", "nested", "constant", "self-compare", "negated"],
+)
+def test_deliberate_break_requires_each_relocated_check_to_be_replaced(
+    tmp_path: Path, source_checks: str, allowed: bool
+) -> None:
+    _init_repo(tmp_path)
+    test_file = tmp_path / "test_app.py"
+    assertion = "    assert ready  # " + "original expectation " * 15
+    raises = "    pytest.raises(ValueError, invoke)"
+    source_header = "def test_source():\n    prepare()\n"
+    source_footer = "    cleanup()\n"
+    test_file.write_text(f"{source_header}{assertion}\n{raises}\n{source_footer}", encoding="utf-8")
+    base = _commit(tmp_path, "original source checks")
+    test_file.write_text(
+        "def test_break(case):\n    assert ready\n    pytest.raises(ValueError, invoke)\n\n\n"
+        f"{source_header}{source_checks}{source_footer}",
+        encoding="utf-8",
+    )
+    head = _commit(tmp_path, "copy checks to the deliberate-break test")
+
+    removed = deliberate_break._changed_assertions(
+        base, head, test_file.name, tmp_path, deliberate_test_name="test_break[case]"
+    )
+
+    if allowed:
+        assert removed == []
+    else:
+        assert sorted(removed) == sorted([f"-{assertion}"[:240], f"-{raises}"])
 
 
 def test_new_assertion_in_existing_test_file_is_not_tamper(tmp_path, monkeypatch) -> None:
@@ -2730,14 +2821,20 @@ def test_github_output_is_appended_not_overwritten(tmp_path, monkeypatch):
     out = tmp_path / "github-output"
     out.write_text("existing=1\n", encoding="utf-8")
     monkeypatch.setenv("GITHUB_OUTPUT", str(out))
-    deliberate_break._write_github_output(verdict="PASS", reason="ok")
-    assert out.read_text(encoding="utf-8") == "existing=1\nverdict=PASS\nreason=ok\n"
+    deliberate_break._write_github_output(verdict="PASS", reason="vérifié")
+    assert out.read_text(encoding="utf-8") == "existing=1\nverdict=PASS\nreason=vérifié\n"
 
 
-def test_github_output_is_a_no_op_outside_actions(tmp_path, monkeypatch):
+def test_github_output_is_a_no_op_outside_actions(monkeypatch):
     """Running this script locally must not fail for want of a CI-only variable."""
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
-    deliberate_break._write_github_output(verdict="PASS")  # must not raise
+
+    def unexpected_open(*_args, **_kwargs):
+        pytest.fail("Without GITHUB_OUTPUT, no file should be opened")
+
+    with monkeypatch.context() as context:
+        context.setattr(Path, "open", unexpected_open)
+        deliberate_break._write_github_output(verdict="PASS")
 
 
 def test_github_output_ignores_an_empty_variable(monkeypatch):

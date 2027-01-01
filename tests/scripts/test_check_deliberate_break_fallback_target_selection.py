@@ -113,6 +113,39 @@ def test_bare_parametrized_named_test_token_keeps_double_colon(helper) -> None:
     assert spec.test_id == "tests/test_app.py::test_edge[left::right]"
 
 
+@pytest.mark.parametrize(
+    "named_line",
+    [
+        "nAmEd TeSt: `tests/test_app.py::test_edge[case]` compared with `tests/test_other.py::test_control`.",
+        "NAMED TEST: `test_edge[case]` in `tests/test_app.py` alongside `tests/test_other.py::test_control`.",
+        "Named test: run `tests/test_app.py` with `test_edge[case]`.",
+    ],
+    ids=["full-node", "separate-file", "legacy-with"],
+)
+def test_named_test_label_selects_the_pytest_argument(helper, named_line: str) -> None:
+    spec = helper["parse_deliberate_break_spec"](
+        "## Acceptance Criteria\n"
+        f"- [ ] {named_line}\n"
+        "- [ ] Deliberate-break: revert `src/widget.py`.\n"
+    )
+    node = "tests/test_app.py::test_edge[case]"
+
+    assert spec is not None
+    assert spec.test_id == node
+    assert spec.test_file == "tests/test_app.py"
+    assert spec.break_file == "src/widget.py"
+    assert spec.command[3] == node
+
+
+def test_ignore_extras_requires_an_explicit_config_citation(helper) -> None:
+    infer = helper["_infer_break_file"]
+    break_line = "Deliberate-break: IGNORE EXTRAS during model validation."
+
+    assert infer(break_line, "", "Implementation: `pa_core/config.py:42`.") == "pa_core/config.py"
+    assert infer(break_line, "", "Implementation: `src/validation.py`.") == "src/validation.py"
+    assert infer(break_line, "", "") is None
+
+
 def test_ignore_extras_deliberate_break_selects_pa_core_config(helper) -> None:
     """Regression guard for #6521 named_test_id parsing and PAEM ignore-extras prose."""
 
