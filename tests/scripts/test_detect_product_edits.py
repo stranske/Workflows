@@ -190,7 +190,8 @@ def test_maint_68_copy_step_keeps_product_edit(tmp_path: Path, via_directory: bo
     assert "Each manifest names its source commit." in synced
 
 
-def test_maint_68_dry_run_trip_planner_ledger_b007_edit(tmp_path: Path) -> None:
+@pytest.mark.parametrize("realigned", [False, True], ids=["reported-edit", "workflows-copy"])
+def test_maint_68_dry_run_trip_planner_ledger_b007_edit(tmp_path: Path, realigned: bool) -> None:
     root = Path(__file__).resolve().parents[2]
     source = "scripts/ledger_validate.py"
     workflows_text = (root / source).read_text(encoding="utf-8")
@@ -205,7 +206,7 @@ def test_maint_68_dry_run_trip_planner_ledger_b007_edit(tmp_path: Path) -> None:
     consumer = tmp_path / "consumer"
     target = consumer / source
     target.parent.mkdir(parents=True)
-    target.write_text(product_text, encoding="utf-8")
+    target.write_text(workflows_text if realigned else product_text, encoding="utf-8")
     _git(consumer, "init", "-q", "-b", "main")
     _git(consumer, "add", source)
     _git(
@@ -233,12 +234,17 @@ def test_maint_68_dry_run_trip_planner_ledger_b007_edit(tmp_path: Path) -> None:
     )
 
     result = json.loads((tmp_path / "product_edits.json").read_text(encoding="utf-8"))
-    (edit,) = result["product_edits"]
-    assert (edit["source"], edit["target"], edit["action"]) == (
-        source,
-        source,
-        dpe.ACTION_UNCHANGED,
-    )
+    assert result["product_edit_checked"] == [source]
+    assert result["product_edit_unknown"] == []
+    if realigned:
+        assert result["product_edits"] == []
+    else:
+        (edit,) = result["product_edits"]
+        assert (edit["source"], edit["target"], edit["action"]) == (
+            source,
+            source,
+            dpe.ACTION_UNCHANGED,
+        )
     assert (tmp_path / "github_output").read_text(encoding="utf-8").splitlines() == [
         "changes_count=0",
         "has_changes=false",
