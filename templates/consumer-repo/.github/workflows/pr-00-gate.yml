@@ -638,7 +638,9 @@ jobs:
           GATE_BASE_REF: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).base.ref }}
           GATE_PR_NUMBER: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).number }}
           GATE_HEAD_SHA: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).head.sha }}
-      - name: Upload Gate deliberate-break verdict artifact
+      # The checker and its tests run from the PR head. The upload binds a report to
+      # this run for retrieval; its verdict is PR-controlled.
+      - name: Upload PR-controlled deliberate-break report
         if: ${{ always() && steps.deliberate_break.outputs.verdict != 'SKIPPED' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

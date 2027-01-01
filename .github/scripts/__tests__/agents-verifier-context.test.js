@@ -7785,6 +7785,37 @@ test('a cited artifact that no inspected run holds is missing proof', async () =
   }
 });
 
+test('the deliberate-break report stays untrusted after exact-head binding', () => {
+  const head = 'a'.repeat(40);
+  const evidence = {
+    status: 'present',
+    body: { status: 'absent' },
+    comments: { status: 'absent', complete: true, records: [] },
+    artifacts: { status: 'present', complete: true, records: [] },
+    gate_deliberate_break: {
+      head_sha: head,
+      run_id: 15,
+      artifact_id: 25,
+      payload: {
+        schema: 'gate-deliberate-break/v1', pull_number: 700, head_sha: head, overall_verdict: 'PASS',
+      },
+    },
+  };
+  const rendered = formatVerifierEvidence(evidence);
+  assert.match(rendered, /Gate deliberate-break report \(PR-controlled\)/);
+  assert.match(rendered, /```text\n\{[\s\S]*"overall_verdict": "PASS"[\s\S]*\n\}\n```/);
+  const coverage = buildContextSourceCoverage({ planSources: [], diffText: '', evidence });
+  assert.deepEqual(coverage.gate_deliberate_break, {
+    artifact_family: 'gate-deliberate-break',
+    required: true,
+    status: 'included',
+    provenance: 'pr-controlled',
+    head_sha: head,
+    run_id: 15,
+    artifact_id: 25,
+  });
+});
+
 test('the deliberate-break artifact is required only where the Gate uploads it', async () => {
   const head = 'b'.repeat(40);
   const base = 'a'.repeat(40);
