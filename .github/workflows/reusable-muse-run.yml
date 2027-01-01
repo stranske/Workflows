@@ -1112,15 +1112,9 @@ jobs:
               exit 1
             fi
             if git rev-parse "FETCH_HEAD" >/dev/null 2>&1; then
-              echo "Rebasing unpushed commits onto ${target_branch} before push."
-              if ! git rebase FETCH_HEAD; then
-                echo "::warning::Rebase failed; attempting merge strategy before push."
-                git rebase --abort 2>/dev/null || true
-                if ! git pull --no-rebase "$REMOTE_URL" "$target_branch" \
-                  --allow-unrelated-histories; then
-                  echo "::error::Merge fallback failed; refusing to push an inconsistent state."
-                  exit 1
-                fi
+              if ! python3 .workflows-lib/scripts/push_agent_changes.py sync-fetched; then
+                echo "::error::Sync failed; refusing to push an inconsistent state."
+                exit 1
               fi
               sha=$(git rev-parse HEAD)
               echo "commit-sha=${sha}" >> "$GITHUB_OUTPUT"
@@ -1234,24 +1228,11 @@ jobs:
           # during the Muse run. Mirrors reusable-codex-run.yml pattern.
           echo "::group::Sync with remote before push"
           git fetch "$REMOTE_URL" "$target_branch" 2>/dev/null || true
-          if git rev-parse "FETCH_HEAD" >/dev/null 2>&1; then
-            REMOTE_AHEAD=$(git rev-list HEAD..FETCH_HEAD --count 2>/dev/null || echo "0")
-            if [ "$REMOTE_AHEAD" -gt 0 ]; then
-              echo "Remote is ${REMOTE_AHEAD} commit(s) ahead — rebasing."
-              if ! git rebase FETCH_HEAD; then
-                echo "::warning::Rebase failed; attempting merge strategy."
-                git rebase --abort 2>/dev/null || true
-                git pull --no-rebase "$REMOTE_URL" "$target_branch" \
-                  --allow-unrelated-histories || true
-              fi
-              sha="$(git rev-parse HEAD)"
-              echo "commit-sha=$sha" >> "$GITHUB_OUTPUT"
-            fi
-          fi
+          python3 .workflows-lib/scripts/push_agent_changes.py sync-fetched || true
+          sha="$(git rev-parse HEAD)"
+          echo "commit-sha=$sha" >> "$GITHUB_OUTPUT"
           echo "::endgroup::"
 
-          # Push with retry (3 attempts). On each retry, re-fetch and
-          # re-rebase in case the branch advanced again.
           # One push; a workflow-permission refusal is not retried. The refused files go to
           # $REFUSED_PATCH and the remaining changes are pushed (#6138).
           python3 .workflows-lib/scripts/push_agent_changes.py push \
