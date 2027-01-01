@@ -113,7 +113,7 @@ jobs:
       - name: File findings on source files and resolve their threads
         if: ${{ github.ref == 'refs/heads/main' && steps.inputs.outputs.dry_run == 'false' }}
         continue-on-error: true
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           RECEIVERS: ${{ steps.registered.outputs.repos }}
         with:
