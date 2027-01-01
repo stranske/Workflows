@@ -1221,6 +1221,11 @@ test('collectRepoArtifacts recovers an in-window autofix artifact from the midpo
   assert.ok(artifacts.some(({ id }) => id === 1301), `autofix pages requested: ${autofixCalls}`);
   assert.deepEqual(autofixCalls, [1, 25, 13]);
   assert.equal(collectionReport.listing_api_calls, EXACT_METRICS_ARTIFACTS.size + 3);
+
+  const report = selectMetricsArtifacts(artifacts, { now_ms: NOW, selection_window_days: 7 });
+  const selectedIds = report.selected_artifacts.map(({ id }) => id);
+  assert.ok(selectedIds.includes(1301));
+  assert.ok(!selectedIds.includes(2401));
 });
 
 test('collectRepoArtifacts probes only once when the terminal page and midpoint are both empty', async () => {
