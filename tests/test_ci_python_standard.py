@@ -148,6 +148,21 @@ def test_black_format_matches_pre_commit_gate(
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
+def test_trip_planner_gate_evidence_passes_black(
+    tmp_path: Path, trip_planner_shipment_sources: dict[str, Path]
+) -> None:
+    """Reproduce the consumer formatter check for trip-planner#2211."""
+    python = primary_runtime_python_with_black()
+    if python is None:
+        pytest.skip("Python 3.14+ with black required for primary-runtime black check")
+    target = "scripts/verifier/gate_deliberate_break_evidence.py"
+    workspace = write_consumer_black_workspace(
+        tmp_path, {target: trip_planner_shipment_sources[target]}
+    )
+    completed = run_consumer_black_check(workspace, python)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
 def test_parenthesized_except_fails_consumer_primary_runtime_black(
     tmp_path: Path, trip_planner_shipment_sources: dict[str, Path]
 ) -> None:
