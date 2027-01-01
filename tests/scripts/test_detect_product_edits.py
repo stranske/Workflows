@@ -726,16 +726,45 @@ def test_open_upstream_program_sources_returns_program_paths_only(
     ]
 
 
-def test_maint_68_replaces_recorded_deliberate_break_conflict(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("source", "consumer", "base", "original", "replacement"),
+    [
+        pytest.param(
+            "scripts/check_deliberate_break.py",
+            "stranske/Portable-Alpha-Extension-Model",
+            "def _infer_break_file():\n    return 'base'\n\ndef main():\n    return _infer_break_file()\n",
+            "return 'base'",
+            "return 'consumer'",
+            id="deliberate-break",
+        ),
+        pytest.param(
+            "tools/resolve_mypy_pin.py",
+            "stranske/trip-planner",
+            """def main() -> int:
+    if mypy_version:  # noqa: SIM108
+        output_version = mypy_version
+    else:
+        # Default to the primary Python version (first in typical matrices)
+        output_version = matrix_version or "3.14"
+""",
+            "  # noqa: SIM108",
+            "",
+            id="trip-planner-sim108",
+        ),
+    ],
+)
+def test_maint_68_replaces_recorded_program_conflict(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+    consumer: str,
+    base: str,
+    original: str,
+    replacement: str,
 ) -> None:
     root = Path(__file__).resolve().parents[2]
     detector = root / "scripts/consumer_sync/detect_product_edits.py"
-    source = "scripts/check_deliberate_break.py"
-    template = root / "templates/consumer-repo" / source
-    consumer = "stranske/Portable-Alpha-Extension-Model"
-    base = "def _infer_break_file():\n    return 'base'\n\ndef main():\n    return _infer_break_file()\n"
-    product_text = base.replace("return 'base'", "return 'consumer'")
+    product_text = base.replace(original, replacement)
     workflows_text = (root / source).read_text(encoding="utf-8")
     repo = _workflows_repo(tmp_path, source, versions=(base, workflows_text), seed_maint68=True)
     consumer_root = tmp_path / "consumer"
@@ -782,7 +811,7 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
     artifact_script = tmp_path / "write-sync-result.sh"
     artifact_script.write_text(_maint68_step_script("Write sync result artifact"), encoding="utf-8")
     results_dir = tmp_path / "artifacts/consumer-sync-results"
-    artifact_file = results_dir / "stranske-Portable-Alpha-Extension-Model.json"
+    artifact_file = results_dir / f"{consumer.replace('/', '-')}.json"
 
     def write_result(*, create_pr_status: str = "") -> dict:
         output = (tmp_path / "github_output").read_text(encoding="utf-8")
@@ -884,7 +913,9 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
     published_file.parent.mkdir(parents=True)
 
     def detect_published_file() -> dict:
-        published_file.write_text(_git(consumer_root, "show", f"HEAD:{source}"), encoding="utf-8")
+        published_file.write_bytes(
+            subprocess.check_output(["git", "-C", str(consumer_root), "show", f"HEAD:{source}"])
+        )
         result = subprocess.run(
             [
                 sys.executable,
@@ -911,7 +942,7 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
     _git(consumer_root, "commit", "-qm", "sync replacement")
     delivered_blob = _git(consumer_root, "rev-parse", f"HEAD:{source}").strip()
     assert delivered_blob != old_blob
-    assert delivered_blob == _git(repo, "hash-object", str(template)).strip()
+    assert delivered_blob == _git(repo, "rev-parse", f"HEAD:{source}").strip()
     detection = detect_published_file()
     assert detection["status"] == dpe.NOT_EDITED
     assert detection["base_blob"] == delivered_blob
