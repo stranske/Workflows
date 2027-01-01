@@ -33,6 +33,41 @@ _round2_cache_inputs = _round2_tests._round2_cache_inputs
 _run_args = _round2_tests._run_args
 
 
+def _scenario_topology_base_and_head_docs(scenario_path: str) -> tuple[dict, dict]:
+    """PR-head workflow on disk and merge-base doc the real topology predicate accepts."""
+    head_doc = __import__("yaml").load(
+        (ROOT / scenario_path).read_bytes(),
+        Loader=reporter.WorkflowLoader,
+    )
+    base_doc = copy.deepcopy(head_doc)
+    for key, job in base_doc.get("jobs", {}).items():
+        uses = job.get("uses", "")
+        if isinstance(uses, str) and uses.startswith("./.github/workflows/"):
+            with_values = job.get("with", {})
+            if with_values.get("workflows_ref") == "${{ github.sha }}":
+                with_values["workflows_ref"] = "main"
+        if key == "select-scenarios" and scenario_path in reporter.SCENARIO_PATHS:
+            for step in job.get("steps", []):
+                if step.get("name") != "Select scenarios":
+                    continue
+                env = step.get("env", {})
+                for name in ("PR_HEAD_SHA", "PR_BASE_SHA"):
+                    env.pop(name, None)
+                code = step.get("run", "")
+                code = code.replace(
+                    "from scripts.reusable_ci_scope import SelectionOptions, describe_selection, select_scenarios, scenario_matrix_receipt",
+                    "from scripts.reusable_ci_scope import SelectionOptions, describe_selection, select_scenarios",
+                )
+                observer = (
+                    'print("SCENARIO_MATRIX_RECEIPT=" + json.dumps(scenario_matrix_receipt("'
+                    + scenario_path
+                    + '", changed_files, matrix, selected), sort_keys=True))\n'
+                )
+                step["run"] = code.replace(observer, "")
+    assert reporter.root_topology_equivalent(base_doc, head_doc, scenario_path)
+    return base_doc, head_doc
+
+
 def _load_ledger(monkeypatch, tmp_path: Path):
     utils_mod = types.ModuleType("utils")
     paths_mod = types.ModuleType("utils.paths")
@@ -78,19 +113,15 @@ def test_collect_flags_ruleset_workflow_requirements():
     assert any("unsupported rule topology" in item for item in result["unknown"])
 
 
-def test_collect_records_head_topology_equivalence_for_scenario_workflows(monkeypatch):
+def test_collect_records_head_topology_equivalence_for_scenario_workflows():
     scenario_path = ".github/workflows/selftest-reusable-ci.yml"
-    trusted = __import__("yaml").load(
-        (ROOT / scenario_path).read_bytes(),
-        Loader=reporter.WorkflowLoader,
-    )
-    head_doc = copy.deepcopy(trusted)
+    base_doc, head_doc = _scenario_topology_base_and_head_docs(scenario_path)
 
     def transport(endpoint):
         if "/files?" in endpoint:
             return [[{"filename": scenario_path}]]
         if scenario_path in endpoint and "ref=" in endpoint:
-            doc = trusted if BASE in endpoint else head_doc
+            doc = base_doc if BASE in endpoint else head_doc
             payload = __import__("yaml").dump(doc)
             return [
                 {
@@ -102,13 +133,44 @@ def test_collect_records_head_topology_equivalence_for_scenario_workflows(monkey
             return [[{"path": scenario_path, "sha": "d" * 40}]]
         return fixture_transport()(endpoint)
 
-    monkeypatch.setattr(reporter, "root_topology_equivalent", lambda base, head, path: True)
     result = reporter.collect(
         reporter.Evidence(transport), "o/r", 1, HEAD, "pull_request", "opened"
     )
     source = next(item for item in result["workflow_sources"] if item["path"] == scenario_path)
     assert source["head_topology_ref"] == HEAD
     assert source["topology_adjudication"].startswith("only exact helper pin")
+
+
+def test_collect_head_topology_requires_root_topology_equivalence(monkeypatch):
+    scenario_path = ".github/workflows/selftest-reusable-ci.yml"
+    base_doc, head_doc = _scenario_topology_base_and_head_docs(scenario_path)
+
+    def transport(endpoint):
+        if "/files?" in endpoint:
+            return [[{"filename": scenario_path}]]
+        if scenario_path in endpoint and "ref=" in endpoint:
+            doc = base_doc if BASE in endpoint else head_doc
+            payload = __import__("yaml").dump(doc)
+            return [
+                {
+                    "encoding": "base64",
+                    "content": base64.b64encode(payload.encode()).decode(),
+                }
+            ]
+        if "/contents/.github/workflows?" in endpoint:
+            return [[{"path": scenario_path, "sha": "d" * 40}]]
+        return fixture_transport()(endpoint)
+
+    monkeypatch.setattr(reporter, "root_topology_equivalent", lambda *_args, **_kwargs: False)
+    result = reporter.collect(
+        reporter.Evidence(transport), "o/r", 1, HEAD, "pull_request", "opened"
+    )
+    source = next(item for item in result["workflow_sources"] if item["path"] == scenario_path)
+    assert "head_topology_ref" not in source
+    assert any(
+        scenario_path in item and "merge-ref topology needs adjudication" in item
+        for item in result["unknown"]
+    )
 
 
 def test_collect_loads_gate_publishers_for_non_pr_event_when_gate_required():
@@ -428,6 +490,7 @@ def test_resolve_registry_entry_skips_malformed_alias_lists() -> None:
     }
     assert langsmith_fleet.resolve_registry_entry(registry, "stranske/Demo", "api") is not None
     assert langsmith_fleet.resolve_registry_entry(registry, "stranske/Demo", "alias") is None
+    assert langsmith_fleet.resolve_registry_entry(registry, "stranske/Demo", "n") is None
 
 
 def test_validate_registry_rejects_empty_alias_strings() -> None:

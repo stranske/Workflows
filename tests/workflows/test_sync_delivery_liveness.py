@@ -248,20 +248,7 @@ def test_maint71_has_proof_bound_review_resolution_and_exact_evidence_promotion(
     assert "permission-statuses" not in mint_steps
     assert "sha: pr.head.sha" in executor
     # The bounded Guard-only recovery job also needs the cross-repository owner token.
-    assert workflow.count("github-token: ${{ secrets.OWNER_PR_PAT }}") == 7
-    # Findings on source files are filed before any step counts active threads, and a failure of
-    # that step leaves them blocking instead of stopping the pass.
-    filing = workflow.index("- name: File findings on source files and resolve their threads")
-    first_reader = workflow.index("- name: Apply proof-bound candidate review resolutions")
-    assert filing < first_reader
-    assert "continue-on-error: true" in workflow[filing:first_reader]
-    # A token registry could replace the owner's client with one that may not write issues.
-    assert "createTokenAwareRetry" not in workflow[filing:first_reader]
-    assert "github.ref == 'refs/heads/main' && !inputs.dry_run" in workflow[filing:first_reader]
-    assert (
-        "format('{0}', github.event.client_payload.dry_run) != 'true'"
-        in workflow[filing:first_reader]
-    )
+    assert workflow.count("github-token: ${{ secrets.OWNER_PR_PAT }}") == 6
 
 
 def test_maint71_reviewer_reassessment_is_trusted_request_only_dispatch():
@@ -755,3 +742,22 @@ def test_failed_clone_skipped_sync_not_recorded_as_no_change_for_promote_handove
     assert payload["delivered"] is True
     assert payload["no_change_ok"] is True
     assert payload["no_change_errors"] == []
+
+
+def test_source_findings_are_filed_by_the_timer_before_the_queue_is_read() -> None:
+    """Maint 71 is not started for a plan with active threads, so the step that clears them runs here."""
+    timer = Path(".github/workflows/maint-82-sync-dependency-campaign.yml").read_text(
+        encoding="utf-8"
+    )
+    start = timer.index("- name: File findings on source files and resolve their threads")
+    end = timer.index("- name: Refresh campaign issue")
+    step = timer[start:end]
+    assert timer.index("id: inputs") < start < end
+    assert "steps.inputs.outputs.dry_run == 'false'" in step
+    assert "github.ref == 'refs/heads/main'" in step
+    assert "continue-on-error: true" in step
+    assert "github-token: ${{ secrets.OWNER_PR_PAT }}" in step
+    # A token registry could replace the owner's client with one that may not write issues.
+    assert "createTokenAwareRetry" not in step
+    merger = Path(".github/workflows/maint-71-merge-sync-prs.yml").read_text(encoding="utf-8")
+    assert "fileSourceFindings" not in merger

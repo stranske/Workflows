@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { fileSourceFindings, deliverySource, issueBody, pathMarker, quote, REPLY_MARKER } = require('../consumer_sync/maint71_source_findings.js');
+const { fileSourceFindings, deliverySource, issueBody, pathMarker, quote, REPLY_MARKER } = require('../consumer_sync/sync_source_findings.js');
 
 const SOURCE = 'a'.repeat(40);
 const PATH = 'scripts/tool.py';

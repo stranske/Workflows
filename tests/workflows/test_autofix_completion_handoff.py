@@ -208,14 +208,17 @@ def _completion_env(tmp_path: Path, metrics_json: str, state: Path):
 
 @pytest.mark.parametrize("observation", list(OBSERVATIONS))
 @pytest.mark.parametrize("helper_source", HELPER_SOURCES)
+@pytest.mark.parametrize("workflow_path,job_name", COMPLETION_WORKFLOWS)
 def test_wired_collector_and_completion_shell_record_only_observed_heads(
-    tmp_path, observation, helper_source
+    tmp_path, workflow_path: Path, job_name: str, observation, helper_source
 ):
     """Run the wired collector, step condition and completion shell end to end."""
-    _collect, completion, _checkout = _metrics_steps()
+    _collect, completion, _checkout = _metrics_steps(workflow_path, job_name)
     assert "steps.collect.outputs.head_observed == 'true'" in completion["if"]
     workspace = tmp_path / "workspace"
-    outputs = _run_collector(workspace, helper_source, observation)
+    outputs = _run_collector(
+        workspace, helper_source, observation, workflow_path=workflow_path, job_name=job_name
+    )
     metrics = json.loads(outputs["metrics_json"])
     observed = OBSERVATIONS[observation] in ({"sha": NATIVE_HEAD}, {"sha": "b" * 40})
     assert outputs["head_observed"] == str(observed).lower()
