@@ -678,6 +678,13 @@ function formatSelectionMarkdown(report) {
     );
   }
 
+  for (const probe of report.window_probes_unavailable || []) {
+    lines.push(
+      `- Recovery probe unavailable: ${probe.name} (HTTP ${probe.status}, page ${probe.page}); ` +
+      'this family may be under-sampled.'
+    );
+  }
+
   const noProducer = (report.no_producer_families || []).filter(
     (family) => !familyNames.includes(family)
   );
@@ -863,6 +870,8 @@ async function collectExactNameArtifacts({
       config.per_page,
       config.exact_name_pages_per_name
     ).filter((page) => page <= windowLastPage);
+    const terminalPage = pageNumbers.at(-1);
+    let recoveryPage = 0;
     for (const page of pageNumbers) {
       let response;
       if (page === 1) {
@@ -879,12 +888,42 @@ async function collectExactNameArtifacts({
         } catch (error) {
           const status = Number(error?.status ?? error?.response?.status);
           if (!(status >= 500 && status < 600)) throw error;
+          if (page === recoveryPage) {
+            // The probe is extra: losing it must not cost the remaining listing passes.
+            collectionReport.window_probes_unavailable = [
+              ...(collectionReport.window_probes_unavailable || []),
+              { status, page, name },
+            ];
+            continue;
+          }
           collectionReport.repo_listing_unavailable = { status, page, name };
           return false;
         }
         noteListingApiCall(collectionReport);
       }
-      artifacts.push(...(response?.data?.artifacts || []));
+      const pageArtifacts = response?.data?.artifacts || [];
+      artifacts.push(...pageArtifacts);
+      if (
+        page === terminalPage &&
+        page > 2 &&
+        pageArtifacts.every((artifact) => {
+          const timestamp = artifactTimestampMs(artifact);
+          return timestamp > 0 && timestamp < config.selection_window_ms;
+        }) &&
+        firstPageArtifacts.some((artifact) => {
+          const timestamp = artifactTimestampMs(artifact);
+          return timestamp > 0 && timestamp >= config.selection_window_ms;
+        })
+      ) {
+        // The estimated endpoint overshot the window. Probe one gap in the original sample.
+        const gapEnd = pageNumbers.findIndex(
+          (sampledPage, index) => index > 0 && sampledPage - pageNumbers[index - 1] > 1
+        );
+        if (gapEnd !== -1) {
+          recoveryPage = Math.floor((pageNumbers[gapEnd - 1] + pageNumbers[gapEnd]) / 2);
+          pageNumbers.push(recoveryPage);
+        }
+      }
     }
   }
   collectionReport.exact_name_totals = exactNameTotals;
