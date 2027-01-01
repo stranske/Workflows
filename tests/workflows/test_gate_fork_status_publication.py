@@ -558,7 +558,7 @@ async function runCase(existingStatuses) {{
 
 
 def test_fork_gate_status_waits_once_for_quota_reset_on_reads_and_skips_if_published_during_wait():
-    """Quota wait covers reads, skips duplicate writes after sleep, and fails red after one wait."""
+    """Quota recovery suppresses duplicate writes only for the current Gate attempt."""
     source = f"""
 const helper = require({json.dumps(str(HELPER))});
 const run = {{
@@ -569,7 +569,8 @@ const run = {{
   repository: {{id: 1}},
   head_repository: {{id: 1}},
   head_sha: 'abc',
-  run_attempt: 1,
+  run_attempt: 2,
+  run_started_at: '2027-01-01T01:00:00Z',
   run_number: 5,
   status: 'completed',
   conclusion: 'success',
@@ -594,14 +595,14 @@ function rateLimitError() {{
     }},
   }});
 }}
-async function runScenario(mode) {{
+async function runScenario(mode, statusAfterWriteFailure = null) {{
   process.env.GITHUB_RUN_ATTEMPT = '2';
   let runReads = 0;
-  let statusReads = 0;
   let writeAttempts = 0;
   const writes = [];
   const warnings = [];
   const failures = [];
+  const receipts = [];
   const github = {{
     paginate: async (method, params) => (await method(params)).data,
     rest: {{
@@ -625,19 +626,19 @@ async function runScenario(mode) {{
       }},
       repos: {{
         listCommitStatusesForRef: async () => {{
-          statusReads += 1;
-          if (mode === 'published-during-write-wait' && statusReads >= 2) {{
+          if (statusAfterWriteFailure && writeAttempts === 1) {{
             return {{data: [{{
               context: 'Gate / gate',
               state: 'success',
               target_url: 'https://example.test/runs/9',
+              created_at: statusAfterWriteFailure,
             }}]}};
           }}
           return {{data: []}};
         }},
         createCommitStatus: async params => {{
           writeAttempts += 1;
-          if (mode === 'published-during-write-wait' && writeAttempts === 1) {{
+          if (statusAfterWriteFailure && writeAttempts === 1) {{
             throw rateLimitError();
           }}
           writes.push(params);
@@ -647,7 +648,10 @@ async function runScenario(mode) {{
     }},
   }};
   const core = {{
-    info() {{}},
+    info(msg) {{
+      const prefix = 'GATE_FORK_STATUS_RECEIPT=';
+      if (msg.startsWith(prefix)) receipts.push(JSON.parse(msg.slice(prefix.length)));
+    }},
     warning(msg) {{ warnings.push(String(msg)); }},
     notice() {{}},
     error() {{}},
@@ -663,16 +667,17 @@ async function runScenario(mode) {{
         payload: {{workflow_run: {{id: 9}}, repository: {{id: 1, default_branch: 'main'}}}},
       }},
     }});
-    return {{result, writes, writeAttempts, runReads, warnings, failures}};
+    return {{result, writes, writeAttempts, runReads, warnings, failures, receipts}};
   }} catch (error) {{
     return {{error: error.message, writes, writeAttempts, runReads, warnings, failures}};
   }}
 }}
 (async () => {{
   const readRecovered = await runScenario('read-rate-limit-then-ok');
-  const skippedAfterWait = await runScenario('published-during-write-wait');
+  const skippedAfterWait = await runScenario('write-rate-limit', '2027-01-01T01:10:00Z');
+  const publishedAfterWait = await runScenario('write-rate-limit', '2027-01-01T00:30:00Z');
   const stillLimited = await runScenario('always-rate-limited');
-  process.stdout.write(JSON.stringify({{readRecovered, skippedAfterWait, stillLimited}}));
+  process.stdout.write(JSON.stringify({{readRecovered, skippedAfterWait, publishedAfterWait, stillLimited}}));
 }})();
 """
     completed = subprocess.run(["node", "-e", source], check=True, capture_output=True, text=True)
@@ -688,7 +693,16 @@ async function runScenario(mode) {{
     assert skipped["result"]["state"] == "success", skipped
     assert skipped["writeAttempts"] == 1, skipped
     assert skipped["writes"] == [], skipped
+    assert skipped["receipts"] == [], skipped
     assert skipped["failures"] == [], skipped
+
+    published = outcome["publishedAfterWait"]
+    assert published["writeAttempts"] == 2, published
+    assert [write["state"] for write in published["writes"]] == ["success"], published
+    assert [
+        (receipt["gate_run_attempt"], receipt["status_id"]) for receipt in published["receipts"]
+    ] == [(2, 123)], published
+    assert published["failures"] == [], published
 
     failed = outcome["stillLimited"]
     assert failed["error"] == "API rate limit exceeded", failed
