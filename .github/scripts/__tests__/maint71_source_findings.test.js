@@ -16,13 +16,17 @@ const delivery = (threads, over = {}) => ({ number: 7, headRefOid: 'b'.repeat(40
   author: { login: 'stranske' }, body: `x\n<!-- workflows-consumer-sync:v1 {"source_sha":"${SOURCE}"} -->\n`,
   reviewThreads: { pageInfo: { hasNextPage: false }, nodes: threads }, ...over });
 
-function setup({ prs, isPrivate = false, oid = 'same', status = 'ahead', truncated = false, issues = [], fail = '' }) {
+function setup({ prs, isPrivate = false, oid = 'same', status = 'ahead', truncated = false, issues = [], fail = '', later = null }) {
   const calls = { created: [], updated: [], replies: [], resolved: [], warnings: [], info: [] };
   const act = (name, value) => { if (fail === name) throw new Error(`${name} failed`); calls[name].push(value); };
   const github = {
     graphql: async (query, variables) => {
       if (query.includes('resolveReviewThread')) return act('resolved', variables.thread);
       if (query.includes('addPullRequestReviewThreadReply')) return act('replies', variables);
+      if (query.includes('node(id:$thread)')) {
+        const nodes = prs[0].reviewThreads.nodes.find(({ id }) => id === variables.thread).comments.nodes;
+        return { node: { comments: { pageInfo: { hasNextPage: false }, nodes: later ? [...nodes, later] : nodes } } };
+      }
       if (query.includes('object(expression')) return { repository: { object: oid && { oid } } };
       if (fail === 'read') throw new Error('read failed');
       return { repository: { isPrivate, head0: { nodes: [] }, head1: { nodes: prs } } };
@@ -106,9 +110,23 @@ test('a failed write never resolves a thread without its issue', async () => {
   }
 });
 
+test('an answer that arrives while the finding is filed keeps the thread blocking', async () => {
+  const { calls, run } = setup({ prs: [delivery([thread()])], later: comment({ author: person }) });
+  const report = await run();
+  assert.deepEqual([report.filed, report.left, calls.resolved], [0, { 'answered meanwhile': 1 }, []]);
+});
+
+test('every finding names its own source files and commit', () => {
+  const item = (sources, ref) => ({ repository: 'o/r', pr: 7, body: 'x', url: 'u', sources, ref });
+  const body = issueBody(PATH, [item(['scripts/tool.py'], SOURCE), item(['other/tool.py'], 'c'.repeat(40))]);
+  assert.match(body, /Source: `scripts\/tool\.py` at a{12}\n/);
+  assert.match(body, /Source: `other\/tool\.py` at c{12}\n/);
+  assert.match(body, /same as `scripts\/tool\.py` and `other\/tool\.py`/);
+});
+
 test('a rerun uses the recorded issue and does not answer twice', async () => {
   const issue = { number: 50, labels: [{ name: 'agent:codex' }],
-    body: issueBody(PATH, [PATH], [{ repository: 'o/r', pr: 7, body: 'x', url: comment().url }]) };
+    body: issueBody(PATH, [{ repository: 'o/r', pr: 7, body: 'x', url: comment().url, sources: [PATH], ref: SOURCE }]) };
   const replied = thread(withComments(comment(), comment({ author: { __typename: 'User', login: 'stranske' }, body: REPLY_MARKER })));
   const { calls, run } = setup({ prs: [delivery([replied])], issues: [issue] });
   assert.deepEqual((await run()).issues, [50]);

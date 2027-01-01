@@ -36,10 +36,12 @@ function quote(text) {
   return short.split('\n').map((line) => `> ${line}`.trimEnd()).join('\n');
 }
 
-const entry = (item) => `### Reported on ${item.repository}#${item.pr}\n\n${quote(item.body)}\n\nEvidence: ${item.url}\n`;
+const named = (sources) => sources.map((source) => `\`${source}\``).join(' and ');
+const entry = (item) => `### Reported on ${item.repository}#${item.pr}\n\n${quote(item.body)}\n\n`
+  + `Source: ${named(item.sources)} at ${item.ref.slice(0, 12)}\nEvidence: ${item.url}\n`;
 
-function issueBody(path, sources, items) {
-  const names = sources.map((source) => `\`${source}\``).join(' and ');
+function issueBody(path, items) {
+  const names = named([...new Set(items.flatMap((item) => item.sources))]);
   return [
     pathMarker(path), '<!-- workflow-source:local_request -->', '',
     '## Why (verified evidence)', '',
@@ -65,11 +67,12 @@ function issueBody(path, sources, items) {
   ].join('\n');
 }
 
+const COMMENTS = 'comments(first:50){pageInfo{hasNextPage} nodes{url body author{__typename login}}}';
 const THREADS = `query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){isPrivate
   ${HEADS.map((head, index) => `head${index}:pullRequests(first:2,states:OPEN,headRefName:"${head}"){...deliveries}`).join(' ')}}}
   fragment deliveries on PullRequestConnection{nodes{number headRefOid body isCrossRepository author{login}
     reviewThreads(first:100){pageInfo{hasNextPage} nodes{id path isResolved isOutdated
-      comments(first:50){pageInfo{hasNextPage} nodes{url body author{__typename login}}}}}}}`;
+      ${COMMENTS}}}}}`;
 
 async function fileSourceFindings({ github, core, source, receivers, reviewerLogins, trustedActors, dryRun = false,
   withRetry = (call) => call(github) }) {
@@ -79,6 +82,14 @@ async function fileSourceFindings({ github, core, source, receivers, reviewerLog
   const report = { active: 0, filed: 0, left: {}, issues: [] };
   const leave = (reason, count = 1) => { report.left[reason] = (report.left[reason] || 0) + count; };
   const trees = new Map();
+
+  const byReviewer = (comment) => comment.author?.__typename === 'Bot'
+    && reviewers.has(comment.author.login.toLowerCase());
+  // The automation writes as the owner's account, so only this step's own answer is recognised.
+  const ownReply = (comment) => actors.has(String(comment.author?.login || '').toLowerCase())
+    && String(comment.body).startsWith(REPLY_MARKER);
+  const onlyReviewer = ({ nodes, pageInfo }) => nodes.length > 0 && !pageInfo.hasNextPage && byReviewer(nodes[0])
+    && nodes.every((comment) => byReviewer(comment) || ownReply(comment));
 
   // Blob → paths of one Workflows commit. Only main and its ancestors count as the source.
   const sourceBlobs = async (ref) => {
@@ -118,13 +129,7 @@ async function fileSourceFindings({ github, core, source, receivers, reviewerLog
         if (!blobs) { leave('source commit not confirmed', active.length); continue; }
         for (const thread of active) {
           const comments = thread.comments.nodes;
-          const byReviewer = (comment) => comment.author?.__typename === 'Bot'
-            && reviewers.has(comment.author.login.toLowerCase());
-          // The automation writes as the owner's account, so only this step's own answer is recognised.
-          const ownReply = (comment) => actors.has(String(comment.author?.login || '').toLowerCase())
-            && String(comment.body).startsWith(REPLY_MARKER);
-          if (!comments.length || thread.comments.pageInfo.hasNextPage || !byReviewer(comments[0])
-            || !comments.every((comment) => byReviewer(comment) || ownReply(comment))) {
+          if (!onlyReviewer(thread.comments)) {
             leave('a person takes part'); continue;
           }
           const { repository } = await withRetry((client) => client.graphql(
@@ -132,7 +137,7 @@ async function fileSourceFindings({ github, core, source, receivers, reviewerLog
             { owner: receiverOwner, repo: receiverRepo, file: `${pr.headRefOid}:${thread.path}` }));
           const sources = blobs.get(repository.object?.oid);
           if (!sources) { leave('file differs from the source'); continue; }
-          found.push({ repository: receiver, pr: pr.number, thread: thread.id, path: thread.path, sources,
+          found.push({ repository: receiver, pr: pr.number, thread: thread.id, path: thread.path, sources, ref,
             body: comments[0].body, url: comments[0].url,
             replied: comments.some(ownReply) });
         }
@@ -153,7 +158,7 @@ async function fileSourceFindings({ github, core, source, receivers, reviewerLog
       const recorded = (item) => mine.find((issue) => issue.body.includes(`Evidence: ${item.url}\n`));
       // What does not fit into one issue keeps blocking until the next run opens another.
       let fresh = items.filter((item) => !recorded(item));
-      while (fresh.length > 1 && issueBody(path, items[0].sources, fresh).length > MAX_BODY) fresh = fresh.slice(0, -1);
+      while (fresh.length > 1 && issueBody(path, fresh).length > MAX_BODY) fresh = fresh.slice(0, -1);
       if (fresh.length && !dryRun) {
         // An agent at work read the body when it began, so later findings get an issue of their own.
         const added = `\n${fresh.map(entry).join('\n')}`;
@@ -164,7 +169,7 @@ async function fileSourceFindings({ github, core, source, receivers, reviewerLog
           await withRetry((client) => client.rest.issues.update({ owner, repo, issue_number: target.number, body }));
           target.body = body;
         } else {
-          const body = issueBody(path, items[0].sources, fresh);
+          const body = issueBody(path, fresh);
           const { data } = await withRetry((client) => client.rest.issues.create({ owner, repo,
             title: `Delivery review findings on \`${path}\``, body,
             labels: [...LABELS, 'priority:normal'] }));
@@ -178,8 +183,12 @@ async function fileSourceFindings({ github, core, source, receivers, reviewerLog
         if (!item.replied) {
           await withRetry((client) => client.graphql(
             'mutation($thread:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$thread,body:$body}){comment{id}}}',
-            { thread: item.thread, body: `${REPLY_MARKER}\nThis file is the same as in ${source}, so the finding is recorded there: ${source}#${issue.number}. It does not block this delivery.` }));
+            { thread: item.thread, body: `${REPLY_MARKER}\nThis file is the same as in ${source}, so the finding is recorded there: ${source}#${issue.number}. It does not block this delivery unless somebody answers here.` }));
         }
+        // Somebody may have answered since the first read.
+        const { node } = await withRetry((client) => client.graphql(
+          `query($thread:ID!){node(id:$thread){... on PullRequestReviewThread{${COMMENTS}}}}`, { thread: item.thread }));
+        if (!onlyReviewer(node.comments)) { leave('answered meanwhile'); continue; }
         await withRetry((client) => client.graphql(
           'mutation($thread:ID!){resolveReviewThread(input:{threadId:$thread}){thread{isResolved}}}', { thread: item.thread }));
         report.filed += 1;

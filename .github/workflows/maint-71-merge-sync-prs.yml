@@ -445,8 +445,9 @@ jobs:
           github-token: ${{ secrets.OWNER_PR_PAT }}
           script: |
             const { fileSourceFindings } = require('./.github/scripts/consumer_sync/maint71_source_findings.js');
-            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
-            const { withRetry } = await createTokenAwareRetry({ github, core, env: process.env, task: 'maint-71-source-findings' });
+            // No token registry: it could pick a token that may not write issues here or in the receivers.
+            const api = require('./.github/scripts/github-api-with-retry.js');
+            const withRetry = (call) => api.withRetry(call, { github, core });
             const policy = require('./config/consumer_sync_review_policy.json');
             await fileSourceFindings({
               github, core, withRetry, source: 'stranske/Workflows',
