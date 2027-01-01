@@ -368,27 +368,40 @@ def test_same_repo_keeps_the_pending_of_a_cancelled_run_that_awaits_a_rerun(case
     assert outcome["writes"] == [], outcome
 
 
-@pytest.mark.parametrize("same_repo", [False, True])
-def test_a_status_from_an_earlier_attempt_does_not_stand_for_the_rerun(same_repo):
+@pytest.mark.parametrize("same_repo", [False, True], ids=["fork", "same-repository"])
+@pytest.mark.parametrize(
+    ("previous_verdict", "verdict"),
+    [("success", "success"), ("failure", "success"), ("failure", "failure")],
+)
+def test_a_status_from_an_earlier_attempt_does_not_stand_for_the_rerun(
+    same_repo, previous_verdict, verdict
+):
     """A rerun keeps the run ID and URL, so only the status time tells the attempts apart."""
-    rerun = {"run_attempt": 2, "run_started_at": "2027-01-01T01:00:00Z"}
-    for stale_state in ("failure", "success"):
-        before = _publish_scenario(
-            same_repo=same_repo,
-            bound_state=stale_state,
-            run_fields=rerun,
-            status_created_at="2027-01-01T00:30:00Z",
-        )
-        assert [write["state"] for write in before["writes"]] == ["success"], before
-        assert [
-            (receipt["gate_run_attempt"], receipt["status_id"]) for receipt in before["receipts"]
-        ] == [(2, 123)], before
+    rerun = {
+        "run_attempt": 2,
+        "run_started_at": "2027-01-01T01:00:00Z",
+        "conclusion": verdict,
+    }
+    before = _publish_scenario(
+        same_repo=same_repo,
+        bound_state=previous_verdict,
+        run_fields=rerun,
+        status_created_at="2027-01-01T00:30:00Z",
+    )
+    assert [(write["state"], write["target_url"]) for write in before["writes"]] == [
+        (verdict, "https://example.test/runs/9")
+    ], before
+    assert [
+        (receipt["gate_run_attempt"], receipt["status_id"]) for receipt in before["receipts"]
+    ] == [(2, 123)], before
+
     during = _publish_scenario(
         same_repo=same_repo,
-        bound_state="success",
+        bound_state=verdict,
         run_fields=rerun,
         status_created_at="2027-01-01T01:10:00Z",
     )
+    assert during["result"]["state"] == verdict, during
     assert during["writes"] == [], during
     assert during["receipts"] == [], during
 
