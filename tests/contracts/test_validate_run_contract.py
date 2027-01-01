@@ -3382,6 +3382,42 @@ def test_identity_map_intake_name_anchored_manager(
     assert report.conformant == (not expected_paths)
 
 
+def test_identity_map_intake_fallback_checks_confidence_per_entry(tmp_path: Path) -> None:
+    path = tmp_path / "identity_map.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": "identity-map/v1",
+                "entity_type": "manager",
+                "publisher": "stranske/Inv-Man-Intake",
+                "published_at": "2024-06-30T12:00:00Z",
+                "entries": [
+                    {
+                        "canonical_id": "manager:summit_arc_advisors",
+                        "aliases": ["Summit Arc Advisors LLC"],
+                        "native_keys": {},
+                        "confidence": 0.9,
+                    },
+                    {
+                        "canonical_id": "manager:cedar_ridge_advisors",
+                        "aliases": ["Cedar Ridge Advisors LLC"],
+                        "native_keys": {},
+                        "confidence": 1.0,
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    report = _import_validator().validate_identity_maps(paths=[path], schema_dir=SCHEMA_DIR)
+
+    assert not report.conformant
+    assert [violation.path for violation in report.violations] == [
+        f"{path}:/entries/1/canonical_id"
+    ]
+
+
 def test_standalone_validators_and_evidence_paths_fail_closed_on_unreadable_inputs(
     tmp_path: Path,
 ) -> None:
