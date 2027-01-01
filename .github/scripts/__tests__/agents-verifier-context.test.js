@@ -7707,3 +7707,32 @@ test('ordinary builder never launches evaluation from a retained recovery no-POS
   }
  } finally {process.chdir(originalCwd);fs.rmSync(directory,{recursive:true,force:true});}
 });
+
+test('the evidence classifier runs once per question and is asked again after a failure', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'classifier-once-'));
+  const calls = path.join(dir, 'calls');
+  const script = path.join(dir, 'classifier.js');
+  fs.writeFileSync(script, `
+    const fs = require('fs');
+    fs.appendFileSync(${JSON.stringify(calls)}, 'x');
+    if (fs.readFileSync(${JSON.stringify(calls)}, 'utf8').length === 1) process.exit(1);
+    console.log('["body"]');
+  `);
+  const {resolveRequiredEvidenceChannels: ask} = require('../agents_verifier_context.js');
+  const count = () => fs.readFileSync(calls, 'utf8').length;
+  const quiet = {warning: () => {}};
+  try {
+    await withEnv('VERIFIER_EVIDENCE_CLASSIFIER', `${process.execPath} ${script}`, async () => {
+      assert.deepEqual([...ask(['a'], quiet)], ['comments', 'artifacts']); // failed: safe default
+      assert.deepEqual([...ask(['a'], quiet)], ['body']); // asked again
+      assert.equal(count(), 2);
+      ask(['a'], quiet).add('changed by a caller');
+      assert.deepEqual([...ask(['a'], quiet)], ['body']);
+      assert.equal(count(), 2);
+      ask(['b'], quiet);
+      assert.equal(count(), 3);
+    });
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
