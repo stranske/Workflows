@@ -415,32 +415,28 @@ def test_the_placeholder_waits_in_the_queue_of_the_verdict_publisher() -> None:
     assert queue(pending["concurrency"], "github.event.pull_request.head.sha") != shared
 
 
-def test_the_placeholder_runs_only_where_the_verdict_is_published_again() -> None:
-    """A placeholder written late is lifted by the publisher alone, so it must cover the head."""
-    from scripts.consumer_sync.check_consumer_sync_drift import manifest_skip_reason
-    from scripts.list_registered_consumer_repos import extract_repos
-    from scripts.sync_manifest_compiler import compile_manifest
-
+def test_the_placeholder_runs_only_for_pull_requests_to_the_default_branch() -> None:
+    """For another base the publisher is silent, so nothing would lift a late placeholder."""
     pending = yaml.safe_load(PENDING_WORKFLOW.read_text(encoding="utf-8"))
     (job,) = pending["jobs"].values()
     conditions = [part.strip() for part in job["if"].split("&&")]
     base = "github.event.pull_request.base.ref == github.event.repository.default_branch"
     assert base in conditions
 
-    entries = {
-        entry.target: entry
-        for entry in compile_manifest(
-            REPO_ROOT / ".github/sync-manifest.yml", repo_root=REPO_ROOT
-        ).section("workflows")
-    }
+
+def test_every_receiver_gets_the_placeholder() -> None:
+    """Without it, a Gate that never ran does not hold up an automatic merge (#6573)."""
+    from scripts.consumer_sync.check_consumer_sync_drift import manifest_skip_reason
+    from scripts.list_registered_consumer_repos import extract_repos
+    from scripts.sync_manifest_compiler import compile_manifest
+
+    manifest = compile_manifest(REPO_ROOT / ".github/sync-manifest.yml", repo_root=REPO_ROOT)
+    (entry,) = (
+        entry for entry in manifest.section("workflows") if entry.target == PENDING_WORKFLOW_TARGET
+    )
     repos = extract_repos(MAINT68)
-    without = {
-        repo for repo in repos if manifest_skip_reason(entries[PENDING_WORKFLOW_TARGET], repo)
-    }
-    publisher = entries[".github/workflows/pr-00-gate-fork-status.yml"]
-    assert {repo for repo in repos if manifest_skip_reason(publisher, repo)} <= without
-    # Its own, older copy of the publisher skips the repository's own pull requests.
-    assert "stranske/Manager-Diagnostics" in without
+    assert {"stranske/Manager-Database", "stranske/Manager-Diagnostics"} <= set(repos)
+    assert [repo for repo in repos if manifest_skip_reason(entry, repo)] == []
 
 
 def test_an_undisturbed_placeholder_warns_about_nothing() -> None:
