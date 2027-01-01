@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.70.26](https://github.com/stranske/Workflows/compare/v1.70.25...v1.70.26) (2027-01-01)
+
+
+### Bug Fixes
+
+* **gate-pending:** wait in the queue of the workflow that publishes the verdict ([#6952](https://github.com/stranske/Workflows/issues/6952)) ([832fde2](https://github.com/stranske/Workflows/commit/832fde20e7881db1049e079ade4f00ab9583ffe4))
+* **scripts:** fix the review findings that block the template deliveries ([#6930](https://github.com/stranske/Workflows/issues/6930)) ([48462cc](https://github.com/stranske/Workflows/commit/48462ccb895379bc76af2692ccf7af3ccff4e431))
+
+
+### Performance Improvements
+
+* **verifier:** ask each evidence classifier once per question ([#6949](https://github.com/stranske/Workflows/issues/6949)) ([2ed0edf](https://github.com/stranske/Workflows/commit/2ed0edf8c767ed23a292238edd271d96b0c987b9))
+
 ## [1.70.25](https://github.com/stranske/Workflows/compare/v1.70.24...v1.70.25) (2027-01-01)
 
 
