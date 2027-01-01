@@ -1,7 +1,7 @@
 {
   "role": "Current matched comparison for the input bytes in input-bindings.json. summary.json, proof.tar.gz, path-lookup/, and replay-validation/ are historical receipts for earlier bytes. They are not this comparison.",
   "check_date": "2027-01-01",
-  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6196__closer",
+  "cwd": "/private/tmp/wf7004.F7P4Ja/checkout",
   "interpreter": {
     "path": "/Users/teacher/.codex/py314/bin/python",
     "version": "3.14.3 (main, Feb 12 2026, 00:29:58) [Clang 21.1.4 ]",
@@ -10,18 +10,18 @@
   "commands": {
     "baseline": {
       "exit": 0,
-      "duration_seconds": 190.604
+      "duration_seconds": 157.587
     },
     "candidate": {
       "exit": 0,
-      "duration_seconds": 166.166
+      "duration_seconds": 151.989
     }
   },
   "comparison": {
-    "baseline_nodes": 415,
-    "candidate_nodes": 423,
-    "baseline_pass": 415,
-    "candidate_pass": 423,
+    "baseline_nodes": 432,
+    "candidate_nodes": 440,
+    "baseline_pass": 432,
+    "candidate_pass": 440,
     "added_nodes": [
       [
         "tests.scripts.test_check_deliberate_break_shebang_rejection",
@@ -71,26 +71,26 @@
     "universes_identical": true,
     "universes": {
       "scripts/check_deliberate_break.py": {
-        "baseline_statements": 1043,
-        "candidate_statements": 1043,
-        "baseline_branches": 508,
-        "candidate_branches": 508,
-        "statement_universe": 1043,
-        "candidate_statement_universe": 1043,
-        "branch_universe": 508,
-        "candidate_branch_universe": 508,
+        "baseline_statements": 1036,
+        "candidate_statements": 1036,
+        "baseline_branches": 494,
+        "candidate_branches": 494,
+        "statement_universe": 1036,
+        "candidate_statement_universe": 1036,
+        "branch_universe": 494,
+        "candidate_branch_universe": 494,
         "statements_identical": true,
         "branches_identical": true
       },
       "templates/consumer-repo/scripts/check_deliberate_break.py": {
-        "baseline_statements": 1043,
-        "candidate_statements": 1043,
-        "baseline_branches": 508,
-        "candidate_branches": 508,
-        "statement_universe": 1043,
-        "candidate_statement_universe": 1043,
-        "branch_universe": 508,
-        "candidate_branch_universe": 508,
+        "baseline_statements": 1036,
+        "candidate_statements": 1036,
+        "baseline_branches": 494,
+        "candidate_branches": 494,
+        "statement_universe": 1036,
+        "candidate_statement_universe": 1036,
+        "branch_universe": 494,
+        "candidate_branch_universe": 494,
         "statements_identical": true,
         "branches_identical": true
       }
@@ -104,76 +104,76 @@
         "removed_lines": [],
         "added_branches": [
           [
-            1007,
-            1014
+            997,
+            1004
           ]
         ],
         "removed_branches": []
       },
       "templates/consumer-repo/scripts/check_deliberate_break.py": {
         "added_lines": [
-          947,
-          948,
+          937,
+          938,
+          940,
+          943,
+          944,
           950,
-          953,
-          954,
-          960,
-          1006,
-          1007
+          996,
+          997
         ],
         "removed_lines": [],
         "added_branches": [
+          [
+            939,
+            940
+          ],
           [
             949,
             950
           ],
           [
-            959,
-            960
+            995,
+            996
           ],
           [
-            1005,
-            1006
-          ],
-          [
-            1007,
-            1014
+            997,
+            1004
           ]
         ],
         "removed_branches": []
       }
     },
     "baseline_totals": {
-      "covered_lines": 1631,
-      "num_statements": 2086,
-      "percent_covered": 75.3384912959381,
-      "percent_covered_display": "75",
-      "missing_lines": 455,
+      "covered_lines": 1658,
+      "num_statements": 2072,
+      "percent_covered": 77.7124183006536,
+      "percent_covered_display": "78",
+      "missing_lines": 414,
       "excluded_lines": 0,
-      "percent_statements_covered": 78.18791946308725,
-      "percent_statements_covered_display": "78",
-      "num_branches": 1016,
-      "num_partial_branches": 118,
-      "covered_branches": 706,
-      "missing_branches": 310,
-      "percent_branches_covered": 69.48818897637796,
-      "percent_branches_covered_display": "69"
+      "percent_statements_covered": 80.01930501930502,
+      "percent_statements_covered_display": "80",
+      "num_branches": 988,
+      "num_partial_branches": 106,
+      "covered_branches": 720,
+      "missing_branches": 268,
+      "percent_branches_covered": 72.8744939271255,
+      "percent_branches_covered_display": "73"
     },
     "candidate_totals": {
-      "covered_lines": 1639,
-      "num_statements": 2086,
-      "percent_covered": 75.75757575757575,
-      "percent_covered_display": "76",
-      "missing_lines": 447,
+      "covered_lines": 1666,
+      "num_statements": 2072,
+      "percent_covered": 78.13725490196079,
+      "percent_covered_display": "78",
+      "missing_lines": 406,
       "excluded_lines": 0,
-      "percent_statements_covered": 78.57142857142857,
-      "percent_statements_covered_display": "79",
-      "num_branches": 1016,
-      "num_partial_branches": 115,
-      "covered_branches": 711,
-      "missing_branches": 305,
-      "percent_branches_covered": 69.98031496062993,
-      "percent_branches_covered_display": "70"
+      "percent_statements_covered": 80.4054054054054,
+      "percent_statements_covered_display": "80",
+      "num_branches": 988,
+      "num_partial_branches": 103,
+      "covered_branches": 725,
+      "missing_branches": 263,
+      "percent_branches_covered": 73.38056680161944,
+      "percent_branches_covered_display": "73"
     },
     "expected_added_nodes": [
       [
@@ -754,6 +754,51 @@
         [
           "tests.scripts.test_check_deliberate_break",
           "test_custom_commands_keep_nonzero_contract[root-command1]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_deliberate_break_detects_relocation_hidden_by_git_alignment",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_deliberate_break_reports_only_the_removed_duplicate_check",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_deliberate_break_requires_each_relocated_check_to_be_replaced[constant]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_deliberate_break_requires_each_relocated_check_to_be_replaced[negated]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_deliberate_break_requires_each_relocated_check_to_be_replaced[nested]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_deliberate_break_requires_each_relocated_check_to_be_replaced[partial]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_deliberate_break_requires_each_relocated_check_to_be_replaced[replaced]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_deliberate_break_requires_each_relocated_check_to_be_replaced[retained]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_deliberate_break_requires_each_relocated_check_to_be_replaced[self-compare]",
           "passed"
         ],
         [
@@ -1913,6 +1958,16 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_ignore_extras_requires_an_explicit_config_citation[root]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_ignore_extras_requires_an_explicit_config_citation[template]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
           "test_issue_6521_named_test_id_revert_fails_ac2_named_tests",
           "passed"
         ],
@@ -1924,6 +1979,36 @@
         [
           "tests.scripts.test_check_deliberate_break_fallback_target_selection",
           "test_named_test_function_token_wins_over_with_decoy[template]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_named_test_label_selects_the_pytest_argument[root-full-node]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_named_test_label_selects_the_pytest_argument[root-legacy-with]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_named_test_label_selects_the_pytest_argument[root-separate-file]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_named_test_label_selects_the_pytest_argument[template-full-node]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_named_test_label_selects_the_pytest_argument[template-legacy-with]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_named_test_label_selects_the_pytest_argument[template-separate-file]",
           "passed"
         ],
         [
@@ -2835,6 +2920,51 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break",
+          "test_deliberate_break_detects_relocation_hidden_by_git_alignment",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_deliberate_break_reports_only_the_removed_duplicate_check",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_deliberate_break_requires_each_relocated_check_to_be_replaced[constant]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_deliberate_break_requires_each_relocated_check_to_be_replaced[negated]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_deliberate_break_requires_each_relocated_check_to_be_replaced[nested]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_deliberate_break_requires_each_relocated_check_to_be_replaced[partial]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_deliberate_break_requires_each_relocated_check_to_be_replaced[replaced]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_deliberate_break_requires_each_relocated_check_to_be_replaced[retained]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_deliberate_break_requires_each_relocated_check_to_be_replaced[self-compare]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
           "test_dependency_import_failure_is_broken",
           "passed"
         ],
@@ -3990,6 +4120,16 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_ignore_extras_requires_an_explicit_config_citation[root]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_ignore_extras_requires_an_explicit_config_citation[template]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
           "test_issue_6521_named_test_id_revert_fails_ac2_named_tests",
           "passed"
         ],
@@ -4001,6 +4141,36 @@
         [
           "tests.scripts.test_check_deliberate_break_fallback_target_selection",
           "test_named_test_function_token_wins_over_with_decoy[template]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_named_test_label_selects_the_pytest_argument[root-full-node]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_named_test_label_selects_the_pytest_argument[root-legacy-with]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_named_test_label_selects_the_pytest_argument[root-separate-file]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_named_test_label_selects_the_pytest_argument[template-full-node]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_named_test_label_selects_the_pytest_argument[template-legacy-with]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+          "test_named_test_label_selects_the_pytest_argument[template-separate-file]",
           "passed"
         ],
         [
@@ -4408,24 +4578,24 @@
   },
   "input_sha256": {
     "scripts/check_deliberate_break.py": {
-      "sha256": "31db260afcd901806db9abc6e249825397ef83f6d7461425ea828bfd11020edf",
-      "bytes": 74235
+      "sha256": "ae14db1bc4567bcfbb719e1e4885c50a07dfa84fa5a1a129ed4ffa22e038173a",
+      "bytes": 73614
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "31db260afcd901806db9abc6e249825397ef83f6d7461425ea828bfd11020edf",
-      "bytes": 74235
+      "sha256": "ae14db1bc4567bcfbb719e1e4885c50a07dfa84fa5a1a129ed4ffa22e038173a",
+      "bytes": 73614
     },
     "tests/scripts/test_check_deliberate_break.py": {
-      "sha256": "21464a6e6afa665565f9b6ed6f15d7f56633ad2307188c12dd76c39f43822e4a",
-      "bytes": 137711
+      "sha256": "dd18137540e346e37470b65ac26fdeb50c3c3dd7b6ac552a15d3bde41a7272e0",
+      "bytes": 142155
     },
     "tests/scripts/test_check_deliberate_break_archive.py": {
       "sha256": "ef81f130bb65b752979041e5c2f6732a1ba795e7d4fd9b6b1e2d20a86f0c17b2",
       "bytes": 7755
     },
     "tests/scripts/test_check_deliberate_break_fallback_target_selection.py": {
-      "sha256": "4758f7a762629d9b9bf558a3572f0a4c89e2da7d935cb4fcb3fec54d15d402b2",
-      "bytes": 17046
+      "sha256": "5362f3d22ab6e4c77743289e5d9d625984d8b71d194b55a75994ac9541403c42",
+      "bytes": 18401
     },
     "tests/scripts/test_check_deliberate_break_head_launch.py": {
       "sha256": "e86b8364eb66c469e55738581a193773b8d2b6f5cb45b0f27672c8eb74e493b4",
@@ -4519,12 +4689,12 @@
       "bytes": 2652
     },
     "scripts/check_deliberate_break.py": {
-      "sha256": "31db260afcd901806db9abc6e249825397ef83f6d7461425ea828bfd11020edf",
-      "bytes": 74235
+      "sha256": "ae14db1bc4567bcfbb719e1e4885c50a07dfa84fa5a1a129ed4ffa22e038173a",
+      "bytes": 73614
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "31db260afcd901806db9abc6e249825397ef83f6d7461425ea828bfd11020edf",
-      "bytes": 74235
+      "sha256": "ae14db1bc4567bcfbb719e1e4885c50a07dfa84fa5a1a129ed4ffa22e038173a",
+      "bytes": 73614
     },
     "tests/scripts/test_check_deliberate_break_shebang_rejection.py": {
       "sha256": "e1a4ad6a51b8a29075e63a1ba67c3a294cd438a07abf27595d26d7f40e1ab89a",
@@ -4537,9 +4707,9 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "54b4ce009fe327d6a6b6d186dc61023b2ce07432b159bd7ed5961ad2b3cdfdc8",
-    "bytes": 76365,
+    "sha256": "b3ecc34df8b2c2c6a0697faf21739f03db76e430b59eb8217fe931043ed389be",
+    "bytes": 74850,
     "verified_manifest_members": 19,
-    "manifest_sha256": "54f5f40906b699b884c1b166fae9d6178422fba7a1720f05dae79001aafb8833"
+    "manifest_sha256": "c125f8831a43903a97a18ff250c52c1cf5a6dd6dafaf42e774e522226f23e254"
   }
 }
