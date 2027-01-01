@@ -6,9 +6,11 @@ import hashlib
 import json
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
+from scripts import product_user_session as sessions
 from scripts import upload_repo_review_issues as uploader
 from scripts.repo_review_publication import approval_ledger as ledger
 
@@ -314,6 +316,82 @@ def test_second_run_files_nothing(tmp_path: Path, monkeypatch, capsys) -> None:
     )
     assert regenerated["issues"] == []
     assert regenerated["approval_ledger"]["counts"]["filed"] == 1
+
+
+def test_top_up_refuses_missing_source_before_filing_batch(tmp_path: Path, monkeypatch) -> None:
+    approved = queue_issue("Approved item", priority="high")
+    approved_queue = tmp_path / "approved-queue.json"
+    approved_queue.write_text(json.dumps({"issues": [approved]}), encoding="utf-8")
+    missing_source = tmp_path / "missing-session-queue.json"
+    session_item = dict(
+        _confirmed_fault(
+            "C1",
+            "CSV export truncates Unicode surnames",
+            "contacts export --format csv",
+            "contacts/export.py:94",
+            expected="Lián",
+            observed="Li",
+        ),
+        priority_rank=1,
+        top_up_origin=uploader.TOP_UP_ORIGIN_SESSION,
+        top_up_source_path=missing_source,
+    )
+    ledger_path = tmp_path / "approval-ledger.json"
+    top_up_patches(monkeypatch, tmp_path)
+    created: list[str] = []
+    monkeypatch.setattr(
+        uploader,
+        "create_issue",
+        lambda item, prefix: created.append(item["title"]) or "https://github.test/issues/1",
+    )
+
+    with pytest.raises(FileNotFoundError, match=missing_source.name):
+        uploader.upload_top_up_issues(
+            [approved, session_item],
+            prefix=["gh"],
+            apply=True,
+            top_up=TOP_UP,
+            ledger_path=ledger_path,
+            queue_path=approved_queue,
+            authoring_dir=tmp_path / "evidence",
+        )
+
+    assert created == []
+    assert not ledger_path.exists()
+
+
+def test_top_up_records_source_snapshot_if_queue_disappears_during_create(
+    tmp_path: Path, monkeypatch
+) -> None:
+    item = queue_issue("Approved item", priority="high")
+    queue = tmp_path / "approved-queue.json"
+    source = json.dumps({"issues": [item]}).encode()
+    queue.write_bytes(source)
+    ledger_path = tmp_path / "approval-ledger.json"
+    top_up_patches(monkeypatch, tmp_path)
+    issue_url = "https://github.test/issues/7"
+
+    def create(issue, prefix):
+        queue.unlink()
+        return issue_url
+
+    monkeypatch.setattr(uploader, "create_issue", create)
+    summary = uploader.upload_top_up_issues(
+        [item],
+        prefix=["gh"],
+        apply=True,
+        top_up=TOP_UP,
+        ledger_path=ledger_path,
+        queue_path=queue,
+        authoring_dir=tmp_path / "evidence",
+    )
+
+    assert summary["ledger_updated"] is True
+    identity = ledger.finding_id(REPO, item["title"])
+    filing = json.loads(ledger_path.read_text(encoding="utf-8"))["top_up_filings"][identity]
+    assert filing["approved_item_sha256"] == ledger.item_digest(item)
+    assert filing["source_queue_sha256"] == hashlib.sha256(source).hexdigest()
+    assert filing["issue_urls"] == [issue_url]
 
 
 def test_changed_unfiled_item_does_not_block(tmp_path: Path, monkeypatch) -> None:
@@ -676,6 +754,110 @@ def _session_state(queue_path: Path, *, session_date: str) -> dict:
             }
         ],
     }
+
+
+def _confirmed_fault(
+    claim_id: str, title: str, command: str, location: str, *, expected: str, observed: str
+) -> dict:
+    session = {"repo": REPO, "commit": "abc123", "date": "2026-12-24"}
+    claim = {
+        "id": claim_id,
+        "title": title,
+        "command": command,
+        "location": location,
+        "expected": expected,
+        "raw_output": observed,
+        "verdict": "wrong",
+    }
+    doubt = {
+        "verdict": "confirmed",
+        "command": f"{command} --sample second",
+        "raw_output": observed,
+        "location": location,
+    }
+    return sessions.build_item(session, claim, doubt, None)
+
+
+@pytest.mark.parametrize("invoice_already_filed", [False, True])
+def test_top_up_selects_unrelated_confirmed_faults(
+    tmp_path: Path, monkeypatch, invoice_already_filed: bool
+) -> None:
+    invoice = _confirmed_fault(
+        "C1",
+        "Invoice rounding overcharges fractional cents",
+        "billing invoice --amount 7.355",
+        "billing/invoice.py:71",
+        expected="$7.35",
+        observed="$7.36",
+    )
+    csv = _confirmed_fault(
+        "C2",
+        "CSV export truncates Unicode surnames",
+        "contacts export --format csv",
+        "contacts/export.py:94",
+        expected="Lián",
+        observed="Li",
+    )
+    candidates = [invoice, csv]
+    existing = []
+    if invoice_already_filed:
+        candidates = [csv]
+        existing.append(
+            {
+                "number": 1,
+                "state": "OPEN",
+                "title": invoice["title"],
+                "body": uploader.body_with_item_marker(REPO, invoice["title"], invoice["body"]),
+                "labels": [{"name": label} for label in invoice["labels"]],
+            }
+        )
+    top_up_patches(monkeypatch, tmp_path, open_issues=existing)
+    summary = _plan_session_top_up(tmp_path, candidates)
+
+    assert summary["would_create"] == [
+        {"repo": REPO, "title": item["title"]} for item in candidates
+    ]
+
+
+def _plan_session_top_up(tmp_path: Path, candidates: list[dict]) -> dict:
+    session_date = "2026-12-24"
+    queue = tmp_path / "session-queue.json"
+    queue.write_text(json.dumps({"issues": candidates}), encoding="utf-8")
+    state = tmp_path / "product-sessions.json"
+    state.write_text(json.dumps(_session_state(queue, session_date=session_date)), encoding="utf-8")
+    items, _ = uploader.load_product_session_top_up_items(
+        state, today=date.fromisoformat(session_date), allowed_repos={REPO}
+    )
+    return uploader.upload_top_up_issues(items, prefix=["gh"], apply=False, top_up=TOP_UP)
+
+
+def test_top_up_skips_confirmed_fault_matching_a_retitle(tmp_path: Path, monkeypatch) -> None:
+    original = _confirmed_fault(
+        "C1",
+        "CSV export truncates Unicode surnames",
+        "contacts export --format csv",
+        "contacts/export.py:94",
+        expected="Lián",
+        observed="Li",
+    )
+    rediscovered = _confirmed_fault(
+        "C2",
+        "Unicode surnames are cut short in CSV exports",
+        "contacts export --format csv",
+        "contacts/export.py:94",
+        expected="García",
+        observed="Gar",
+    )
+    existing = {
+        "number": 1,
+        "state": "OPEN",
+        "title": "Old import backlog",
+        "body": uploader.body_with_item_marker(REPO, original["title"], original["body"]),
+        "labels": [{"name": label} for label in original["labels"]],
+    }
+    top_up_patches(monkeypatch, tmp_path, open_issues=[existing])
+
+    assert _plan_session_top_up(tmp_path, [rediscovered])["would_create"] == []
 
 
 def test_top_up_reads_session_items(tmp_path: Path, monkeypatch, capsys) -> None:

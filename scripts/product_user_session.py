@@ -75,7 +75,7 @@ SESSION_SCHEMA = "product-user-session/v1"
 SECOND_TESTER_SCHEMA = "product-second-tester/v1"
 QUEUE_SCHEMA = "product-user-session-queue/v1"
 STATE_SCHEMA = "product-user-sessions-state/v1"
-SOURCE = "product-user-session"
+SOURCE = uploader.PRODUCT_SESSION_SOURCE
 
 DEFAULT_AGENTS = ("codex", "claude")
 DEFAULT_AGENT_TIMEOUT_SECONDS = 30 * 60
@@ -731,6 +731,7 @@ def build_item(
             f"\n\nThis reproduced again after {issue_ref(closed_match)} was closed; "
             "treat that issue's fix as incomplete or regressed."
         )
+    # Duplicate matching reads the confirmed statement at the start of Scope.
     body = f"""## Why
 
 {why}

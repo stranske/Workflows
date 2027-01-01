@@ -265,16 +265,50 @@ def _load_schema(schema_dir: Path, name: str) -> dict[str, Any]:
     return _load_json(schema_dir / name)
 
 
+RFC3339_DATE_TIME_RE = re.compile(
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2})T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]+)?"
+    r"(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
+)
+
+
+def _is_rfc3339_date_time(value: object) -> bool:
+    """Apply rfc3339-validator's rule without the package.
+
+    Most consumer repositories run this delivered script without that
+    optional package, so a missing provider must not stop them.
+    """
+    if not isinstance(value, str):
+        return True
+    match = RFC3339_DATE_TIME_RE.fullmatch(value.upper())
+    if match is None:
+        return False
+    try:
+        date.fromisoformat(match.group(1))
+    except ValueError:
+        return False
+    return True
+
+
+# Used only when jsonschema has no provider registered for the format.
+BUILTIN_FORMATS = {"date-time": _is_rfc3339_date_time}
+
+
 def _required_format_checker(*formats: str) -> FormatChecker:
-    """Fail closed when optional JSON Schema format implementations are
-    absent."""
-    missing = [name for name in formats if name not in FormatChecker.checkers]
+    """Check every format, and fail closed on one that nothing implements."""
+    builtin = [
+        name for name in formats if name in BUILTIN_FORMATS and name not in FormatChecker.checkers
+    ]
+    missing = [
+        name for name in formats if name not in FormatChecker.checkers and name not in builtin
+    ]
     if missing:
         raise RuntimeError(
             f"JSON Schema format checker(s) unavailable: {', '.join(missing)}; "
             "install jsonschema rfc3339-validator rfc3986-validator"
         )
-    checker = FormatChecker(formats=formats)
+    checker = FormatChecker(formats=[name for name in formats if name not in builtin])
+    for name in builtin:
+        checker.checks(name)(BUILTIN_FORMATS[name])
     invalid_probes = {"date-time": "not-a-timestamp", "uri": "not a uri"}
     ineffective = [
         name

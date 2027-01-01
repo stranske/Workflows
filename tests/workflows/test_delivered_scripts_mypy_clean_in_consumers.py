@@ -347,6 +347,26 @@ def test_trip_planner_synced_helpers_typecheck(tmp_path: Path, python_version: s
 
 
 @pytest.mark.skipif(not mypy_available, reason="mypy is not installed")
+def test_delivered_deliberate_break_check_is_clean_under_strict_mypy(tmp_path):
+    """Deliverable-Render checks this delivered file alone, with `strict = true`.
+
+    Its test `test_check_deliberate_break_script_is_mypy_clean` held the delivery of 347eca9ff
+    (Deliverable-Render#310), because this repository ignores type errors in scripts.*.
+    """
+    script = tmp_path / "scripts/check_deliberate_break.py"
+    script.parent.mkdir()
+    shutil.copy(ROOT / "scripts/check_deliberate_break.py", script)
+    (tmp_path / "pyproject.toml").write_text("[tool.mypy]\nstrict = true\n", encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-m", "mypy", "--no-incremental", "scripts/check_deliberate_break.py"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(not mypy_available, reason="mypy is not installed")
 def test_delivered_ledger_scripts_type_check_in_a_consumer_layout(tmp_path):
     package = tmp_path / "scripts"
     package.mkdir()

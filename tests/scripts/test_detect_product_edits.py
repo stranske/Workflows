@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 import yaml
 from scripts.consumer_sync import detect_product_edits as dpe
+from scripts.consumer_sync import verify_trip_planner_mypy_pin as verify_mypy_pin
 from scripts.scope_consumer_sync_plan import changed_paths_for_range, select_plan
 from scripts.sync_manifest_compiler import compile_manifest
 
@@ -726,23 +727,52 @@ def test_open_upstream_program_sources_returns_program_paths_only(
     ]
 
 
-def test_maint_68_replaces_recorded_deliberate_break_conflict(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("source", "consumer", "base", "original", "replacement"),
+    [
+        pytest.param(
+            "scripts/check_deliberate_break.py",
+            "stranske/Portable-Alpha-Extension-Model",
+            "def _infer_break_file():\n    return 'base'\n\ndef main():\n    return _infer_break_file()\n",
+            "return 'base'",
+            "return 'consumer'",
+            id="deliberate-break",
+        ),
+        pytest.param(
+            "tools/resolve_mypy_pin.py",
+            "stranske/trip-planner",
+            """def main() -> int:
+    if mypy_version:  # noqa: SIM108
+        output_version = mypy_version
+    else:
+        # Default to the primary Python version (first in typical matrices)
+        output_version = matrix_version or "3.14"
+""",
+            "  # noqa: SIM108",
+            "",
+            id="trip-planner-sim108",
+        ),
+    ],
+)
+def test_maint_68_replaces_recorded_program_conflict(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+    consumer: str,
+    base: str,
+    original: str,
+    replacement: str,
 ) -> None:
     root = Path(__file__).resolve().parents[2]
     detector = root / "scripts/consumer_sync/detect_product_edits.py"
-    source = "scripts/check_deliberate_break.py"
-    template = root / "templates/consumer-repo" / source
-    consumer = "stranske/Portable-Alpha-Extension-Model"
-    base = "def _infer_break_file():\n    return 'base'\n\ndef main():\n    return _infer_break_file()\n"
-    product_text = base.replace("return 'base'", "return 'consumer'")
+    product_text = base.replace(original, replacement)
     workflows_text = (root / source).read_text(encoding="utf-8")
     repo = _workflows_repo(tmp_path, source, versions=(base, workflows_text), seed_maint68=True)
     consumer_root = tmp_path / "consumer"
     target = consumer_root / source
     target.parent.mkdir(parents=True)
     target.write_text(product_text, encoding="utf-8")
-    _git(consumer_root, "init", "-q")
+    _git(consumer_root, "init", "-q", "-b", "main")
     _git(consumer_root, "config", "user.name", "test")
     _git(consumer_root, "config", "user.email", "test@example.invalid")
     _git(consumer_root, "add", source)
@@ -782,7 +812,7 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
     artifact_script = tmp_path / "write-sync-result.sh"
     artifact_script.write_text(_maint68_step_script("Write sync result artifact"), encoding="utf-8")
     results_dir = tmp_path / "artifacts/consumer-sync-results"
-    artifact_file = results_dir / "stranske-Portable-Alpha-Extension-Model.json"
+    artifact_file = results_dir / f"{consumer.replace('/', '-')}.json"
 
     def write_result(*, create_pr_status: str = "") -> dict:
         output = (tmp_path / "github_output").read_text(encoding="utf-8")
@@ -882,9 +912,24 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
 
     published_file = tmp_path / "published" / source
     published_file.parent.mkdir(parents=True)
+    expected_file = tmp_path / "workflows-source.py"
+    expected_file.write_bytes(
+        subprocess.check_output(["git", "-C", str(repo), "show", f"{source_commit}:{source}"])
+    )
+
+    def read_published_file() -> None:
+        published_file.write_bytes(
+            subprocess.check_output(
+                ["git", "-C", str(consumer_root), "show", f"refs/heads/main:{source}"]
+            )
+        )
+
+    def compare_published_file() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["diff", str(published_file), str(expected_file)], capture_output=True, text=True
+        )
 
     def detect_published_file() -> dict:
-        published_file.write_text(_git(consumer_root, "show", f"HEAD:{source}"), encoding="utf-8")
         result = subprocess.run(
             [
                 sys.executable,
@@ -903,18 +948,28 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
         )
         return json.loads(result.stdout)
 
-    # A prepared sync replacement leaves the published consumer file edited until delivery.
-    old_blob = _git(consumer_root, "rev-parse", f"HEAD:{source}").strip()
+    # A sync PR commit leaves the default branch edited until the replacement lands.
+    _git(consumer_root, "switch", "--detach")
     _git(consumer_root, "add", "--", source)
+    _git(consumer_root, "commit", "-qm", "sync replacement")
+    sync_head = _git(consumer_root, "rev-parse", "HEAD").strip()
+    read_published_file()
+    assert compare_published_file().returncode == 1
     assert detect_published_file()["status"] == dpe.EDITED
 
-    _git(consumer_root, "commit", "-qm", "sync replacement")
-    delivered_blob = _git(consumer_root, "rev-parse", f"HEAD:{source}").strip()
-    assert delivered_blob != old_blob
-    assert delivered_blob == _git(repo, "hash-object", str(template)).strip()
+    _git(consumer_root, "switch", "main")
+    _git(consumer_root, "merge", "--ff-only", sync_head)
+    read_published_file()
+    comparison = compare_published_file()
+    assert comparison.returncode == 0, comparison.stdout + comparison.stderr
     detection = detect_published_file()
     assert detection["status"] == dpe.NOT_EDITED
-    assert detection["base_blob"] == delivered_blob
+    assert detection["base_blob"] == _git(repo, "rev-parse", f"{source_commit}:{source}").strip()
+
+    # The detector ignores whitespace, so its result alone cannot prove byte equality.
+    published_file.write_bytes(published_file.read_bytes() + b"\n")
+    assert detect_published_file()["status"] == dpe.NOT_EDITED
+    assert compare_published_file().returncode == 1
 
     persisted_issue = {**issue, "body": persisted_body}
     issues_file.write_text(json.dumps([persisted_issue]), encoding="utf-8")
@@ -935,6 +990,236 @@ def test_maint_68_replaces_recorded_deliberate_break_conflict(
     assert (
         "Upstream issues opened or updated: 0; closed: 0; failures: 0"
         in replay_summary.read_text(encoding="utf-8")
+    )
+
+
+@pytest.mark.parametrize(
+    ("scenario", "exit_code", "message"),
+    [
+        ("match", 0, "detect(): not_edited"),
+        ("newer-main-copy", 0, "detect(): not_edited"),
+        ("remote-only-source", 0, "detect(): not_edited"),
+        ("source-download-failed", 1, "Verification failed"),
+        ("auto-match", 0, "detect(): not_edited"),
+        ("auto-no-commit", 1, "No commit found for tools/resolve_mypy_pin.py"),
+        ("auto-no-pr", 1, "Could not identify a single merged PR"),
+        ("auto-ambiguous-pr", 1, "Could not identify a single merged PR"),
+        ("unmerged-sync", 1, "must be a Maint 68 sync PR merged into main"),
+        ("unrelated-pr", 1, "must be a Maint 68 sync PR merged into main"),
+        ("sync-before-issue", 1, "must have merged after stranske/Workflows#6878 opened"),
+        ("missing-sync-path", 1, "did not change tools/resolve_mypy_pin.py"),
+        ("missing-sync-marker", 1, "has no valid Maint 68 run metadata"),
+        ("invalid-sync-source", 1, "has no valid Maint 68 run metadata"),
+        ("wrong-sync-run", 1, "references a run from another workflow"),
+        ("wrong-merge-copy", 1, "did not install the Workflows copy"),
+        ("merge-matches-only-current-main", 1, "did not install the Workflows copy"),
+        ("missing-main", 1, "Could not resolve stranske/trip-planner main"),
+        ("sync-outside-main", 1, "main does not contain sync PR #123"),
+        ("extra-newline", 1, "diff exit status: 1"),
+        ("stale-source", 1, "Workflows origin/main is stale"),
+        ("source-changed", 1, "stranske/Workflows main changed"),
+        ("consumer-changed", 1, "stranske/trip-planner main changed"),
+        ("download-failed", 1, "Verification failed"),
+        ("shallow-checkout", 1, "detect(): unknown (shallow checkout)"),
+    ],
+)
+def test_verify_trip_planner_mypy_pin(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    scenario: str,
+    exit_code: int,
+    message: str,
+) -> None:
+    source = verify_mypy_pin.SOURCE
+    published = b'output_version = mypy_version or (matrix_version or "3.14")\n'
+    earlier = b"# earlier pin\n"
+    repo = _workflows_repo(tmp_path, source, versions=(earlier.decode(), published.decode()))
+    source_ref = (
+        "HEAD^" if scenario in {"newer-main-copy", "merge-matches-only-current-main"} else "HEAD"
+    )
+    source_commit = (
+        "ac" * 20
+        if scenario == "remote-only-source"
+        else _git(repo, "rev-parse", source_ref).strip()
+    )
+    if scenario == "shallow-checkout":
+        _git(tmp_path, "clone", "--depth", "1", repo.as_uri(), "shallow")
+        repo = tmp_path / "shallow"
+    else:
+        _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    source_blob = _git(repo, "rev-parse", f"origin/main:{source}").strip().encode()
+    pr_path = "repos/stranske/trip-planner/pulls/123"
+    issue_path = "repos/stranske/Workflows/issues/6878"
+    consumer_path = f"repos/stranske/trip-planner/contents/{source}"
+    source_main_path = f"repos/stranske/Workflows/contents/{source}?ref=main"
+    sync_source_path = f"repos/stranske/Workflows/contents/{source}?ref={source_commit}"
+    consumer_main_path = f"{consumer_path}?ref=main"
+    merge_sha = "ab" * 20
+    main_sha = "cd" * 20
+    file_commit = "fe" * 20
+    branches_path = "repos/stranske/trip-planner/branches/main"
+    commits_path = "repos/stranske/trip-planner/commits"
+    associated_prs_path = f"{commits_path}/{file_commit}/pulls"
+    comparison_path = f"repos/stranske/trip-planner/compare/{merge_sha}...{main_sha}?per_page=1"
+    run_path = "repos/stranske/Workflows/actions/runs/456/attempts/2"
+    metadata = {
+        "schema": "workflows-consumer-sync-pr/v1",
+        "source_repository": "stranske/Workflows",
+        "source_commit": "main" if scenario == "invalid-sync-source" else source_commit,
+        "consumer_repo": "stranske/trip-planner",
+        "sync_branch": "sync/workflows-delivery",
+        "run_id": "456",
+        "run_attempt": "2",
+    }
+    sync_body = f"<!-- workflows-consumer-sync:v1 {json.dumps(metadata)} -->"
+    requested_paths: list[str] = []
+
+    def github_api(path: str, *args: str) -> bytes:
+        requested_paths.append(path)
+        if path == commits_path:
+            assert args == (
+                "--method",
+                "GET",
+                "-f",
+                f"sha={main_sha}",
+                "-f",
+                f"path={source}",
+                "-f",
+                "per_page=1",
+                "--jq",
+                ".[0].sha // empty",
+            )
+            return b"" if scenario == "auto-no-commit" else file_commit.encode()
+        if path == associated_prs_path:
+            assert args == ("--paginate", "--jq", ".[] | select(.merged_at != null) | .number")
+            if scenario == "auto-no-pr":
+                return b""
+            return b"123\n124\n" if scenario == "auto-ambiguous-pr" else b"123\n"
+        if path == pr_path:
+            return json.dumps(
+                {
+                    "merged": scenario != "unmerged-sync",
+                    "merged_at": "2027-01-01T06:00:00Z",
+                    "body": None if scenario == "missing-sync-marker" else sync_body,
+                    "base": {"ref": "main"},
+                    "head": {
+                        "ref": (
+                            "other-branch"
+                            if scenario == "unrelated-pr"
+                            else "sync/workflows-delivery"
+                        ),
+                        "repo": {"full_name": "stranske/trip-planner"},
+                    },
+                    "merge_commit_sha": merge_sha,
+                }
+            ).encode()
+        if path == issue_path:
+            assert args == ("--jq", ".created_at")
+            return (
+                b"2027-01-01T07:00:00Z\n"
+                if scenario == "sync-before-issue"
+                else b"2027-01-01T05:00:00Z\n"
+            )
+        if path == f"{pr_path}/files":
+            assert args == ("--paginate", "--jq", ".[].filename")
+            return b"README.md\n" if scenario == "missing-sync-path" else source.encode() + b"\n"
+        if path == run_path:
+            assert args == ("--jq", ".path")
+            if scenario == "wrong-sync-run":
+                return b".github/workflows/maint-71-merge-sync-prs.yml\n"
+            return b".github/workflows/maint-68-sync-consumer-repos.yml@refs/heads/main\n"
+        if path == source_main_path:
+            assert args == ("--jq", ".sha")
+            if scenario == "stale-source" or (
+                scenario == "source-changed" and requested_paths.count(path) == 2
+            ):
+                return b"0" * len(source_blob)
+            return source_blob
+        if path == consumer_main_path:
+            assert args == ("--jq", ".sha")
+            return b"0" * len(source_blob) if scenario == "consumer-changed" else source_blob
+        if path == branches_path:
+            assert args == ("--jq", ".commit.sha")
+            return b"\n" if scenario == "missing-main" else f"{main_sha}\n".encode()
+        if path == comparison_path:
+            assert args == ("--jq", ".merge_base_commit.sha")
+            return b"ef" * 20 if scenario == "sync-outside-main" else f"{merge_sha}\n".encode()
+        assert args == ("-H", "Accept: application/vnd.github.raw")
+        if path == sync_source_path:
+            if scenario == "source-download-failed":
+                raise subprocess.CalledProcessError(1, ["gh", "api"])
+            return earlier if source_ref == "HEAD^" else published
+        if path == f"{consumer_path}?ref={merge_sha}":
+            return earlier if scenario in {"wrong-merge-copy", "newer-main-copy"} else published
+        assert path == f"{consumer_path}?ref={main_sha}"
+        if scenario == "download-failed":
+            raise subprocess.CalledProcessError(1, ["gh", "api"])
+        return published + b"\n" if scenario == "extra-newline" else published
+
+    monkeypatch.setattr(verify_mypy_pin, "_github_api", github_api)
+
+    args = ["--workflows", str(repo)]
+    if not scenario.startswith("auto-"):
+        args.extend(["--sync-pr", "123"])
+    assert verify_mypy_pin.main(args) == exit_code
+    output = capsys.readouterr()
+    assert message in output.out + output.err
+    assert requested_paths[0] == branches_path
+    if scenario == "auto-no-commit":
+        assert requested_paths == [branches_path, commits_path]
+    elif scenario in {"auto-no-pr", "auto-ambiguous-pr"}:
+        assert requested_paths == [branches_path, commits_path, associated_prs_path]
+    elif scenario == "auto-match":
+        assert requested_paths[:4] == [branches_path, commits_path, associated_prs_path, pr_path]
+    elif scenario != "missing-main":
+        assert requested_paths[1] == pr_path
+    if scenario == "sync-before-issue":
+        assert requested_paths == [branches_path, pr_path, issue_path]
+    elif scenario in {"missing-sync-marker", "invalid-sync-source"}:
+        assert requested_paths[-1] == f"{pr_path}/files"
+    elif scenario == "wrong-sync-run":
+        assert requested_paths[-1] == run_path
+    elif scenario == "source-download-failed":
+        assert requested_paths[-1] == sync_source_path
+    if scenario in {
+        "match",
+        "newer-main-copy",
+        "remote-only-source",
+        "auto-match",
+        "source-changed",
+        "consumer-changed",
+    }:
+        assert sync_source_path in requested_paths
+        assert requested_paths[requested_paths.index(comparison_path) + 1] == (
+            f"{consumer_path}?ref={main_sha}"
+        )
+        rechecks = [source_main_path]
+        if scenario != "source-changed":
+            rechecks.append(consumer_main_path)
+        assert requested_paths[-len(rechecks) :] == rechecks
+        assert "https://github.com/stranske/Workflows/actions/runs/456/attempts/2" in output.out
+        assert f"Checking stranske/trip-planner main at {main_sha}" in output.out
+    elif scenario in {"extra-newline", "download-failed", "shallow-checkout"}:
+        assert requested_paths[-2:] == [comparison_path, f"{consumer_path}?ref={main_sha}"]
+        assert f"Checking stranske/trip-planner main at {main_sha}" in output.out
+    else:
+        assert f"{consumer_path}?ref={main_sha}" not in requested_paths
+    assert ("diff exit status: 0" in output.out) == (
+        scenario
+        in {
+            "match",
+            "newer-main-copy",
+            "remote-only-source",
+            "auto-match",
+            "shallow-checkout",
+            "source-changed",
+            "consumer-changed",
+        }
+    )
+    assert ("detect():" in output.out) == (
+        scenario
+        in {"match", "newer-main-copy", "remote-only-source", "auto-match", "shallow-checkout"}
     )
 
 
@@ -2007,6 +2292,7 @@ def test_maint_68_refused_issue_write_keeps_conflict_and_delivers_unrelated(
     (tmp_path / "manifest.json").write_text(json.dumps(plan), encoding="utf-8")
     (tmp_path / ".product-edit-tools").symlink_to(root, target_is_directory=True)
     output = tmp_path / "github_output"
+    summary = tmp_path / "github_step_summary"
     completed = subprocess.run(
         [sys.executable, "-B", "-c", _maint68_sync_script()],
         cwd=tmp_path,
@@ -2019,6 +2305,7 @@ def test_maint_68_refused_issue_write_keeps_conflict_and_delivers_unrelated(
             "FORCE": "false",
             "PLAN_SCOPE": "full",
             "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(summary),
         },
         capture_output=True,
         text=True,
@@ -2027,6 +2314,7 @@ def test_maint_68_refused_issue_write_keeps_conflict_and_delivers_unrelated(
     assert (consumer / source).read_text(encoding="utf-8") == product_text
     assert (consumer / unrelated).read_text(encoding="utf-8") == "v2\n"
     assert "has_changes=true" in output.read_text(encoding="utf-8")
+    assert "- Kept: 1" in summary.read_text(encoding="utf-8")
     record = json.loads((tmp_path / "product_edits.json").read_text(encoding="utf-8"))
     kept = [entry for entry in record["product_edits"] if entry["target"] == source]
     assert len(kept) == 1

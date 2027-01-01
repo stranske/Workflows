@@ -360,13 +360,35 @@ def merge_approval_ledger(
     return result
 
 
-def queue_item_for_identity(queue_path: Path, identity: str) -> dict[str, Any] | None:
-    """Return the queue item for ``identity`` when present in ``queue_path``."""
-    raw = queue_path.read_bytes()
-    for item in json.loads(raw).get("issues", []):
-        if isinstance(item, dict) and finding_id(item["repo"], item["title"]) == identity:
-            return item
-    return None
+def prepare_top_up_filing(
+    *,
+    identity: str,
+    source_queue_path: Path,
+    source_cycle: str,
+    authority: str,
+    source_origin: str = "approved_queue",
+    original: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Bind the item and its source digest to the same preflight read."""
+    raw = source_queue_path.read_bytes()
+    if original is None:
+        for item in json.loads(raw).get("issues", []):
+            if isinstance(item, dict) and finding_id(item["repo"], item["title"]) == identity:
+                original = item
+                break
+    if original is None:
+        raise ValueError("Top-up filing does not match a queue item")
+    return {
+        "repo": original["repo"],
+        "title": original["title"],
+        "approved_item_sha256": item_digest(original),
+        "approved_scope_sha256": scope_digest(original),
+        "source_queue_sha256": hashlib.sha256(raw).hexdigest(),
+        "source_cycle": source_cycle,
+        "authority": authority,
+        "source_origin": source_origin,
+        "source_queue_path": str(source_queue_path.resolve()),
+    }
 
 
 def record_top_up_filing(
@@ -380,24 +402,24 @@ def record_top_up_filing(
     source_origin: str = "approved_queue",
     original: dict[str, Any] | None = None,
 ) -> None:
-    """Record top-up issues only after GitHub filing succeeds."""
-    raw = source_queue_path.read_bytes()
-    if original is None:
-        original = queue_item_for_identity(source_queue_path, identity)
-    if original is None:
-        raise ValueError("Top-up filing does not match a queue item")
-    filing = {
-        "repo": original["repo"],
-        "title": original["title"],
-        "approved_item_sha256": item_digest(original),
-        "approved_scope_sha256": scope_digest(original),
-        "source_queue_sha256": hashlib.sha256(raw).hexdigest(),
-        "source_cycle": source_cycle,
-        "authority": authority,
-        "source_origin": source_origin,
-        "source_queue_path": str(source_queue_path.resolve()),
-        "issue_urls": [issue_url],
-    }
+    """Record a successful filing whose source queue is still available."""
+    filing = prepare_top_up_filing(
+        identity=identity,
+        source_queue_path=source_queue_path,
+        source_cycle=source_cycle,
+        authority=authority,
+        source_origin=source_origin,
+        original=original,
+    )
+    record_prepared_top_up_filing(
+        ledger_path, identity=identity, issue_url=issue_url, filing=filing
+    )
+
+
+def record_prepared_top_up_filing(
+    ledger_path: Path, *, identity: str, issue_url: str, filing: dict[str, Any]
+) -> None:
+    """Attach the created issue URL to the preflight provenance."""
     with ledger_path.with_suffix(".lock").open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         ledger = (
@@ -410,7 +432,7 @@ def record_top_up_filing(
         existing = ledger.setdefault("top_up_filings", {})
         if not isinstance(existing, dict):
             raise ValueError("Top-up filings must be keyed by finding identity")
-        existing.setdefault(identity, filing)
+        existing.setdefault(identity, dict(filing, issue_urls=[issue_url]))
         temporary = ledger_path.with_suffix(".json.tmp")
         temporary.write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
         temporary.replace(ledger_path)
