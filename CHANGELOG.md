@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.70.27](https://github.com/stranske/Workflows/compare/v1.70.26...v1.70.27) (2027-01-01)
+
+
+### Bug Fixes
+
+* **maint-68:** scope sync-failure alarm excerpt to named failed step ([#6896](https://github.com/stranske/Workflows/issues/6896)) ([#6908](https://github.com/stranske/Workflows/issues/6908)) ([6e4f79d](https://github.com/stranske/Workflows/commit/6e4f79d3d5d7b4ca16cdc0769332aef0ebef4224))
+
 ## [1.70.26](https://github.com/stranske/Workflows/compare/v1.70.25...v1.70.26) (2027-01-01)
 
 
