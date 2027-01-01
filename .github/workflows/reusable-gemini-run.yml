@@ -1198,6 +1198,7 @@ jobs:
             # $REFUSED_PATCH and the remaining changes are pushed (#6138).
             python3 .workflows-lib/scripts/push_agent_changes.py push \
               --remote "$REMOTE_URL" --branch "$target_branch" \
+              --pr-number "$PR_NUMBER" \
               --patch-file "$REFUSED_PATCH" || exit 1
           }
 
@@ -1320,6 +1321,7 @@ jobs:
           # $REFUSED_PATCH and the remaining changes are pushed (#6138).
           python3 .workflows-lib/scripts/push_agent_changes.py push \
             --remote "$REMOTE_URL" --branch "$target_branch" \
+            --pr-number "$PR_NUMBER" \
             --patch-file "$REFUSED_PATCH" || exit 1
           exit 0
 

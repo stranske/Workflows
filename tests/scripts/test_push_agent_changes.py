@@ -6,10 +6,12 @@ import json
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from scripts import push_agent_changes as pac
 from scripts.runner_lib import record_completion, should_dispatch
 
@@ -96,6 +98,102 @@ def _outputs(path: Path) -> dict[str, str]:
 def _refusals(remote: Path) -> int:
     log = remote / "refusals.log"
     return len(log.read_text(encoding="utf-8").splitlines()) if log.exists() else 0
+
+
+@pytest.mark.parametrize(
+    ("runner", "failure", "state"),
+    [
+        ("claude", "ordinary", "closed"),
+        ("gemini", "ordinary", "closed"),
+        ("muse", "ordinary", "closed"),
+        ("claude", "workflow_refusal", "closed"),
+        ("claude", "ordinary", "unavailable"),
+    ],
+)
+def test_runner_rechecks_target_pr_before_retry(
+    agent_repo: dict[str, Any], tmp_path: Path, runner: str, failure: str, state: str
+) -> None:
+    root = Path(pac.__file__).resolve().parents[1]
+    workflow = root / f".github/workflows/reusable-{runner}-run.yml"
+    steps = yaml.safe_load(workflow.read_text())["jobs"][runner]["steps"]
+    commit_step = next(step for step in steps if step.get("id") == "commit")
+    work, remote = agent_repo["work"], agent_repo["remote"]
+    push_attempts = tmp_path / "push-attempts"
+    hook = remote / "hooks/pre-receive"
+    reject = (
+        'if [ "$(wc -l < "$PUSH_ATTEMPTS")" -eq 1 ]; then exit 1; fi\n'
+        if failure == "ordinary"
+        else PRE_RECEIVE.removeprefix("#!/bin/sh\n")
+    )
+    hook.write_text(f'#!/bin/sh\necho push >> "$PUSH_ATTEMPTS"\n{reject}', encoding="utf-8")
+    _git(
+        work,
+        "config",
+        f"url.{remote}.insteadOf",
+        "https://x-access-token:test-app@github.com/stranske/Workflows.git",
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    driver = bin_dir / "python3"
+    driver.write_text(
+        f"#!{sys.executable}\n" + """import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, os.environ["WORKFLOWS_TEST_ROOT"])
+from scripts import push_agent_changes as pac
+
+def read_pull(method, path, token):
+    assert (method, path, token) == ("GET", "/repos/stranske/Workflows/pulls/7", "test-app")
+    if not Path(os.environ["PUSH_ATTEMPTS"]).exists():
+        return {"state": "open"}
+    if os.environ["LATE_PR_STATE"] == "unavailable":
+        raise pac.PushError("PR lookup unavailable")
+    return {"state": "closed"}
+
+pac.request_json_once = read_pull
+pac.time.sleep = lambda _: None
+sys.exit(pac.main(sys.argv[2:]))
+""",
+        encoding="utf-8",
+    )
+    driver.chmod(0o700)
+    artifact_dir = tmp_path / "unpushed-commits"
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "GIT_ALLOW_PROTOCOL": "file",
+        "WORKFLOWS_TEST_ROOT": str(root),
+        "PUSH_ATTEMPTS": str(push_attempts),
+        "LATE_PR_STATE": state,
+        "GITHUB_REPOSITORY": "stranske/Workflows",
+        "PR_REF": "refs/heads/feature",
+        "PR_NUMBER": "7",
+        "MODE": "keepalive",
+        "START_SHA": agent_repo["base"],
+        "PUSH_TOKEN": "test-app",
+        "PUSH_ALLOWED": "true",
+        "REFUSED_PATCH": str(agent_repo["patch"]),
+        "UNPUSHED_ARTIFACT_DIR": str(artifact_dir),
+    }
+    result = subprocess.run(
+        ["bash", "-c", commit_step["run"]], env=env, capture_output=True, text=True
+    )
+
+    assert push_attempts.read_text().splitlines() == ["push"]
+    assert result.returncode == (0 if state == "closed" else 1), result.stderr
+    assert _git(remote, "rev-parse", "refs/heads/feature") == agent_repo["base"]
+    outputs = _outputs(agent_repo["output"])
+    assert outputs["changes-made"] == "false"
+    assert outputs["commit-sha"] == ""
+    assert outputs["unpushed-commits-artifact"] == str(artifact_dir)
+    bundle = artifact_dir / "unpushed-commits.bundle"
+    assert _git(work, "bundle", "list-heads", str(bundle), "HEAD").split()[0] == _git(
+        work, "rev-parse", "HEAD"
+    )
+    if failure == "workflow_refusal":
+        assert outputs["push-outcome"] == pac.WORKFLOW_FILE_REFUSED
+        assert agent_repo["patch"].is_file()
 
 
 def test_refused_workflow_file_keeps_other_changes(agent_repo: dict[str, Any]) -> None:

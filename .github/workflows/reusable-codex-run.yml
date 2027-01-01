@@ -2119,15 +2119,20 @@ jobs:
               --operation "${1:-push}"
           }
 
-          # The pull request closed after the check above, so nothing is published. Save the
-          # work for the upload below; never end green with neither a push nor a saved copy.
-          keep_closed_delivery() {
+          # Save work for the upload below when the publisher cannot proceed after the early check.
+          handle_blocked_publication() {
+            local blocking exit_status
+            case "$1" in
+              78) blocking=publication_skipped; exit_status=0 ;;
+              79) blocking=publication_unverified; exit_status=1 ;;
+              *) return 0 ;;
+            esac
             if ! bash .workflows-lib/scripts/runner_lib/preserve_blocked_delivery.sh; then
-              echo "::error::The pull request closed before the push and the work was not saved."
+              echo "::error::Could not save the work; blocking=$blocking drainable=none"
               exit 1
             fi
-            echo "::warning::The pull request closed before the push; the work is an artifact."
-            exit 0
+            echo "::warning::Publication blocked; blocking=$blocking drainable=blocked_delivery_artifact"
+            exit "$exit_status"
           }
 
           record_publication() {
@@ -2163,7 +2168,7 @@ jobs:
                 if [ "$fatal_on_failure" = "true" ]; then
                   pr_status=0
                   publish verify || pr_status=$?
-                  if [ "$pr_status" -eq 78 ]; then keep_closed_delivery; fi
+                  handle_blocked_publication "$pr_status"
                   echo "::error::Merge sync failed; refusing to push an inconsistent state."
                   exit 1
                 fi
@@ -2180,7 +2185,7 @@ jobs:
                 if [ "$fatal_on_failure" = "true" ]; then
                   pr_status=0
                   publish verify || pr_status=$?
-                  if [ "$pr_status" -eq 78 ]; then keep_closed_delivery; fi
+                  handle_blocked_publication "$pr_status"
                   echo "::error::Merge fallback failed; refusing to push an inconsistent state."
                   exit 1
                 fi
@@ -2209,15 +2214,13 @@ jobs:
               echo "Push attempt ${attempt}/3 (unpushed commits path)..."
               push_status=0
               COMMIT_SHA=$(publish) || push_status=$?
-              case "$push_status" in
-                0)
-                  echo "files-changed=${agent_files:-1}" >> "$GITHUB_OUTPUT"
-                  record_publication
-                  echo "::notice::Pushed ${unpushed} commit(s) from Codex on attempt ${attempt}"
-                  exit 0 ;;
-                78) keep_closed_delivery ;;
-                79) exit 1 ;;
-              esac
+              handle_blocked_publication "$push_status"
+              if [ "$push_status" -eq 0 ]; then
+                echo "files-changed=${agent_files:-1}" >> "$GITHUB_OUTPUT"
+                record_publication
+                echo "::notice::Pushed ${unpushed} commit(s) from Codex on attempt ${attempt}"
+                exit 0
+              fi
               echo "::warning::Push failed (attempt ${attempt})"
               if [ "$attempt" -lt 3 ]; then
                 sleep $((attempt * 5))
@@ -2340,7 +2343,7 @@ jobs:
 
           push_status=0
           COMMIT_SHA=$(publish) || push_status=$?
-          if [ "$push_status" -eq 78 ]; then keep_closed_delivery; fi
+          handle_blocked_publication "$push_status"
           if [ "$push_status" -ne 0 ]; then exit 1; fi
           record_publication
 
