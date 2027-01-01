@@ -2167,9 +2167,9 @@ def test_fact_set_enforces_format_in_referenced_schema() -> None:
 @pytest.mark.parametrize(
     ("schema_name", "missing_format"),
     [
-        ("mosaic-core-v1.schema.json", "date-time"),
+        ("mosaic-core-v1.schema.json", "date"),
         ("document-mirror-v1.schema.json", "uri"),
-        ("run-contract-v1.schema.json", "date-time"),
+        ("tracked-variable-v1.schema.json", "date"),
     ],
 )
 def test_required_format_checker_fails_closed_when_provider_is_unavailable(
@@ -2200,7 +2200,6 @@ def test_required_format_checker_rejects_registered_but_ineffective_provider(
 @pytest.mark.parametrize(
     ("schema_name", "missing_format", "blocked_imports"),
     [
-        ("mosaic-core-v1.schema.json", "date-time", ("rfc3339_validator",)),
         (
             "document-mirror-v1.schema.json",
             "uri",
@@ -2233,6 +2232,72 @@ else:
 """
     result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_date_times_are_enforced_without_the_optional_package(tmp_path: Path) -> None:
+    """Most receivers do not install rfc3339-validator.
+
+    The delivered script must accept a valid run there and still reject
+    a malformed timestamp.
+    """
+    bad = json.loads((FIXTURES / "valid_run.json").read_text(encoding="utf-8"))
+    bad["recorded_at"] = "2026-02-30T10:00:00Z"
+    bad_path = tmp_path / "bad_run.json"
+    bad_path.write_text(json.dumps(bad), encoding="utf-8")
+    code = """
+import runpy, sys
+sys.modules["rfc3339_validator"] = None
+import jsonschema
+assert "date-time" not in jsonschema.FormatChecker.checkers
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+    def run(envelope: Path) -> subprocess.CompletedProcess[str]:
+        args = [str(envelope), "--manifest", str(FIXTURES / "valid_manifest.json")]
+        args += ["--registry", str(REGISTRY), "--schema-dir", str(SCHEMA_DIR)]
+        args += ["--repo", PRODUCER_REPO]
+        return subprocess.run(
+            [sys.executable, "-c", code, str(VALIDATOR), *args],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+
+    valid = run(FIXTURES / "valid_run.json")
+    assert valid.returncode == 0, valid.stdout + valid.stderr
+    invalid = run(bad_path)
+    assert invalid.returncode == 1, invalid.stdout + invalid.stderr
+    assert "recorded_at" in invalid.stdout + invalid.stderr
+    assert "Traceback" not in invalid.stderr
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "2026-12-31T23:59:59Z",
+        "2026-12-31t23:59:59z",
+        "2024-02-29T00:00:00.123456+05:30",
+        "2026-02-29T00:00:00Z",
+        "2026-02-30T10:00:00Z",
+        "2026-13-01T00:00:00Z",
+        "0000-01-01T00:00:00Z",
+        "2026-12-31T24:00:00Z",
+        "2026-12-31T23:59:60Z",
+        "2026-12-31T23:59:59",
+        "2026-12-31 23:59:59Z",
+        "2026-12-31T23:59:59+24:00",
+        "2026-12-31T23:59:59.Z",
+        "2026-12-31",
+        "next tuesday",
+        "",
+        "\u0662026-12-31T23:59:59Z",
+    ],
+)
+def test_builtin_date_time_rule_matches_the_optional_package(value: str) -> None:
+    package = pytest.importorskip("rfc3339_validator")
+    mod = _import_validator()
+    assert mod._is_rfc3339_date_time(value) is package.validate_rfc3339(value.upper())
 
 
 @pytest.mark.parametrize("mode", [[str(FIXTURES / "valid_run.json")], ["--self-smoke"]])

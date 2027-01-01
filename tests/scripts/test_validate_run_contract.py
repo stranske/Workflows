@@ -1262,9 +1262,8 @@ def test_identity_ref_without_colon_fails() -> None:
 @pytest.mark.parametrize(
     "ingest,fixture,format_name",
     [
-        ("document-mirror/v1", "valid_document_mirror.json", "date-time"),
         ("document-mirror/v1", "valid_document_mirror.json", "uri"),
-        ("mosaic-core/v1", "valid_mosaic_thesis_check.json", "date-time"),
+        ("mosaic-core/v1", "valid_mosaic_thesis_check.json", "date"),
     ],
 )
 def test_consumer_schema_fails_closed_without_required_format(
@@ -1281,8 +1280,11 @@ def test_consumer_schema_fails_closed_without_required_format(
         )
 
 
+@pytest.mark.parametrize("package", [False, True], ids=["builtin-rule", "package"])
 @pytest.mark.parametrize("valid_timestamp", [False, True], ids=["invalid", "valid"])
-def test_consumer_mirror_enforces_catalog_timestamp(valid_timestamp) -> None:
+def test_consumer_mirror_enforces_catalog_timestamp(valid_timestamp, package, monkeypatch) -> None:
+    if not package:
+        monkeypatch.delitem(vrc.FormatChecker.checkers, "date-time")
     document = json.loads((FIXTURES / "valid_document_mirror.json").read_text())
     if not valid_timestamp:
         document["created_at"] = "not-a-timestamp"
