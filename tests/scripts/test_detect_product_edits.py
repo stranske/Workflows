@@ -1069,18 +1069,40 @@ def check_manager(document, entry, expected, key, report, entry_prefix):
         "published_at": "2026-12-31T12:00:00Z",
         "entries": [entry],
     }
-    command = [sys.executable, "-I", str(target), "--identity-map", str(payload)]
+    report_path = consumer_root / "report.json"
+    command = [
+        sys.executable,
+        "-I",
+        str(target),
+        "--identity-map",
+        str(payload),
+        "--report-json",
+        str(report_path),
+    ]
     payload.write_text(json.dumps(identity_map), encoding="utf-8")
     result = subprocess.run(command, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
 
-    # The shared replacement still requires a backing registry ID for a CIK key.
-    entry["canonical_id"] = "manager:cik_0001067983"
+    # Keep the valid fallback in the same snapshot and report every ineligible entry.
+    identity_map["entries"].extend(
+        [
+            {**entry, "canonical_id": "manager:cik_0001067983"},
+            {**entry, "canonical_id": "manager:crd_105958"},
+            {**entry, "canonical_id": "manager:cedar_ridge_advisors", "confidence": 1.0},
+        ]
+    )
     payload.write_text(json.dumps(identity_map), encoding="utf-8")
     result = subprocess.run(command, capture_output=True, text=True, check=False)
-    assert result.returncode == 1
-    assert "manager without CIK or CRD requires an unresolved canonical_id" in result.stderr
-    assert "/entries/0/canonical_id" in result.stderr
+    assert result.returncode == 1, result.stderr
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["conformant"] is False
+    assert report["violations"] == [
+        {
+            "path": f"{payload}:/entries/{index}/canonical_id",
+            "message": "manager without CIK or CRD requires an unresolved canonical_id",
+        }
+        for index in (1, 2, 3)
+    ]
 
     replay = dpe.reconcile(repo, source, repo / source, target, dry_run=True)
     assert replay.detection == dpe.NOT_EDITED
