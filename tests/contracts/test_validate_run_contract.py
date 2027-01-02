@@ -1730,6 +1730,8 @@ SNAPSHOT_ALLOCATION_KEYS = (
         ({}, None),
         ({"value": 0}, None),
         ({"value": -0.05}, ("value", "sign non_negative")),
+        ({"as_reported_value": -0.05}, None),
+        ({"value": -0.05, "as_reported_value": 0.05}, ("value", "sign non_negative")),
         ({"entity_ref": "manager:example"}, ("entity_ref", "entity_ref type 'manager'")),
         ({"entity_ref": "fund:example"}, ("entity_ref", "entity_ref type 'fund'")),
         ({"value": None, "status": "not_disclosed"}, None),
@@ -1742,6 +1744,8 @@ SNAPSHOT_ALLOCATION_KEYS = (
         "valid",
         "zero",
         "negative",
+        "negative_reported_value",
+        "negative_canonical_value_with_positive_reported_value",
         "manager_entity",
         "fund_entity",
         "missing_value",
@@ -1770,7 +1774,7 @@ def test_fact_set_enforces_snapshot_allocation_constraints(
         return
     field, message = expected
     assert len(report.violations) == 1, [v.message for v in report.violations]
-    assert report.violations[0].path.endswith(field)
+    assert report.violations[0].path == f"{path}:/facts/0/{field}"
     assert message in report.violations[0].message
 
 
