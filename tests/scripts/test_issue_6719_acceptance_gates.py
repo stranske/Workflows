@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from scripts.gate_coverage_target_comparison_acceptance import (
     DELIBERATE_BREAK_GATE,
     ISSUE_6719_ACCEPTANCE_CRITERIA,
     ISSUE_6719_PR_ACCEPTANCE_CRITERIA,
-    RECORDED_COMPARISON_GATE,
+    REVISION_REPORT_GATE,
     issue_body_with_keepalive_gates,
     pr_body_with_keepalive_gates,
 )
@@ -38,14 +39,14 @@ def test_issue_6719_legacy_acceptance_yields_no_deterministic_gates() -> None:
 
 def test_issue_6719_pr_acceptance_exposes_pytest_gates() -> None:
     assert extract_commands(ISSUE_6719_PR_ACCEPTANCE_CRITERIA) == [
-        Command(0, RECORDED_COMPARISON_GATE),
+        Command(0, REVISION_REPORT_GATE),
         Command(1, DELIBERATE_BREAK_GATE),
     ]
 
 
 def test_issue_6719_acceptance_exposes_pytest_gates() -> None:
     assert extract_commands(ISSUE_6719_ACCEPTANCE_CRITERIA) == [
-        Command(0, RECORDED_COMPARISON_GATE),
+        Command(0, REVISION_REPORT_GATE),
         Command(1, DELIBERATE_BREAK_GATE),
     ]
 
@@ -54,7 +55,7 @@ def test_patch_pr_6719_legacy_acceptance_upgrades_to_pytest_gates() -> None:
     patched = pr_body_with_keepalive_gates(ISSUE_6719_LEGACY_ACCEPTANCE)
     assert patched != ISSUE_6719_LEGACY_ACCEPTANCE
     assert extract_commands(patched) == [
-        Command(0, RECORDED_COMPARISON_GATE),
+        Command(0, REVISION_REPORT_GATE),
         Command(1, DELIBERATE_BREAK_GATE),
     ]
 
@@ -62,7 +63,7 @@ def test_patch_pr_6719_legacy_acceptance_upgrades_to_pytest_gates() -> None:
 def test_resolve_acceptance_markdown_upgrades_issue_6719_legacy_prose() -> None:
     resolved = resolve_acceptance_markdown(ISSUE_6719_LEGACY_ACCEPTANCE, 6719)
     assert extract_commands(resolved) == [
-        Command(0, RECORDED_COMPARISON_GATE),
+        Command(0, REVISION_REPORT_GATE),
         Command(1, DELIBERATE_BREAK_GATE),
     ]
 
@@ -74,14 +75,24 @@ def test_issue_6719_issue_and_pr_patchers_agree_on_gate() -> None:
     assert extract_commands(issue_patched) == extract_commands(pr_patched)
 
 
-def test_issue_6719_documented_gate_commands_pass() -> None:
+def test_resolve_acceptance_markdown_replaces_the_snapshot_gate() -> None:
+    body = """
+## Acceptance Criteria
+
+- [ ] `python -m pytest tests/scripts/test_gate_coverage_target_summary.py::test_recorded_origin_main_python314_gate_target_counts -m "not slow"` passes.
+"""
+    resolved = resolve_acceptance_markdown(body, 6719)
+    assert resolved != body
+    assert "test_recorded_origin_main_python314_gate_target_counts" not in resolved
+    assert "test_live_revision_gate_reports" in resolved
+
+
+def test_issue_6719_documented_deliberate_break_gate_passes() -> None:
     gate_env = {**os.environ, "PYTEST_ADDOPTS": ""}
-    for gate in (RECORDED_COMPARISON_GATE, DELIBERATE_BREAK_GATE):
-        completed = subprocess.run(
-            gate,
-            cwd=REPO_ROOT,
-            shell=True,
-            check=False,
-            env=gate_env,
-        )
-        assert completed.returncode == 0, gate
+    completed = subprocess.run(
+        shlex.split(DELIBERATE_BREAK_GATE),
+        cwd=REPO_ROOT,
+        check=False,
+        env=gate_env,
+    )
+    assert completed.returncode == 0
