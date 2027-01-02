@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 from scripts import api_client, check_durable_tracker_liveness
 from scripts.check_durable_tracker_liveness import tracker_doc_workflows
@@ -1472,6 +1473,8 @@ class _SavedFleetApi:
         self.issues: dict[str, list[dict[str, object]] | Exception] = {}
         self.open_errors: dict[str, Exception] = {}
         self.close_errors: dict[tuple[str, int], Exception] = {}
+        self.comment_errors: dict[tuple[str, int], Exception] = {}
+        self.issue_comment_history: dict[tuple[str, int], list[str]] = {}
         self.created_issues: list[dict[str, object]] = []
         self.closed_issues: list[tuple[str, int]] = []
         self.comments: list[tuple[str, int, str]] = []
@@ -1488,7 +1491,7 @@ class _SavedFleetApi:
     ) -> None:
         self.permissions[repo] = {"enabled": actions_enabled}
         self.failed_runs[repo] = list(failed_runs or [])
-        self.issues[repo] = list(issues or [])
+        self.issues[repo] = [{"id": int(issue["number"]) + 1000, **issue} for issue in issues or []]
 
     def add_workflow(
         self,
@@ -1688,6 +1691,7 @@ class _SavedFleetApi:
         if isinstance(self.authenticated_user, dict) and "id" in self.authenticated_user:
             user_payload["id"] = self.authenticated_user["id"]
         issue = {
+            "id": number + 1000,
             "number": number,
             "state": "open",
             "title": title,
@@ -1723,8 +1727,23 @@ class _SavedFleetApi:
     def create_issue_comment(
         self, repo: str, issue_number: int, _token: str, body: str
     ) -> dict[str, object]:
+        key = (repo, issue_number)
+        if key in self.comment_errors:
+            raise self.comment_errors[key]
         self.comments.append((repo, issue_number, body))
+        self.issue_comment_history.setdefault(key, []).append(body)
         return {"body": body}
+
+    def fetch_issue_comments(
+        self, repo: str, issue_number: int, _token: str
+    ) -> list[dict[str, str]]:
+        return [{"body": body} for body in self.issue_comment_history.get((repo, issue_number), [])]
+
+    def seed_ownership_receipt(self, repo: str, number: int, workflow: str) -> None:
+        receipt = check_durable_tracker_liveness._dead_schedule_ownership_receipt(
+            repo, workflow, number + 1000, number, "test-token"
+        )
+        self.issue_comment_history[(repo, number)] = [receipt]
 
     def install(self, monkeypatch) -> None:
         monkeypatch.setattr(check_durable_tracker_liveness, "_gh_api", self.gh_api)
@@ -1752,6 +1771,11 @@ class _SavedFleetApi:
             check_durable_tracker_liveness.api_client,
             "create_issue_comment",
             self.create_issue_comment,
+        )
+        monkeypatch.setattr(
+            check_durable_tracker_liveness.api_client,
+            "fetch_issue_comments",
+            self.fetch_issue_comments,
         )
 
 
@@ -2417,6 +2441,162 @@ def test_manage_dead_schedules_second_pass_opens_no_second_issue_and_uses_right_
     assert len(api.created_issues) == 1
 
 
+def test_manage_dead_schedules_leaves_manual_issue_from_same_account_open(monkeypatch) -> None:
+    api = _SavedFleetApi()
+    repo = "stranske/Trend_Model_Project"
+    workflow = "removed.yml"
+    api.authenticated_user = {"login": "stranske", "id": 12345}
+    api.add_repo(
+        repo,
+        issues=[
+            {
+                "number": 77,
+                "title": check_durable_tracker_liveness.dead_schedule_issue_title(workflow),
+                "body": check_durable_tracker_liveness.dead_schedule_marker(workflow),
+                "user": {"login": "stranske", "id": 12345},
+                "performed_via_github_app": None,
+                "created_at": _iso_ago(days=1),
+            }
+        ],
+    )
+    api.install(monkeypatch)
+
+    report = check_durable_tracker_liveness.manage_dead_schedules(
+        repos=[repo], token="test-token", now=_NOW
+    )
+
+    assert report["closed"] == []
+    assert api.closed_issues == []
+    assert api.comments == []
+
+
+@pytest.mark.parametrize("state", ["open", "closed"])
+def test_manage_dead_schedules_keeps_edited_alert_in_dedup_and_budget(monkeypatch, state) -> None:
+    api = _SavedFleetApi()
+    repo = "stranske/Manager-Database"
+    api.add_repo(
+        repo,
+        failed_runs=[
+            _sched_run(803, "nightly.yml", _iso_ago(days=1), repo=repo),
+            _sched_run(802, "nightly.yml", _iso_ago(days=2), repo=repo),
+        ],
+    )
+    api.add_workflow(repo, "nightly.yml")
+    api.install(monkeypatch)
+    first = check_durable_tracker_liveness.manage_dead_schedules(
+        repos=[repo], token="test-token", now=_NOW, max_open_per_day=1
+    )
+    (alert,) = api.issues[repo]
+    assert [item["number"] for item in first["opened"]] == [alert["number"]]
+    alert["title"] = "Investigate recurring nightly failures"
+    alert["state"] = state
+
+    api.failed_runs[repo].extend(
+        [
+            _sched_run(805, "daily.yml", _iso_ago(days=1), repo=repo),
+            _sched_run(804, "daily.yml", _iso_ago(days=2), repo=repo),
+        ]
+    )
+    api.add_workflow(repo, "daily.yml")
+    report = check_durable_tracker_liveness.manage_dead_schedules(
+        repos=[repo], token="test-token", now=_NOW, max_open_per_day=1
+    )
+
+    assert report["opened"] == []
+    assert {item["workflow"] for item in report["deferred"]} == (
+        {"daily.yml"} if state == "open" else {"daily.yml", "nightly.yml"}
+    )
+    assert [item["number"] for item in report["already_open"]] == (
+        [alert["number"]] if state == "open" else []
+    )
+    assert len(api.created_issues) == 1
+
+
+def test_manage_dead_schedules_closes_renamed_alert_with_its_own_receipt(monkeypatch) -> None:
+    api = _SavedFleetApi()
+    repo = "stranske/Manager-Database"
+    workflow = "nightly.yml"
+    api.add_repo(
+        repo,
+        failed_runs=[
+            _sched_run(803, workflow, _iso_ago(days=1), repo=repo),
+            _sched_run(802, workflow, _iso_ago(days=2), repo=repo),
+        ],
+    )
+    api.add_workflow(repo, workflow)
+    api.install(monkeypatch)
+    first = check_durable_tracker_liveness.manage_dead_schedules(
+        repos=[repo], token="test-token", now=_NOW
+    )
+    assert first["write_errors"] == []
+    (alert,) = api.issues[repo]
+    number = alert["number"]
+    alert["title"] = "Investigate nightly failures"
+    unrelated_issue = {**alert, "id": 1777, "number": 777}
+    api.issues[repo].append(unrelated_issue)
+    api.issue_comment_history[(repo, 777)] = list(api.issue_comment_history[(repo, number)])
+    alert["body"] = check_durable_tracker_liveness.dead_schedule_marker("other.yml")
+    api.failed_runs[repo].clear()
+    api.files[(repo, workflow)] = False
+
+    changed_marker = check_durable_tracker_liveness.manage_dead_schedules(
+        repos=[repo], token="test-token", now=_NOW
+    )
+
+    assert changed_marker["closed"] == []
+    assert api.closed_issues == []
+
+    alert["body"] = unrelated_issue["body"]
+    recovered = check_durable_tracker_liveness.manage_dead_schedules(
+        repos=[repo], token="test-token", now=_NOW
+    )
+
+    assert [issue["number"] for issue in recovered["closed"]] == [number]
+    assert api.closed_issues == [(repo, number)]
+    assert unrelated_issue["state"] == "open"
+
+
+def test_manage_dead_schedules_keeps_alert_when_receipt_write_fails(monkeypatch) -> None:
+    api = _SavedFleetApi()
+    repo = "stranske/Manager-Database"
+    workflow = "nightly.yml"
+    api.add_repo(
+        repo,
+        failed_runs=[
+            _sched_run(803, workflow, _iso_ago(days=1), repo=repo),
+            _sched_run(802, workflow, _iso_ago(days=2), repo=repo),
+        ],
+    )
+    api.add_workflow(repo, workflow)
+    api.comment_errors[(repo, 500)] = RuntimeError("GitHub API error 403")
+    api.install(monkeypatch)
+
+    first = check_durable_tracker_liveness.manage_dead_schedules(
+        repos=[repo], token="test-token", now=_NOW
+    )
+
+    assert [issue["number"] for issue in first["opened"]] == [500]
+    assert first["refused_writes"] == 1
+    assert first["write_errors"][0]["action"] == "record ownership"
+
+    rerun = check_durable_tracker_liveness.manage_dead_schedules(
+        repos=[repo], token="test-token", now=_NOW
+    )
+
+    assert [issue["number"] for issue in rerun["already_open"]] == [500]
+    assert rerun["opened"] == []
+    assert len(api.created_issues) == 1
+
+    api.failed_runs[repo].clear()
+    api.files[(repo, workflow)] = False
+    report = check_durable_tracker_liveness.manage_dead_schedules(
+        repos=[repo], token="test-token", now=_NOW
+    )
+
+    assert report["closed"] == []
+    assert api.closed_issues == []
+
+
 def test_manage_dead_schedules_closes_on_good_run_after_open_only(monkeypatch) -> None:
     api = _SavedFleetApi()
     repo = "stranske/Manager-Database"
@@ -2434,6 +2614,7 @@ def test_manage_dead_schedules_closes_on_good_run_after_open_only(monkeypatch) -
 
     # Case 1: last good run was BEFORE the issue was opened -> stays open.
     api.add_repo(repo, failed_runs=[], issues=[dict(existing_issue)])
+    api.seed_ownership_receipt(repo, 42, "nightly.yml")
     api.add_workflow(
         repo,
         "nightly.yml",
@@ -2498,6 +2679,7 @@ def test_manage_dead_schedules_close_comment_for_completed_drift(monkeypatch) ->
     )
     api.add_workflow(repo, wf, last_good=[])
     api.add_workflow_scheduled_runs(repo, wf, [good_drift_run])
+    api.seed_ownership_receipt(repo, 88, wf)
     api.jobs[(repo, int(good_drift_run["id"]))] = _health_68_job_steps(
         compare_conclusion="failure",
         marker_conclusion="success",
@@ -2544,6 +2726,8 @@ def test_manage_dead_schedules_closes_when_workflow_switched_off_or_file_gone(
     )
     api.add_workflow(repo, "disabled-wf.yml", state="disabled_manually", exists=True)
     api.add_workflow(repo, "gone-wf.yml", state="active", exists=False)
+    api.seed_ownership_receipt(repo, 71, "disabled-wf.yml")
+    api.seed_ownership_receipt(repo, 72, "gone-wf.yml")
     api.install(monkeypatch)
 
     report = check_durable_tracker_liveness.manage_dead_schedules(
@@ -2957,6 +3141,7 @@ def test_manage_dead_schedules_refuses_to_close_unowned_or_forged_marker_issues(
         ],
     )
     api.add_workflow(repo, "gone-wf.yml", state="active", exists=False)
+    api.seed_ownership_receipt(repo, 107, "gone-wf.yml")
     api.install(monkeypatch)
 
     report = check_durable_tracker_liveness.manage_dead_schedules(
@@ -3082,6 +3267,9 @@ def test_manage_dead_schedules_refuses_unowned_closure_across_all_triggers_and_m
         ],
     )
     api.add_workflow(repo, gone_wf, state="active", exists=False)
+    api.seed_ownership_receipt(repo, 408, disabled_wf)
+    api.seed_ownership_receipt(repo, 409, recovered_wf)
+    api.seed_ownership_receipt(repo, 410, gone_wf)
     api.install(monkeypatch)
 
     report = check_durable_tracker_liveness.manage_dead_schedules(
