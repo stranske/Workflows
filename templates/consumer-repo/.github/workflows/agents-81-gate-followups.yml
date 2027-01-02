@@ -3957,6 +3957,20 @@ jobs:
 
             async function checkStateFailure(headSha) {
               try {
+                // A Gate that is held or late leaves no check run and may leave no status, so
+                // the checks below cannot see it. Statuses are listed newest first; read every
+                // page because the combined status returns only its first 30 contexts.
+                const headStatuses = await paginateWithRetry(
+                  github.rest.repos.listCommitStatusesForRef,
+                  { owner, repo, ref: headSha, per_page: 100 }
+                );
+                const gateStatus = headStatuses.find((item) => item?.context === 'Gate / gate');
+                if (!gateStatus) {
+                  return 'Gate / gate has not reported on this head.';
+                }
+                if (gateStatus.state !== 'success') {
+                  return `Gate / gate is ${gateStatus.state || 'unknown'}, not success.`;
+                }
                 const { data: combined } = await withRetry((client) => {
                   return client.rest.repos.getCombinedStatusForRef({
                     owner,

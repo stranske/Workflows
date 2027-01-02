@@ -1523,6 +1523,7 @@ for (const { wakeup, blocker } of mergeWakeups.flatMap((wakeup) =>
       actions.push(['status-read', args.ref]);
       return { data: { state: 'pending', total_count: 0 } };
     };
+    c.github.rest.repos.listCommitStatusesForRef = () => {};
     c.github.rest.checks = { listForRef() {} };
     const paginate = c.paginateWithRetry;
     let checkReads = 0;
@@ -1530,6 +1531,9 @@ for (const { wakeup, blocker } of mergeWakeups.flatMap((wakeup) =>
       if (method === c.github.rest.issues.listForRepo) {
         // Other labelled PRs must never inherit this dispatch's merge authority.
         return [41, 42, 43].map((number) => ({ number, pull_request: {} }));
+      }
+      if (method === c.github.rest.repos.listCommitStatusesForRef) {
+        return [{ context: 'Gate / gate', state: 'success' }];
       }
       if (method !== c.github.rest.checks.listForRef) return paginate(method, args);
       actions.push(['check-read', args.ref]);
@@ -1707,4 +1711,97 @@ for (const writer of ['SERVICE_BOT_PAT', 'github.token']) {
       assert.deepEqual(actions.filter(([kind]) => kind === 'output'), [['output', 'merged', '[]']]);
     });
   }
+}
+
+// Runs the shipped scan with the shipped checkStateFailure. Only the GitHub
+// responses are supplied: statuses are newest first, as the API lists them.
+function gateVerdictHarness(statuses, { headRepo = 'o/r' } = {}) {
+  const { c, actions } = mergeScanHarness();
+  const loadPullRequest = c.loadPullRequest;
+  c.loadPullRequest = async (number) => {
+    const pr = await loadPullRequest(number);
+    return { ...pr, head: { ...pr.head, repo: { full_name: headRepo } } };
+  };
+  c.okConclusions = ['success', 'neutral', 'skipped'];
+  // Combined status as GitHub computes it: the newest entry of each context,
+  // 30 contexts per page, and pending when the head has none.
+  const latest = [...new Map([...statuses].reverse().map((item) => [item.context, item])).values()];
+  const states = latest.map((item) => item.state);
+  const state = states.some((item) => ['failure', 'error'].includes(item)) ? 'failure'
+    : states.length === 0 || states.includes('pending') ? 'pending' : 'success';
+  c.github.rest.repos.getCombinedStatusForRef = async ({ ref }) => {
+    assert.equal(ref, 'current-head');
+    return { data: { state, total_count: latest.length, statuses: latest.slice(0, 30) } };
+  };
+  c.github.rest.repos.listCommitStatusesForRef = async ({ ref, per_page: perPage = 30, page = 1 }) => {
+    assert.equal(ref, 'current-head', 'the verdict must belong to the exact head');
+    return { data: statuses.slice((page - 1) * perPage, page * perPage) };
+  };
+  c.github.rest.checks = { listForRef() {} };
+  const paginate = c.paginateWithRetry;
+  c.paginateWithRetry = async (method, args) => {
+    if (method === c.github.rest.checks.listForRef) {
+      return [{ name: 'lint', status: 'completed', conclusion: 'success' }];
+    }
+    if (method !== c.github.rest.repos.listCommitStatusesForRef) return paginate(method, args);
+    const items = [];
+    for (let page = 1; ; page += 1) {
+      const { data } = await method({ ...args, page });
+      items.push(...data);
+      if (data.length < (args.per_page || 30)) return items;
+    }
+  };
+  const checkStart = source.indexOf('            async function checkStateFailure(');
+  const checkEnd = source.indexOf('            async function reviewGuardFailure(', checkStart);
+  assert.ok(checkStart >= 0 && checkEnd > checkStart, 'shipped check guard must exist');
+  vm.runInContext(source.slice(checkStart, checkEnd), c);
+  return { c, actions };
+}
+
+async function assertGateRefusal({ c, actions }, reason) {
+  await c.runScan();
+  assert.equal(actions.some(([kind]) => kind === 'merge'), false);
+  assert.deepEqual([...actions.find(([kind]) => kind === 'summary')[1][1]], ['#42', 'skipped', reason]);
+}
+
+async function assertGateAccepts({ c, actions }) {
+  assert.equal(await c.checkStateFailure('current-head'), '');
+  await c.runScan();
+  assert.equal(actions.find(([kind]) => kind === 'merge')?.[1].sha, 'current-head');
+}
+
+const gate = (state) => ({ context: 'Gate / gate', state });
+const otherStatuses = (count) => Array.from({ length: count },
+  (_, index) => ({ context: `other ${index}`, state: 'success' }));
+const gateNotReported = 'Gate / gate has not reported on this head.';
+
+test('guarded merge refuses a head without a Gate verdict', async () => {
+  await assertGateRefusal(gateVerdictHarness([]), gateNotReported);
+  await assertGateRefusal(gateVerdictHarness(otherStatuses(2)), gateNotReported);
+});
+
+test('guarded merge refuses a fork head without a Gate verdict', async () => {
+  await assertGateRefusal(gateVerdictHarness([], { headRepo: 'fork/r' }), gateNotReported);
+});
+
+test('guarded merge accepts a head with a successful Gate verdict', async () => {
+  await assertGateAccepts(gateVerdictHarness([gate('success')]));
+  await assertGateAccepts(gateVerdictHarness([gate('success'), gate('pending')]));
+});
+
+for (const state of ['pending', 'failure', 'error']) {
+  test(`guarded merge refuses a head whose newest Gate verdict is ${state}`, async () => {
+    await assertGateRefusal(gateVerdictHarness([gate(state), gate('success')]),
+      `Gate / gate is ${state}, not success.`);
+  });
+}
+
+for (const before of [35, 120]) {
+  test(`guarded merge finds the newest Gate verdict behind ${before} newer statuses`, async () => {
+    await assertGateAccepts(gateVerdictHarness(
+      [...otherStatuses(before), gate('success'), gate('failure')]));
+    await assertGateRefusal(gateVerdictHarness(
+      [...otherStatuses(before), gate('failure'), gate('success')]),
+    'Gate / gate is failure, not success.');
+  });
 }

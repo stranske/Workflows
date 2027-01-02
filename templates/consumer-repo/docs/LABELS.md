@@ -700,6 +700,7 @@ Prefixed labels such as `verify:runtime-ac` are treated the same as
 **Effect:**
 1. Marks a completed agent PR as eligible for the guarded automerge path.
 2. Does not bypass required checks, branch protection, or review policy.
+   The `guarded-merge` job also refuses a head whose newest `Gate / gate` status is missing or not `success`.
 3. Is applied by keepalive on a tasks-complete success terminal. The `guarded-merge` job in
    `agents-81-gate-followups.yml` merges such a PR; the local closer lane (`closer-core`) merges everything else
    (PRs without the label, refused or late merges) and runs the post-merge verify and close.

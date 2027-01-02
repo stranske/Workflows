@@ -845,6 +845,7 @@ Prefixed labels such as `verify:runtime-ac` are treated the same as
 **Effect:**
 1. Marks a completed agent PR as eligible for the guarded automerge path.
 2. Does not bypass required checks, branch protection, or review policy.
+   The `guarded-merge` job also refuses a head whose newest `Gate / gate` status is missing or not `success`.
 3. Is applied by keepalive on a tasks-complete success terminal in consumer repos. Workflows' own
    keepalive loop passes `apply_automerge_label: false`: no merger in Workflows reads the label, and the
    local closer merges Workflows' agent PRs. Which merger handles which case:
