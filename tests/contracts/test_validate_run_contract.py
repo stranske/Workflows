@@ -3308,6 +3308,9 @@ def test_identity_map_validator_accepts_map_without_resolved(tmp_path: Path) -> 
     [
         pytest.param("stranske/Inv-Man-Intake", 0.9, {}, (), id="intake-fallback"),
         pytest.param("stranske/Inv-Man-Intake", 0, {}, (), id="zero-confidence"),
+        pytest.param(
+            "stranske/Inv-Man-Intake", 0.9999999999999999, {}, (), id="just-below-full-confidence"
+        ),
         pytest.param("stranske/Inv-Man-Intake", 1.0, {}, ("canonical_id",), id="full-confidence"),
         pytest.param("stranske/Pension-Data", 0.9, {}, ("canonical_id",), id="other-publisher"),
         pytest.param(
@@ -3319,6 +3322,7 @@ def test_identity_map_validator_accepts_map_without_resolved(tmp_path: Path) -> 
         pytest.param(
             "stranske/Inv-Man-Intake", -0.1, {}, ("confidence", "canonical_id"), id="negative"
         ),
+        pytest.param("stranske/Inv-Man-Intake", float("nan"), {}, ("canonical_id",), id="nan"),
         pytest.param(
             "stranske/Inv-Man-Intake",
             10**400,
