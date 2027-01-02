@@ -31,6 +31,9 @@ WORKFLOW_TITLE = "Maint 89 Verifier Shadow Report"
 _CANDIDATE = re.compile(r"^[a-z0-9-]+:[a-z0-9][a-z0-9._-]*$")
 _REGISTRY_PATH = "config/model_registry.json"
 _DEFAULT_PROFILE = "verifier-balanced"
+_PUBLIC_HOST = "github.com"
+_HOST_LABEL = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
+_HOSTNAME = re.compile(rf"(?:{_HOST_LABEL}\.)*{_HOST_LABEL}")
 
 
 def github_api_token() -> str:
@@ -89,7 +92,7 @@ def _registry_from_github_contents(payload: object) -> dict:
 
 def load_registry_from_github_api(*, repo: str, ref: str, token: str) -> dict:
     """Read ``config/model_registry.json`` at ``ref`` on the dispatch target repo."""
-    if not repo or "/" not in repo:
+    if not _is_valid_owner_repo(repo):
         raise ValueError("repo must be owner/name")
     ref_clean = ref.strip()
     if not ref_clean:
@@ -103,24 +106,33 @@ def load_registry_from_github_api(*, repo: str, ref: str, token: str) -> dict:
 
 def _target_github_host() -> str:
     server_url = os.environ.get("GITHUB_SERVER_URL", "")
-    return (urlparse(server_url).hostname or "github.com").lower() if server_url else "github.com"
+    if not server_url:
+        return _PUBLIC_HOST
+    server = urlparse(server_url)
+    host = server.hostname or ""
+    if server.scheme != "https" or server.port not in (None, 443) or not _is_supported_host(host):
+        raise ValueError("GITHUB_SERVER_URL must specify a supported GitHub HTTPS host")
+    return host
+
+
+def _is_supported_host(host: str) -> bool:
+    # gh strips the www. prefix, so it cannot dispatch to that exact hostname.
+    return bool(_HOSTNAME.fullmatch(host)) and not host.startswith("www.")
 
 
 def _is_valid_owner_repo(repo: str) -> bool:
-    parts = repo.split("/")
-    return len(parts) == 2 and all(part and not any(ch.isspace() for ch in part) for part in parts)
+    name = repo.rpartition("/")[2]
+    return name not in {".", ".."} and bool(re.fullmatch(r"[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+", repo))
 
 
-def _normalize_repo_spec(value: str) -> str:
-    raw = (value or "").strip()
-    if not raw:
-        return ""
-    parts = [part for part in raw.split("/") if part]
-    if len(parts) == 2 and raw.count("/") == 1:
-        return f"{parts[0]}/{parts[1].removesuffix('.git')}"
-    if len(parts) == 3 and raw.count("/") == 2 and parts[0].lower() == _target_github_host():
-        return f"{parts[1]}/{parts[2].removesuffix('.git')}"
-    return raw
+def _parse_repo_spec(value: str) -> tuple[str, str]:
+    parts = value.split("/")
+    if len(parts) in (2, 3):
+        repo = "/".join(parts[-2:]).removesuffix(".git")
+        host = parts[0].lower() if len(parts) == 3 else _target_github_host()
+        if _is_supported_host(host) and _is_valid_owner_repo(repo):
+            return host, repo
+    raise ValueError("repo must be owner/name or host/owner/name")
 
 
 def _parse_origin_owner_repo_raw(url: str) -> tuple[str, str, str] | None:
@@ -136,7 +148,12 @@ def _parse_origin_owner_repo_raw(url: str) -> tuple[str, str, str] | None:
         if not slash or not owner or not name:
             return None
         return host, owner, name
-    parsed = urlparse(raw)
+    try:
+        parsed = urlparse(raw)
+        if parsed.scheme != "ssh" and (parsed.scheme != "https" or parsed.port not in (None, 443)):
+            return None
+    except ValueError:
+        return None
     host = (parsed.hostname or "").lower()
     repo_path = parsed.path.strip("/").removesuffix(".git")
     parts = repo_path.split("/", 1)
@@ -154,7 +171,7 @@ def _parse_origin_owner_repo(url: str) -> tuple[str, str, str] | None:
     return host, owner.lower(), name.lower()
 
 
-def _origin_github_repo() -> str:
+def _origin_github_repo(target_host: str) -> str:
     """Infer ``owner/name`` from git remote ``origin`` when it points to the target GitHub host."""
     try:
         proc = subprocess.run(
@@ -172,13 +189,14 @@ def _origin_github_repo() -> str:
     if parsed is None:
         return ""
     host, owner, name = parsed
-    if host.lower() != _target_github_host():
+    repo = f"{owner}/{name}"
+    if host != target_host or not _is_valid_owner_repo(repo):
         return ""
-    return f"{owner}/{name}"
+    return repo
 
 
-def resolve_dispatch_repo(explicit_repo: str = "") -> str:
-    """Resolve the target ``owner/name`` shared by preflight and dispatch.
+def resolve_dispatch_repo(explicit_repo: str = "") -> tuple[str, str]:
+    """Resolve the target host and ``owner/name`` shared by preflight and dispatch.
 
     Checks ``--repo``, ``GITHUB_REPOSITORY``, ``GH_REPO``, and finally local
     git ``origin`` (when pointing at the target GitHub host).
@@ -188,15 +206,18 @@ def resolve_dispatch_repo(explicit_repo: str = "") -> str:
         default_github_repository(),
         os.environ.get("GH_REPO") or "",
     ):
-        normalized = _normalize_repo_spec(raw)
-        if normalized:
-            return normalized
-    return _origin_github_repo()
+        if raw.strip():
+            return _parse_repo_spec(raw.strip())
+    host = _target_github_host()
+    if repo := _origin_github_repo(host):
+        return host, repo
+    raise ValueError(
+        "cannot determine target GitHub repository; "
+        "pass --repo [host/]owner/name or set GITHUB_REPOSITORY"
+    )
 
 
-def _local_origin_matches_repo(repo: str) -> bool:
-    if not repo or "/" not in repo:
-        return False
+def _local_origin_matches_repo(repo: str, *, host: str = _PUBLIC_HOST) -> bool:
     try:
         proc = subprocess.run(
             ["git", "remote", "get-url", "origin"],
@@ -212,12 +233,8 @@ def _local_origin_matches_repo(repo: str) -> bool:
     origin = _parse_origin_owner_repo((proc.stdout or "").strip())
     if origin is None:
         return False
-    host, owner, name = origin
-    if host.lower() != _target_github_host():
-        return False
-    want_owner, want_name = repo.lower().split("/", 1)
-    want_name = want_name.removesuffix(".git")
-    return owner == want_owner and name == want_name
+    origin_host, owner, name = origin
+    return origin_host == host and f"{owner}/{name}" == repo.lower()
 
 
 def _load_registry_via_git_show(ref: str, *, object_ref: str | None = None) -> dict:
@@ -261,9 +278,9 @@ def _load_registry_via_git_show(ref: str, *, object_ref: str | None = None) -> d
     raise ValueError(f"cannot load {_REGISTRY_PATH} at ref {ref!r}: {detail}")
 
 
-def _load_registry_after_git_fetch(*, repo: str, ref: str) -> dict:
-    if not _local_origin_matches_repo(repo):
-        raise ValueError(f"local origin does not match dispatch repo {repo!r}")
+def _load_registry_after_git_fetch(*, host: str, repo: str, ref: str) -> dict:
+    if not _local_origin_matches_repo(repo, host=host):
+        raise ValueError(f"local origin does not match dispatch repo {host}/{repo}")
     ref_clean = ref.strip()
     try:
         fetch = subprocess.run(
@@ -281,12 +298,13 @@ def _load_registry_after_git_fetch(*, repo: str, ref: str) -> dict:
     return _load_registry_via_git_show(ref_clean, object_ref="FETCH_HEAD")
 
 
-def load_registry_at_ref(ref: str, *, repo: str = "", token: str = "") -> dict:
+def load_registry_at_ref(
+    ref: str, *, repo: str = "", token: str = "", host: str = _PUBLIC_HOST
+) -> dict:
     """Load the production registry at ``ref`` for corpus-trial preflight.
 
-    Prefers the GitHub contents API for the dispatch ``repo``/``ref`` pair so
-    preflight matches what Maint 89 will read in Actions, then ``git fetch`` for
-    local clones without a token, then local ``git show``.
+    Use the contents API for github.com with a token, or fetch from a matching
+    origin. Local ``git show`` is only for calls that supply no dispatch target.
     """
     ref = ref.strip()
     if not ref:
@@ -298,14 +316,14 @@ def load_registry_at_ref(ref: str, *, repo: str = "", token: str = "") -> dict:
         if not _is_valid_owner_repo(repo):
             raise ValueError("repo must be owner/name")
         errors: list[str] = []
-        if token:
+        if token and host == _PUBLIC_HOST:
             try:
                 return load_registry_from_github_api(repo=repo, ref=ref, token=token)
             except (HTTPError, URLError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
                 errors.append(f"GitHub API: {exc}")
         else:
             try:
-                return _load_registry_after_git_fetch(repo=repo, ref=ref)
+                return _load_registry_after_git_fetch(host=host, repo=repo, ref=ref)
             except ValueError as exc:
                 errors.append(str(exc))
         detail = "; ".join(errors)[:500]
@@ -325,7 +343,7 @@ def dispatch_via_github_api(
     token: str,
     dry_run: bool,
 ) -> int:
-    if not repo or "/" not in repo:
+    if not _is_valid_owner_repo(repo):
         print("repo must be owner/name", file=sys.stderr)
         return 2
     if not ref.strip():
@@ -357,6 +375,7 @@ def validate_corpus_dispatch(
     *,
     repo: str = "",
     token: str = "",
+    host: str = _PUBLIC_HOST,
 ) -> None:
     """Refuse a dispatch that would not grade the candidate against the
     registry incumbent.
@@ -372,7 +391,7 @@ def validate_corpus_dispatch(
     if not cand_parts:
         raise ValueError("candidates must be non-empty (provider:model or comma-separated list)")
 
-    registry = load_registry_at_ref(ref, repo=repo, token=token)
+    registry = load_registry_at_ref(ref, repo=repo, token=token, host=host)
     prod = production_pair_keys(registry)
     if not prod:
         raise ValueError("no openai/anthropic production judges resolved from the registry")
@@ -393,6 +412,7 @@ def build_gh_argv(
     corpus_fresh: bool,
     adjudicator: str,
     repo: str = "",
+    host: str = _PUBLIC_HOST,
 ) -> list[str]:
     if not ref.strip():
         raise ValueError("ref must be non-empty")
@@ -405,8 +425,7 @@ def build_gh_argv(
             raise ValueError(f"invalid candidate {token!r}; expected provider:model")
     if adjudicator not in {"session", "api"}:
         raise ValueError("adjudicator must be session or api")
-    repo_clean = _normalize_repo_spec(repo)
-    if repo_clean and not _is_valid_owner_repo(repo_clean):
+    if repo and not _is_valid_owner_repo(repo):
         raise ValueError("repo must be owner/name")
     argv = [
         "gh",
@@ -416,8 +435,8 @@ def build_gh_argv(
         "--ref",
         ref,
     ]
-    if repo_clean:
-        argv.extend(["--repo", repo_clean])
+    if repo:
+        argv.extend(["--repo", f"{host}/{repo}"])
     argv.extend(
         [
             "-f",
@@ -447,31 +466,30 @@ def operator_runbook_lines(
     candidates: str,
     adjudicator: str,
     corpus_fresh: bool,
+    host: str,
+    repo: str,
+    gh_argv: Sequence[str],
 ) -> list[str]:
     """Operator steps after dispatch through registry promotion (session
     adjudication path)."""
-    dispatch_cmd = subprocess.list2cmdline(
-        build_gh_argv(
-            ref=ref,
-            candidates=candidates,
-            corpus_fresh=corpus_fresh,
-            adjudicator=adjudicator,
-        )
-    )
+    dispatch_cmd = subprocess.list2cmdline(gh_argv)
     helper = (
-        f"python3 tools/dispatch_verifier_corpus_trial.py --ref {ref} " f"--candidates {candidates}"
+        f"python3 tools/dispatch_verifier_corpus_trial.py --ref {ref} "
+        f"--candidates {candidates} --repo {host}/{repo}"
     )
     if adjudicator != "session":
         helper += f" --adjudicator {adjudicator}"
     if not corpus_fresh:
         helper += " --no-fresh"
+    dispatch_lines = [f"   {helper}"]
+    if host == _PUBLIC_HOST:
+        dispatch_lines.append(f"   {helper} --via-api   # GitHub Actions / CI without gh login")
     promo_provider, promo_model = _candidate_provider_model(candidates)
     return [
         "Verifier corpus trial operator runbook",
         "",
-        "1. Dispatch Maint 89 on the PR branch (gh auth or GITHUB_TOKEN with --via-api):",
-        f"   {helper}",
-        f"   {helper} --via-api   # GitHub Actions / CI without gh login",
+        "1. Dispatch Maint 89 on the PR branch:",
+        *dispatch_lines,
         f"   (equivalent: {dispatch_cmd})",
         "",
         "2. Record the workflow run id:",
@@ -557,7 +575,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--repo",
         default="",
-        help="owner/repo for preflight and dispatch (default: GITHUB_REPOSITORY, GH_REPO, or git origin)",
+        help="[host/]owner/repo for preflight and dispatch "
+        "(default: GITHUB_REPOSITORY, GH_REPO, or git origin)",
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
@@ -571,21 +590,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 2
 
-    target_repo = resolve_dispatch_repo(args.repo)
-    preflight_token = github_api_token()
-
     try:
+        target_host, target_repo = resolve_dispatch_repo(args.repo)
+        if use_api and target_host != _PUBLIC_HOST:
+            raise ValueError(f"--via-api only supports {_PUBLIC_HOST}; got {target_host}")
         if not args.skip_preflight:
-            if not target_repo:
-                raise ValueError(
-                    "cannot determine target GitHub repository for preflight; "
-                    "pass --repo owner/name or set GITHUB_REPOSITORY"
-                )
             validate_corpus_dispatch(
                 args.candidates,
                 args.ref,
                 repo=target_repo,
-                token=preflight_token,
+                token=token,
+                host=target_host,
             )
         cmd = build_gh_argv(
             ref=args.ref,
@@ -593,6 +608,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             corpus_fresh=corpus_fresh,
             adjudicator=args.adjudicator,
             repo=target_repo,
+            host=target_host,
         )
         api_inputs = workflow_dispatch_inputs(
             candidates=args.candidates,
@@ -609,6 +625,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             candidates=args.candidates,
             adjudicator=args.adjudicator,
             corpus_fresh=corpus_fresh,
+            host=target_host,
+            repo=target_repo,
+            gh_argv=cmd,
         ):
             print(line)
         return 0
