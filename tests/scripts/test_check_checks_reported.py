@@ -2876,7 +2876,8 @@ def test_fork_status_rejects_unbound_provenance(finding):
 
 
 @pytest.mark.parametrize("event", ["pull_request", "pull_request_target"])
-def test_collect_fork_receipt_keeps_publisher_separate_from_event_topology(event):
+@pytest.mark.parametrize("is_fork", [True, False], ids=["fork", "same-repository"])
+def test_collect_deferred_gate_status_receipt(event, is_fork):
     packet = fork_status_packet()
     fork = packet["fork_publishers"][0]
     fallback = status_collection_transport(packet)
@@ -2894,9 +2895,9 @@ def test_collect_fork_receipt_keeps_publisher_separate_from_event_topology(event
             return [fork["checks"][0]]
         if endpoint.endswith("/actions/runs/701"):
             return [fork["run"]]
-        if endpoint[-8:] == "/pulls/1":
+        if endpoint.endswith("/pulls/1"):
             pr = fallback(endpoint)[0]
-            pr["head"]["repo"] = {"full_name": "contributor/fork"}
+            pr["head"]["repo"] = {"full_name": "contributor/fork" if is_fork else packet["repo"]}
             return [pr]
         return fallback(endpoint)
 
