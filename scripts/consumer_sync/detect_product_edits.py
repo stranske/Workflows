@@ -181,6 +181,20 @@ def _normalize_consumer_relative(path: Path) -> str:
     return "/".join(parts)
 
 
+def _existing_py_dep_rel(root: Path, candidate: Path, *, self_rel: str = "") -> str | None:
+    rel = _normalize_consumer_relative(candidate)
+    if not rel or rel == self_rel:
+        return None
+    full = root / rel
+    if not full.is_file():
+        return None
+    try:
+        full.resolve().relative_to(root.resolve())
+    except (OSError, ValueError):
+        return None
+    return rel
+
+
 def _append_existing_py_dep(
     deps: list[str],
     seen: set[str],
@@ -189,15 +203,8 @@ def _append_existing_py_dep(
     *,
     self_rel: str = "",
 ) -> bool:
-    rel = _normalize_consumer_relative(candidate)
-    if not rel or rel == self_rel:
-        return False
-    full = root / rel
-    if not full.is_file():
-        return False
-    try:
-        full.resolve().relative_to(root.resolve())
-    except (OSError, ValueError):
+    rel = _existing_py_dep_rel(root, candidate, self_rel=self_rel)
+    if rel is None:
         return False
     if rel not in seen:
         seen.add(rel)
@@ -228,21 +235,32 @@ def _append_module_chain(
     module: str,
     *,
     self_rel: str,
+    allow_submodules: Iterable[str] = (),
 ) -> bool:
-    matched = False
     parts = [part for part in module.split(".") if part]
     if not parts:
         return False
+    pkg_path = search_base / Path(*parts)
+    leaf_candidates = (pkg_path / "__init__.py", pkg_path.with_suffix(".py"))
+    submodule_candidates = [
+        candidate
+        for name in allow_submodules
+        if name and name != "*"
+        for candidate in (pkg_path / f"{name}.py", pkg_path / name / "__init__.py")
+    ]
+    matched_targets = [
+        candidate
+        for candidate in (*leaf_candidates, *submodule_candidates)
+        if _existing_py_dep_rel(root, candidate, self_rel=self_rel) is not None
+    ]
+    if not matched_targets:
+        return False
     for idx in range(1, len(parts)):
         pkg_init = search_base / Path(*parts[:idx]) / "__init__.py"
-        if _append_existing_py_dep(deps, seen, root, pkg_init, self_rel=self_rel):
-            matched = True
-    pkg_path = search_base / Path(*parts)
-    if _append_existing_py_dep(deps, seen, root, pkg_path / "__init__.py", self_rel=self_rel):
-        matched = True
-    if _append_existing_py_dep(deps, seen, root, pkg_path.with_suffix(".py"), self_rel=self_rel):
-        matched = True
-    return matched
+        _append_existing_py_dep(deps, seen, root, pkg_init, self_rel=self_rel)
+    for candidate in matched_targets:
+        _append_existing_py_dep(deps, seen, root, candidate, self_rel=self_rel)
+    return True
 
 
 def _python_relative_import_deps(
@@ -264,10 +282,7 @@ def _python_relative_import_deps(
                 if not module:
                     continue
                 for search_base in search_roots:
-                    if _append_module_chain(
-                        deps, seen, root, search_base, module, self_rel=self_rel
-                    ):
-                        break
+                    _append_module_chain(deps, seen, root, search_base, module, self_rel=self_rel)
             continue
         if not isinstance(node, ast.ImportFrom):
             continue
@@ -275,28 +290,17 @@ def _python_relative_import_deps(
         if node.level < 1:
             if not module:
                 continue
+            submodules = [alias.name for alias in node.names if alias.name and alias.name != "*"]
             for search_base in search_roots:
-                matched = _append_module_chain(
-                    deps, seen, root, search_base, module, self_rel=self_rel
+                _append_module_chain(
+                    deps,
+                    seen,
+                    root,
+                    search_base,
+                    module,
+                    self_rel=self_rel,
+                    allow_submodules=submodules,
                 )
-                pkg_path = search_base / module.replace(".", "/")
-                for alias in node.names:
-                    if alias.name == "*":
-                        continue
-                    if _append_existing_py_dep(
-                        deps, seen, root, pkg_path / f"{alias.name}.py", self_rel=self_rel
-                    ):
-                        matched = True
-                    if _append_existing_py_dep(
-                        deps,
-                        seen,
-                        root,
-                        pkg_path / alias.name / "__init__.py",
-                        self_rel=self_rel,
-                    ):
-                        matched = True
-                if matched:
-                    break
             continue
         parts = list(base_file.parent.parts)
         climb = node.level - 1
@@ -607,12 +611,37 @@ def render_replacement_ack_comment(source: str, consumer_repo: str, upstream_dif
         },
         sort_keys=True,
     )
-    return (
+    parts = [
         f"Maint 68 acknowledged replacement of `{source}` in `{consumer_repo}` "
         f"(diff `{digest[:12]}`). This issue stays open until the recorded product edit "
-        "is carried upstream or closed with a reason.\n\n"
-        f"<!-- {REPLACEMENT_ACK_MARKER} {meta} -->\n"
+        "is carried upstream or closed with a reason.",
+    ]
+    if upstream_diff_text.strip():
+        diff = upstream_diff_text
+        if len(diff) > _DIFF_LIMIT:
+            diff = diff[:_DIFF_LIMIT] + "\n... (truncated)\n"
+        parts.append(
+            f"<details><summary>{consumer_repo}: replaced diff ({digest[:12]})</summary>\n\n"
+            "```diff\n"
+            f"{diff.rstrip(chr(10))}\n"
+            "```\n"
+            "</details>"
+        )
+    parts.append(f"<!-- {REPLACEMENT_ACK_MARKER} {meta} -->")
+    return "\n\n".join(parts) + "\n"
+
+
+def _ack_comment_diff(text: str, consumer_repo: str) -> str:
+    if not consumer_repo:
+        return ""
+    match = re.search(
+        r"<details><summary>"
+        + re.escape(consumer_repo)
+        + r": replaced diff(?: \([^)\n]*\))?</summary>\n\n```diff\n(.*?)\n?```\n</details>",
+        text,
+        re.DOTALL,
     )
+    return (match.group(1) + "\n") if match and match.group(1) else ""
 
 
 def _issue_replacement_acks(issue: dict) -> list[dict]:
@@ -635,14 +664,26 @@ def _issue_replacement_acks(issue: dict) -> list[dict]:
             except json.JSONDecodeError:
                 continue
             if isinstance(parsed, dict):
+                consumer = parsed.get("consumer")
+                if isinstance(consumer, str) and not parsed.get("upstream_diff"):
+                    recovered = _ack_comment_diff(text, consumer)
+                    if recovered:
+                        parsed = {**parsed, "upstream_diff": recovered}
                 acks.append(parsed)
     return acks
 
 
-def _has_replacement_ack(issue: dict, source: str, consumer_repo: str, diff_text: str) -> bool:
-    if not source or not consumer_repo or not diff_text.strip():
+def _has_replacement_ack(
+    issue: dict,
+    source: str,
+    consumer_repo: str,
+    diff_text: str,
+    *,
+    diff_sha256: str = "",
+) -> bool:
+    digest = diff_sha256 or (_diff_sha256(diff_text) if diff_text.strip() else "")
+    if not source or not consumer_repo or not digest:
         return False
-    digest = _diff_sha256(diff_text)
     for ack in _issue_replacement_acks(issue):
         if (
             ack.get("source") == source
@@ -652,13 +693,13 @@ def _has_replacement_ack(issue: dict, source: str, consumer_repo: str, diff_text
             return True
     meta = issue.get("meta") if isinstance(issue.get("meta"), dict) else _issue_meta(issue)
     if meta and meta.get("source") == source:
-        for entry in meta.get("entries") or []:
-            if (
-                isinstance(entry, dict)
-                and entry.get("repo") == consumer_repo
-                and entry.get("action") == ACTION_REPLACED
-                and _recorded_diff(issue.get("body") or "", consumer_repo).strip()
-                == diff_text.strip()
+        for entry in _recorded_entries({**issue, "meta": meta}):
+            if entry.get("repo") != consumer_repo or entry.get("action") != ACTION_REPLACED:
+                continue
+            entry_sha = entry.get("diff_sha256") or ""
+            entry_diff = entry.get("upstream_diff") or ""
+            if entry_sha == digest or (
+                diff_text.strip() and entry_diff.strip() == diff_text.strip()
             ):
                 return True
     return False
@@ -854,8 +895,12 @@ def _recorded_issue_for_conflict(
     products = {str(product) for product in meta.get("products") or []}
     if not consumer_repo or consumer_repo not in products:
         return None, "open upstream issue does not name this consumer"
-    recorded = _recorded_diff(issue.get("body") or "", consumer_repo)
-    if not recorded.strip() or recorded.strip() != upstream_diff_text.strip():
+    recorded_diffs = _recorded_diffs(issue.get("body") or "", consumer_repo)
+    if not any(
+        recorded.strip() == upstream_diff_text.strip()
+        for recorded in recorded_diffs
+        if recorded.strip()
+    ):
         return None, "open upstream issue does not record this difference"
     return issue, ""
 
@@ -1093,9 +1138,15 @@ def plan_upstream_issues(
         issue = existing.get(source)
         if issue and current:
             issue_body = issue.get("body") or ""
+            recorded_entries = _recorded_entries(issue)
             current = [
                 (
-                    {**edit, "upstream_diff": _recorded_diff(issue_body, edit["repo"])}
+                    {
+                        **edit,
+                        "upstream_diff": _fallback_replaced_diff(
+                            issue_body, recorded_entries, edit["repo"]
+                        ),
+                    }
                     if edit.get("action") == ACTION_REPLACED and not edit.get("upstream_diff")
                     else edit
                 )
@@ -1103,24 +1154,36 @@ def plan_upstream_issues(
             ]
         # A product this run did not evaluate keeps its recorded entry: only an
         # explicit clearing evaluation (the source was checked there) removes it.
-        # Replaced entries stay recorded across later checked syncs until the
-        # upstream issue itself is closed after adoption or with a reason.
+        # Replaced entries stay recorded across later checked syncs and later edits
+        # from the same consumer until the upstream issue itself is closed after
+        # adoption or with a reason.
         carried = _carried_entries(issue, checked.get(source, set()), current)
         if current:
             upsert.append(_upsert(source, issue, current + carried))
             continue
         if not issue:
             continue
-        products = set(issue["meta"].get("products") or [])
-        if not products:
+        existing_entries = _recorded_entries(issue)
+        if not existing_entries:
             continue
         if not carried:
             close.append({"source": source, "number": issue["number"]})
-        elif len(carried) < len(products):
-            # Some products cleared, others were not evaluated (or remain recorded as
-            # replaced): drop only the cleared non-replaced ones.
+        elif _entry_signatures(carried) != _entry_signatures(existing_entries):
+            # Some entries cleared or were upgraded from kept to replaced via ack:
+            # update the issue body while keeping all remaining / replaced entries.
             upsert.append(_upsert(source, issue, carried))
     return {"upsert": upsert, "close": close}
+
+
+def _fallback_replaced_diff(issue_body: str, recorded_entries: list[dict], repo_name: str) -> str:
+    for rec in recorded_entries:
+        if (
+            rec["repo"] == repo_name
+            and rec["action"] != ACTION_REPLACED
+            and rec["upstream_diff"].strip()
+        ):
+            return rec["upstream_diff"]
+    return _recorded_diff(issue_body, repo_name)
 
 
 def _upsert(source: str, issue: dict | None, edits: list[dict]) -> dict:
@@ -1132,6 +1195,78 @@ def _upsert(source: str, issue: dict | None, edits: list[dict]) -> dict:
     }
 
 
+def _entry_digest(entry: dict) -> str:
+    explicit = entry.get("diff_sha256")
+    if isinstance(explicit, str) and explicit:
+        return explicit
+    diff_text = entry.get("upstream_diff") or ""
+    return _diff_sha256(diff_text) if isinstance(diff_text, str) and diff_text.strip() else ""
+
+
+def _entry_signatures(entries: Iterable[dict]) -> list[tuple[str, str, str]]:
+    return sorted(
+        (
+            str(entry.get("repo") or ""),
+            str(entry.get("action") or "unknown"),
+            _entry_digest(entry),
+        )
+        for entry in entries
+    )
+
+
+def _recorded_entries(issue: dict) -> list[dict]:
+    """Reconstruct recorded per-product entries paired with their diffs from an issue."""
+    meta = issue.get("meta") if isinstance(issue.get("meta"), dict) else _issue_meta(issue)
+    if not meta:
+        return []
+    source = str(meta.get("source") or "")
+    body = issue.get("body") or ""
+    by_repo: dict[str, list[dict]] = {}
+    for raw_entry in meta.get("entries") or []:
+        if isinstance(raw_entry, dict) and raw_entry.get("repo"):
+            by_repo.setdefault(str(raw_entry["repo"]), []).append(raw_entry)
+    repos = sorted({str(product) for product in meta.get("products") or []} | set(by_repo))
+    reconstructed: list[dict] = []
+    for repo in repos:
+        repo_entries = by_repo.get(repo) or [{}]
+        repo_diffs = _recorded_diffs(body, repo)
+        used_indices: set[int] = set()
+        for entry in repo_entries:
+            diff_text = ""
+            entry_sha = str(entry.get("diff_sha256") or "")
+            matched_idx: int | None = None
+            if entry_sha:
+                for idx, candidate in enumerate(repo_diffs):
+                    if (
+                        idx not in used_indices
+                        and candidate.strip()
+                        and _diff_sha256(candidate) == entry_sha
+                    ):
+                        matched_idx = idx
+                        break
+            if matched_idx is None:
+                for idx in range(len(repo_diffs)):
+                    if idx not in used_indices:
+                        matched_idx = idx
+                        break
+            if matched_idx is not None:
+                used_indices.add(matched_idx)
+                diff_text = repo_diffs[matched_idx]
+            digest = entry_sha or (_diff_sha256(diff_text) if diff_text.strip() else "")
+            reconstructed.append(
+                {
+                    "repo": repo,
+                    "source": source,
+                    "target": entry.get("target") or source,
+                    "action": entry.get("action") or "unknown",
+                    "last_product_commit": entry.get("last_product_commit") or "",
+                    "upstream_diff": diff_text,
+                    "diff_sha256": digest,
+                }
+            )
+    return reconstructed
+
+
 def _carried_entries(
     issue: dict | None, checked_repos: set[str], current: list[dict]
 ) -> list[dict]:
@@ -1139,58 +1274,104 @@ def _carried_entries(
     if not issue:
         return []
     meta = issue["meta"]
-    current_repos = {edit["repo"] for edit in current}
-    recorded = {
-        str(entry.get("repo")): entry
-        for entry in meta.get("entries") or []
-        if isinstance(entry, dict) and entry.get("repo")
-    }
-    carried = []
     source = str(meta.get("source") or "")
-    body = issue.get("body") or ""
-    for repo in sorted(str(product) for product in meta.get("products") or []):
-        entry = recorded.get(repo, {})
+    current_repos = {edit["repo"] for edit in current}
+    seen_replaced: set[tuple[str, str]] = {
+        (edit["repo"], _entry_digest(edit))
+        for edit in current
+        if edit.get("action") == ACTION_REPLACED
+    }
+    carried: list[dict] = []
+    for entry in _recorded_entries(issue):
+        repo = entry["repo"]
+        recorded_diff = entry["upstream_diff"]
+        rec_sha = entry["diff_sha256"]
+        acknowledged = _has_replacement_ack(issue, source, repo, recorded_diff, diff_sha256=rec_sha)
+        is_replaced = entry["action"] == ACTION_REPLACED or acknowledged
         if repo in current_repos:
+            if not is_replaced:
+                continue
+            if (repo, rec_sha) in seen_replaced:
+                continue
+            seen_replaced.add((repo, rec_sha))
+            carried.append({**entry, "action": ACTION_REPLACED})
             continue
-        recorded_diff = _recorded_diff(body, repo)
-        acknowledged = _has_replacement_ack(issue, source, repo, recorded_diff)
-        if repo in checked_repos and entry.get("action") != ACTION_REPLACED and not acknowledged:
+        if repo in checked_repos and not is_replaced:
             continue
+        if is_replaced:
+            if (repo, rec_sha) in seen_replaced:
+                continue
+            seen_replaced.add((repo, rec_sha))
         carried.append(
             {
-                "repo": repo,
-                "source": meta.get("source"),
-                "target": entry.get("target") or meta.get("source"),
-                "action": ACTION_REPLACED if acknowledged else (entry.get("action") or "unknown"),
-                "last_product_commit": entry.get("last_product_commit") or "",
-                "upstream_diff": recorded_diff,
+                **entry,
+                "action": ACTION_REPLACED if is_replaced else entry["action"],
+            }
+        )
+    for ack in _issue_replacement_acks(issue):
+        if ack.get("source") != source:
+            continue
+        ack_repo = str(ack.get("consumer") or "")
+        ack_sha = str(ack.get("diff_sha256") or "")
+        if not ack_repo or not ack_sha or (ack_repo, ack_sha) in seen_replaced:
+            continue
+        seen_replaced.add((ack_repo, ack_sha))
+        carried.append(
+            {
+                "repo": ack_repo,
+                "source": source,
+                "target": source,
+                "action": ACTION_REPLACED,
+                "last_product_commit": "",
+                "upstream_diff": str(ack.get("upstream_diff") or ""),
+                "diff_sha256": ack_sha,
             }
         )
     return carried
 
 
-def _recorded_diff(body: str, repo: str) -> str:
-    match = re.search(
+def _recorded_diffs(body: str, repo: str) -> list[str]:
+    matches = re.finditer(
         r"<details><summary>"
         + re.escape(repo)
-        + r": upstream diff</summary>\n\n```diff\n(.*?)\n?```\n</details>",
+        + r": upstream diff(?: \([^)\n]*\))?</summary>\n\n```diff\n(.*?)\n?```\n</details>",
         body,
         re.DOTALL,
     )
-    return (match.group(1) + "\n") if match and match.group(1) else ""
+    return [(match.group(1) + "\n") if match.group(1) else "" for match in matches]
+
+
+def _recorded_diff(body: str, repo: str) -> str:
+    diffs = _recorded_diffs(body, repo)
+    return diffs[0] if diffs else ""
 
 
 def render_issue_body(source: str, edits: list[dict]) -> str:
-    products = sorted({edit["repo"] for edit in edits})
-    entries = [
-        {
+    ordered = sorted(
+        edits,
+        key=lambda item: (
+            item["repo"],
+            0 if item.get("action") != ACTION_REPLACED else 1,
+            item.get("last_product_commit") or "",
+            _entry_digest(item),
+        ),
+    )
+    products = sorted({edit["repo"] for edit in ordered})
+    repo_counts: dict[str, int] = {}
+    for edit in ordered:
+        repo_counts[edit["repo"]] = repo_counts.get(edit["repo"], 0) + 1
+    entries = []
+    for edit in ordered:
+        entry_meta = {
             "repo": edit["repo"],
             "target": edit.get("target") or source,
             "action": edit.get("action") or "unknown",
             "last_product_commit": edit.get("last_product_commit") or "",
         }
-        for edit in sorted(edits, key=lambda item: item["repo"])
-    ]
+        digest = _entry_digest(edit)
+        if digest:
+            entry_meta["diff_sha256"] = digest
+        entries.append(entry_meta)
     meta = json.dumps({"source": source, "products": products, "entries": entries}, sort_keys=True)
     lines = [
         f"The consumer template sync found product edits to `{source}` that Workflows does "
@@ -1203,16 +1384,25 @@ def render_issue_body(source: str, edits: list[dict]) -> str:
         "| Product | File | Action | Last product commit |",
         "| --- | --- | --- | --- |",
     ]
-    for edit in sorted(edits, key=lambda item: item["repo"]):
+    for edit in ordered:
         commit = edit.get("last_product_commit") or "unknown"
         lines.append(f"| {edit['repo']} | `{edit['target']}` | {edit['action']} | `{commit}` |")
-    for edit in sorted(edits, key=lambda item: item["repo"]):
+    for edit in ordered:
         diff = edit.get("upstream_diff") or ""
         if len(diff) > _DIFF_LIMIT:
             diff = diff[:_DIFF_LIMIT] + "\n... (truncated)\n"
+        digest = _entry_digest(edit)
+        if repo_counts[edit["repo"]] > 1 and edit.get("action") == ACTION_REPLACED:
+            summary_label = (
+                f"{edit['repo']}: upstream diff (replaced {digest[:12]})"
+                if digest
+                else f"{edit['repo']}: upstream diff (replaced)"
+            )
+        else:
+            summary_label = f"{edit['repo']}: upstream diff"
         lines += [
             "",
-            f"<details><summary>{edit['repo']}: upstream diff</summary>",
+            f"<details><summary>{summary_label}</summary>",
             "",
             "```diff",
             diff.rstrip("\n"),
@@ -1399,18 +1589,20 @@ def _hydrate_candidate_comments(
         if not isinstance(source, str) or not number:
             continue
         checked_repos = checked_by_source.get(source, set())
-        if not checked_repos:
-            continue
         current_repos = current_by_source.get(source, set())
-        recorded_entries = {
-            str(entry.get("repo")): entry
-            for entry in meta.get("entries") or []
-            if isinstance(entry, dict) and entry.get("repo")
-        }
+        active_repos = checked_repos | current_repos
+        if not active_repos:
+            continue
+        recorded_by_repo: dict[str, list[dict]] = {}
+        for entry in meta.get("entries") or []:
+            if isinstance(entry, dict) and entry.get("repo"):
+                recorded_by_repo.setdefault(str(entry["repo"]), []).append(entry)
         needs_comments = any(
-            str(product) in checked_repos
-            and str(product) not in current_repos
-            and recorded_entries.get(str(product), {}).get("action") != ACTION_REPLACED
+            str(product) in active_repos
+            and any(
+                entry.get("action") != ACTION_REPLACED
+                for entry in recorded_by_repo.get(str(product), [{}])
+            )
             for product in meta.get("products") or []
         )
         if not needs_comments:
@@ -1455,6 +1647,11 @@ def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_pat
         [
             {
                 **result,
+                "product_edits": [
+                    edit
+                    for edit in result.get("product_edits") or []
+                    if str(edit.get("source")) not in unreadable_sources
+                ],
                 "product_edit_checked": [
                     src
                     for src in result.get("product_edit_checked") or []
