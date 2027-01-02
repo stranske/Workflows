@@ -2155,3 +2155,261 @@ def test_read_limit_gives_unread_repos_the_next_turn(monkeypatch):
     reads.clear()
     assert budget.run(API(), [small, large], NOW + timedelta(minutes=1)) == 0
     assert reads == [large] * 4
+
+
+@pytest.mark.parametrize("exhaust_mode", ["wall_clock", "quota"])
+def test_discovery_budget_exhaustion_rotates_starved_repos_first(
+    tmp_path, monkeypatch, exhaust_mode
+):
+    """If an early repo exhausts deadline or quota while paging, later repos go first next run."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(budget, "is_owner_excluded", lambda repo: repo == budget.SOURCE_REPO)
+    monkeypatch.setattr(budget, "reconcile", lambda *_args, **_kwargs: None)
+    alpha, beta, gamma = "stranske/Alpha", "stranske/Beta", "stranske/Gamma"
+    alpha_runs = [_gate_run(1000 + n) for n in range(101)]
+    beta_runs = [_gate_run(2001)]
+    gamma_runs = [_gate_run(3001)]
+    clock = [1000.0]
+    monkeypatch.setattr(budget.time, "monotonic", lambda: clock[0])
+
+    state: dict = {
+        "report": {},
+        "list_order": [],
+        "job_reads": [],
+    }
+
+    def transport(method, url, **kwargs):
+        parsed = urlsplit(url)
+        path = parsed.path
+        query = parse_qs(parsed.query)
+        if method == "PUT":
+            state["report"] = json.loads(base64.b64decode(kwargs["json"]["content"]))
+            return FakeResponse(200, {"content": {"sha": "next"}})
+        if "/git/ref/" in path:
+            return FakeResponse(200, {"ref": "refs/heads/ci-time-budget"})
+        if "/contents/" in path:
+            content = base64.b64encode(json.dumps(state["report"]).encode()).decode()
+            return FakeResponse(200, {"sha": "blob", "content": content})
+        parts = path.split("/")
+        repo = f"{parts[2]}/{parts[3]}"
+        if path.endswith("/pr-00-gate.yml/runs"):
+            if not state["list_order"] or state["list_order"][-1] != repo:
+                state["list_order"].append(repo)
+            if repo == alpha:
+                if query.get("per_page") == ["1"]:
+                    return FakeResponse(
+                        200, {"total_count": len(alpha_runs)}, {"X-RateLimit-Remaining": "4500"}
+                    )
+                page = int(query["page"][0])
+                remaining = "4500"
+                if page == 1:
+                    if exhaust_mode == "wall_clock":
+                        clock[0] += budget.BACKFILL_WALL_CLOCK_BUDGET_SECONDS
+                    else:
+                        remaining = str(budget.CHECKPOINT_QUOTA_RESERVE)
+                chunk = alpha_runs[(page - 1) * 100 : page * 100]
+                return FakeResponse(
+                    200,
+                    {"total_count": len(alpha_runs), "workflow_runs": chunk},
+                    {"X-RateLimit-Remaining": remaining},
+                )
+            runs = beta_runs if repo == beta else gamma_runs
+            return FakeResponse(
+                200,
+                {"total_count": len(runs), "workflow_runs": runs},
+                {"X-RateLimit-Remaining": "4500"},
+            )
+        run_id = int(path.split("/runs/")[1].split("/")[0])
+        state["job_reads"].append((repo, run_id))
+        minutes = 6 if repo == beta else 8
+        jobs = [job("test", minutes, run_id=run_id, status="completed")]
+        return FakeResponse(
+            200, {"total_count": 1, "jobs": jobs}, {"X-RateLimit-Remaining": "4500"}
+        )
+
+    def invoke(day: int) -> int:
+        clock[0] = 10_000.0 * (day + 1)
+        state["list_order"] = []
+        state["job_reads"] = []
+        api = budget.GitHub("tok")
+        api.cache_dir = tmp_path / f"day-{day}"
+        api._session.request = transport
+        return budget.run(api, [alpha, beta, gamma], NOW + timedelta(days=day))
+
+    # Day 0: Alpha starts paging first and exhausts budget/quota before Beta and Gamma can list.
+    exit_day0 = invoke(0)
+    assert exit_day0 == (0 if exhaust_mode == "wall_clock" else 1)
+    assert state["list_order"] == [alpha]
+    assert state["report"][beta]["backfill"] is None
+    assert state["report"][gamma]["backfill"] is None
+
+    # Day 1: Beta and Gamma must be discovered and measured before Alpha runs again.
+    exit_day1 = invoke(1)
+    assert exit_day1 == (0 if exhaust_mode == "wall_clock" else 1)
+    assert state["list_order"] == [beta, gamma, alpha]
+    assert state["report"][beta]["status"] == "measured"
+    assert state["report"][beta]["p50"] == 6
+    assert state["report"][beta]["backfill"] == {"eligible_runs": 1, "pending_runs": 0}
+    assert state["report"][gamma]["status"] == "measured"
+    assert state["report"][gamma]["p50"] == 8
+    assert state["report"][gamma]["backfill"] == {"eligible_runs": 1, "pending_runs": 0}
+
+    # Day 2: Alpha still cannot re-starve Beta and Gamma.
+    exit_day2 = invoke(2)
+    assert exit_day2 == (0 if exhaust_mode == "wall_clock" else 1)
+    assert state["list_order"] == [beta, gamma, alpha]
+    assert state["report"][beta]["status"] == "measured"
+    assert state["report"][gamma]["status"] == "measured"
+
+
+def test_deferred_listing_halted_repo_gets_turn_once_its_timestamp_is_oldest(tmp_path, monkeypatch):
+    """A repo deferred after exhausting discovery budget still runs first once peers are newer."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(budget, "is_owner_excluded", lambda repo: repo == budget.SOURCE_REPO)
+    monkeypatch.setattr(budget, "reconcile", lambda *_args, **_kwargs: None)
+    alpha, beta = "stranske/Alpha", "stranske/Beta"
+    clock = [1000.0]
+    monkeypatch.setattr(budget.time, "monotonic", lambda: clock[0])
+    state: dict = {"report": {}, "list_order": [], "day": 0}
+
+    def gate_runs(api, repo, start, end):
+        budget._ensure_backfill_can_read(api)
+        state["list_order"].append(repo)
+        if state["day"] == 0 and repo == alpha:
+            clock[0] += budget.BACKFILL_WALL_CLOCK_BUDGET_SECONDS
+            budget._ensure_backfill_can_read(api)
+        return [_gate_run(10 if repo == alpha else 20)]
+
+    monkeypatch.setattr(budget, "gate_runs", gate_runs)
+    monkeypatch.setattr(
+        budget, "load_report", lambda api: (json.loads(json.dumps(state["report"])), "sha")
+    )
+    monkeypatch.setattr(
+        budget, "publish", lambda report, *, api, sha: state.update(report=report) or "sha"
+    )
+
+    class API:
+        def __init__(self):
+            self.backfill_deadline = None
+            self.backfill_halted = False
+
+        def run_jobs(self, repo, run):
+            if state["day"] == 1 and repo == beta:
+                clock[0] += budget.BACKFILL_WALL_CLOCK_BUDGET_SECONDS
+            return [job("test", 5, run_id=run["id"], status="completed")]
+
+    for day in range(3):
+        state["day"] = day
+        state["list_order"] = []
+        clock[0] = 10_000.0 * (day + 1)
+        assert budget.run(API(), [alpha, beta], NOW + timedelta(days=day)) == 0
+        if day == 0:
+            assert state["list_order"] == [alpha]
+        elif day == 1:
+            # Beta runs first and exhausts budget while measuring, so Alpha keeps Day 0 timestamp.
+            assert state["list_order"] == [beta]
+            assert state["report"][beta]["status"] == "measured"
+        else:
+            # Day 2: Alpha's attempt timestamp is older than Beta's, so Alpha goes first.
+            assert state["list_order"] == [alpha, beta]
+            assert state["report"][alpha]["status"] == "measured"
+            assert state["report"][beta]["status"] == "measured"
+
+
+def test_cached_listed_repo_still_measures_after_wall_clock_exhaustion(tmp_path, monkeypatch):
+    """An already-listed repo with zero pending reads stays measured even after read time runs out."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(budget, "is_owner_excluded", lambda repo: repo == budget.SOURCE_REPO)
+    monkeypatch.setattr(budget, "reconcile", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(budget, "BACKFILL_READ_WORKERS", 1)
+    busy, cached = "stranske/Busy", "stranske/Cached"
+    cached_run = _gate_run(501)
+    busy_runs = [_gate_run(601), _gate_run(602)]
+
+    # Build a valid cached run_summary and 6 consecutive healthy days for `cached`.
+    identity = budget.immutable_run_identity(cached, cached_run)
+    assert identity is not None
+    cached_summary = {
+        "schema": budget.RUN_SUMMARY_SCHEMA,
+        "identity": identity,
+        "created_at": cached_run["updated_at"],
+        "jobs": [
+            {
+                "name": "test",
+                "conclusion": "success",
+                "started_at": (NOW - timedelta(minutes=9)).isoformat(),
+                "completed_at": (NOW - timedelta(minutes=1)).isoformat(),
+                "html_url": "https://example.org/job",
+            }
+        ],
+    }
+    prior_series = {
+        (NOW - timedelta(days=offset)).date().isoformat(): 8.0
+        for offset in range(1, budget.SERIES_WINDOW_DAYS)
+    }
+    prior_report = {
+        cached: {
+            "p50": 8.0,
+            "p90": 8.0,
+            "status": "measured",
+            "p50_series": prior_series,
+            "run_summaries": {budget.run_summary_key(identity): cached_summary},
+            "backfill_attempted_at": (NOW - timedelta(days=1)).isoformat(),
+        }
+    }
+
+    windows = {busy: busy_runs, cached: [cached_run]}
+    monkeypatch.setattr(budget, "gate_runs", lambda api, repo, start, end: windows[repo])
+    clock = [1000.0]
+    monkeypatch.setattr(budget.time, "monotonic", lambda: clock[0])
+    saved: dict = {}
+    monkeypatch.setattr(
+        budget, "load_report", lambda api: (json.loads(json.dumps(prior_report)), "sha")
+    )
+    monkeypatch.setattr(
+        budget, "publish", lambda report, *, api, sha: saved.update(report) or "sha"
+    )
+    job_reads: list[tuple[str, int]] = []
+
+    class API:
+        backfill_deadline = None
+        backfill_halted = False
+
+        def run_jobs(self, repo, run):
+            job_reads.append((repo, run["id"]))
+            # Busy uses up the entire wall-clock budget during its first job read.
+            clock[0] = 1000.0 + budget.BACKFILL_WALL_CLOCK_BUDGET_SECONDS
+            return [job("test", 12, run_id=run["id"], status="completed")]
+
+    assert budget.run(API(), [busy, cached], NOW) == 0
+    assert job_reads == [(busy, 601)]
+    assert saved[busy]["status"] == "unknown"
+    assert saved[busy]["error"] == budget.BACKFILL_WALL_CLOCK_ERROR
+    # Cached had 1 eligible run and 0 pending reads, so it must measure and keep its streak.
+    assert saved[cached]["status"] == "measured"
+    assert saved[cached]["p50"] == 8
+    assert "error" not in saved[cached]
+    assert saved[cached]["backfill"] == {"eligible_runs": 1, "pending_runs": 0}
+    assert saved[cached]["drainable_in"] == 0
+    assert saved[cached]["p50_series"][NOW.date().isoformat()] == 8
+
+    # measure() directly with pre-listed cached runs also succeeds past deadline with 0 reads.
+    class ForbiddenAPI:
+        def run_jobs(self, repo, run):
+            pytest.fail("Cached run should not trigger a job read")
+
+    measured = budget.measure(
+        cached,
+        api=ForbiddenAPI(),
+        now=NOW,
+        prior_run_summaries=prior_report[cached]["run_summaries"],
+        deadline=500.0,
+        runs=[cached_run],
+    )
+    assert measured["p50"] == 8
+    assert measured["sample_count"] == 1
+    # Unlisted runs or pending unread runs still stop when the deadline has passed.
+    with pytest.raises(budget.MeasurementStopped, match=budget.BACKFILL_WALL_CLOCK_ERROR):
+        budget.measure(cached, api=ForbiddenAPI(), now=NOW, deadline=500.0)
+    with pytest.raises(budget.MeasurementStopped, match=budget.BACKFILL_WALL_CLOCK_ERROR):
+        budget.measure(busy, api=ForbiddenAPI(), now=NOW, deadline=500.0, runs=busy_runs)

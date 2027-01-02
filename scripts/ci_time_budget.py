@@ -470,6 +470,15 @@ def timestamp(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(UTC)
 
 
+def _ensure_backfill_can_read(api: Any) -> None:
+    if _backfill_budget_exhausted(getattr(api, "backfill_deadline", None)):
+        if hasattr(api, "backfill_halted"):
+            api.backfill_halted = True
+        raise RuntimeError(BACKFILL_WALL_CLOCK_ERROR)
+    if getattr(api, "backfill_halted", False):
+        raise RuntimeError("GitHub API rate limit exhausted")
+
+
 def gate_runs(api: GitHub, repo: str, start: datetime, end: datetime) -> list[dict]:
     """Every Gate run created in the window, finished or not; callers use ``conclusion``.
 
@@ -479,6 +488,7 @@ def gate_runs(api: GitHub, repo: str, start: datetime, end: datetime) -> list[di
     """
     path = f"/repos/{repo}/actions/workflows/pr-00-gate.yml/runs"
     params = {"created": f"{start.isoformat()}..{end.isoformat()}"}
+    _ensure_backfill_can_read(api)
     first = api.request("GET", f"{path}?{urlencode({**params, 'per_page': 1})}")
     if first["total_count"] > 1000:
         if (end - start).total_seconds() <= 1:
@@ -493,6 +503,7 @@ def gate_runs(api: GitHub, repo: str, start: datetime, end: datetime) -> list[di
     # extra query beyond the filtered API ceiling).
     runs: list[dict] = []
     for page in range(1, math.ceil(first["total_count"] / 100) + 1):
+        _ensure_backfill_can_read(api)
         data = api.request("GET", f"{path}?{urlencode({**params, 'per_page': 100, 'page': page})}")
         if data["total_count"] != first["total_count"]:
             raise RuntimeError("Gate run count changed while paging")
@@ -693,15 +704,15 @@ def measure(
     effective_deadline = (
         deadline if deadline is not None else getattr(api, "backfill_deadline", None)
     )
-    if _backfill_budget_exhausted(effective_deadline):
-        if hasattr(api, "backfill_halted"):
-            api.backfill_halted = True
-        raise MeasurementStopped(BACKFILL_WALL_CLOCK_ERROR, run_summaries=updated_summaries)
     samples: list[float] = []
     longest: dict = {}
     wall_clock: list[float] = []
     matched_reruns = 0
     if runs is None:
+        if _backfill_budget_exhausted(effective_deadline):
+            if hasattr(api, "backfill_halted"):
+                api.backfill_halted = True
+            raise MeasurementStopped(BACKFILL_WALL_CLOCK_ERROR, run_summaries=updated_summaries)
         try:
             runs = gate_runs(api, repo, start, now)
         except RuntimeError as exc:
@@ -1168,24 +1179,67 @@ def publish(report: dict, *, api: GitHub, sha: str | None) -> str:
     return result["content"]["sha"]
 
 
+def _is_backfill_halt_error(message: str) -> bool:
+    return message in {
+        BACKFILL_WALL_CLOCK_ERROR,
+        "GitHub API rate limit exhausted",
+    } or GitHub._is_rate_limit_error(RuntimeError(message))
+
+
+def _listing_budget_halted(row: dict) -> bool:
+    return (
+        row.get("backfill") is None
+        and bool(row.get("backfill_attempted_at"))
+        and _is_backfill_halt_error(str(row.get("error") or ""))
+    )
+
+
 def list_backfill(
-    api: GitHub, repos: list[str], previous: dict, now: datetime
-) -> tuple[dict[str, list[dict] | Exception], dict[str, int]]:
+    api: GitHub,
+    repos: list[str],
+    previous: dict,
+    now: datetime,
+    *,
+    deadline: float | None = None,
+) -> tuple[dict[str, list[dict] | Exception], dict[str, int], set[str], set[str]]:
     """List every repo's Gate window once and count the runs each still has to read.
 
     A listing error is kept for that repo's own row, so other repos still proceed.
+    Returns ``(listings, pending, attempted, exhausted)`` where ``attempted`` names
+    repos that began listing while budget remained and ``exhausted`` names repos whose
+    listing hit the wall-clock deadline or rate-limit halt.
     """
     start = now - timedelta(days=SERIES_WINDOW_DAYS)
     listings: dict[str, list[dict] | Exception] = {}
     pending: dict[str, int] = {}
+    attempted: set[str] = set()
+    exhausted: set[str] = set()
     for repo in repos:
+        stopped_before = _backfill_budget_exhausted(deadline) or bool(
+            getattr(api, "backfill_halted", False)
+        )
+        if not stopped_before:
+            attempted.add(repo)
         try:
             listings[repo] = runs = gate_runs(api, repo, start, now)
-            summaries = (previous.get(repo) or {}).get("run_summaries") or {}
+            summaries = prune_run_summaries(
+                (previous.get(repo) or {}).get("run_summaries") or {}, start
+            )
             pending[repo] = len(pending_runs(repo, runs, summaries))
         except (RuntimeError, ValueError, KeyError) as exc:
             listings[repo] = exc
-    return listings, pending
+        stopped_after = _backfill_budget_exhausted(deadline) or bool(
+            getattr(api, "backfill_halted", False)
+        )
+        listing_error = listings[repo]
+        if not stopped_before and (
+            stopped_after
+            or (
+                isinstance(listing_error, Exception) and _is_backfill_halt_error(str(listing_error))
+            )
+        ):
+            exhausted.add(repo)
+    return listings, pending, attempted, exhausted
 
 
 def backfill_coverage(repo: str, row: dict, runs: list[dict] | Exception) -> dict | None:
@@ -1219,102 +1273,149 @@ def run(api: GitHub, repos: list[str], now: datetime) -> int:
     except AttributeError:
         had_deadline_attr = False
     try:
-        listings, pending = list_backfill(api, target_repos, previous, now)
-        # Least recently attempted first, so a repo skipped today has first use of the next
-        # budget. Within a tie, smallest backlog first, so one large repo cannot hold back
-        # the repos it would otherwise precede.
-        backfill_order = sorted(
+        # Discover least-recently-attempted repos first so an early repo exhausting the
+        # deadline or quota while paging cannot starve the same repos on every run.
+        discovery_order = sorted(
             target_repos,
             key=lambda name: (
                 previous.get(name, {}).get("backfill_attempted_at", ""),
-                pending.get(name, 0),
+                previous.get(name, {}).get("list_attempted_at", ""),
                 name,
             ),
         )
-        for index, repo in enumerate(backfill_order):
-            previous_row = previous.get(repo, {})
-            previous_summaries = (previous_row or {}).get("run_summaries") or {}
-            if _backfill_budget_exhausted(effective_deadline):
-                if hasattr(api, "backfill_halted"):
-                    api.backfill_halted = True
-                report[repo] = observation(previous_row, None, now, repo=repo)
-                report[repo]["error"] = BACKFILL_WALL_CLOCK_ERROR
-                report[repo]["backfill"] = backfill_coverage(repo, report[repo], listings[repo])
-                errors.append(f"{repo}: measurement unavailable")
-                print(
-                    f"{repo}: backfill skipped ({BACKFILL_WALL_CLOCK_ERROR}; "
-                    f"preserved {len(report[repo].get('run_summaries') or {})} run_summaries; "
-                    f"coverage={report[repo]['backfill']})"
-                )
-                continue
-            # A repo that could not read anything keeps its place at the front next time.
-            attempted = not getattr(api, "backfill_halted", False) and (
-                not pending.get(repo) or getattr(api, "backfill_reads_left", 1) > 0
+        # Repos that halted during listing on their last attempt wait behind non-halting
+        # repos with an equal or older backfill_attempted_at so a slow-paging repo cannot
+        # consume the read budget before other repos get to measure.
+        deferred = {
+            name
+            for name in discovery_order
+            if _listing_budget_halted(previous.get(name, {}))
+            and any(
+                not _listing_budget_halted(previous.get(other, {}))
+                and previous.get(other, {}).get("backfill_attempted_at", "")
+                <= previous.get(name, {}).get("backfill_attempted_at", "")
+                for other in discovery_order
             )
-            try:
+        }
+        primary = [name for name in discovery_order if name not in deferred]
+        deferred_repos = [name for name in discovery_order if name in deferred]
+        processed = 0
+        for batch in (b for b in (primary, deferred_repos) if b):
+            listings, pending, list_attempted, list_exhausted = list_backfill(
+                api, batch, previous, now, deadline=effective_deadline
+            )
+            # Least recently attempted first, so a repo skipped today has first use of the next
+            # budget. Within a tie, smallest backlog first, so one large repo cannot hold back
+            # the repos it would otherwise precede.
+            backfill_order = sorted(
+                batch,
+                key=lambda name: (
+                    previous.get(name, {}).get("backfill_attempted_at", ""),
+                    pending.get(name, 0),
+                    name,
+                ),
+            )
+            for repo in backfill_order:
+                processed += 1
+                previous_row = previous.get(repo, {})
+                previous_summaries = (previous_row or {}).get("run_summaries") or {}
                 listed = listings[repo]
-                if isinstance(listed, Exception):
-                    raise listed
-                measured = measure(
-                    repo,
-                    api=api,
-                    now=now,
-                    prior_run_summaries=previous_summaries or None,
-                    runs=listed,
+                can_measure_from_cache = (
+                    not isinstance(listed, Exception)
+                    and any(run["conclusion"] in MEASURED_CONCLUSIONS for run in listed)
+                    and pending.get(repo, 0) == 0
                 )
-                run_summaries = measured.pop("_run_summaries", None)
-                report[repo] = observation(previous_row, measured, now, repo=repo)
-                if run_summaries is not None:
-                    report[repo]["run_summaries"] = run_summaries
-            except MeasurementStopped as exc:
-                report[repo] = observation(previous_row, None, now, repo=repo)
-                report[repo]["error"] = str(exc)
-                if exc.run_summaries:
-                    report[repo]["run_summaries"] = exc.run_summaries
-                errors.append(f"{repo}: measurement unavailable")
+                if _backfill_budget_exhausted(effective_deadline) and not can_measure_from_cache:
+                    if hasattr(api, "backfill_halted"):
+                        api.backfill_halted = True
+                    report[repo] = observation(previous_row, None, now, repo=repo)
+                    report[repo]["error"] = BACKFILL_WALL_CLOCK_ERROR
+                    report[repo]["backfill"] = backfill_coverage(repo, report[repo], listed)
+                    if repo in list_attempted:
+                        report[repo]["list_attempted_at"] = now.isoformat()
+                    if repo in list_exhausted:
+                        report[repo]["backfill_attempted_at"] = now.isoformat()
+                    errors.append(f"{repo}: measurement unavailable")
+                    print(
+                        f"{repo}: backfill skipped ({BACKFILL_WALL_CLOCK_ERROR}; "
+                        f"preserved {len(report[repo].get('run_summaries') or {})} run_summaries; "
+                        f"coverage={report[repo]['backfill']})"
+                    )
+                    continue
+                # A repo that could not read anything keeps its place at the front next time.
+                attempted = (
+                    can_measure_from_cache
+                    or repo in list_exhausted
+                    or (
+                        not getattr(api, "backfill_halted", False)
+                        and (not pending.get(repo) or getattr(api, "backfill_reads_left", 1) > 0)
+                    )
+                )
+                try:
+                    if isinstance(listed, Exception):
+                        raise listed
+                    measured = measure(
+                        repo,
+                        api=api,
+                        now=now,
+                        prior_run_summaries=previous_summaries or None,
+                        runs=listed,
+                    )
+                    run_summaries = measured.pop("_run_summaries", None)
+                    report[repo] = observation(previous_row, measured, now, repo=repo)
+                    if run_summaries is not None:
+                        report[repo]["run_summaries"] = run_summaries
+                except MeasurementStopped as exc:
+                    report[repo] = observation(previous_row, None, now, repo=repo)
+                    report[repo]["error"] = str(exc)
+                    if exc.run_summaries:
+                        report[repo]["run_summaries"] = exc.run_summaries
+                    errors.append(f"{repo}: measurement unavailable")
+                    print(
+                        f"{repo}: measurement stopped ({exc}; "
+                        f"retained {len(report[repo].get('run_summaries') or {})} run_summaries)"
+                    )
+                except (RuntimeError, ValueError, KeyError) as exc:
+                    report[repo] = observation(previous_row, None, now, repo=repo)
+                    report[repo]["error"] = str(exc)
+                    errors.append(f"{repo}: measurement unavailable")
+                report[repo]["backfill"] = backfill_coverage(repo, report[repo], listed)
+                if repo in list_attempted:
+                    report[repo]["list_attempted_at"] = now.isoformat()
+                if attempted:
+                    report[repo]["backfill_attempted_at"] = now.isoformat()
                 print(
-                    f"{repo}: measurement stopped ({exc}; "
-                    f"retained {len(report[repo].get('run_summaries') or {})} run_summaries)"
+                    f"{repo}: pass status={report[repo]['status']} "
+                    f"summaries={len(report[repo].get('run_summaries') or {})} "
+                    f"coverage={report[repo]['backfill']}"
                 )
-            except (RuntimeError, ValueError, KeyError) as exc:
-                report[repo] = observation(previous_row, None, now, repo=repo)
-                report[repo]["error"] = str(exc)
-                errors.append(f"{repo}: measurement unavailable")
-            report[repo]["backfill"] = backfill_coverage(repo, report[repo], listings[repo])
-            if attempted:
-                report[repo]["backfill_attempted_at"] = now.isoformat()
-            print(
-                f"{repo}: pass status={report[repo]['status']} "
-                f"summaries={len(report[repo].get('run_summaries') or {})} "
-                f"coverage={report[repo]['backfill']}"
-            )
-            if any(
-                previous_summaries.get(key) != summary
-                for key, summary in (report[repo].get("run_summaries") or {}).items()
-            ):
-                pending_checkpoint_summaries = True
-            has_more_repos = index + 1 < len(backfill_order)
-            backfill_stopped = _backfill_budget_exhausted(effective_deadline) or bool(
-                getattr(api, "backfill_halted", False)
-            )
-            if (
-                pending_checkpoint_summaries
-                and has_more_repos
-                and not backfill_stopped
-                and time.monotonic() - last_checkpoint_at >= CHECKPOINT_INTERVAL_SECONDS
-            ):
-                checkpoint = {
-                    name: report[name] if name in report else previous[name]
-                    for name in target_repos
-                    if name in report or name in previous
-                }
-                sha = publish(checkpoint, api=api, sha=sha)
-                last_checkpoint_at = time.monotonic()
-                pending_checkpoint_summaries = False
-                print(
-                    f"{repo}: checkpointed run_summaries "
-                    f"({len(report[repo].get('run_summaries') or {})} retained)"
+                if any(
+                    previous_summaries.get(key) != summary
+                    for key, summary in (report[repo].get("run_summaries") or {}).items()
+                ):
+                    pending_checkpoint_summaries = True
+                has_more_repos = processed < len(target_repos)
+                backfill_stopped = _backfill_budget_exhausted(effective_deadline) or bool(
+                    getattr(api, "backfill_halted", False)
                 )
+                if (
+                    pending_checkpoint_summaries
+                    and has_more_repos
+                    and not backfill_stopped
+                    and time.monotonic() - last_checkpoint_at >= CHECKPOINT_INTERVAL_SECONDS
+                ):
+                    checkpoint = {
+                        name: report[name] if name in report else previous[name]
+                        for name in target_repos
+                        if name in report or name in previous
+                    }
+                    sha = publish(checkpoint, api=api, sha=sha)
+                    last_checkpoint_at = time.monotonic()
+                    pending_checkpoint_summaries = False
+                    print(
+                        f"{repo}: checkpointed run_summaries "
+                        f"({len(report[repo].get('run_summaries') or {})} retained)"
+                    )
     finally:
         if had_deadline_attr:
             api.backfill_deadline = prior_deadline
