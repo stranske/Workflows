@@ -13,6 +13,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from collections import Counter
@@ -23,6 +24,7 @@ import pytest
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError, ValidationError
 from referencing.jsonschema import DRAFT202012
+from scripts.sync_manifest_compiler import compile_manifest
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 SCHEMA_DIR = ROOT / "docs" / "contracts" / "schemas"
@@ -1814,10 +1816,19 @@ def test_snapshot_fact_set_cli_enforces_dictionary_constraints(
     assert ("entity_ref type 'fund'" in errors) == rejects_entity
 
 
-def test_snapshot_fact_set_cli_reports_each_invalid_allocation(
+def test_synced_snapshot_fact_set_cli_reports_each_invalid_allocation(
     tmp_path: Path, snapshot_allocation_fact_set: dict
 ) -> None:
-    mod = _import_validator()
+    manifest = compile_manifest(ROOT / ".github" / "sync-manifest.yml", repo_root=ROOT)
+    entries = {entry.target: entry for entry in manifest.all_entries()}
+    validator = entries[VALIDATOR.relative_to(ROOT).as_posix()]
+    consumer = tmp_path / "consumer"
+    for target in (validator.target, *validator.requires):
+        entry = entries[target]
+        destination = consumer / target
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / entry.resolved_source, destination)
+
     facts = snapshot_allocation_fact_set["facts"]
     valid_fact = facts[0]
     invalid_allocations = [
@@ -1842,13 +1853,29 @@ def test_snapshot_fact_set_cli_reports_each_invalid_allocation(
     fact_path.write_text(json.dumps(snapshot_allocation_fact_set), encoding="utf-8")
     report_path = tmp_path / "report.json"
 
-    assert mod.main(["--fact-set", str(fact_path), "--report-json", str(report_path)]) == 1
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(consumer / validator.target),
+            "--fact-set",
+            str(fact_path),
+            "--report-json",
+            str(report_path),
+        ],
+        cwd=consumer,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["conformant"] is False
     assert [violation["path"] for violation in report["violations"]] == [
         f"{fact_path}:/facts/1/value",
         f"{fact_path}:/facts/2/entity_ref",
     ]
+    assert "sign non_negative" in report["violations"][0]["message"]
+    assert "entity_ref type 'fund'" in report["violations"][1]["message"]
 
 
 def test_tracked_variables_cli_works_with_two_schema_directory(tmp_path: Path, capsys) -> None:
