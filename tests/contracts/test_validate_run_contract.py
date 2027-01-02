@@ -1729,8 +1729,21 @@ SNAPSHOT_ALLOCATION_KEYS = (
         ({"value": -0.05}, ("value", "sign non_negative")),
         ({"entity_ref": "manager:example"}, ("entity_ref", "entity_ref type 'manager'")),
         ({"entity_ref": "fund:example"}, ("entity_ref", "entity_ref type 'fund'")),
+        ({"value": None, "status": "not_disclosed"}, None),
+        (
+            {"value": None, "status": "not_disclosed", "entity_ref": "fund:example"},
+            ("entity_ref", "entity_ref type 'fund'"),
+        ),
     ],
-    ids=["valid", "zero", "negative", "manager_entity", "fund_entity"],
+    ids=[
+        "valid",
+        "zero",
+        "negative",
+        "manager_entity",
+        "fund_entity",
+        "missing_value",
+        "missing_value_fund_entity",
+    ],
 )
 def test_fact_set_enforces_snapshot_allocation_constraints(
     tmp_path: Path,
