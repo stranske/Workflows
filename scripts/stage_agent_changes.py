@@ -6,6 +6,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
+import stat
 import subprocess
 from pathlib import Path
 
@@ -152,9 +153,11 @@ def resolution_matches_main(name: str) -> bool:
     if tip is None:
         return False
     path = Path(name)
-    if not path.exists():
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
         return not git("ls-tree", "--full-tree", "-z", tip, "--", name)
-    if not path.is_file():
+    if not stat.S_ISREG(mode):
         return False
     show = subprocess.run(
         ["git", "show", f"{tip}:{name}"],

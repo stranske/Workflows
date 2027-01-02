@@ -1330,11 +1330,11 @@ _TestFunction = ast.FunctionDef | ast.AsyncFunctionDef
 
 
 def _test_body_nodes(function: _TestFunction) -> Iterator[ast.AST]:
-    """Walk the test body without entering nested functions."""
+    """Walk the test body without entering nested functions or lambdas."""
     pending: list[ast.AST] = list(reversed(function.body))
     while pending:
         node = pending.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             continue
         yield node
         pending.extend(reversed(list(ast.iter_child_nodes(node))))

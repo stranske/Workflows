@@ -106,6 +106,30 @@ def test_workflow_deletion_resolution_matches_main(repo, deleted_on_main):
         assert index_bytes(repo) == before
 
 
+def test_dangling_workflow_symlink_is_not_a_deletion_resolution(repo):
+    workflow = ".github/workflows/ci.yml"
+    write(repo, workflow, "name: original\n")
+    git(repo, "add", workflow)
+    git(repo, "commit", "-qm", "add workflow")
+    git(repo, "branch", "-M", "main")
+    git(repo, "branch", "feature")
+    (repo / workflow).unlink()
+    git(repo, "commit", "-qam", "delete workflow on main")
+    git(repo, "checkout", "-q", "feature")
+    write(repo, workflow, "name: feature\n")
+    git(repo, "commit", "-qam", "feature change")
+    merge = subprocess.run(["git", "merge", "main"], cwd=repo, capture_output=True)
+    assert merge.returncode == 1, merge.stderr
+    (repo / workflow).unlink()
+    (repo / workflow).symlink_to("missing.yml")
+
+    before = index_bytes(repo)
+    result = subprocess.run([sys.executable, str(HELPER)], cwd=repo, capture_output=True)
+    assert result.returncode != 0
+    assert b"Refusing excluded conflict resolution" in result.stderr
+    assert index_bytes(repo) == before
+
+
 def test_resolution_equal_to_main_is_kept(repo):
     workflow = ".github/workflows/ci.yml"
     write(repo, workflow, "name: CI\n")
