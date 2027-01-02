@@ -541,10 +541,14 @@ each over-target repo before other materializations; this workflow exposes the
 field and does not change the opener. Under-target repos reserve zero slots.
 
 Backfill: each run's executed jobs are stored once in the row's `run_summaries`, so
-later invocations read only runs they have not seen. One invocation lists every
-repo's window, then reads the least recently attempted repos first (fewest unread runs
-first within a tie), four job lists at a time, until `BACKFILL_WALL_CLOCK_BUDGET_SECONDS`, `BACKFILL_READ_LIMIT` or the
-API quota reserve stops it. A fixed order let one large backlog take every read
+later invocations read only runs they have not seen. One invocation discovers windows
+in least-recently-attempted order (deferring any repo whose previous listing itself
+halted on budget or quota behind non-halting peers with an equal or older attempt),
+then reads the least recently attempted repos first (fewest unread runs first within a
+tie), four job lists at a time, until `BACKFILL_WALL_CLOCK_BUDGET_SECONDS`,
+`BACKFILL_READ_LIMIT` or the API quota reserve stops it. Already-listed repos whose
+eligible runs are all cached still measure from `run_summaries` without extra reads.
+A fixed order let one large backlog take every read
 while the repos after it stayed at zero samples (#6921).
 `backfill` in each row gives `eligible_runs` and
 `pending_runs` together: a measured row has zero pending, an unknown row states what
