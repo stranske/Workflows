@@ -1348,7 +1348,7 @@ def _is_assertion_check(node: ast.AST) -> bool:
 
 
 def _count_direct_body_assertions(node: ast.AST) -> int:
-    """Count assert/raises in a test function body, excluding nested ``def`` bodies."""
+    """Count assert/raises in a test body, excluding nested functions and lambdas."""
 
     if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return 0
@@ -1357,7 +1357,7 @@ def _count_direct_body_assertions(node: ast.AST) -> int:
     while pending:
         child = pending.pop()
         # A nested function may never run, wherever it is defined.
-        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             continue
         count += _is_assertion_check(child)
         pending.extend(ast.iter_child_nodes(child))

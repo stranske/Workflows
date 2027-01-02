@@ -1271,6 +1271,28 @@ def test_nested_function_assertions_do_not_preserve_parent_counts() -> None:
     assert head["test_outer"] == 0
 
 
+def test_unused_lambda_does_not_excuse_removed_assertion(tmp_path: Path) -> None:
+    _init_repo(tmp_path)
+    test_file = tmp_path / "test_app.py"
+    test_file.write_text("def test_existing():\n    assert ready\n", encoding="utf-8")
+    base = _commit(tmp_path, "existing assertion")
+    test_file.write_text(
+        "def test_existing():\n"
+        "    check = lambda: pytest.raises(ValueError, operation)\n"
+        "\n"
+        "def test_new():\n"
+        "    assert new_behavior\n",
+        encoding="utf-8",
+    )
+    _commit(tmp_path, "add a named test and replace the existing assertion with a lambda")
+
+    removed = deliberate_break._changed_assertions(
+        base, "HEAD", test_file.name, tmp_path, deliberate_test_name="test_new"
+    )
+
+    assert removed == ["-    assert ready"]
+
+
 @pytest.mark.parametrize(
     "block", ["if enabled:", "for item in items:", "with context():", "try:", "match value:"]
 )
