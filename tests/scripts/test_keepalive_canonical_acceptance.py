@@ -95,3 +95,23 @@ def test_patch_issue_6672_upgrades_node_only_gate_to_pytest_deliberate_break() -
     patched = patch_issue_body_for_extractable_gates(6672, legacy)
     commands = extract_commands(patched)
     assert commands == [Command(0, DELIBERATE_BREAK_GATE)]
+
+
+def test_patch_issue_6868_upgrades_partial_legacy_prose_to_three_pytest_gates() -> None:
+    from scripts.gate_deliberate_break_evidence_acceptance import (
+        DELIBERATE_BREAK_REGISTRATION_GATE,
+        GATE_LABEL_PERMISSION_GATE,
+        MANDATORY_ARTIFACT_GATE,
+    )
+
+    legacy = """## Acceptance Criteria
+- Named test: add `tests/workflows/test_verifier_gate_deliberate_break_evidence.py::test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present` asserting the collector marks the Gate artifact as `required` when acceptance criteria cite a deliberate-break pytest command.
+- Deliberate-break → revert: temporarily skip registering the new artifact family in `agents_verifier_context.js` → confirm the named test FAILS → revert.
+- Run `python -m pytest -q tests/workflows/test_gate_label_permission.py::test_test_quality_keeps_pull_requests_read_and_exports_the_marker` → exit 0.
+"""
+    patched = patch_issue_body_for_extractable_gates(6868, legacy)
+    assert extract_commands(patched) == [
+        Command(0, MANDATORY_ARTIFACT_GATE),
+        Command(1, DELIBERATE_BREAK_REGISTRATION_GATE),
+        Command(2, GATE_LABEL_PERMISSION_GATE),
+    ]

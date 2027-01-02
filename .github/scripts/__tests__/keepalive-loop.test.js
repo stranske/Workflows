@@ -871,6 +871,78 @@ test('keepalive acceptance resolution respects explicit commands', async (t) => 
   }
 });
 
+test('task appendix resolves #6868 legacy prose-only acceptance to three pytest gates', async () => {
+  const legacyAcceptance = [
+    '- [ ] Named test: add `tests/workflows/test_verifier_gate_deliberate_break_evidence.py::test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present` asserting the collector marks the Gate artifact as `required` when acceptance criteria cite a deliberate-break pytest command.',
+    '- [ ] Deliberate-break → revert: temporarily skip registering the new artifact family in `agents_verifier_context.js` → confirm the named test FAILS → revert.',
+    '- [ ] Run `tests/workflows/test_gate_label_permission.py::test_test_quality_keeps_pull_requests_read_and_exports_the_marker` → exit 0.',
+  ].join('\n');
+  const pr = {
+    number: 6880,
+    head: { sha: 'gate-head' },
+    body: `Closes #6868\n### Acceptance Criteria\n${legacyAcceptance}`,
+  };
+  const legacySections = {
+    tasks: '- [x] Gate deliberate-break upload.\n- [x] Collector binding.',
+    acceptance: legacyAcceptance,
+  };
+  const deterministicGates = {
+    markdown: `## Acceptance Criteria\n${legacyAcceptance}`,
+    commands: [],
+    total: 0,
+    passed: 0,
+    results: [],
+    head_sha: pr.head.sha,
+    source_hash: 'legacy-prose',
+    complete: true,
+  };
+  const appendixSections = await resolveAppendixAcceptanceSections(
+    legacySections,
+    deterministicGates,
+    pr,
+  );
+  const appendix = buildTaskAppendix(
+    appendixSections,
+    { total: 2, checked: 2, unchecked: 0 },
+    {},
+  );
+  assert.match(appendix, /python -m pytest -q tests\/workflows\/test_verifier_gate_deliberate_break_evidence\.py::test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present/);
+  assert.match(appendix, /test_deliberate_break_skipping_gate_deliberate_break_bindings_fails_named_test/);
+  assert.match(appendix, /test_test_quality_keeps_pull_requests_read_and_exports_the_marker/);
+});
+
+test('acceptanceGatePlan upgrades legacy issue #6868 prose-only criteria to three pytest gates', async () => {
+  const issueBody = `## Acceptance Criteria
+- Named test: add \`tests/workflows/test_verifier_gate_deliberate_break_evidence.py::test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present\` asserting the collector marks the Gate artifact as \`required\` when acceptance criteria cite a deliberate-break pytest command.
+- Deliberate-break → revert: temporarily skip registering the new artifact family in \`agents_verifier_context.js\` → confirm the named test FAILS → revert.
+- Run \`tests/workflows/test_gate_label_permission.py::test_test_quality_keeps_pull_requests_read_and_exports_the_marker\` → exit 0.
+`;
+  const pr = {
+    number: 6880,
+    head: { sha: 'gate-head' },
+    body: 'Closes #6868',
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6868);
+    return { data: { body: issueBody } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 3);
+  assert.match(
+    plan.commands[0].command,
+    /test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present/,
+  );
+  assert.match(
+    plan.commands[1].command,
+    /test_deliberate_break_skipping_gate_deliberate_break_bindings_fails_named_test/,
+  );
+  assert.match(
+    plan.commands[2].command,
+    /test_test_quality_keeps_pull_requests_read_and_exports_the_marker/,
+  );
+});
+
 test('acceptanceGatePlan loads pytest gates for legacy issue #6614 acceptance prose', async () => {
   const issueBody = `## Tasks
 - [x] Test workflowRefusalBlocksHead on main.
