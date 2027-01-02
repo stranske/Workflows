@@ -244,6 +244,105 @@ def test_fallback_preserves_workflow_yaml_contract_and_text_mutation_precedence(
     assert text_mutation_spec.break_file == "src/pkg/store/metric_facts.py"
 
 
+@pytest.mark.parametrize(
+    "source_reference",
+    [
+        pytest.param("The change is scoped to the helper.", id="no-src-reference"),
+        pytest.param("An example uses `/workspace/metric_facts.py:42`.", id="absolute-path"),
+        pytest.param("A prose label refers to `src/metric facts.py:42`.", id="prose-label"),
+        pytest.param("See `src/metric_facts.py: line 42`.", id="prose-line-reference"),
+        pytest.param("An example uses `src/../metric_facts.py:42`.", id="parent-path"),
+        pytest.param(r"An example uses `src/pkg\..\metric_facts.py:42`.", id="backslash-parent"),
+    ],
+)
+def test_text_mutation_falls_back_to_script_outside_src(helper, source_reference: str) -> None:
+    body = (
+        "## Tasks\n"
+        f"- {source_reference}\n"
+        "- Update `scripts/check_deliberate_break.py`.\n\n"
+        "## Acceptance Criteria\n"
+        "- Named test: `tests/test_helper.py::test_selected_source`.\n"
+        "- Deliberate-break: drop `selected_source` from the text "
+        "and confirm `test_selected_source` fails.\n"
+    )
+    spec = helper["parse_deliberate_break_spec"](body)
+    assert spec is not None
+    assert spec.test_id == "tests/test_helper.py::test_selected_source"
+    assert spec.break_file == "scripts/check_deliberate_break.py"
+
+
+@pytest.mark.parametrize(
+    ("source_references", "expected"),
+    [
+        pytest.param(
+            "`src/communication.py` and `src/metric_facts.py:42`",
+            "src/metric_facts.py",
+            id="metric-preferred",
+        ),
+        pytest.param(
+            "`src/communication.py` and ` src/metric_facts.py:42 `",
+            "src/metric_facts.py",
+            id="padded-metric-preferred",
+        ),
+        pytest.param(
+            "` src/communication.py:42-44 `",
+            "src/communication.py",
+            id="padded-python-beats-yaml",
+        ),
+        pytest.param(
+            "`src/metric_facts.py: line 42` and `src/communication.py`",
+            "src/communication.py",
+            id="skip-prose-line-reference",
+        ),
+        pytest.param(
+            "`src/metric_facts.yaml:42` and `src/communication.py`",
+            "src/communication.py",
+            id="skip-non-python-source",
+        ),
+        pytest.param(
+            "`src/communication.py` and `src/summary.py`",
+            "src/communication.py",
+            id="first-source-wins",
+        ),
+    ],
+)
+def test_text_mutation_selects_source_path_over_yaml_fallback(
+    helper, source_references: str, expected: str
+) -> None:
+    body = (
+        "## Tasks\n"
+        "- Configure the fields in `config/fields.yaml`.\n"
+        f"- Build the text in {source_references}.\n\n"
+        "## Acceptance Criteria\n"
+        "- Named test: `tests/test_helper.py::test_selected_source`.\n"
+        "- Deliberate-break: drop `selected_source` from the text "
+        "and confirm `test_selected_source` fails.\n"
+    )
+    spec = helper["parse_deliberate_break_spec"](body)
+    assert spec is not None
+    assert spec.break_file == expected
+
+
+def test_check_deliberate_break_script_is_standalone_mypy_clean(tmp_path: Path) -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "mypy",
+            "--config-file=",
+            "--strict",
+            "--cache-dir",
+            str(tmp_path / "mypy-cache"),
+            "scripts/check_deliberate_break.py",
+        ],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 _PARAMETRIZED_NAMED_TEST_BODY = """\
 ## Acceptance Criteria
 

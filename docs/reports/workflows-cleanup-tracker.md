@@ -13,6 +13,13 @@ All **198 original workflows**, **5,554 original files** and **487 original fold
 
 All three starting routes in the repository map lead to their current operational destinations. The grouped index retains the original workflow identities and lists later additions separately. [Grouped workflow decisions](workflow-decisions.md)
 
+### January 2, 2027 · Monthly workflow audit (#6944)
+
+The [January audit](../archive/audits/WORKFLOW_AUDIT_2027-01-01.md) archived nothing and added three missing entries to the [retirement ledger](../archive/ARCHIVE_WORKFLOWS.md#december-2026-retirements). Carried forward:
+
+- `agents-keepalive-branch-sync.yml`: still 0 runs ever. `.github/scripts/keepalive_post_work.js` still dispatches it by name, so the file and that fallback must be retired together.
+- Agents Verifier (`218468868`): 31 merged pull requests lost their verdict when the API quota ran out. The audit's [open item](../archive/audits/WORKFLOW_AUDIT_2027-01-01.md#open-item-verifier-verdicts-lost-to-quota) has the recovery check. No issue owns this yet.
+
 ### December 3 · LMS Health 45 template ownership
 
 **197/198 original workflows meet acceptance.** Workflows #5701 isolated LMS Guard ownership after the manifest owner merged. The effective files were identical across all 16 receivers, and its two primary Gate jobs finished in 436 and 457 seconds. The older Guard remains in the shared override for the 15 peers. [Ownership change](https://github.com/stranske/Workflows/pull/5701) · [Gate](https://github.com/stranske/Workflows/actions/runs/47209435985)

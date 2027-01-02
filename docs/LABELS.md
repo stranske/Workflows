@@ -61,7 +61,7 @@ This document describes the main labels that trigger automated workflows or affe
 | `verify:pr-handoff` | Issue labeled | Retired with Auto-Pilot (#5379): nothing writes or reads it
 | `verify:compare` | PR labeled | Runs verifier comparison mode after merge
 | `verify:create-issue` | PR labeled | Creates follow-up issue from verification
-| `verify:create-new-pr` | PR labeled | Creates follow-up issue for the shared opener from verification
+| `verify:create-new-pr` | PR labeled | Creates follow-up issue from verification for the shared opener
 
 ## Labels read by the local lanes
 
@@ -559,7 +559,9 @@ work.
 
 ## Verifier Labels
 
-These labels trigger the post-merge verifier workflow on a merged PR.
+Apply `verify:checkbox`, `verify:evaluate` or `verify:compare` after merge to start the
+verifier on that PR. If the label was applied before merge, remove it and apply it again
+once the PR is merged, or dispatch **Agents Verifier** with `pr_number` and `mode`.
 
 ### `verify:checkbox`
 
@@ -652,7 +654,7 @@ These labels trigger the post-merge verifier workflow on a merged PR.
 
 **Effect:**
 1. Creates a follow-up issue from verification concerns
-2. Leaves the start of that issue to the shared opener
+2. Outputs the issue number and URL for the shared opener, which may later create a PR; this workflow does not create one
 3. Removes `verify:create-new-pr` label after processing
 
 **Workflow:** `agents-verify-to-new-pr.yml`

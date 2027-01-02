@@ -7819,7 +7819,10 @@ test('the deliberate-break report stays untrusted after exact-head binding', () 
 test('the deliberate-break artifact is required only where the Gate uploads it', async () => {
   const head = 'b'.repeat(40);
   const base = 'a'.repeat(40);
-  const upload = 'jobs:\n  quality:\n    steps:\n      - with:\n          name: gate-deliberate-break\n';
+  const upload = 'jobs:\n  test-quality:\n    steps:\n      - uses: actions/upload-artifact@v7\n'
+    + '        with:\n          name: gate-deliberate-break\n          path: gate-deliberate-break.json\n';
+  const flowUpload = 'jobs:\n  test-quality:\n    steps:\n      - uses: actions/upload-artifact@v7\n'
+    + '        with: {path: gate-deliberate-break.json, "name": "gate-deliberate-break"}\n';
   const plain = 'jobs:\n  python-ci:\n    steps: []\n  # name: gate-deliberate-break-notes\n';
   const criterion = '<!-- deliberate-break: test=tests/test_a.py::test_b test-file=tests/test_a.py break-file=src/x.py -->';
   const collect = async (gates, pullRequest = { base: { sha: base }, head: { sha: head } }) => {
@@ -7849,8 +7852,14 @@ test('the deliberate-break artifact is required only where the Gate uploads it',
   assert.equal((await collect({ [base]: plain, [head]: upload })).required, true);
   // Removing the upload step in the pull request does not remove the obligation.
   assert.equal((await collect({ [base]: upload, [head]: plain })).required, true);
+  assert.equal((await collect({ [base]: flowUpload, [head]: flowUpload })).required, true);
+  assert.equal((await collect({ [base]: flowUpload, [head]: plain })).required, true);
+  assert.equal((await collect({ [base]: plain, [head]: flowUpload })).required, true);
+  const unrelated = upload.replace('actions/upload-artifact@v7', 'actions/download-artifact@v7');
+  assert.equal((await collect({ [base]: unrelated, [head]: plain })).required, false);
   // Not knowing is not the same as knowing that there is none.
   assert.equal((await collect({ [base]: 500, [head]: plain })).required, true);
+  assert.equal((await collect({ [base]: 'jobs: {', [head]: plain })).required, true);
   assert.equal((await collect({ [base]: plain, [head]: plain }, { head: { sha: head } })).required, true);
 });
 
@@ -7981,7 +7990,8 @@ test('an older run\'s deliberate-break artifact is not required as proof of the 
     artifactDownloads: { 101: archive, 102: archive },
   });
   github.rest.repos = { ...github.rest.repos, getContent: async () => ({ data: { encoding: 'base64',
-    content: Buffer.from('jobs:\n  q:\n    steps:\n      - with:\n          name: gate-deliberate-break\n').toString('base64') } }) };
+    content: Buffer.from('jobs:\n  test-quality:\n    steps:\n      - uses: actions/upload-artifact@v7\n'
+      + '        with: {name: gate-deliberate-break, path: gate-deliberate-break.json}\n').toString('base64') } }) };
   const material = JSON.stringify([{ kind: 'artifact_member', run_id: 12, artifact_id: 102, path: 'gate-deliberate-break.json' }]);
   const evidence = await withEnv('VERIFICATION_MATERIAL', material, () => fetchVerifierEvidence({
     github, core: buildCore(), owner: 'octo', repo: 'workflows', pullNumber: 700,

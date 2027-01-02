@@ -88,7 +88,7 @@ For a YAML or script syntax failure, open [Minimal invariant CI](ci/WORKFLOWS.md
 - **`agents-pr-meta-v4.yml`** — Workflows-repo PR metadata/keepalive front door: listens to issue comments, structural PR updates (open, synchronize, and reopen), and Gate completions to detect `@agent` activations, enforce gate/run-cap rules, emit the `codex-pr-comment-command` repository dispatch for the Workflows Keepalive Dispatch Handler, and write dispatch summaries. It deliberately ignores PR-body edit events because it writes that body itself; observing its own edits can create an unbounded metadata-check loop. It leaves release-please PR bodies untouched so release-please can parse merged release PRs and publish tags/releases. This remains a Workflows-local service workflow; the current consumer default is the `agents-80-pr-event-hub.yml` / `agents-81-gate-followups.yml` pair distributed from `templates/consumer-repo/`.
 - **`agents-verifier.yml`** — Label-driven verification runner. When a merged PR gets `verify:*` (or when dispatched manually), it routes the request through the reusable verifier workflow to run checkbox/evaluate/compare modes, posts the structured summary, and opens follow-up issues on failures. It now mints a GitHub App token before checking out the caller repo/Workflows scripts so cross-repo verification works under the service account while still falling back to the installation token when App credentials are missing, and it explicitly waits for `pr-00-gate.yml`, `pr-11-ci-smoke.yml`, and `selftest-ci.yml` to finish so the verifier never outruns Workflows’ CI set. The exact Workflows-local Maint 79 corpus-harvest PR (`verifier-corpus-harvest/auto` with both `automation` and `model-selection`) is excluded before CI and acceptance collection: it is a recurring data job governed by Maint 79's unchanged-head, required-check, and review-thread gates, not an implementation of the historical design issue referenced in its body.
 - **`agents-verify-to-issue-v2.yml`** — Converts verification feedback into an agent-ready follow-up issue whenever `verify:create-issue` is applied to a merged PR. It gathers the verification comments, original issue context, and PR metadata, runs LangChain templates, and opens a structured issue using the appropriate PAT/App token so ownership stays consistent.
-- **`agents-verify-to-new-pr.yml`** — Collects verification comments, reconstructs the original issue context, and creates a follow-up issue. Install [the shared opener handoff](https://github.com/stranske/Workflows/pull/5378) before delivering the legacy workflow removals to a receiver.
+- **`agents-verify-to-new-pr.yml`** — Collects verification comments, reconstructs the original issue context, and creates a follow-up issue. It outputs the issue number and URL for the shared opener, which may later create a PR. Install [the shared opener handoff](https://github.com/stranske/Workflows/pull/5378) before delivering the legacy workflow removals to a receiver.
 - **`agents-moderate-connector.yml`** — Moderates connector-style PR comments. Uses allow/deny lists plus heuristics (checklist/commit/code indicators and known noise phrases) to delete “I can’t run Codex here” spam while preserving legitimate updates. Skips moderation when `agents:debug` is on the PR so humans can inspect noisy runs. Relies on the shared API client; no workflow changes were required.
 - **`agents-weekly-metrics.yml`** — Weekly cron that aggregates artifacts from keepalive, autofix, verifier, terminal-disposition, and bot-comment auth runs, generates a Markdown summary, uploads it, and posts/updates the tracking issue. Now relies entirely on the shared API client (installation token) for artifact downloads and issue updates—no bespoke App token. The tracking issue it appends to is one of the durable trackers documented in [`docs/ops/DURABLE_TRACKING_ISSUES.md`](ops/DURABLE_TRACKING_ISSUES.md); do not close it as part of routine triage.
   If the repository-wide artifact listing returns HTTP 5xx, including after retries are exhausted, selection retains artifacts from earlier pages and continues with the bounded run-scoped priority workflow scan. The selection JSON records `repo_listing_unavailable` with the HTTP `status` and failed `page`; the selection Markdown shows the same fallback reason. When an exact-name sample ends on a page older than the selection window, selection reads one extra interior page; an HTTP 5xx on that extra page is recorded in `window_probes_unavailable` and the remaining listings continue. Other repository-listing errors, including 401 and 404, still fail the run. The selection schema identifier and priority workflow list remain unchanged.
@@ -366,8 +366,15 @@ real delivery instructions after the closing quote remain required.
 
 ### How to trigger verification
 1. Ensure the PR body includes Tasks and Acceptance Criteria sections with checkboxes.
-2. Apply one of the `verify:*` labels to the PR before merging.
-3. Merge the PR; `agents-verifier.yml` runs in the default branch and reads the label to pick a mode.
+2. Merge the PR.
+3. Apply `verify:checkbox`, `verify:evaluate` or `verify:compare` after the merge. Adding the label starts `agents-verifier.yml`, which reads it to pick a mode.
+
+If the label was applied before merge, the verifier skipped that event, and merging
+does not start a run. Recover in either of these ways once the PR is merged:
+
+- Remove the label and apply it again. GitHub sends no event for a label that is already present.
+- Dispatch **Agents Verifier** from the Actions tab with `pr_number` and the matching
+  `mode` (`checkbox`, `evaluate` or `compare`).
 
 If an actual verifier report identifies bounded-input truncation, manual dispatch
 can select `evidence_profile=expanded`. This fixed recovery profile widens review
@@ -397,9 +404,10 @@ Local count/transport tests do not establish live provider capacity or acceptanc
 ### Expected outputs
 - **Run summary** — Verdict (PASS/FAIL), highlights, and links to the acceptance/task context.
 - **Issue on failure** — Follow-up issue creation is manual and label-triggered:
-  apply `verify:create-issue` for an issue-only follow-up or
-  `verify:create-new-pr` for a bootstrapped follow-up PR when a
-  CONCERNS/FAIL verdict needs more work.
+  apply `verify:create-issue` or `verify:create-new-pr` when a
+  CONCERNS/FAIL verdict needs more work. Each creates an issue, not a PR. The
+  `verify:create-new-pr` workflow outputs the issue number and URL for the
+  shared opener, which may later create a PR.
 - **Mode-specific report** — Checkbox mode posts criteria coverage, Evaluate posts a structured rubric report, Compare posts a model comparison table.
 These outputs land in the Actions run summary, with any follow-up issue filed in the same repository.
 
@@ -409,7 +417,7 @@ These outputs land in the Actions run summary, with any follow-up issue filed in
 - **Compare** — Benchmarking or model selection when evaluation quality is under review.
 
 ## Verifier Troubleshooting
-- **No verifier run** — Ensure the PR was merged, the `verify:*` label was applied before merge, and the repository includes `agents-verifier.yml`.
+- **No verifier run** — Ensure the repository includes `agents-verifier.yml`, the PR was merged, and the mode label was applied after merge. If it was applied before merge, [re-apply it or dispatch the verifier](#how-to-trigger-verification).
 - **Verifier skipped** — Confirm the PR body includes Tasks and Acceptance Criteria sections with checkboxes.
 - **Follow-up issue missing** — Check the run summary for a PASS verdict and
   confirm `verify:create-issue` or `verify:create-new-pr` was applied to the
