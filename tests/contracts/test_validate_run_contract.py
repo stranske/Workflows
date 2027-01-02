@@ -1840,6 +1840,11 @@ def test_synced_snapshot_fact_set_cli_reports_each_invalid_allocation(
     invalid_allocations = [
         {"ontology_key": "alloc.cash_weight", "value": -0.05},
         {"ontology_key": "alloc.real_estate_weight", "entity_ref": "fund:example"},
+        {
+            "ontology_key": "alloc.fixed_income_weight",
+            "value": -0.05,
+            "entity_ref": "fund:example",
+        },
     ]
     for changes in invalid_allocations:
         variable_id = f"var:{changes['ontology_key']}"
@@ -1876,12 +1881,17 @@ def test_synced_snapshot_fact_set_cli_reports_each_invalid_allocation(
     assert result.returncode == 1, result.stdout + result.stderr
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["conformant"] is False
-    assert [violation["path"] for violation in report["violations"]] == [
-        f"{fact_path}:/facts/1/value",
-        f"{fact_path}:/facts/2/entity_ref",
-    ]
-    assert "sign non_negative" in report["violations"][0]["message"]
-    assert "entity_ref type 'fund'" in report["violations"][1]["message"]
+    expected = {
+        f"{fact_path}:/facts/1/value": "sign non_negative",
+        f"{fact_path}:/facts/2/entity_ref": "entity_ref type 'fund'",
+        f"{fact_path}:/facts/3/value": "sign non_negative",
+        f"{fact_path}:/facts/3/entity_ref": "entity_ref type 'fund'",
+    }
+    violations = report["violations"]
+    assert len(violations) == len(expected)
+    assert {violation["path"] for violation in violations} == expected.keys()
+    for violation in violations:
+        assert expected[violation["path"]] in violation["message"]
 
 
 def test_tracked_variables_cli_works_with_two_schema_directory(tmp_path: Path, capsys) -> None:
