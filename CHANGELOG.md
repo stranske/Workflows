@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.72.4](https://github.com/stranske/Workflows/compare/v1.72.3...v1.72.4) (2027-01-02)
+
+
+### Bug Fixes
+
+* **guarded-merge:** refuse a head without a successful Gate verdict ([#6998](https://github.com/stranske/Workflows/issues/6998)) ([#7025](https://github.com/stranske/Workflows/issues/7025)) ([90a4b0b](https://github.com/stranske/Workflows/commit/90a4b0beba5507da71276a86e07a38377f4a07f1))
+
 ## [1.72.3](https://github.com/stranske/Workflows/compare/v1.72.2...v1.72.3) (2027-01-02)
 
 
