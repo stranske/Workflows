@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.72.3](https://github.com/stranske/Workflows/compare/v1.72.2...v1.72.3) (2027-01-02)
+
+
+### Bug Fixes
+
+* pin verifier corpus dispatch to the preflight host ([#7077](https://github.com/stranske/Workflows/issues/7077)) ([149791e](https://github.com/stranske/Workflows/commit/149791ec8404523d09c817ed79467ba910ca4d92))
+
 ## [1.72.2](https://github.com/stranske/Workflows/compare/v1.72.1...v1.72.2) (2027-01-02)
 
 
