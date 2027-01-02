@@ -152,6 +152,7 @@ _CANONICAL_ACCEPTANCE_TEST_MODULES: dict[int, str] = {
     6671: "tests.scripts.test_issue_6671_acceptance_gates",
     6694: "tests.scripts.test_issue_6694_acceptance_gates",
     6719: "tests.scripts.test_issue_6719_acceptance_gates",
+    6868: "tests.scripts.test_issue_6868_acceptance_gates",
 }
 
 _ISSUE_6671_REGISTRATION_GATE = "test_registration_table_lists_maint68_scoped_receipt"

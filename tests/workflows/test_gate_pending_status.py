@@ -62,6 +62,14 @@ RUNNER_JS = textwrap.dedent(r"""
       };
       const githubStub = {
         rest: {
+          actions: {
+            listWorkflowRuns: async (params) => {
+              if (params.workflow_id !== 'pr-00-gate.yml' || params.head_sha !== input.head_sha) {
+                throw new Error(`unexpected run query ${JSON.stringify(params)}`);
+              }
+              return { data: input.gate_runs || [] };
+            },
+          },
           repos: {
             listCommitStatusesForRef: async () => ({ data: [...statuses].reverse() }),
             createCommitStatus: async (payload) => {
@@ -115,6 +123,7 @@ def _run_pending_script(
     head_sha: str,
     statuses: list[dict[str, Any]],
     *,
+    gate_runs: list[dict[str, Any]] | None = None,
     gate_reports_before_write: dict[int, dict[str, Any]] | None = None,
     warnings: list[str] | None = None,
     script_override: str | None = None,
@@ -126,7 +135,11 @@ def _run_pending_script(
         pytest.skip("node is required to execute agents-gate-pending github-script")
 
     script = script_override or _extract_step_script(PENDING_WORKFLOW, STEP_NAME)
-    payload: dict[str, Any] = {"head_sha": head_sha, "statuses": statuses}
+    payload: dict[str, Any] = {
+        "head_sha": head_sha,
+        "statuses": statuses,
+        "gate_runs": gate_runs or [],
+    }
     if gate_reports_before_write is not None:
         payload["gate_reports_before_write"] = gate_reports_before_write
 
@@ -397,6 +410,37 @@ def test_the_placeholder_never_copies_a_verdict() -> None:
         assert _verdict("success", "")["target_url"] in warnings[0]
 
 
+def test_a_running_gate_is_left_to_report_its_own_verdict() -> None:
+    """#7003: a Gate about to report could be covered for good where nothing publishes it again."""
+    writes = _run_pending_script(
+        "e" * 40,
+        [],
+        gate_runs=[{"status": "in_progress", "conclusion": None}],
+        gate_reports_before_write={0: _verdict("success", "Gate passed")},
+    )
+    assert writes == []
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        {"status": "completed", "conclusion": "action_required"},
+        {"status": "completed", "conclusion": "cancelled"},
+        {"status": "queued", "conclusion": None},
+        {"status": "waiting", "conclusion": None},
+    ],
+    ids=["held", "cancelled", "queued", "waiting"],
+)
+def test_a_gate_that_is_not_running_still_gets_the_placeholder(run: dict[str, Any]) -> None:
+    writes = _run_pending_script("e" * 40, [], gate_runs=[run])
+    assert [write["state"] for write in writes] == ["pending"]
+
+
+def test_the_placeholder_may_read_gate_runs() -> None:
+    (job,) = yaml.safe_load(PENDING_WORKFLOW.read_text(encoding="utf-8"))["jobs"].values()
+    assert job["permissions"] == {"actions": "read", "statuses": "write"}
+
+
 def test_the_placeholder_waits_in_the_queue_of_the_verdict_publisher() -> None:
     """#6935: without one queue, both could finish and leave `pending` on top of the verdict."""
 
@@ -413,6 +457,172 @@ def test_the_placeholder_waits_in_the_queue_of_the_verdict_publisher() -> None:
     assert job["concurrency"]["queue"] == publisher["concurrency"]["queue"] == "max"
     # GitHub cancels a run whose workflow and job ask for the same group.
     assert queue(pending["concurrency"], "github.event.pull_request.head.sha") != shared
+
+
+RECEIVER = "stranske/Manager-Diagnostics"
+# What the publisher that Manager-Diagnostics was seeded with (blob e953dead) has in place of the
+# current job condition. Its script is the same; its concurrency has no `queue`.
+SEEDED_PUBLISHER_IF = """
+    github.event.workflow_run.event == 'pull_request' &&
+    (!github.event.repository.id ||
+     github.event.workflow_run.head_repository.id != github.event.repository.id ||
+     github.event.workflow_run.pull_requests[0].head.repo.id != github.event.repository.id ||
+     github.event.workflow_run.pull_requests[1].number)
+"""
+
+RACE_JS = textwrap.dedent(r"""
+    const path = require('path');
+    const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+    const AsyncFunction = (async () => {}).constructor;
+    const sha = 'a'.repeat(40);
+    const repository = { id: 1, default_branch: 'main' };
+    const head = { sha, repo: { id: 1 } };
+    const pr = {
+      number: 4, state: 'open', changed_files: 1, head, base: { ref: 'main', repo: { id: 1 } },
+    };
+    const run = {
+      id: 9, workflow_id: 7, name: 'Gate', event: 'pull_request', repository: { id: 1 },
+      head_repository: { id: 1 }, head_sha: sha, run_attempt: 1, run_number: 5,
+      html_url: 'https://example.test/runs/9', pull_requests: [pr],
+      ...input.first_lookup,
+    };
+    const verdict = input.verdict;
+    const jobs = verdict ? [{ name: 'summary', status: 'completed', conclusion: verdict }] : [];
+    const statuses = [];  // newest first, as GitHub lists them
+    const data = (value) => async () => ({ data: value });
+    const github = {
+      paginate: async (method, params) => (await method(params)).data,
+      rest: {
+        actions: {
+          getWorkflow: data({ id: 7, path: '.github/workflows/pr-00-gate.yml' }),
+          getWorkflowRun: async () => ({ data: { ...run } }),
+          listJobsForWorkflowRunAttempt: data(jobs),
+          listWorkflowRuns: async () => ({ data: [{ ...run }] }),
+        },
+        pulls: { get: data(pr), list: data([pr]) },
+        repos: {
+          listCommitStatusesForRef: async () => ({ data: [...statuses] }),
+          createCommitStatus: async (params) => {
+            if (verdict && run.status !== 'completed') {
+              // The Gate starts after the first lookup and reports just before this write lands.
+              Object.assign(run, { status: 'completed', conclusion: verdict });
+              statuses.unshift({
+                context: 'Gate / gate', state: verdict, target_url: run.html_url,
+              });
+            }
+            const row = { id: statuses.length + 1, ...params };
+            statuses.unshift(row);
+            return { data: row };
+          },
+        },
+      },
+    };
+    const core = { info() {}, notice() {}, warning() {}, setFailed: (m) => { throw Error(m); } };
+    const execute = (script, payload) =>
+      new AsyncFunction('github', 'context', 'core', 'require', script)(
+        github, { repo: { owner: 'stranske', repo: 'R' }, runId: 99, payload }, core,
+        (name) => require(path.join(input.root, name)),
+      );
+
+    (async () => {
+      process.env.GITHUB_RUN_ATTEMPT = '1';
+      await execute(input.placeholder, { pull_request: pr, repository });
+      const covered = statuses.map((status) => status.state);
+      // The publisher waited in the queue of the placeholder and starts now.
+      const event = { workflow_run: { ...run }, repository };
+      // A missing property is null in an Actions expression, not an error.
+      const condition = input.publisher_if.replace(/\[(\d+)\]/g, '?.[$1]').replace(/\.(?=[a-z])/g, '?.');
+      if (new Function('github', `return (${condition});`)({ event })) {
+        await execute(input.publisher, event);
+      }
+      process.stdout.write(JSON.stringify({ covered, latest: statuses[0] }));
+    })().catch((error) => { console.error(error); process.exit(1); });
+    """)
+
+
+def _receiver_publisher() -> dict[str, Any]:
+    """The publisher Manager-Diagnostics runs after a sync with the manifest on this branch."""
+    from scripts.consumer_sync.check_consumer_sync_drift import (
+        manifest_skip_reason,
+        repo_overwrites_create_only,
+    )
+    from scripts.sync_manifest_compiler import compile_manifest
+
+    manifest = compile_manifest(REPO_ROOT / ".github/sync-manifest.yml", repo_root=REPO_ROOT)
+    target = f".github/workflows/{FORK_STATUS_WORKFLOW.name}"
+    (entry,) = (entry for entry in manifest.section("workflows") if entry.target == target)
+    publisher = yaml.safe_load((REPO_ROOT / entry.resolved_source).read_text(encoding="utf-8"))
+    delivered = not manifest_skip_reason(entry, RECEIVER) and (
+        entry.sync_mode != "create_only" or repo_overwrites_create_only(entry, RECEIVER)
+    )
+    return dict(publisher) if delivered else _seeded(publisher)
+
+
+def _seeded(publisher: dict[str, Any]) -> dict[str, Any]:
+    (job,) = publisher["jobs"].values()
+    concurrency = {k: v for k, v in publisher["concurrency"].items() if k != "queue"}
+    return {
+        **publisher,
+        "concurrency": concurrency,
+        "jobs": {"publish": {**job, "if": SEEDED_PUBLISHER_IF}},
+    }
+
+
+def _race(
+    publisher: dict[str, Any], first_lookup: dict[str, Any], verdict: str | None
+) -> dict[str, Any]:
+    """Run the placeholder, then the publisher that waited in its queue, on one status history."""
+    node = shutil.which("node")
+    if node is None:
+        if os.environ.get("CI"):
+            pytest.fail("node is required to execute the Gate status workflows")
+        pytest.skip("node is required to execute the Gate status workflows")
+    (job,) = publisher["jobs"].values()
+    payload = {
+        "root": str(REPO_ROOT / "templates" / "consumer-repo"),
+        "placeholder": _extract_step_script(PENDING_WORKFLOW, STEP_NAME),
+        "publisher": job["steps"][-1]["with"]["script"],
+        "publisher_if": job["if"].strip(),
+        "first_lookup": first_lookup,
+        "verdict": verdict,
+    }
+    completed = subprocess.run(
+        [node, "-e", RACE_JS], input=json.dumps(payload), capture_output=True, text=True
+    )
+    assert completed.returncode == 0, completed.stderr
+    return dict(json.loads(completed.stdout))
+
+
+QUEUED = {"status": "queued", "conclusion": None}
+HELD = {"status": "completed", "conclusion": "action_required"}
+
+
+@pytest.mark.parametrize("verdict", ["success", "failure"])
+def test_the_receiver_publishes_a_verdict_again_that_the_placeholder_covered(verdict: str) -> None:
+    """#7003: the Gate is queued at the first lookup and reports just before the pending write."""
+    publisher = _receiver_publisher()
+    outcome = _race(publisher, QUEUED, verdict)
+    assert outcome["covered"] == ["pending", verdict]
+    assert outcome["latest"]["state"] == verdict
+    assert outcome["latest"]["target_url"] == "https://example.test/runs/9"
+
+    # The order above holds only if the publisher waits for the placeholder and is not dropped.
+    (job,) = yaml.safe_load(PENDING_WORKFLOW.read_text(encoding="utf-8"))["jobs"].values()
+    group = job["concurrency"]["group"].replace("pull_request.head.sha", "workflow_run.head_sha")
+    assert publisher["concurrency"] == {**job["concurrency"], "group": group}
+
+
+def test_the_receiver_keeps_a_held_gate_pending() -> None:
+    outcome = _race(_receiver_publisher(), HELD, None)
+    assert outcome["covered"] == ["pending"]
+    assert outcome["latest"]["state"] == "pending"
+
+
+def test_the_seeded_receiver_publisher_left_the_verdict_covered() -> None:
+    """Shows that the race above is real: with the old job condition nothing lifts the pending."""
+    outcome = _race(_seeded(_receiver_publisher()), QUEUED, "failure")
+    assert outcome["covered"] == ["pending", "failure"]
+    assert outcome["latest"]["state"] == "pending"
 
 
 def test_the_placeholder_runs_only_for_pull_requests_to_the_default_branch() -> None:

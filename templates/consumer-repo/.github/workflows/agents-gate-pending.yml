@@ -7,7 +7,10 @@ name: Agents Gate Pending
 # code without checkout so a held pr-00-gate.yml change cannot block it.
 # pr-00-gate.yml step "Report Gate commit status" overwrites the same context
 # with success/failure when Gate finishes; while a Gate run is held, pending
-# remains. The placeholder is not a required check — merges are still allowed.
+# remains. The placeholder is not a required check: GitHub itself still allows the
+# merge. Renovate's own merge waits for it, because Renovate waits for every status;
+# renovate-presets/fleet.json in stranske/Workflows therefore keeps GitHub's native
+# auto-merge off in a repository without a required check (stranske/Workflows#7003).
 
 on:
   # zizmor: ignore[dangerous-triggers] trusted default-branch code only; no PR checkout
@@ -43,6 +46,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
       statuses: write
     steps:
       - name: Ensure pending Gate / gate when absent
@@ -57,6 +61,22 @@ jobs:
 
             if (!sha) {
               core.info('No pull request head SHA; skipping Gate pending placeholder.');
+              return;
+            }
+
+            // A running Gate shows its own unfinished checks and reports by itself. A placeholder
+            // written now could land on top of that report and stay (#7003). A held run is
+            // completed/action_required, not in_progress. Read this before the statuses: a Gate
+            // that finishes in between is then seen there.
+            const gateRuns = await github.paginate(github.rest.actions.listWorkflowRuns, {
+              owner,
+              repo,
+              workflow_id: 'pr-00-gate.yml',
+              head_sha: sha,
+              per_page: 100,
+            });
+            if (gateRuns.some((run) => run.status === 'in_progress')) {
+              core.info(`The Gate is running on ${sha}; it reports ${GATE_CONTEXT} itself.`);
               return;
             }
 

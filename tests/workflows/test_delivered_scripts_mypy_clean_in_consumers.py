@@ -25,6 +25,7 @@ DELIVERED = (
     "scripts/ledger_validate.py",
     "scripts/belt_ledger_completion.py",
     "scripts/interop_self_check.py",
+    "scripts/validate_run_contract.py",
 )
 
 mypy_available = (
@@ -373,8 +374,6 @@ def test_delivered_ledger_scripts_type_check_in_a_consumer_layout(tmp_path):
     (package / "__init__.py").write_text("")
     for rel in DELIVERED:
         shutil.copy(ROOT / rel, package / Path(rel).name)
-    if "scripts/interop_self_check.py" in DELIVERED:
-        shutil.copy(ROOT / "scripts/validate_run_contract.py", package / "validate_run_contract.py")
     result = subprocess.run(
         [
             sys.executable,
@@ -391,9 +390,8 @@ def test_delivered_ledger_scripts_type_check_in_a_consumer_layout(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert result.returncode == 0, result.stdout
-    expected_files = 4 + (1 if "scripts/interop_self_check.py" in DELIVERED else 0)
-    assert f"Success: no issues found in {expected_files} source files" in result.stdout
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Success: no issues found in 5 source files" in result.stdout
 
 
 @pytest.mark.skipif(not mypy_available, reason="mypy is not installed")

@@ -871,6 +871,78 @@ test('keepalive acceptance resolution respects explicit commands', async (t) => 
   }
 });
 
+test('task appendix resolves #6868 legacy prose-only acceptance to three pytest gates', async () => {
+  const legacyAcceptance = [
+    '- [ ] Named test: add `tests/workflows/test_verifier_gate_deliberate_break_evidence.py::test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present` asserting the collector marks the Gate artifact as `required` when acceptance criteria cite a deliberate-break pytest command.',
+    '- [ ] Deliberate-break → revert: temporarily skip registering the new artifact family in `agents_verifier_context.js` → confirm the named test FAILS → revert.',
+    '- [ ] Run `tests/workflows/test_gate_label_permission.py::test_test_quality_keeps_pull_requests_read_and_exports_the_marker` → exit 0.',
+  ].join('\n');
+  const pr = {
+    number: 6880,
+    head: { sha: 'gate-head' },
+    body: `Closes #6868\n### Acceptance Criteria\n${legacyAcceptance}`,
+  };
+  const legacySections = {
+    tasks: '- [x] Gate deliberate-break upload.\n- [x] Collector binding.',
+    acceptance: legacyAcceptance,
+  };
+  const deterministicGates = {
+    markdown: `## Acceptance Criteria\n${legacyAcceptance}`,
+    commands: [],
+    total: 0,
+    passed: 0,
+    results: [],
+    head_sha: pr.head.sha,
+    source_hash: 'legacy-prose',
+    complete: true,
+  };
+  const appendixSections = await resolveAppendixAcceptanceSections(
+    legacySections,
+    deterministicGates,
+    pr,
+  );
+  const appendix = buildTaskAppendix(
+    appendixSections,
+    { total: 2, checked: 2, unchecked: 0 },
+    {},
+  );
+  assert.match(appendix, /python -m pytest -q tests\/workflows\/test_verifier_gate_deliberate_break_evidence\.py::test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present/);
+  assert.match(appendix, /test_deliberate_break_skipping_gate_deliberate_break_bindings_fails_named_test/);
+  assert.match(appendix, /test_test_quality_keeps_pull_requests_read_and_exports_the_marker/);
+});
+
+test('acceptanceGatePlan upgrades legacy issue #6868 prose-only criteria to three pytest gates', async () => {
+  const issueBody = `## Acceptance Criteria
+- Named test: add \`tests/workflows/test_verifier_gate_deliberate_break_evidence.py::test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present\` asserting the collector marks the Gate artifact as \`required\` when acceptance criteria cite a deliberate-break pytest command.
+- Deliberate-break → revert: temporarily skip registering the new artifact family in \`agents_verifier_context.js\` → confirm the named test FAILS → revert.
+- Run \`tests/workflows/test_gate_label_permission.py::test_test_quality_keeps_pull_requests_read_and_exports_the_marker\` → exit 0.
+`;
+  const pr = {
+    number: 6880,
+    head: { sha: 'gate-head' },
+    body: 'Closes #6868',
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6868);
+    return { data: { body: issueBody } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 3);
+  assert.match(
+    plan.commands[0].command,
+    /test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present/,
+  );
+  assert.match(
+    plan.commands[1].command,
+    /test_deliberate_break_skipping_gate_deliberate_break_bindings_fails_named_test/,
+  );
+  assert.match(
+    plan.commands[2].command,
+    /test_test_quality_keeps_pull_requests_read_and_exports_the_marker/,
+  );
+});
+
 test('acceptanceGatePlan loads pytest gates for legacy issue #6614 acceptance prose', async () => {
   const issueBody = `## Tasks
 - [x] Test workflowRefusalBlocksHead on main.
@@ -10540,6 +10612,110 @@ test('autoReconcileTasks treats Acceptance notes heading as non-acceptance', asy
   const body = ['### Acceptance notes', `- [ ] ${task}`].join('\n');
   const outcome = await runAutoReconcile(body, [task]);
   assert.equal(outcome.body.split('\n')[1], `- [x] ${task}`);
+});
+
+for (const [caseId, heading, nested] of [
+  ['nested heading', '## Acceptance Criteria', '#### Runtime checks'],
+  ['bold section label', '**Acceptance Criteria**', '**Runtime checks**'],
+  ['commented heading', '## Acceptance Criteria', '<!--\n## Notes\n-->'],
+]) {
+  test(`autoReconcileTasks never cascades onto an acceptance criterion (${caseId})`, async () => {
+    const body = [
+      '## Tasks',
+      '- [ ] Add widget.js',
+      '  - [ ] Define scope for: Add widget.js',
+      '',
+      heading,
+      nested,
+      '- [x] Service starts',
+      '  - [ ] Service survives a restart',
+      '',
+      '## Notes',
+      '- [x] Noted',
+      '  - [ ] Noted detail',
+    ].join('\n');
+    const outcome = await runAutoReconcile(body, ['Add widget.js']);
+    const expected = body
+      .replace('- [ ] Add widget.js', '- [x] Add widget.js')
+      .replace('- [ ] Define scope', '- [x] Define scope')
+      .replace('- [ ] Noted detail', '- [x] Noted detail');
+    assert.equal(outcome.result.updated, true);
+    assert.equal(outcome.body, expected);
+  });
+}
+
+// Simulates a PR body edit that lands while commit analysis is running.
+async function runReconcileWithConcurrentEdit({ before, during, failReread = false }) {
+  let body = before;
+  let edited = false;
+  const writes = [];
+  const github = {
+    rest: {
+      pulls: {
+        async get() {
+          if (edited && failReread) throw new Error('re-read failed');
+          return { data: { number: 1, body, head: { sha: 'h' }, base: { sha: 'b' } } };
+        },
+        async update({ body: next }) {
+          writes.push(next);
+          body = next;
+          return { data: {} };
+        },
+        async listFiles() {
+          return { data: [] };
+        },
+      },
+      repos: {
+        async compareCommits() {
+          body = during;
+          edited = true;
+          return { data: { commits: [] } };
+        },
+      },
+    },
+  };
+  const result = await autoReconcileTasks({
+    github,
+    context: { repo: { owner: 'o', repo: 'r' } },
+    prNumber: 1,
+    baseSha: 'base',
+    headSha: 'head',
+    llmCompletedTasks: ['Add widget.js'],
+    core: buildCore(),
+  });
+  assert.equal(edited, true, 'the edit must land during commit analysis');
+  return { result, body, writes };
+}
+
+const CONCURRENT_EDIT_BODY = [
+  '## Tasks',
+  '- [ ] Add widget.js',
+  '',
+  '## Acceptance Criteria',
+  '- [ ] All tests pass',
+].join('\n');
+
+test('autoReconcileTasks keeps a PR body edit made during commit analysis', async () => {
+  const during = `${CONCURRENT_EDIT_BODY}\n- [ ] Widget survives a restart`;
+  const outcome = await runReconcileWithConcurrentEdit({ before: CONCURRENT_EDIT_BODY, during });
+  assert.equal(outcome.result.updated, true);
+  assert.equal(outcome.body, during.replace('- [ ] Add widget.js', '- [x] Add widget.js'));
+});
+
+test('autoReconcileTasks does not write when the matched task was removed during analysis', async () => {
+  const during = CONCURRENT_EDIT_BODY.replace('Add widget.js', 'Add gadget.js');
+  const outcome = await runReconcileWithConcurrentEdit({ before: CONCURRENT_EDIT_BODY, during });
+  assert.equal(outcome.result.updated, false);
+  assert.deepEqual(outcome.writes, []);
+});
+
+test('autoReconcileTasks does not write a stale body when the re-read fails', async () => {
+  const outcome = await runReconcileWithConcurrentEdit({
+    before: CONCURRENT_EDIT_BODY, during: CONCURRENT_EDIT_BODY, failReread: true,
+  });
+  assert.equal(outcome.result.updated, false);
+  assert.match(outcome.result.details, /re-read failed/);
+  assert.deepEqual(outcome.writes, []);
 });
 
 // ========================================================
