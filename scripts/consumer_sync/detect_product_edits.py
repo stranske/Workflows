@@ -610,7 +610,7 @@ def render_replacement_ack_comment(source: str, consumer_repo: str, upstream_dif
     return (
         f"Maint 68 acknowledged replacement of `{source}` in `{consumer_repo}` "
         f"(diff `{digest[:12]}`). This issue stays open until the recorded product edit "
-        "is carried upstream or closed with a reason.\n\n"
+        "is carried upstream or recorded as superseded.\n\n"
         f"<!-- {REPLACEMENT_ACK_MARKER} {meta} -->\n"
     )
 
@@ -660,6 +660,60 @@ def _has_replacement_ack(issue: dict, source: str, consumer_repo: str, diff_text
                 and _recorded_diff(issue.get("body") or "", consumer_repo).strip()
                 == diff_text.strip()
             ):
+                return True
+    return False
+
+
+def render_superseded_disposition_comment(
+    source: str, consumer_repo: str, upstream_diff_text: str, reason: str
+) -> str:
+    """Comment that releases one recorded replacement: this source, product and diff only."""
+    digest = _diff_sha256(upstream_diff_text)
+    meta = json.dumps(
+        {
+            "consumer": consumer_repo,
+            "diff_sha256": digest,
+            "disposition": DISPOSITION_SUPERSEDED,
+            "source": source,
+        },
+        sort_keys=True,
+    )
+    return (
+        f"Product edit to `{source}` in `{consumer_repo}` (diff `{digest[:12]}`) is superseded: "
+        f"{reason}\n\nMaint 68 closes this issue once every listed product is checked and holds "
+        "a Workflows version.\n\n"
+        f"<!-- {REPLACEMENT_DISPOSITION_MARKER} {meta} -->\n"
+    )
+
+
+def _has_superseded_disposition(
+    issue: dict, source: str, consumer_repo: str, diff_text: str
+) -> bool:
+    """True when a repository member recorded this exact replacement as superseded.
+
+    Unlike an acknowledgment, a disposition lets the issue close, so only comments
+    from authors with repository access count.
+    """
+    if not source or not consumer_repo or not diff_text.strip():
+        return False
+    expected = {
+        "consumer": consumer_repo,
+        "diff_sha256": _diff_sha256(diff_text),
+        "disposition": DISPOSITION_SUPERSEDED,
+        "source": source,
+    }
+    for comment in issue.get("comments") or []:
+        if (
+            not isinstance(comment, dict)
+            or comment.get("authorAssociation") not in _DISPOSITION_AUTHORS
+        ):
+            continue
+        for match in _REPLACEMENT_DISPOSITION_RE.finditer(comment.get("body") or ""):
+            try:
+                parsed = json.loads(match.group(1))
+            except json.JSONDecodeError:
+                continue
+            if parsed == expected:
                 return True
     return False
 
@@ -1036,6 +1090,12 @@ ISSUE_TITLE_PREFIX = "Carry product edit upstream: "
 _MARKER_RE = re.compile(r"<!-- " + re.escape(ISSUE_MARKER) + r" (\{.*?\}) -->")
 REPLACEMENT_ACK_MARKER = "product-edit-replacement-ack:v1"
 _REPLACEMENT_ACK_RE = re.compile(r"<!-- " + re.escape(REPLACEMENT_ACK_MARKER) + r" (\{.*?\}) -->")
+REPLACEMENT_DISPOSITION_MARKER = "product-edit-replacement-disposition:v1"
+_REPLACEMENT_DISPOSITION_RE = re.compile(
+    r"<!-- " + re.escape(REPLACEMENT_DISPOSITION_MARKER) + r" (\{.*?\}) -->"
+)
+DISPOSITION_SUPERSEDED = "superseded"
+_DISPOSITION_AUTHORS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 _DIFF_LIMIT = 20000
 
 
@@ -1103,8 +1163,8 @@ def plan_upstream_issues(
             ]
         # A product this run did not evaluate keeps its recorded entry: only an
         # explicit clearing evaluation (the source was checked there) removes it.
-        # Replaced entries stay recorded across later checked syncs until the
-        # upstream issue itself is closed after adoption or with a reason.
+        # Replaced entries stay recorded across later checked syncs until a
+        # superseded disposition names that source, product and diff.
         carried = _carried_entries(issue, checked.get(source, set()), current)
         if current:
             upsert.append(_upsert(source, issue, current + carried))
@@ -1154,7 +1214,10 @@ def _carried_entries(
             continue
         recorded_diff = _recorded_diff(body, repo)
         acknowledged = _has_replacement_ack(issue, source, repo, recorded_diff)
-        if repo in checked_repos and entry.get("action") != ACTION_REPLACED and not acknowledged:
+        replaced = entry.get("action") == ACTION_REPLACED or acknowledged
+        if repo in checked_repos and (
+            not replaced or _has_superseded_disposition(issue, source, repo, recorded_diff)
+        ):
             continue
         carried.append(
             {
@@ -1368,7 +1431,7 @@ def _hydrate_candidate_comments(
     candidates: list[dict],
     repo: str,
 ) -> tuple[set[str], list[str]]:
-    """Fetch comments for open issues whose products appear cleared without a body replaced entry."""
+    """Fetch comments (acks and dispositions) for open issues whose products appear cleared."""
     checked_by_source: dict[str, set[str]] = {}
     current_by_source: dict[str, set[str]] = {}
     for result in results:
@@ -1402,15 +1465,8 @@ def _hydrate_candidate_comments(
         if not checked_repos:
             continue
         current_repos = current_by_source.get(source, set())
-        recorded_entries = {
-            str(entry.get("repo")): entry
-            for entry in meta.get("entries") or []
-            if isinstance(entry, dict) and entry.get("repo")
-        }
         needs_comments = any(
-            str(product) in checked_repos
-            and str(product) not in current_repos
-            and recorded_entries.get(str(product), {}).get("action") != ACTION_REPLACED
+            str(product) in checked_repos and str(product) not in current_repos
             for product in meta.get("products") or []
         )
         if not needs_comments:
@@ -1557,7 +1613,8 @@ def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_pat
                 repo,
                 "--comment",
                 "Every product named here now holds a Workflows version of "
-                f"`{item['source']}` (the edit reached Workflows or the product removed it).",
+                f"`{item['source']}` (the edit reached Workflows, the product "
+                "removed it, or it was recorded as superseded).",
             )
             closed += 1
         except subprocess.CalledProcessError as exc:

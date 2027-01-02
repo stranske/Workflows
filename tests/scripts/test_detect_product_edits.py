@@ -1487,6 +1487,91 @@ def test_upstream_issue_stays_open_after_replacement_sync_clears_consumer_edit()
     assert third_plan["upsert"] == []
 
 
+@pytest.mark.parametrize(
+    ("disposed", "checked", "closes"),
+    [
+        pytest.param({}, True, True, id="disposed-clean-check"),
+        pytest.param(None, True, False, id="no-disposition"),
+        pytest.param({}, False, False, id="disposed-not-checked"),
+        pytest.param({"source": "tools/other.py"}, True, False, id="other-source"),
+        pytest.param({"consumer": "stranske/B"}, True, False, id="other-product"),
+        pytest.param({"diff": "+ another line\n"}, True, False, id="other-diff"),
+        pytest.param({"association": "NONE"}, True, False, id="outside-author"),
+    ],
+)
+def test_superseded_replacement_closes_only_after_clean_check(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    disposed: dict[str, str] | None,
+    checked: bool,
+    closes: bool,
+) -> None:
+    diff = "+ a line\n"
+    body = dpe.render_issue_body(
+        SOURCE,
+        [
+            {
+                "repo": "stranske/A",
+                "target": SOURCE,
+                "action": dpe.ACTION_REPLACED,
+                "last_product_commit": "abc",
+                "upstream_diff": diff,
+            }
+        ],
+    )
+    comments = [
+        {
+            "authorAssociation": "CONTRIBUTOR",
+            "body": dpe.render_replacement_ack_comment(SOURCE, "stranske/A", diff),
+        }
+    ]
+    if disposed is not None:
+        comments.append(
+            {
+                "authorAssociation": disposed.get("association", "OWNER"),
+                "body": dpe.render_superseded_disposition_comment(
+                    disposed.get("source", SOURCE),
+                    disposed.get("consumer", "stranske/A"),
+                    disposed.get("diff", diff),
+                    "Workflows meets the intent in another form.",
+                ),
+            }
+        )
+    issue = {
+        "number": 9,
+        "title": dpe.ISSUE_TITLE_PREFIX + SOURCE,
+        "body": body,
+        "labels": [{"name": "priority:normal"}],
+    }
+    result = {
+        "repo": "stranske/A",
+        "product_edits": [],
+        "product_edit_checked": [SOURCE] if checked else [],
+    }
+    # The planner decides with the comments in hand, so an unchecked product is
+    # held by the check itself and not by comments that were never fetched.
+    plan = dpe.plan_upstream_issues([result], [{**issue, "comments": comments}])
+    assert plan == {"upsert": [], "close": [{"source": SOURCE, "number": 9}] if closes else []}
+
+    calls: list[tuple[str, ...]] = []
+
+    def fake_gh(*args: str, input_text: str | None = None) -> str:
+        calls.append(args)
+        if args[:2] == ("issue", "list"):
+            return json.dumps([issue])
+        if args[:3] == ("issue", "view", "9"):
+            return json.dumps({"comments": comments})
+        return ""
+
+    monkeypatch.setattr(dpe, "_gh", fake_gh)
+    (tmp_path / "a.json").write_text(json.dumps(result), encoding="utf-8")
+
+    assert dpe.run_upstream_issues(tmp_path, "stranske/Workflows", False, "") == 0
+    assert any(call[:3] == ("issue", "close", "9") for call in calls) is closes
+    # An unresolved hold also keeps the recorded entry: the body is not rewritten.
+    assert not any(call[:2] == ("issue", "edit") for call in calls)
+
+
 def test_template_owned_workflow_is_program_sync_path(tmp_path: Path) -> None:
     assert dpe.is_program_sync_path("templates/consumer-repo/.github/workflows/autofix.yml")
     assert dpe.is_program_sync_path(
