@@ -1718,7 +1718,7 @@ function cascadeParentCheckboxes(body) {
 
     // Fenced code, section headings, and acceptance criteria are never cascaded
     // onto, and a checked parent never reaches past them.
-    if (scanned[i].fenced || scanned[i].acceptance || /^#{1,6}\s/.test(scanned[i].visible)) {
+    if (scanned[i].fenced || scanned[i].acceptance || /^ {0,3}#{1,6}\s/.test(scanned[i].visible)) {
       parentIndent = null;
       result.push(line);
       continue;
@@ -1872,7 +1872,8 @@ function isCodeFenceLine(line) {
 }
 
 function parseHeading(line) {
-  const match = String(line || '').match(/^\s*(#{1,6})\s+(.*)$/);
+  // CommonMark ATX headings allow at most 3 leading spaces; 4+ spaces or a tab starts an indented code block.
+  const match = String(line || '').match(/^ {0,3}(#{1,6})\s+(.*)$/);
   if (!match) {
     return null;
   }
@@ -7421,19 +7422,97 @@ const RECONCILE_SECTION_HEADING_LABELS = new Set([
 
 // ATX headings keep their level; bold/underline, `Label:`, and bare section labels count as level 2.
 // Any other bold line is a subheading (level 7): it can never end an acceptance section.
+// Lines indented by 4+ columns (4 spaces or 0-3 spaces + tab) are indented code, never headings.
 function parseReconcileHeading(line) {
-  const atx = parseHeading(line);
+  const raw = String(line || '');
+  if (/^(?: {4}| {0,3}\t)/.test(raw)) return null;
+  const atx = parseHeading(raw);
   if (atx !== null) return atx;
-  const bold = line.match(/^\s*(?:\*\*|__)(.+?)(?:\*\*|__)\s*:?\s*$/);
+  const bold = raw.match(/^ {0,3}(?:\*\*|__)(.+?)(?:\*\*|__)\s*:?\s*$/);
   if (bold && bold[1].trim()) {
     const title = bold[1].trim().replace(/\s*:\s*$/, '');
     return { level: RECONCILE_SECTION_HEADING_LABELS.has(title.toLowerCase()) ? 2 : 7, title };
   }
-  const plain = String(line || '').trim().replace(/\s*:\s*$/, '').trim();
+  const plain = raw.replace(/^ {0,3}/, '').trim().replace(/\s*:\s*$/, '').trim();
   if (plain && RECONCILE_SECTION_HEADING_LABELS.has(plain.toLowerCase())) {
     return { level: 2, title: plain };
   }
   return null;
+}
+
+function applyTaskReconciliationToBody(body, highConfidence) {
+  let updatedBody = String(body || '');
+  let checkedCount = 0;
+  let llmTasksChecked = 0;
+  const matchedLogs = [];
+
+  for (const match of highConfidence) {
+    // Escape special regex characters in task text
+    const escaped = match.task.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // Every copy of the task (#2099 echoes), but only the WHOLE task text and never a line in an
+    // acceptance section or code fence: a prefix match checked `Add x without regressions` for
+    // `Add x` (#2117).
+    const pattern = new RegExp(`^(\\s*(?:[-*+]|\\d+[.)])\\s*)\\[\\s*\\](\\s*${escaped}\\s*)$`, 'i');
+    let replaced = false;
+    const lines = updatedBody.split('\n');
+    const scanned = scanChecklistLines(lines);
+    for (let index = 0; index < lines.length; index++) {
+      const { fenced, heading, acceptance, visible } = scanned[index];
+      if (fenced || heading || acceptance) continue;
+      const line = lines[index].replace(/\r$/, '');
+      const visibleMatch = visible.match(pattern);
+      // Rewrite only when the visible checkbox sits at the same offset in the original line.
+      if (!visibleMatch || !line.startsWith(`${visibleMatch[1]}[`)) continue;
+      const cr = lines[index].endsWith('\r') ? '\r' : '';
+      const prefix = visibleMatch[1];
+      lines[index] = prefix + line.slice(prefix.length).replace(/^\[\s*\]/, '[x]') + cr;
+      replaced = true;
+    }
+
+    if (replaced) {
+      updatedBody = lines.join('\n');
+      checkedCount++;
+      if (match.source === 'llm') llmTasksChecked++;
+      matchedLogs.push(`Auto-checked task: ${match.task.slice(0, 50)}... (${match.reason})`);
+    }
+  }
+
+  if (checkedCount === 0) {
+    return {
+      body: updatedBody,
+      checkedCount: 0,
+      llmTasksChecked: 0,
+      cascadedCount: 0,
+      matchedLogs,
+    };
+  }
+
+  // Cascade checked parents to their indented children so that sub-tasks
+  // (e.g., "Define scope for: …", "Implement focused slice for: …") are
+  // automatically checked when their parent task is marked complete.
+  // Count checkboxes *before* cascade using a plain regex so we don't
+  // redundantly run cascadeParentCheckboxes inside countCheckboxes.
+  const plainCount = (text) => {
+    const checked = (text.match(/\[[xX]\]/g) || []).length;
+    const total = (text.match(/\[(?:\s|[xX])\]/g) || []).length;
+    return { checked, total };
+  };
+  const beforeCascade = updatedBody;
+  updatedBody = cascadeParentCheckboxes(updatedBody);
+  const cascadedCounts = countCheckboxes(updatedBody);
+  const beforeCounts = plainCount(beforeCascade);
+  const cascadedCount = cascadedCounts.checked - beforeCounts.checked;
+  if (cascadedCount > 0) {
+    checkedCount += cascadedCount;
+  }
+
+  return {
+    body: updatedBody,
+    checkedCount,
+    llmTasksChecked,
+    cascadedCount,
+    matchedLogs,
+  };
 }
 
 async function autoReconcileTasks({ github: rawGithub, context, prNumber, baseSha, headSha, llmCompletedTasks, core }) {
@@ -7531,63 +7610,69 @@ async function autoReconcileTasks({ github: rawGithub, context, prNumber, baseSh
     };
   }
 
-  // Re-read the body, bypassing the cache: analysis awaits API calls, and writing the
-  // body read before it would erase any edit made meanwhile. GitHub has no conditional
-  // PR update, so no await may be added between this read and the write below.
-  let updatedBody;
+  // Re-read the body, recompute checkmarks, and write inside one retry unit so
+  // rate-limit backoff or token switches never resend a pre-backoff PR body.
+  // GitHub has no conditional PR update, so no await may be added between the
+  // read and the write within an attempt.
+  const runWriteAttempt = typeof github?.__withRetry === 'function'
+    ? (fn) => github.__withRetry(fn)
+    : (fn) => fn(github);
+
+  let phase = 'read';
+  let writeOutcome;
   try {
-    const { data: livePr } = await github.rest.pulls.get({
-      owner: context.repo.owner,
-      repo: context.repo.repo,
-      pull_number: prNumber,
+    writeOutcome = await runWriteAttempt(async (client) => {
+      phase = 'read';
+      const readResponse = await client.rest.pulls.get({
+        owner: context.repo.owner,
+        repo: context.repo.repo,
+        pull_number: prNumber,
+      });
+      const reconciled = applyTaskReconciliationToBody(
+        String(readResponse?.data?.body || ''),
+        highConfidence
+      );
+      if (reconciled.checkedCount === 0) {
+        return {
+          updated: false,
+          reconciled,
+          headers: readResponse?.headers,
+        };
+      }
+      phase = 'write';
+      const updateResponse = await client.rest.pulls.update({
+        owner: context.repo.owner,
+        repo: context.repo.repo,
+        pull_number: prNumber,
+        body: reconciled.body,
+      });
+      return {
+        updated: true,
+        reconciled,
+        headers: updateResponse?.headers,
+      };
     });
-    updatedBody = String(livePr.body || '');
   } catch (error) {
-    log(`Failed to re-read PR before update: ${error.message}`);
+    if (phase === 'read') {
+      log(`Failed to re-read PR before update: ${error.message}`);
+      return {
+        updated: false,
+        tasksChecked: 0,
+        details: `Failed to re-read PR before update: ${error.message}`,
+        sources,
+      };
+    }
+    log(`Failed to update PR body: ${error.message}`);
     return {
       updated: false,
       tasksChecked: 0,
-      details: `Failed to re-read PR before update: ${error.message}`,
+      details: `Failed to update PR: ${error.message}`,
       sources,
     };
   }
 
-  // Check off matched tasks in the live body
-  let checkedCount = 0;
-  let llmTasksChecked = 0;
-
-  for (const match of highConfidence) {
-    // Escape special regex characters in task text
-    const escaped = match.task.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    // Every copy of the task (#2099 echoes), but only the WHOLE task text and never a line in an
-    // acceptance section or code fence: a prefix match checked `Add x without regressions` for
-    // `Add x` (#2117).
-    const pattern = new RegExp(`^(\\s*(?:[-*+]|\\d+[.)])\\s*)\\[\\s*\\](\\s*${escaped}\\s*)$`, 'i');
-    let replaced = false;
-    const lines = updatedBody.split('\n');
-    const scanned = scanChecklistLines(lines);
-    for (let index = 0; index < lines.length; index++) {
-      const { fenced, heading, acceptance, visible } = scanned[index];
-      if (fenced || heading || acceptance) continue;
-      const line = lines[index].replace(/\r$/, '');
-      const visibleMatch = visible.match(pattern);
-      // Rewrite only when the visible checkbox sits at the same offset in the original line.
-      if (!visibleMatch || !line.startsWith(`${visibleMatch[1]}[`)) continue;
-      const cr = lines[index].endsWith('\r') ? '\r' : '';
-      const prefix = visibleMatch[1];
-      lines[index] = prefix + line.slice(prefix.length).replace(/^\[\s*\]/, '[x]') + cr;
-      replaced = true;
-    }
-
-    if (replaced) {
-      updatedBody = lines.join('\n');
-      checkedCount++;
-      if (match.source === 'llm') llmTasksChecked++;
-      log(`Auto-checked task: ${match.task.slice(0, 50)}... (${match.reason})`);
-    }
-  }
-
-  if (checkedCount === 0) {
+  const { reconciled } = writeOutcome;
+  if (!writeOutcome.updated) {
     log('Matched tasks but no checkbox patterns found to update.');
     return {
       updated: false,
@@ -7597,44 +7682,14 @@ async function autoReconcileTasks({ github: rawGithub, context, prNumber, baseSh
     };
   }
 
-  // Cascade checked parents to their indented children so that sub-tasks
-  // (e.g., "Define scope for: …", "Implement focused slice for: …") are
-  // automatically checked when their parent task is marked complete.
-  // Count checkboxes *before* cascade using a plain regex so we don't
-  // redundantly run cascadeParentCheckboxes inside countCheckboxes.
-  const plainCount = (text) => {
-    const checked = (text.match(/\[[xX]\]/g) || []).length;
-    const total = (text.match(/\[(?:\s|[xX])\]/g) || []).length;
-    return { checked, total };
-  };
-  const beforeCascade = updatedBody;
-  updatedBody = cascadeParentCheckboxes(updatedBody);
-  const cascadedCounts = countCheckboxes(updatedBody);
-  const beforeCounts = plainCount(beforeCascade);
-  const cascadedCount = cascadedCounts.checked - beforeCounts.checked;
-  if (cascadedCount > 0) {
-    log(`Cascaded ${cascadedCount} sub-task checkbox(es) from checked parents`);
-    checkedCount += cascadedCount;
+  for (const entry of reconciled.matchedLogs) {
+    log(entry);
   }
-
-  // Update the PR body
-  try {
-    await github.rest.pulls.update({
-      owner: context.repo.owner,
-      repo: context.repo.repo,
-      pull_number: prNumber,
-      body: updatedBody,
-    });
-    log(`Updated PR body, checked ${checkedCount} task(s)`);
-  } catch (error) {
-    log(`Failed to update PR body: ${error.message}`);
-    return {
-      updated: false,
-      tasksChecked: 0,
-      details: `Failed to update PR: ${error.message}`,
-      sources,
-    };
+  if (reconciled.cascadedCount > 0) {
+    log(`Cascaded ${reconciled.cascadedCount} sub-task checkbox(es) from checked parents`);
   }
+  const { checkedCount, llmTasksChecked } = reconciled;
+  log(`Updated PR body, checked ${checkedCount} task(s)`);
 
   // Build detailed description
   const sourceDesc = [];

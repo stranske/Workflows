@@ -481,6 +481,53 @@ test('wrapped client preserves __getTokenSource function identity', async () => 
   assert.equal(typeof wrapped.__getTokenSource, 'function');
 });
 
+test('wrapped client exposes __withRetry passing unwrapped client across retries', async (t) => {
+  const { createRateLimitedGithub } = require('../github-rate-limited-wrapper.js');
+  t.mock.method(globalThis, 'setTimeout', (callback) => callback());
+
+  const seenClients = [];
+  let attempts = 0;
+  const github = {
+    rest: {
+      pulls: {
+        async update() {
+          attempts += 1;
+          if (attempts === 1) {
+            throw Object.assign(new Error('You have exceeded a secondary rate limit.'), {
+              status: 429,
+              response: {
+                status: 429,
+                headers: { 'retry-after': '1', 'x-ratelimit-remaining': '4999' },
+              },
+            });
+          }
+          return { data: { ok: true } };
+        },
+      },
+    },
+    request: function request() {},
+    hook: {},
+  };
+
+  const wrapped = await createRateLimitedGithub({ github, env: {} });
+  const descriptor = Object.getOwnPropertyDescriptor(wrapped, '__withRetry');
+  assert.ok(descriptor, '__withRetry should exist on wrapped client');
+  assert.equal(descriptor.configurable, false);
+  assert.equal(wrapped.__withRetry, descriptor.value);
+  assert.equal(typeof wrapped.__withRetry, 'function');
+  assert.equal(wrapped.rest.pulls.update.__octokitPath, 'rest.pulls.update');
+
+  const response = await wrapped.__withRetry(async (client) => {
+    seenClients.push(client);
+    assert.equal(client.rest.pulls.update.__octokitPath, undefined);
+    return client.rest.pulls.update();
+  });
+
+  assert.equal(response.data.ok, true);
+  assert.equal(attempts, 2);
+  assert.deepEqual(seenClients, [github, github]);
+});
+
 test('wrapped paginate.iterator throw() delegates to original', async () => {
   const { createRateLimitedGithub } = require('../github-rate-limited-wrapper.js');
   
