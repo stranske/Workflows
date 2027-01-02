@@ -1801,6 +1801,43 @@ def test_snapshot_fact_set_cli_enforces_dictionary_constraints(
     assert ("entity_ref type 'fund'" in errors) == rejects_entity
 
 
+def test_snapshot_fact_set_cli_reports_each_invalid_allocation(
+    tmp_path: Path, snapshot_allocation_fact_set: dict
+) -> None:
+    mod = _import_validator()
+    facts = snapshot_allocation_fact_set["facts"]
+    valid_fact = facts[0]
+    invalid_allocations = [
+        {"ontology_key": "alloc.cash_weight", "value": -0.05},
+        {"ontology_key": "alloc.real_estate_weight", "entity_ref": "fund:example"},
+    ]
+    for changes in invalid_allocations:
+        variable_id = f"var:{changes['ontology_key']}"
+        facts.append(
+            {
+                **valid_fact,
+                **changes,
+                "variable_id": variable_id,
+                "evidence": {
+                    **valid_fact["evidence"],
+                    "evidence_id": f"ev:{variable_id}",
+                    "fact_ref": variable_id,
+                },
+            }
+        )
+    fact_path = tmp_path / "snapshot.json"
+    fact_path.write_text(json.dumps(snapshot_allocation_fact_set), encoding="utf-8")
+    report_path = tmp_path / "report.json"
+
+    assert mod.main(["--fact-set", str(fact_path), "--report-json", str(report_path)]) == 1
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["conformant"] is False
+    assert [violation["path"] for violation in report["violations"]] == [
+        f"{fact_path}:/facts/1/value",
+        f"{fact_path}:/facts/2/entity_ref",
+    ]
+
+
 def test_tracked_variables_cli_works_with_two_schema_directory(tmp_path: Path, capsys) -> None:
     """Legacy --tracked-variables must not require fact-set-v1.schema.json in
     --schema-dir."""
