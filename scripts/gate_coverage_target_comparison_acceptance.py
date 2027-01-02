@@ -1,4 +1,4 @@
-"""Canonical keepalive acceptance for Python 3.14 Gate target comparison (issue #6729)."""
+"""Canonical keepalive acceptance for Python 3.14 Gate target comparison (issue #6719)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,10 @@ _GATE_ADDOPTS = '-m "not slow"'
 
 REVISION_REPORT_GATE = (
     "python -m pytest tests/scripts/test_gate_coverage_target_summary.py::"
+    f"test_compare_revisions_uses_final_gate_selection_for_both_worktrees {_GATE_ADDOPTS}"
+)
+_VERIFY_GATE_REPORTS = (
+    "python -m pytest tests/scripts/test_gate_coverage_target_summary.py::"
     "test_live_revision_gate_reports -m slow -s"
 )
 _MEASURE_GATE_REPORTS = (
@@ -18,11 +22,16 @@ _MEASURE_GATE_REPORTS = (
     "--final origin/main --write-report gate-coverage-report.json"
 )
 _REPORT_CRITERION = (
-    f"Generate Python 3.14 Gate reports with `{_MEASURE_GATE_REPORTS}` from a checkout "
-    "with an up-to-date `origin/main` and the merge parent. "
-    f"Run `{REVISION_REPORT_GATE}` to verify the revisions and print the uncovered statements "
-    "and branches across the seven targets. A reduction of at least 93 uncovered units "
-    "overturns the finding. A smaller reduction reproduces the shortfall."
+    f"`{REVISION_REPORT_GATE}` passes using a temporary report to verify the shared test "
+    "selection, revision and suite validation, and recalculated verdict."
+)
+_LIVE_REPORT_STEP = (
+    "Live acceptance requires fresh Python 3.14 Gate coverage for both resolved revisions. "
+    f"From a checkout with an up-to-date `origin/main` and the merge parent, run "
+    f"`{_MEASURE_GATE_REPORTS}` and then `{_VERIFY_GATE_REPORTS}`. "
+    "Record the verified revision SHAs, uncovered statements and branches across the seven "
+    "targets, and verdict. A reduction of at least 93 uncovered units overturns the finding. "
+    "A smaller reduction reproduces the shortfall."
 )
 
 DELIBERATE_BREAK_GATE = (
@@ -43,6 +52,8 @@ ISSUE_6719_ACCEPTANCE_CRITERIA = f"""
 
 - [ ] {_REPORT_CRITERION}
 - [ ] `{DELIBERATE_BREAK_GATE}` passes: recorded transcript shows the PR #6327 reduction regression failing when ``TargetCounts.missing_units`` counts lines only, and passing after restore. {_DELIBERATE_BREAK_COMMENT}
+
+{_LIVE_REPORT_STEP}
 """
 
 ISSUE_6719_PR_ACCEPTANCE_CRITERIA = f"""
@@ -51,6 +62,8 @@ The PR is complete when ALL of these are satisfied:
 
 - [ ] {_REPORT_CRITERION}
 - [ ] `{DELIBERATE_BREAK_GATE}` passes: recorded transcript shows the PR #6327 reduction regression failing when ``TargetCounts.missing_units`` counts lines only, and passing after restore. {_DELIBERATE_BREAK_COMMENT}
+
+{_LIVE_REPORT_STEP}
 """
 
 ACCEPTANCE_CRITERIA_SECTION = ISSUE_6719_ACCEPTANCE_CRITERIA.strip()
@@ -60,16 +73,17 @@ _LEGACY_GATE_SUITE_MARKER = "Python 3.14 Gate"
 
 
 def should_patch_body(body: str) -> bool:
-    """Upgrade prose-only and snapshot-based #6719 acceptance gates."""
+    """Upgrade prose-only, snapshot-based, and live-only #6719 acceptance gates."""
     from scripts.runner_lib.acceptance_gate import extract_commands as _extract_commands
 
     commands = _extract_commands(body)
-    snapshot_tests = (
+    superseded_tests = (
         "::test_recorded_origin_main_python314_gate_target_counts",
         "::test_recorded_main_vs_merge_parent_reduction_reproduces_shortfall",
+        "::test_live_revision_gate_reports",
     )
     return (_LEGACY_GATE_SUITE_MARKER in body and not commands) or any(
-        test in command.command for command in commands for test in snapshot_tests
+        test in command.command for command in commands for test in superseded_tests
     )
 
 
