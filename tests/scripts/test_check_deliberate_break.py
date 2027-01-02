@@ -236,6 +236,37 @@ def test_skipped_on_this_runner(tmp_path, monkeypatch, capsys, skip_phase, quiet
     assert parse_deliberate_break_spec(direct["marker_hint"]) == marker_spec
 
 
+@pytest.mark.parametrize("prefix", ["", "templates/consumer-repo/"])
+def test_one_skipped_case_does_not_discard_another_cases_proof(tmp_path, prefix) -> None:
+    root = Path(__file__).resolve().parents[2]
+    helper = runpy.run_path(str(root / prefix / "scripts/check_deliberate_break.py"))
+    _init_repo(tmp_path)
+    _write_app(tmp_path, 0)
+    base = _commit(tmp_path, "base behavior")
+    _write_app(tmp_path, 1)
+    (tmp_path / "test_app.py").write_text(
+        "import pytest\n"
+        "import app\n\n"
+        "@pytest.mark.parametrize('mode', ['supported', 'macos'])\n"
+        "def test_value(mode):\n"
+        "    if mode == 'macos':\n"
+        "        pytest.skip('requires the macOS sandbox')\n"
+        "    assert app.value() == 1\n",
+        encoding="utf-8",
+    )
+    _commit(tmp_path, "implementation and test")
+    spec = helper["parse_deliberate_break_spec"](
+        "deliberate-break: test=test_app.py::test_value test-file=test_app.py break-file=app.py"
+    )
+
+    result = helper["verify_spec"](spec, base=base, cwd=tmp_path, enforce_tamper=False)
+
+    assert result["verdict"] == VERDICT_PASS, result
+    assert result["reason"] == "head-passed-base-failed"
+    assert "test_value[supported] FAILED" in result["base_stdout"]
+    assert "test_value[macos] SKIPPED" in result["base_stdout"]
+
+
 def test_new_test_file_absent_on_base_skips_base_archive_rerun(tmp_path, monkeypatch) -> None:
     """Regression: a newly added test file must not run the named node against base archive."""
     repo = tmp_path / "repo"
