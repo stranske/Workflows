@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+import threading
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 
@@ -281,7 +282,7 @@ class ActionsAPI:
     def request(self, method, path, payload=None):
         self.calls.append(path)
         query = parse_qs(urlsplit(path).query)
-        assert query["status"] == ["completed"]
+        assert "status" not in query
         assert "2026-10-10" in query["created"][0]
         return {
             "total_count": len(self.jobs),
@@ -368,6 +369,43 @@ def test_filtered_run_ceiling_is_subdivided_and_boundaries_deduplicated():
     assert len(budget.gate_runs(API(), REPO, NOW - timedelta(days=7), NOW)) == 1001
 
 
+def test_run_finishing_while_listing_does_not_discard_the_window():
+    """A busy repo always has a Gate finishing; its window must still be measured."""
+
+    class API(ActionsAPI):
+        def __init__(self):
+            super().__init__({1: [job("test", 20)], 2: [job("test", 99)]})
+            self.listed = 0
+
+        def request(self, method, path, payload=None):
+            self.listed += 1
+            second = "success" if self.listed > 1 else None  # run 2 finishes after the count
+            runs = [{"id": 1, "conclusion": "success"}, {"id": 2, "conclusion": second}]
+            if "status=completed" in path:
+                runs = [run for run in runs if run["conclusion"]]
+            return {"total_count": len(runs), "workflow_runs": runs}
+
+    assert budget.measure(REPO, api=API(), now=NOW)["sample_count"] == 2
+
+
+def test_unfinished_runs_are_listed_but_not_counted_or_read():
+    class API(ActionsAPI):
+        def request(self, method, path, payload=None):
+            page = super().request(method, path, payload)
+            page["workflow_runs"][1]["conclusion"] = None
+            return page
+
+    api = API({1: [job("test", 20)], 2: [job("test", 99)]})
+    runs = budget.gate_runs(api, REPO, NOW - timedelta(days=7), NOW)
+    assert [run["id"] for run in budget.pending_runs(REPO, runs, {})] == [1]
+    assert budget.backfill_coverage(REPO, {"status": "unknown"}, runs) == {
+        "eligible_runs": 1,
+        "pending_runs": 1,
+    }
+    measured = budget.measure(REPO, api=api, now=NOW)
+    assert (measured["p50"], measured["sample_count"]) == (20, 1)
+
+
 def test_publish_json_includes_drain_and_uses_expected_sha(tmp_path, monkeypatch):
     monkeypatch.setattr(budget, "REPORT_PATH", tmp_path / "ci-budget.json")
     report = {REPO: budget.observation({}, metrics(), NOW)}
@@ -399,6 +437,7 @@ def test_publish_json_includes_drain_and_uses_expected_sha(tmp_path, monkeypatch
 def test_run_persists_first_detection_before_failed_issue_write(monkeypatch):
     snapshots = []
     monkeypatch.setattr(budget, "load_report", lambda api: ({}, None))
+    monkeypatch.setattr(budget, "gate_runs", lambda *_: [])
     monkeypatch.setattr(budget, "measure", lambda *a, **kw: metrics())
 
     def publish(report, **kwargs):
@@ -459,6 +498,7 @@ def test_first_publish_creates_branch_only_after_report_commit_exists(tmp_path, 
 
 def test_no_mutation_when_state_publication_fails(monkeypatch):
     monkeypatch.setattr(budget, "load_report", lambda api: ({}, None))
+    monkeypatch.setattr(budget, "gate_runs", lambda *_: [])
     monkeypatch.setattr(budget, "measure", lambda *a, **kw: metrics())
 
     def fail(*args, **kwargs):
@@ -490,6 +530,7 @@ def test_partial_measurement_failure_continues_other_repos(monkeypatch):
     def reconcile(api, repo, row):
         reconciled.append((repo, row["status"]))
 
+    monkeypatch.setattr(budget, "gate_runs", lambda *_: [])
     monkeypatch.setattr(budget, "measure", measure)
     monkeypatch.setattr(budget, "publish", publish)
     monkeypatch.setattr(budget, "reconcile", reconcile)
@@ -557,7 +598,7 @@ def test_daily_runs_reload_native_sources_and_publish_before_recovery_closure(
         }
     )
 
-    def measure(repo, *, api, now, prior_run_summaries=None):
+    def measure(repo, *, api, now, prior_run_summaries=None, runs=None):
         assert repo == budget.SOURCE_REPO
         if now == NOW + timedelta(days=3) and interruption == "unavailable":
             raise RuntimeError("Actions unavailable")
@@ -566,6 +607,7 @@ def test_daily_runs_reload_native_sources_and_publish_before_recovery_closure(
         )
         return metrics(11 if over_target else 10)
 
+    monkeypatch.setattr(budget, "gate_runs", lambda *_: [])
     monkeypatch.setattr(budget, "measure", measure)
     for offset in range(11):
         if offset == 3 and interruption == "missing":
@@ -946,6 +988,7 @@ def test_reconcile_creates_missing_labels_and_load_report_and_main(monkeypatch):
     # run skips excluded repo
     monkeypatch.setattr(budget, "is_owner_excluded", lambda repo: repo == "excluded/repo")
     monkeypatch.setattr(budget, "load_report", lambda a: ({}, "sha1"))
+    monkeypatch.setattr(budget, "gate_runs", lambda *_: [])
     monkeypatch.setattr(budget, "measure", lambda *a, **kw: metrics(8))
     monkeypatch.setattr(budget, "publish", lambda *a, **kw: "sha2")
     assert budget.run(FakeGitHub(), ["excluded/repo"], NOW) == 0
@@ -1200,6 +1243,7 @@ def test_reopened_recovery_issue_later_closed_by_a_fix_starts_a_hold(after_recov
 
 
 def test_recovery_close_is_still_recognised_after_the_final_publish_fails(monkeypatch):
+    monkeypatch.setattr(budget, "gate_runs", lambda *_: [])
     api = FakeGitHub()
     saved = {"report": {}, "fail_after_reconcile": False, "publishes": 0}
     monkeypatch.setattr(budget, "load_report", lambda api: (saved["report"], "sha"))
@@ -1213,9 +1257,7 @@ def test_recovery_close_is_still_recognised_after_the_final_publish_fails(monkey
 
     monkeypatch.setattr(budget, "publish", publish)
     p50 = {}
-    monkeypatch.setattr(
-        budget, "measure", lambda repo, *, api, now, prior_run_summaries=None: metrics(p50[now])
-    )
+    monkeypatch.setattr(budget, "measure", lambda repo, *, now, **kw: metrics(p50[now]))
     window = budget.SERIES_WINDOW_DAYS
     for day in range(window + 2):
         now = NOW + timedelta(days=day)
@@ -1314,6 +1356,7 @@ def test_orphaned_recovery_comment_then_fix_close_starts_a_hold():
 
 def test_recovery_close_is_still_recognised_when_the_marker_comment_fails(monkeypatch):
     """PATCH closes the issue, the marker POST fails; the report row carries the close."""
+    monkeypatch.setattr(budget, "gate_runs", lambda *_: [])
     api = FakeGitHub()
     saved = {"report": {}}
     monkeypatch.setattr(budget, "load_report", lambda api: (saved["report"], "sha"))
@@ -1324,9 +1367,7 @@ def test_recovery_close_is_still_recognised_when_the_marker_comment_fails(monkey
 
     monkeypatch.setattr(budget, "publish", publish)
     p50 = {}
-    monkeypatch.setattr(
-        budget, "measure", lambda repo, *, api, now, prior_run_summaries=None: metrics(p50[now])
-    )
+    monkeypatch.setattr(budget, "measure", lambda repo, *, now, **kw: metrics(p50[now]))
     original = api.request
 
     def marker_fails(method, path, payload=None):
@@ -1517,6 +1558,7 @@ def test_interrupted_backfill_checkpoints_summaries_and_resumes(
     tmp_path, monkeypatch, limit, expected_sleeps, error
 ):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(budget, "BACKFILL_READ_WORKERS", 1)  # pin which read halts
     monkeypatch.setattr(budget, "is_owner_excluded", lambda repo: repo == budget.SOURCE_REPO)
     monkeypatch.setattr(budget, "reconcile", lambda *_args, **_kwargs: None)
     slept = []
@@ -1632,7 +1674,7 @@ def test_durable_summaries_match_fresh_measure_when_cutoff_moves(tmp_path, monke
     replayed, _ = measure("replay", later, summaries)
     assert job_reads == []
     fresh, _ = measure("fresh", later)
-    assert job_reads == [1, 2, 3, 4]
+    assert sorted(job_reads) == [1, 2, 3, 4]
     assert replayed == fresh
     assert replayed["sample_count"] == 3
     assert replayed["gate_wall_clock"]["sample_count"] == 1
@@ -1702,6 +1744,7 @@ def test_repeated_wall_clock_exhaustion_gives_skipped_repos_a_turn(monkeypatch):
         return "next"
 
     monkeypatch.setattr(budget.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(budget, "gate_runs", lambda *_: [])
     monkeypatch.setattr(budget, "load_report", lambda api: (persisted.copy(), "previous"))
     monkeypatch.setattr(budget, "measure", measure_one)
     monkeypatch.setattr(budget, "publish", publish)
@@ -1721,6 +1764,7 @@ def test_wall_clock_budget_halts_backfill_publishes_summaries_and_resumes(tmp_pa
     assert 0 < budget.BACKFILL_WALL_CLOCK_BUDGET_SECONDS < 60 * 60
     assert budget.PUBLISH_HEADROOM_SECONDS > 0
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(budget, "BACKFILL_READ_WORKERS", 1)  # pin which read halts
     monkeypatch.setattr(budget, "is_owner_excluded", lambda repo: repo == budget.SOURCE_REPO)
     monkeypatch.setattr(budget, "reconcile", lambda *_args, **_kwargs: None)
 
@@ -1818,9 +1862,16 @@ def test_wall_clock_budget_halts_backfill_publishes_summaries_and_resumes(tmp_pa
         return budget.run(api, [repo_a, repo_b, repo_c], NOW)
 
     assert invoke("cold-halted") == 0
-    assert state["job_reads"] == [(repo_a, 1), (repo_a, 2), (repo_b, 10), (repo_b, 11)]
-    assert state["run_reads"] == [repo_a, repo_a, repo_b, repo_b]
-    # Incremental per-repo checkpoint published repo_a while preserving repo_c's prior row.
+    # Smallest backlog first: repo_c (1 run), repo_a (2), then repo_b (3).
+    assert state["job_reads"] == [
+        (repo_c, 20),
+        (repo_a, 1),
+        (repo_a, 2),
+        (repo_b, 10),
+        (repo_b, 11),
+    ]
+    assert state["run_reads"] == [repo_a, repo_a, repo_b, repo_b, repo_c, repo_c]
+    # Incremental checkpoint publishes finished repos and keeps repo_c's earlier series.
     assert len(state["published"]) >= 3
     first_checkpoint = state["published"][0]
     assert {r["identity"]["id"] for r in first_checkpoint[repo_a]["run_summaries"].values()} == {
@@ -1828,7 +1879,8 @@ def test_wall_clock_budget_halts_backfill_publishes_summaries_and_resumes(tmp_pa
         2,
     }
     assert first_checkpoint[repo_c]["p50_series"] == {
-        (NOW - timedelta(days=1)).date().isoformat(): 9.0
+        (NOW - timedelta(days=1)).date().isoformat(): 9.0,
+        NOW.date().isoformat(): 9,
     }
     # Final persisted report retains repo_a complete and repo_b partial summaries.
     assert state["report"][repo_a]["status"] == "measured"
@@ -1840,14 +1892,14 @@ def test_wall_clock_budget_halts_backfill_publishes_summaries_and_resumes(tmp_pa
         10,
         11,
     }
-    assert state["report"][repo_c]["status"] == "unknown"
-    assert budget.BACKFILL_WALL_CLOCK_ERROR in state["report"][repo_c]["error"]
+    assert state["report"][repo_b]["backfill"] == {"eligible_runs": 3, "pending_runs": 1}
+    assert state["report"][repo_c]["status"] == "measured"
 
     # Subsequent invocation with an empty disk cache resumes from durable run_summaries.
     clock[0] = 10_000.0
     state["advance_clock"] = False
     assert invoke("warm-resume") == 0
-    assert state["job_reads"] == [(repo_c, 20), (repo_b, 12)]
+    assert state["job_reads"] == [(repo_b, 12)]
     assert state["report"][repo_a]["status"] == "measured"
     assert state["report"][repo_a]["p50"] == 7
     assert state["report"][repo_b]["status"] == "measured"
@@ -1869,6 +1921,7 @@ def test_measure_wall_clock_deadline_halts_before_remaining_job_reads(monkeypatc
         for run_id in (1, 2, 3)
     ]
     monkeypatch.setattr(budget, "gate_runs", lambda *_args, **_kwargs: runs)
+    monkeypatch.setattr(budget, "BACKFILL_READ_WORKERS", 1)
     clock = [500.0]
     monkeypatch.setattr(budget.time, "monotonic", lambda: clock[0])
     reads: list[int] = []
@@ -1916,3 +1969,189 @@ def test_configure_line_buffered_output_reconfigures_streams(monkeypatch):
     monkeypatch.setattr(budget.sys, "stderr", FakeStream("stderr"))
     budget._configure_line_buffered_output()
     assert calls == [("stdout", True), ("stderr", True)]
+
+
+def _gate_run(run_id):
+    return {
+        "id": run_id,
+        "status": "completed",
+        "conclusion": "success",
+        "run_attempt": 1,
+        "head_sha": "f" * 40,
+        "updated_at": (NOW - timedelta(hours=1)).isoformat(),
+    }
+
+
+def test_large_backlog_does_not_starve_later_repos(tmp_path, monkeypatch, capsys):
+    """Reports of 2026-12-31 and 2027-01-01: one repo took the reads, nine stayed at zero.
+
+    Alpha's window gains as many runs per day as one invocation can read, so a fixed
+    alphabetical order never reaches the repos after it.
+    """
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(budget, "is_owner_excluded", lambda repo: repo == budget.SOURCE_REPO)
+    monkeypatch.setattr(budget, "reconcile", lambda *_args, **_kwargs: None)
+    alpha, beta, gamma = "stranske/Alpha", "stranske/Beta", "stranske/Gamma"
+    reads_per_invocation = 8
+    windows = {beta: [_gate_run(1)], gamma: [_gate_run(2), _gate_run(3)]}
+    monkeypatch.setattr(budget, "gate_runs", lambda api, repo, start, end: windows[repo])
+    clock = [0.0]
+    monkeypatch.setattr(budget.time, "monotonic", lambda: clock[0])
+    saved = {}
+
+    def publish(report, *, api, sha):
+        saved.update(json.loads(json.dumps(report)))
+        return "sha"
+
+    monkeypatch.setattr(budget, "load_report", lambda api: (dict(saved), "sha"))
+    monkeypatch.setattr(budget, "publish", publish)
+    day_reads = []
+
+    class API:
+        backfill_deadline = None
+        backfill_halted = False
+
+        def run_jobs(self, repo, run):
+            day_reads.append((repo, run["id"]))
+            clock[0] += budget.BACKFILL_WALL_CLOCK_BUDGET_SECONDS / reads_per_invocation
+            return [job("test", 5, run_id=run["id"], status="completed")]
+
+    progress = []
+    for day in range(2):
+        # Newest first, as the Actions API lists them.
+        windows[alpha] = [_gate_run(1000 + n) for n in reversed(range(20 + 8 * day))]
+        clock[0] = 10_000.0 * (day + 1)
+        day_reads.clear()
+        assert budget.run(API(), [alpha, beta, gamma], NOW) == 0
+        # Bounded: at most one batch is in flight when the budget runs out.
+        assert len(day_reads) < reads_per_invocation + budget.BACKFILL_READ_WORKERS
+        assert len(day_reads) == len(set(day_reads))
+        progress.append(len(saved[alpha]["run_summaries"]))
+
+    assert saved[beta]["status"] == saved[gamma]["status"] == "measured"
+    assert saved[beta]["backfill"] == {"eligible_runs": 1, "pending_runs": 0}
+    # The large repo still advances, stays unknown, and says what is left.
+    assert 0 < progress[0] < progress[1]
+    assert saved[alpha]["status"] == "unknown"
+    assert saved[alpha]["p50"] is None
+    assert saved[alpha]["error"] == budget.BACKFILL_WALL_CLOCK_ERROR
+    assert saved[alpha]["backfill"] == {
+        "eligible_runs": 28,
+        "pending_runs": 28 - progress[1],
+    }
+    assert f"'pending_runs': {28 - progress[1]}" in capsys.readouterr().out
+
+
+def test_unreached_repo_keeps_summaries_and_reports_pending_runs(tmp_path, monkeypatch):
+    """An exhausted budget leaves the row unknown with its coverage gap stated."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(budget, "is_owner_excluded", lambda repo: repo == budget.SOURCE_REPO)
+    monkeypatch.setattr(budget, "reconcile", lambda *_args, **_kwargs: None)
+    clock = [0.0]
+    monkeypatch.setattr(budget.time, "monotonic", lambda: clock[0])
+
+    def gate_runs(api, repo, start, end):
+        clock[0] += budget.BACKFILL_WALL_CLOCK_BUDGET_SECONDS
+        if repo == "stranske/Broken":
+            raise RuntimeError("GitHub API error 404: Not Found")
+        return [_gate_run(1), _gate_run(2)]
+
+    monkeypatch.setattr(budget, "gate_runs", gate_runs)
+    saved = {}
+    monkeypatch.setattr(budget, "load_report", lambda api: ({}, "sha"))
+    monkeypatch.setattr(
+        budget, "publish", lambda report, *, api, sha: saved.update(report) or "sha"
+    )
+    budget.run(FakeGitHub(), [REPO, "stranske/Broken"], NOW)
+    assert saved[REPO]["status"] == "unknown"
+    assert saved[REPO]["backfill"] == {"eligible_runs": 2, "pending_runs": 2}
+    assert saved["stranske/Broken"]["backfill"] is None  # not listed is not zero pending
+
+
+def test_backfill_reads_overlap_and_a_failed_read_keeps_the_rest_of_its_batch(monkeypatch):
+    workers = budget.BACKFILL_READ_WORKERS
+    runs = [_gate_run(n) for n in range(1, 2 * workers + 1)]
+    together = threading.Barrier(workers, timeout=10)  # breaks unless reads overlap
+    reads = []
+
+    class API:
+        def run_jobs(self, repo, run):
+            reads.append(run["id"])
+            together.wait()
+            if run["id"] == 2:
+                raise RuntimeError("GitHub API error 502")
+            return [job("test", 5, run_id=run["id"], status="completed")]
+
+    with pytest.raises(budget.MeasurementStopped, match="502") as exc:
+        budget.measure(REPO, api=API(), now=NOW, runs=runs)
+    assert sorted(reads) == list(range(1, workers + 1))  # no batch after a failure
+    kept = {row["identity"]["id"] for row in exc.value.run_summaries.values()}
+    assert kept == set(range(1, workers + 1)) - {2}
+
+
+def test_read_limit_bounds_one_invocation_and_the_next_one_continues(monkeypatch):
+    runs = [_gate_run(n) for n in range(1, 8)]
+    reads = []
+
+    class API:
+        backfill_reads_left = 6  # not a multiple of the batch size
+
+        def run_jobs(self, repo, run):
+            reads.append(run["id"])
+            return [job("test", 5, run_id=run["id"], status="completed")]
+
+    with pytest.raises(budget.MeasurementStopped) as exc:
+        budget.measure(REPO, api=API(), now=NOW, runs=runs)
+    assert str(exc.value) == budget.BACKFILL_READ_LIMIT_ERROR
+    assert sorted(reads) == [1, 2, 3, 4, 5, 6]
+    row = {"error": str(exc.value)}
+    assert budget._hard_failure_exit([f"{REPO}: measurement unavailable"], {REPO: row}) == 0
+    reads.clear()
+    result = budget.measure(
+        REPO, api=API(), now=NOW, runs=runs, prior_run_summaries=exc.value.run_summaries
+    )
+    assert reads == [7]
+    assert result["sample_count"] == 7
+
+
+def test_read_limit_gives_unread_repos_the_next_turn(monkeypatch):
+    """A repo reached after the read cap was not attempted, so it goes first next time."""
+    monkeypatch.setattr(budget, "is_owner_excluded", lambda repo: repo == budget.SOURCE_REPO)
+    monkeypatch.setattr(budget, "reconcile", lambda *_: None)
+    small, large = "stranske/Small", "stranske/Large"
+    windows = {
+        small: [_gate_run(n) for n in range(1, 5)],
+        large: [_gate_run(n) for n in range(11, 17)],
+    }
+    monkeypatch.setattr(budget, "gate_runs", lambda api, repo, start, end: windows[repo])
+    saved = {}
+    monkeypatch.setattr(budget, "load_report", lambda api: (json.loads(json.dumps(saved)), "sha"))
+    monkeypatch.setattr(
+        budget, "publish", lambda report, *, api, sha: saved.update(report) or "sha"
+    )
+    reads = []
+
+    class API:
+        backfill_deadline = None
+        backfill_halted = False
+
+        def __init__(self):
+            self.backfill_reads_left = 4
+
+        def run_jobs(self, repo, run):
+            reads.append(repo)
+            return [job("test", 5, run_id=run["id"], status="completed")]
+
+    assert budget.run(API(), [small, large], NOW) == 0
+    assert reads == [small] * 4
+    assert saved[small]["status"] == "measured"
+    assert saved[large]["status"] == "unknown"
+    assert saved[large]["error"] == budget.BACKFILL_READ_LIMIT_ERROR
+    assert saved[large]["backfill"] == {"eligible_runs": 6, "pending_runs": 6}
+    assert "backfill_attempted_at" not in saved[large]
+
+    # Small gains fewer runs than Large still owes, yet Large keeps its turn.
+    windows[small] = [*windows[small], _gate_run(5)]
+    reads.clear()
+    assert budget.run(API(), [small, large], NOW + timedelta(minutes=1)) == 0
+    assert reads == [large] * 4
