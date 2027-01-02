@@ -12,7 +12,8 @@ Subcommands:
 
 ``push``
     Push ``HEAD`` to the branch, retrying ordinary failures after syncing. Used by the
-    Claude, Cursor, Gemini and Muse runners.
+    Claude, Cursor, Gemini and Muse runners. With a target PR number, check that it is open
+    immediately before every push and preserve the work if publication is blocked.
 ``sync-fetched``
     Integrate the fetched target, preserving any local merge commits and their resolutions.
 ``split``
@@ -599,11 +600,34 @@ def push_agent_changes(
     *,
     attempts: int = 3,
     sleep_seconds: float = 5.0,
+    pr_number: str = "",
 ) -> int:
     """Publish HEAD; a workflow-permission refusal is never retried as the same push."""
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    token = os.environ.get("PUSH_TOKEN", "")
     split: Split | None = None
     failures = 0
     while True:
+        pr_status = assert_open_target_pr_for_push(repo, pr_number, token)
+        if pr_status:
+            closed = pr_status == EXIT_TARGET_PR_CLOSED
+            reason = "target_pr_closed" if closed else "target_pr_unknown"
+            artifact_dir = _unpushed_artifact_dir()
+            preserve_unpushed_commits(branch, artifact_dir, reason=reason)
+            _write_outputs(commit_sha="", changes_made="false")
+            if not (artifact_dir / "unpushed-commits.bundle").is_file():
+                print(
+                    f"::error::Could not save the blocked commits; blocking={reason} "
+                    "drainable=none",
+                    file=sys.stderr,
+                )
+                return 1
+            print(
+                f"::warning::Publication blocked; blocking={reason} "
+                "drainable=unpushed_commits_artifact",
+                file=sys.stderr,
+            )
+            return 0 if closed else pr_status
         ok, log = push_once(remote, branch)
         if ok:
             sha = _git("rev-parse", "HEAD").stdout.strip()
@@ -1021,6 +1045,7 @@ def _cmd_push(args: argparse.Namespace) -> int:
         Path(args.patch_file),
         attempts=args.attempts,
         sleep_seconds=args.sleep_seconds,
+        pr_number=args.pr_number,
     )
 
 
@@ -1127,7 +1152,7 @@ def assert_open_target_pr_for_push(
     attempts: int = 3,
     delay_ms: int = 2000,
 ) -> int:
-    """Publisher helper: return 0 when open, EXIT_TARGET_PR_CLOSED when closed, 1 when unknown."""
+    """Return 0 with no PR or an open PR, EXIT_TARGET_PR_CLOSED when closed, 79 when unknown."""
     raw = pr_number.strip()
     if not raw.isdigit() or int(raw) <= 0:
         return 0
@@ -1190,6 +1215,13 @@ def _cmd_comment(args: argparse.Namespace) -> int:
     return 0
 
 
+def _unpushed_artifact_dir(override: str = "") -> Path:
+    configured = override or os.environ.get("UNPUSHED_ARTIFACT_DIR")
+    if configured:
+        return Path(configured)
+    return Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()) / UNPUSHED_ARTIFACT_DIR_NAME
+
+
 def _cmd_count_unpushed(args: argparse.Namespace) -> int:
     result = count_unpushed_commits(
         args.remote,
@@ -1219,10 +1251,7 @@ def _cmd_count_unpushed(args: argparse.Namespace) -> int:
             print(result.count)
         return 0
 
-    default_dir = os.environ.get("UNPUSHED_ARTIFACT_DIR") or str(
-        Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()) / UNPUSHED_ARTIFACT_DIR_NAME
-    )
-    artifact_dir = Path(args.artifact_dir or default_dir)
+    artifact_dir = _unpushed_artifact_dir(args.artifact_dir)
     head_desc, commits = preserve_unpushed_commits(args.branch, artifact_dir, reason=result.detail)
     commit_list = "; ".join(commits) if commits else head_desc
     print(
@@ -1258,6 +1287,7 @@ def main(argv: list[str] | None = None) -> int:
     push = sub.choices["push"]
     push.add_argument("--attempts", type=int, default=3)
     push.add_argument("--sleep-seconds", type=float, default=5.0)
+    push.add_argument("--pr-number", default="")
     push.set_defaults(func=_cmd_push)
     sub.add_parser("sync-fetched").set_defaults(func=_cmd_sync_fetched)
     split = sub.choices["split"]
