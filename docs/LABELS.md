@@ -323,7 +323,7 @@ workflow that `tests/workflows/test_issue_author_gate.py` names; the test fails 
 1. Delegates routing to the auto-delegation policy in `.github/scripts/agent_delegation_policy.js`
 2. The policy selects an eligible registered agent using the initial-selection order below, then uses stall/effectiveness signals to decide whether to switch
 3. Used to recover from capacity-stuck PRs: **add** `agent:auto` to the PR (alongside the existing `agent:<name>` label); keepalive uses the available concrete label as the initial seed, then routes subsequent choices through auto-delegation
-4. Selects a runner through the delegation policy; a switch replaces the concrete `agent:<name>` label and adds `agents:tried-<previous>`. If no current agent is recorded, the policy first uses a co-present available concrete `agent:<name>` label, otherwise uses evidence-bearing route weights, and otherwise chooses the default available agent or the first available alternative
+4. Selects a runner through the delegation policy; a switch replaces the concrete `agent:<name>` label and adds `agents:tried-<agent>` for the previous one. If no current agent is recorded, the policy first uses a co-present available concrete `agent:<name>` label, otherwise uses evidence-bearing route weights, and otherwise chooses the default available agent or the first available alternative
 
 **Prerequisites:**
 - When `agent:auto` is present, a co-present concrete `agent:<name>` label seeds the first round's agent, and the delegation policy decides after that; `agent:auto` always wins
