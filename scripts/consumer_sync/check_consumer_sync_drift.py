@@ -600,7 +600,10 @@ def fetch_open_sync_prs(
     while True:
         url = f"https://api.github.com/repos/{repo}/pulls?state=open&per_page=50&page={page}"
         try:
-            response = session.get(url)
+            response = session.get(url, timeout=30)
+            # Retry the same page before declaring coverage unreadable.
+            if response.status_code in {502, 503, 504}:
+                response = session.get(url, timeout=30)
             if response.status_code >= 400:
                 return [], f"{repo}: sync PR lookup failed ({response_failure_reason(response)})"
             batch = response.json()

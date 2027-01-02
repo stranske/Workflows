@@ -349,7 +349,7 @@ def test_post_selection_request_failure_produces_sanitized_report(
             self.headers = {}
             self.call_count = 0
 
-        def get(self, url):
+        def get(self, url, **_kwargs):
             self.call_count += 1
             if failed_request == "repo" and "repos/owner/repo" in url and "/git/trees/" not in url:
                 raise check_consumer_sync_drift.requests.ConnectionError(
@@ -674,7 +674,7 @@ class _Session:
     def __init__(self, responses):
         self.responses = iter(responses)
 
-    def get(self, _url):
+    def get(self, _url, **_kwargs):
         return next(self.responses)
 
 
@@ -1794,7 +1794,8 @@ def test_fetch_open_sync_prs_filters_to_workflows_sync_branches() -> None:
     class Session:
         requested_urls: list[str] = []
 
-        def get(self, url: str) -> Response:
+        def get(self, url: str, *, timeout: int) -> Response:
+            assert timeout == 30
             self.requested_urls.append(url)
             return Response()
 
@@ -2484,7 +2485,7 @@ def test_main_recovers_from_scheduled_repo_access_failure(tmp_path, monkeypatch)
     sha = check_consumer_sync_drift.git_blob_hash(source.read_bytes())
     tree = {"tree": [{"path": target, "type": "blob", "sha": sha}]}
 
-    def get(session, url):
+    def get(session, url, **_kwargs):
         owner, repo, *suffix = url.removeprefix("https://api.github.com/repos/").split("/", 2)
         endpoint = suffix[0] if suffix else ""
         assert f"{owner}/{repo}" in repos
@@ -2511,16 +2512,19 @@ def test_main_recovers_from_scheduled_repo_access_failure(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize(
-    ("remote_text", "tree_error", "sync_pr_page", "expected_exit", "expected_status"),
+    ("remote_text", "tree_error", "pr_lookup_pages", "expected_exit", "expected_status"),
     [
         pytest.param(
-            "# remote header\nname: Example\n", None, None, 0, "converged", id="header-only"
+            "# remote header\nname: Example\n", None, (), 0, "converged", id="header-only"
         ),
-        pytest.param("name: Changed\n", None, None, 1, "drift", id="blocking-drift"),
-        pytest.param("name: Changed\n", None, 1, 0, "covered", id="coverage-on-full-final-page"),
-        pytest.param("name: Changed\n", None, 2, 0, "covered", id="coverage-on-second-page"),
+        pytest.param("name: Changed\n", None, (), 1, "drift", id="blocking-drift"),
+        pytest.param("name: Changed\n", None, (1,), 0, "covered", id="coverage-on-full-final-page"),
+        pytest.param("name: Changed\n", None, (1, 2), 0, "covered", id="coverage-on-second-page"),
         pytest.param(
-            None, "owner/repo: repository tree fetch failed", None, 1, "drift", id="checker-error"
+            "name: Changed\n", None, (1, 2, 2), 0, "covered", id="coverage-after-second-page-retry"
+        ),
+        pytest.param(
+            None, "owner/repo: repository tree fetch failed", (), 1, "drift", id="checker-error"
         ),
     ],
 )
@@ -2529,7 +2533,7 @@ def test_main_distinguishes_blocking_drift_from_comparison_errors(
     monkeypatch,
     remote_text,
     tree_error,
-    sync_pr_page,
+    pr_lookup_pages,
     expected_exit,
     expected_status,
 ) -> None:
@@ -2560,7 +2564,7 @@ def test_main_distinguishes_blocking_drift_from_comparison_errors(
     monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
     pulls_url = "https://api.github.com/repos/owner/repo/pulls?state=open&per_page=50"
     responses = [_Response(payload=[])]
-    if sync_pr_page is not None:
+    if pr_lookup_pages:
         sync_pr = {
             **_sync_pr_item(),
             "number": 1,
@@ -2572,7 +2576,7 @@ def test_main_distinguishes_blocking_drift_from_comparison_errors(
             },
         }
         ordinary_prs = [{"number": number} for number in range(2, 51)]
-        if sync_pr_page == 1:
+        if pr_lookup_pages == (1,):
             responses = [
                 _Response(payload=[*ordinary_prs, sync_pr]),
                 _Response(status_code=503),
@@ -2580,10 +2584,13 @@ def test_main_distinguishes_blocking_drift_from_comparison_errors(
         else:
             responses = [
                 _Response(
-                    payload=ordinary_prs, headers={"Link": f'<{pulls_url}&page=2>; rel="next"'}
+                    payload=[*ordinary_prs, {"number": 51}],
+                    headers={"Link": f'<{pulls_url}&page=2>; rel="next"'},
                 ),
                 _Response(payload=[sync_pr], headers={"Link": f'<{pulls_url}&page=1>; rel="prev"'}),
             ]
+            if pr_lookup_pages == (1, 2, 2):
+                responses.insert(1, _Response(status_code=503))
     session = Mock()
     session.get.side_effect = responses
     monkeypatch.setattr(
@@ -2603,9 +2610,9 @@ def test_main_distinguishes_blocking_drift_from_comparison_errors(
     assert report["status"] == expected_status
     assert report["drift"] == expected_drift
     assert report["errors"] == ([tree_error] if tree_error else [])
-    if sync_pr_page is not None:
+    if pr_lookup_pages:
         assert [call.args[0] for call in session.get.call_args_list] == [
-            f"{pulls_url}&page={page}" for page in range(1, sync_pr_page + 1)
+            f"{pulls_url}&page={page}" for page in pr_lookup_pages
         ]
     outputs = github_output.read_text(encoding="utf-8").splitlines()
     assert ("comparison_complete=true" in outputs) is (tree_error is None)
@@ -2925,9 +2932,13 @@ def test_path_prefix_handles_unknown_and_nested_roots() -> None:
 
 
 @pytest.mark.parametrize("successful_first_page", [False, True], ids=["first-page", "second-page"])
-def test_fetch_open_sync_prs_reports_http_failures(successful_first_page: bool) -> None:
-    failure = _Response(status_code=403, headers={"x-ratelimit-remaining": "0"})
-    responses = [failure]
+@pytest.mark.parametrize("status, reason", [(403, "rate_limited"), (503, "HTTP 503")])
+def test_fetch_open_sync_prs_reports_http_failures(
+    successful_first_page: bool, status: int, reason: str
+) -> None:
+    headers = {"x-ratelimit-remaining": "0"} if status == 403 else {}
+    failure = _Response(status_code=status, headers=headers)
+    responses = [failure] if status == 403 else [failure, failure]
     if successful_first_page:
         first_page = [{"head": {"ref": "sync/workflows-delivery"}}] + [{} for _ in range(49)]
         next_page = "https://api.github.com/repos/owner/repo/pulls?state=open&per_page=50&page=2"
@@ -2937,7 +2948,7 @@ def test_fetch_open_sync_prs_reports_http_failures(successful_first_page: bool) 
 
     prs, error = check_consumer_sync_drift.fetch_open_sync_prs(_Session(responses), "owner/repo")
     assert prs == []
-    assert error == "owner/repo: sync PR lookup failed (rate_limited)"
+    assert error == f"owner/repo: sync PR lookup failed ({reason})"
 
 
 def test_write_summary_markdown_partial_follow_up_and_zero_repo_totals(tmp_path: Path) -> None:
