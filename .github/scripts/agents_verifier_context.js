@@ -275,15 +275,20 @@ function resolveGateDeliberateBreakBindings(acceptanceTexts) {
 async function gateUploadsDeliberateBreakArtifact({ github, core, owner, repo, binding, refs }) {
   const known = refs.filter(ref => isValidSha(ref));
   if (known.length !== refs.length || !github?.rest?.repos?.getContent) return true;
-  const uploads = text => text.split('\n').some(line =>
-    line.match(/^\s*name:\s*(['"]?)([^'"\s]+)\1\s*(?:#.*)?$/)?.[2] === binding.artifact_name);
+  const classifierScript = path.join(
+    WORKFLOWS_REPO_ROOT, 'scripts/verifier/gate_deliberate_break_evidence.py');
+  const classifierArgv = [process.env.PYTHON || 'python3', classifierScript,
+    '--workflow-uploads-artifact', binding.artifact_name];
   for (const ref of new Set(known)) {
     try {
       const { data } = await github.rest.repos.getContent({
         owner, repo, path: binding.workflow_path, ref, request: { timeout: 15000 },
       });
       if (data?.encoding !== 'base64' || typeof data.content !== 'string') return true;
-      if (uploads(Buffer.from(data.content, 'base64').toString('utf8'))) return true;
+      const workflow = Buffer.from(data.content, 'base64').toString('utf8');
+      const uploads = runClassifier(classifierArgv, workflow);
+      if (uploads === true) return true;
+      if (uploads !== false) throw new Error('Unable to classify Gate artifact uploads');
     } catch (error) {
       if (error?.status === 404) continue;
       core?.warning?.(`Gate workflow unreadable at ${ref}: ${error?.message || error}`);

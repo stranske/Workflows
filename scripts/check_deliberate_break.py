@@ -483,16 +483,16 @@ def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | 
         r"\b(?:drop|remove|omit)\s+`[^`]+`\s+from\s+the\s+text\b", break_line, re.IGNORECASE
     )
     if text_mutation:
-        implementation_paths: list[str] = [
+        source_paths: list[str] = [
             path
-            for path in re.findall(r"`(src/[^`:]+\.py)(?::[^`]+)?`", markdown)
-            if _is_repo_relative_path(path)
+            for path in _candidate_paths(markdown)
+            if path.startswith("src/") and path.endswith(".py")
         ]
-        metric_paths = [path for path in implementation_paths if "metric_facts" in path]
+        metric_paths = [path for path in source_paths if "metric_facts" in path]
         if metric_paths:
             return metric_paths[0]
-        if implementation_paths:
-            return implementation_paths[0]
+        if source_paths:
+            return source_paths[0]
 
     ordered_paths: list[str] = []
     for text in (named_line, markdown):
@@ -1161,12 +1161,23 @@ def _pytest_results_from_output(*streams: str | None) -> list[tuple[str, str]]:
     return results
 
 
+def _pytest_selected_nodes(
+    run: subprocess.CompletedProcess[str], selected: str, status: str
+) -> set[str]:
+    """Return the selected pytest nodes that reported ``status``."""
+    return {
+        node
+        for node_status, node in _pytest_results_from_output(run.stdout, run.stderr)
+        if node_status == status and _pytest_node_id_matches_selected(selected, node)
+    }
+
+
 def _pytest_test_was_skipped(run: subprocess.CompletedProcess[str], selected: str) -> bool:
-    results = _pytest_results_from_output(run.stdout, run.stderr)
-    if results:
-        return any(
-            status == "SKIPPED" and _pytest_node_id_matches_selected(selected, node)
-            for status, node in results
+    """Return whether the selected test was skipped and none of its cases passed or failed."""
+    if _pytest_results_from_output(run.stdout, run.stderr):
+        return bool(_pytest_selected_nodes(run, selected, "SKIPPED")) and not (
+            _pytest_selected_nodes(run, selected, "PASSED")
+            or _pytest_selected_nodes(run, selected, "FAILED")
         )
     # Quiet commands can omit node IDs and, with -qq, the final summary.
     output = (run.stdout or "").strip()
@@ -1339,7 +1350,7 @@ def _is_assertion_check(node: ast.AST) -> bool:
 
 
 def _count_direct_body_assertions(node: ast.AST) -> int:
-    """Count assert/raises in a test function body, excluding nested ``def`` bodies."""
+    """Count assert/raises in a test body, excluding nested functions and lambdas."""
 
     if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return 0
@@ -1348,7 +1359,7 @@ def _count_direct_body_assertions(node: ast.AST) -> int:
     while pending:
         child = pending.pop()
         # A nested function may never run, wherever it is defined.
-        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             continue
         count += _is_assertion_check(child)
         pending.extend(ast.iter_child_nodes(child))
@@ -1819,11 +1830,23 @@ def _verify_spec(
             detail=str(exc),
         )
 
-    if is_pytest and _pytest_test_was_skipped(base_run, spec.test_id):
+    # A parametrized test may skip some cases. The proof then needs a case that failed on base
+    # and passed on head; no other combination of cases shows sensitivity to the change.
+    skipped_phase = None
+    if is_pytest:
+        base_failed = _pytest_selected_nodes(base_run, spec.test_id, "FAILED")
+        base_skipped = _pytest_selected_nodes(base_run, spec.test_id, "SKIPPED")
+        head_skipped = _pytest_selected_nodes(head_run, spec.test_id, "SKIPPED")
+        head_passed = _pytest_selected_nodes(head_run, spec.test_id, "PASSED")
+        if _pytest_test_was_skipped(base_run, spec.test_id) or (base_skipped and not base_failed):
+            skipped_phase = "base"
+        elif base_failed and (base_skipped or head_skipped) and not base_failed & head_passed:
+            skipped_phase = "head"
+    if skipped_phase is not None:
         return _json_result(
             VERDICT_BROKEN,
             reason="test-skipped-on-this-runner",
-            phase="base",
+            phase=skipped_phase,
             test_id=spec.test_id,
             base_stdout=base_run.stdout,
             base_stderr=base_run.stderr,

@@ -5,7 +5,7 @@
     "config:recommended",
     "github>stranske/Workflows//renovate-presets/consumer-managed-paths"
   ],
-  "platformAutomerge": true,
+  "platformAutomerge": false,
   "labels": ["dependencies"],
   "timezone": "America/Chicago",
   "schedule": ["on monday"],
@@ -29,6 +29,11 @@
     "managerFilePatterns": ["/(^|/)requirements\\.lock$/"]
   },
   "packageRules": [
+    {
+      "description": "GitHub's native auto-merge waits only for REQUIRED checks, so it is on only where main requires the Gate (stranske/Workflows#7003). Elsewhere it can merge before the Gate starts: Portable-Alpha-Extension-Model#2176 merged 3 seconds after it was opened. With the top-level platformAutomerge: false, Renovate merges by itself, never in the run that opens the PR, and waits for every reported status and check, including the optional pending Gate / gate of agents-gate-pending.yml. Add a repo only once main requires its Gate; remove it before that requirement is dropped",
+      "matchRepositories": ["stranske/Workflows", "stranske/Inv-Man-Intake", "stranske/Travel-Plan-Permission", "stranske/Ready", "stranske/Pension-Data", "stranske/trip-planner", "stranske/Portable-Alpha-Extension-Model"],
+      "platformAutomerge": true
+    },
     {
       "description": "Dev-tool pins are owned by autofix-versions.env + the maint workflows — Renovate must not bump them",
       "matchPackageNames": ["ruff", "black", "mypy", "pytest", "pytest-cov", "pytest-xdist", "coverage", "isort", "docformatter"],

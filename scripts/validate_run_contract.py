@@ -928,6 +928,7 @@ def validate_identity_maps(*, paths: list[Path], schema_dir: Path) -> Report:
         if not isinstance(entity_type, str) or not isinstance(entries, list):
             continue
 
+        intake_publisher = document.get("publisher") == "stranske/Inv-Man-Intake"
         seen_canonical_ids: set[str] = set()
         for idx, entry in enumerate(entries):
             if not isinstance(entry, dict):
@@ -978,10 +979,20 @@ def validate_identity_maps(*, paths: list[Path], schema_dir: Path) -> Report:
                         f"{entry_prefix}canonical_id",
                     )
                 elif expected is None and not key.startswith("unresolved_"):
-                    report.fail(
-                        "manager without CIK or CRD requires an unresolved canonical_id",
-                        f"{entry_prefix}canonical_id",
+                    confidence = entry.get("confidence")
+                    # Intake permits provisional names, but registry keys need matching IDs.
+                    intake_name_anchored = (
+                        intake_publisher
+                        and confidence is not None
+                        and validator.is_type(confidence, "number")
+                        and 0 <= confidence < 1.0
+                        and re.fullmatch(r"(?:cik_[0-9]{10}|crd_[0-9]{1,9})", key) is None
                     )
+                    if not intake_name_anchored:
+                        report.fail(
+                            "manager without CIK or CRD requires an unresolved canonical_id",
+                            f"{entry_prefix}canonical_id",
+                        )
     return report
 
 

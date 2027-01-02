@@ -11,6 +11,7 @@ import hashlib
 import importlib.util
 import json
 import shutil
+import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -1074,8 +1075,23 @@ def _minimal_identity_map_payload() -> dict:
     }
 
 
+@pytest.mark.parametrize(
+    ("publisher", "canonical_id", "confidence", "expected_exit"),
+    [
+        pytest.param("stranske/Workflows", "manager:unresolved_test", 1.0, 0, id="unresolved"),
+        pytest.param("stranske/Inv-Man-Intake", "manager:test_manager", 0.9, 0, id="intake"),
+        pytest.param(
+            "stranske/Inv-Man-Intake", "manager:test_manager", 1.0, 1, id="full-confidence"
+        ),
+        pytest.param("stranske/Workflows", "manager:test_manager", 0.9, 1, id="other-publisher"),
+    ],
+)
 def test_sync_manifest_ships_identity_map_schema_for_default_cli(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path,
+    publisher: str,
+    canonical_id: str,
+    confidence: float,
+    expected_exit: int,
 ) -> None:
     """Consumer sync must bundle identity-map-v1.schema.json for --identity-map without --schema-dir."""
     manifest = yaml.safe_load((ROOT / ".github" / "sync-manifest.yml").read_text(encoding="utf-8"))
@@ -1097,26 +1113,52 @@ def test_sync_manifest_ships_identity_map_schema_for_default_cli(
     assert IDENTITY_MAP_SCHEMA in plan_targets
 
     repo_root = tmp_path / "consumer"
-    scripts_dir = repo_root / "scripts"
-    schema_dir = repo_root / "docs" / "contracts" / "schemas"
-    schema_dir.mkdir(parents=True)
-    scripts_dir.mkdir(parents=True)
-    (scripts_dir / "validate_run_contract.py").write_text(
-        (ROOT / "scripts" / "validate_run_contract.py").read_text(encoding="utf-8"),
-        encoding="utf-8",
-    )
+    validator_path = repo_root / validator_entries[0]["source"]
+    validator_path.parent.mkdir(parents=True)
+    shutil.copyfile(ROOT / validator_entries[0]["source"], validator_path)
     map_path = repo_root / "identity_map.json"
-    map_path.write_text(json.dumps(_minimal_identity_map_payload()), encoding="utf-8")
-    monkeypatch.setattr(vrc, "__file__", str(scripts_dir / "validate_run_contract.py"))
+    payload = _minimal_identity_map_payload()
+    payload["publisher"] = publisher
+    payload["entries"][0].update(canonical_id=canonical_id, confidence=confidence)
+    map_path.write_text(json.dumps(payload), encoding="utf-8")
 
-    with pytest.raises(FileNotFoundError, match="identity-map-v1.schema.json"):
-        vrc.main(["--identity-map", str(map_path)])
-
-    (schema_dir / "identity-map-v1.schema.json").write_text(
-        (ROOT / IDENTITY_MAP_SCHEMA).read_text(encoding="utf-8"),
-        encoding="utf-8",
+    command = [sys.executable, "-I", str(validator_path), "--identity-map", map_path.name]
+    missing_schema = subprocess.run(
+        command, cwd=repo_root, capture_output=True, text=True, check=False
     )
-    assert vrc.main(["--identity-map", str(map_path)]) == 0
+    assert missing_schema.returncode == 1
+    assert "FileNotFoundError" in missing_schema.stderr
+    assert "identity-map-v1.schema.json" in missing_schema.stderr
+
+    schema_path = repo_root / IDENTITY_MAP_SCHEMA
+    schema_path.parent.mkdir(parents=True)
+    shutil.copyfile(ROOT / IDENTITY_MAP_SCHEMA, schema_path)
+    result = subprocess.run(command, cwd=repo_root, capture_output=True, text=True, check=False)
+    assert result.returncode == expected_exit, result.stderr
+    if expected_exit:
+        assert "manager without CIK or CRD requires an unresolved canonical_id" in result.stderr
+        assert "/entries/0/canonical_id" in result.stderr
+
+
+def test_identity_map_intake_fallback_checks_publisher_per_file(tmp_path: Path) -> None:
+    intake_path = tmp_path / "intake.json"
+    other_path = tmp_path / "other.json"
+    payload = _minimal_identity_map_payload()
+    payload["entries"][0].update(canonical_id="manager:test_manager", confidence=0.9)
+    payload["publisher"] = "stranske/Inv-Man-Intake"
+    intake_path.write_text(json.dumps(payload), encoding="utf-8")
+    payload["publisher"] = "stranske/Pension-Data"
+    other_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    report = vrc.validate_identity_maps(paths=[intake_path, other_path], schema_dir=SCHEMA_DIR)
+
+    assert not report.conformant
+    assert [(violation.path, violation.message) for violation in report.violations] == [
+        (
+            f"{other_path}:/entries/0/canonical_id",
+            "manager without CIK or CRD requires an unresolved canonical_id",
+        ),
+    ]
 
 
 def test_main_rejects_ambiguous_or_missing_envelope_arguments() -> None:

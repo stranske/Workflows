@@ -6,6 +6,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.71.6](https://github.com/stranske/Workflows/compare/v1.71.5...v1.71.6) (2027-01-02)
+
+
+### Bug Fixes
+
+* **health-85:** stop one large backlog starving the other repos ([#6921](https://github.com/stranske/Workflows/issues/6921)) ([#7039](https://github.com/stranske/Workflows/issues/7039)) ([5bb511b](https://github.com/stranske/Workflows/commit/5bb511b17a51868bd0b20fc0d05c18d66e10322c))
+
+## [1.71.5](https://github.com/stranske/Workflows/compare/v1.71.4...v1.71.5) (2027-01-02)
+
+
+### Bug Fixes
+
+* **consumer-sync:** judge campaign runs by printed output after the merge ([#7044](https://github.com/stranske/Workflows/issues/7044)) ([f89fb78](https://github.com/stranske/Workflows/commit/f89fb78cec5721746397339e03a3159e9365c97c)), refs [#7042](https://github.com/stranske/Workflows/issues/7042)
+
+## [1.71.4](https://github.com/stranske/Workflows/compare/v1.71.3...v1.71.4) (2027-01-02)
+
+
+### Bug Fixes
+
+* **check_deliberate_break:** accept proofs when only some parametrized cases skip ([#7029](https://github.com/stranske/Workflows/issues/7029)) ([859edc6](https://github.com/stranske/Workflows/commit/859edc637f3b0a2eb02a471003703ee69f947408))
+* **check_deliberate_break:** select text-mutation sources from candidate paths ([#7035](https://github.com/stranske/Workflows/issues/7035)) ([61b955c](https://github.com/stranske/Workflows/commit/61b955c64755f1f56d37529eb801fba7a62ec19a))
+* **gate-pending:** make the merge hold real for Renovate and stop covering a running Gate ([#7027](https://github.com/stranske/Workflows/issues/7027)) ([7965032](https://github.com/stranske/Workflows/commit/7965032521b4d98b42073356b8abfd984e4f9cc4))
+* prevent CI budget backfill starvation and pin job attempts ([#7038](https://github.com/stranske/Workflows/issues/7038)) ([654d8a6](https://github.com/stranske/Workflows/commit/654d8a67c14e59c5bb68e344b8fb781412dfe898))
+
+## [1.71.3](https://github.com/stranske/Workflows/compare/v1.71.2...v1.71.3) (2027-01-02)
+
+
+### Bug Fixes
+
+* finish stranske/Workflows[#6958](https://github.com/stranske/Workflows/issues/6958) (closer repair) ([#7028](https://github.com/stranske/Workflows/issues/7028)) ([6aa54aa](https://github.com/stranske/Workflows/commit/6aa54aaa1b0313aadce6ab15526afbce11d25ede))
+
 ## [1.71.2](https://github.com/stranske/Workflows/compare/v1.71.1...v1.71.2) (2027-01-01)
 
 

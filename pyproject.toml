@@ -139,7 +139,6 @@ ignore = [
 # Byte-aligned with stranske/trip-planner if/else (Maint 68 #6878); consumers without
 # [tool.ruff] do not select SIM, so this waiver is Workflows selftest-only.
 "tools/resolve_mypy_pin.py" = ["SIM108"]
-"scripts/ledger_validate.py" = ["B007"]
 
 [tool.ruff.lint.isort]
 # Treat scripts.* and tools.* as third-party so import ordering matches consumer

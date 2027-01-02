@@ -3303,6 +3303,154 @@ def test_identity_map_validator_accepts_map_without_resolved(tmp_path: Path) -> 
     assert mod.main(["--identity-map", str(path), "--schema-dir", str(SCHEMA_DIR)]) == 0
 
 
+@pytest.mark.parametrize(
+    ("publisher", "confidence", "entry_overrides", "error_fields"),
+    [
+        pytest.param("stranske/Inv-Man-Intake", 0.9, {}, (), id="intake-fallback"),
+        pytest.param(
+            "stranske/Inv-Man-Intake",
+            0.9,
+            {"canonical_id": "manager:cik_0001067983"},
+            ("canonical_id",),
+            id="cik-key-without-registry-id",
+        ),
+        pytest.param(
+            "stranske/Inv-Man-Intake",
+            0.9,
+            {"canonical_id": "manager:crd_105958"},
+            ("canonical_id",),
+            id="crd-key-without-registry-id",
+        ),
+        pytest.param(
+            "stranske/Inv-Man-Intake",
+            0.9,
+            {"canonical_id": "manager:crd_advisors"},
+            (),
+            id="name-starting-with-crd",
+        ),
+        pytest.param(
+            "stranske/Inv-Man-Intake",
+            0.9,
+            {"registry_ids": {"sec_file_number": "801-12345", "lei": "5493001KJTIIGC8Y1R12"}},
+            (),
+            id="registry-ids-without-cik-or-crd",
+        ),
+        pytest.param("stranske/Inv-Man-Intake", 0, {}, (), id="zero-confidence"),
+        pytest.param(
+            "stranske/Inv-Man-Intake", 0.9999999999999999, {}, (), id="just-below-full-confidence"
+        ),
+        pytest.param("stranske/Inv-Man-Intake", 1.0, {}, ("canonical_id",), id="full-confidence"),
+        pytest.param("stranske/Pension-Data", 0.9, {}, ("canonical_id",), id="other-publisher"),
+        pytest.param("example/Inv-Man-Intake", 0.9, {}, ("canonical_id",), id="intake-fork"),
+        pytest.param(
+            "stranske/Inv-Man-Intake", "0.9", {}, ("confidence", "canonical_id"), id="non-numeric"
+        ),
+        pytest.param(
+            "stranske/Inv-Man-Intake", False, {}, ("confidence", "canonical_id"), id="boolean"
+        ),
+        pytest.param(
+            "stranske/Inv-Man-Intake", -0.1, {}, ("confidence", "canonical_id"), id="negative"
+        ),
+        pytest.param("stranske/Inv-Man-Intake", float("nan"), {}, ("canonical_id",), id="nan"),
+        pytest.param(
+            "stranske/Inv-Man-Intake",
+            10**400,
+            {},
+            ("confidence", "canonical_id"),
+            id="oversized-integer",
+        ),
+        pytest.param(
+            "stranske/Inv-Man-Intake", 0.9, {"resolved": False}, ("resolved",), id="resolved-flag"
+        ),
+        pytest.param(
+            "stranske/Inv-Man-Intake",
+            0.9,
+            {"registry_ids": {"cik": "0001067983"}},
+            ("canonical_id",),
+            id="cik-takes-precedence",
+        ),
+        pytest.param(
+            "stranske/Inv-Man-Intake",
+            0.9,
+            {"registry_ids": {"crd": "105958"}},
+            ("canonical_id",),
+            id="crd-takes-precedence",
+        ),
+    ],
+)
+def test_identity_map_intake_name_anchored_manager(
+    tmp_path: Path,
+    publisher: str,
+    confidence: object,
+    entry_overrides: dict[str, object],
+    error_fields: tuple[str, ...],
+) -> None:
+    mod = _import_validator()
+    path = tmp_path / "identity_map.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": "identity-map/v1",
+                "entity_type": "manager",
+                "publisher": publisher,
+                "published_at": "2024-06-30T12:00:00Z",
+                "entries": [
+                    {
+                        "canonical_id": "manager:summit_arc_advisors",
+                        "aliases": ["Summit Arc Advisors LLC"],
+                        "native_keys": {"name": "Summit Arc Advisors LLC"},
+                        "confidence": confidence,
+                        **entry_overrides,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    report = mod.validate_identity_maps(paths=[path], schema_dir=SCHEMA_DIR)
+
+    expected_paths = {f"{path}:/entries/0/{field}" for field in error_fields}
+    assert {v.path for v in report.violations} == expected_paths
+    assert report.conformant == (not expected_paths)
+
+
+def test_identity_map_intake_fallback_checks_confidence_per_entry(tmp_path: Path) -> None:
+    path = tmp_path / "identity_map.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": "identity-map/v1",
+                "entity_type": "manager",
+                "publisher": "stranske/Inv-Man-Intake",
+                "published_at": "2024-06-30T12:00:00Z",
+                "entries": [
+                    {
+                        "canonical_id": "manager:summit_arc_advisors",
+                        "aliases": ["Summit Arc Advisors LLC"],
+                        "native_keys": {},
+                        "confidence": 0.9,
+                    },
+                    {
+                        "canonical_id": "manager:cedar_ridge_advisors",
+                        "aliases": ["Cedar Ridge Advisors LLC"],
+                        "native_keys": {},
+                        "confidence": 1.0,
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    report = _import_validator().validate_identity_maps(paths=[path], schema_dir=SCHEMA_DIR)
+
+    assert not report.conformant
+    assert [violation.path for violation in report.violations] == [
+        f"{path}:/entries/1/canonical_id"
+    ]
+
+
 def test_standalone_validators_and_evidence_paths_fail_closed_on_unreadable_inputs(
     tmp_path: Path,
 ) -> None:
