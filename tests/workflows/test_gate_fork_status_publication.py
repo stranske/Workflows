@@ -44,6 +44,7 @@ def _publish_scenario(
     bound_state: str | None = None,
     hidden_by_placeholder=False,
     summary_name="summary",
+    summary_conclusion="success",
     base_ref="main",
     status_read_drift=None,
     publisher_attempt="2",
@@ -119,6 +120,7 @@ let currentRun = scenario.finalRun;
 let currentPr = scenario.pr;
 const writes = [];
 const prReads = [];
+const jobReads = [];
 const receipts = [];
 const endpoint = value => async () => ({{data: value}});
 const github = {{
@@ -127,8 +129,13 @@ const github = {{
     actions: {{
       getWorkflowRun: async () => ({{data: runReads++ === 0 ? scenario.initialRun : currentRun}}),
       getWorkflow: endpoint({{id: 7, path: '.github/workflows/pr-00-gate.yml'}}),
-      listJobsForWorkflowRunAttempt: endpoint([{{name: {json.dumps(summary_name)}, status: 'completed', conclusion: 'success'}},
-        ...{json.dumps(list(extra_jobs))}]),
+      listJobsForWorkflowRunAttempt: async ({{run_id, attempt_number}}) => {{
+        jobReads.push([run_id, attempt_number]);
+        return {{data: [
+          {{name: {json.dumps(summary_name)}, status: 'completed', conclusion: {json.dumps(summary_conclusion)}}},
+          ...{json.dumps(list(extra_jobs))},
+        ]}};
+      }},
       listWorkflowRuns: async () => ({{data: statusRead && scenario.statusReadDrift === 'newer-run'
         ? [scenario.initialRun, {{...scenario.initialRun, id: 10, run_number: 6}}]
         : [scenario.initialRun]}}),
@@ -165,7 +172,7 @@ const core = {{info: text => {{if (text.startsWith('GATE_FORK_STATUS_RECEIPT='))
         payload: {{workflow_run: {{id: 9}}, repository: {{id: 1, default_branch: 'main'}}}},
       }},
     }});
-    process.stdout.write(JSON.stringify({{result, writes, receipts, prReads}}));
+    process.stdout.write(JSON.stringify({{result, writes, receipts, prReads, jobReads}}));
   }} catch (error) {{
     process.stdout.write(JSON.stringify({{error: error.message, writes}}));
   }}
@@ -388,12 +395,14 @@ def test_a_status_from_an_earlier_attempt_does_not_stand_for_the_rerun(
         publisher_script=publisher_script,
         same_repo=same_repo,
         bound_state=previous_verdict,
+        summary_conclusion=verdict,
         run_fields=rerun,
         status_created_at="2027-01-01T00:59:59Z",
         publisher_attempt="3",
     )
-    assert [(write["state"], write["target_url"]) for write in before["writes"]] == [
-        (verdict, "https://example.test/runs/9")
+    assert before["jobReads"] == [[9, 2]], before
+    assert [(write["sha"], write["state"], write["target_url"]) for write in before["writes"]] == [
+        ("abc", verdict, "https://example.test/runs/9")
     ], before
     assert before["receipts"] == [
         {
@@ -413,6 +422,7 @@ def test_a_status_from_an_earlier_attempt_does_not_stand_for_the_rerun(
         publisher_script=publisher_script,
         same_repo=same_repo,
         bound_state=verdict,
+        summary_conclusion=verdict,
         run_fields=rerun,
         # GitHub can report the run start and the status creation in the same second.
         status_created_at=rerun["run_started_at"],
