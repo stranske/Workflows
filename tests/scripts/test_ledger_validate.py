@@ -1,5 +1,6 @@
 import importlib
 import json
+import shutil
 import subprocess
 import sys
 import types
@@ -907,30 +908,53 @@ def test_main_reports_no_ledgers(tmp_path: Path, monkeypatch, capsys) -> None:
     assert "No ledger files found." in capsys.readouterr().out
 
 
-def test_main_prints_errors_to_stderr(tmp_path: Path, monkeypatch, capsys) -> None:
-    ledger_validate = _load_module(monkeypatch, tmp_path)
-    ledger_path = tmp_path / "ledger.yml"
-    ledger_path.write_text(
-        yaml.safe_dump(
-            {
-                "version": 1,
-                "issue": "nope",
-                "base": "main",
-                "branch": "feature",
-                "tasks": [
-                    {"id": "task-1", "title": "Ok", "status": "todo"},
-                ],
-            }
-        ),
+@pytest.mark.parametrize("discover", [False, True], ids=["explicit-paths", "gate-discovery"])
+def test_cli_prints_errors_to_stderr_in_ledger_order(tmp_path: Path, discover: bool) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    source_scripts = Path(__file__).resolve().parents[2] / "scripts"
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir()
+    for name in ("ledger_validate.py", "belt_ledger_completion.py"):
+        shutil.copyfile(source_scripts / name, scripts_dir / name)
+
+    ledger_dir = tmp_path / ".agents"
+    ledger_dir.mkdir()
+    first_ledger = ledger_dir / "issue-3-ledger.yml"
+    first_ledger.write_text(
+        "version: 0\nissue: invalid\nbase: main\nbranch: feature\ntasks: []\n",
         encoding="utf-8",
     )
+    valid_ledger = ledger_dir / "issue-2-ledger.yml"
+    valid_ledger.write_text(
+        "version: 1\nissue: 2\nbase: main\nbranch: feature\n"
+        "tasks: [{id: task-1, title: Check ledger, status: todo}]\n",
+        encoding="utf-8",
+    )
+    second_ledger = ledger_dir / "issue-1-ledger.yml"
+    second_ledger.write_text("[]\n", encoding="utf-8")
 
-    monkeypatch.setattr(ledger_validate, "find_ledgers", lambda paths: [ledger_path])
+    # Explicit paths retain their first occurrence. Gate discovers paths in sorted order.
+    explicit_paths = [first_ledger, valid_ledger, second_ledger, first_ledger]
+    paths = [] if discover else [str(path) for path in explicit_paths]
+    result = subprocess.run(
+        [sys.executable, "scripts/ledger_validate.py", *paths],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
-    exit_code = ledger_validate.main([])
-
-    assert exit_code == 1
-    assert "issue must be an integer" in capsys.readouterr().err
+    assert result.returncode == 1
+    assert result.stdout == ""
+    first_errors = (
+        f"{first_ledger}: version must be 1\n"
+        f"{first_ledger}: issue must be an integer\n"
+        f"{first_ledger}: tasks must be a non-empty list\n"
+    )
+    second_errors = f"{second_ledger}: top-level document must be a mapping\n"
+    assert result.stderr == (
+        second_errors + first_errors if discover else first_errors + second_errors
+    )
 
 
 def test_main_json_output_includes_errors(tmp_path: Path, monkeypatch, capsys) -> None:

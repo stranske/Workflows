@@ -102,7 +102,12 @@ def _seed_maint68_workflows(repo: Path) -> None:
 
 
 def _run_maint68_copy(
-    tmp_path: Path, plan: dict, *, repo: str = "stranske/Example", plan_scope: str = "full"
+    tmp_path: Path,
+    plan: dict,
+    *,
+    repo: str = "stranske/Example",
+    plan_scope: str = "full",
+    dry_run: bool = False,
 ) -> Path:
     root = Path(__file__).resolve().parents[2]
     (tmp_path / "manifest.json").write_text(json.dumps(plan), encoding="utf-8")
@@ -118,7 +123,7 @@ def _run_maint68_copy(
             **os.environ,
             "CURRENT_REPO": repo,
             "GITHUB_REPOSITORY": "stranske/Workflows",
-            "DRY_RUN": "false",
+            "DRY_RUN": str(dry_run).lower(),
             "FORCE": "false",
             "PLAN_SCOPE": plan_scope,
             "GITHUB_OUTPUT": str(output),
@@ -183,6 +188,107 @@ def test_maint_68_copy_step_keeps_product_edit(tmp_path: Path, via_directory: bo
     synced = synced_path.read_text(encoding="utf-8")
     assert "A discrepancy ID is compact JSON of fact_key" in synced
     assert "Each manifest names its source commit." in synced
+
+
+@pytest.mark.parametrize("consumer_version", ["reported-edit", "previous-copy", "workflows-copy"])
+def test_maint_68_dry_run_trip_planner_ledger_b007_edit(
+    tmp_path: Path, consumer_version: str
+) -> None:
+    root = Path(__file__).resolve().parents[2]
+    consumer_repo = "stranske/trip-planner"
+    source = "scripts/ledger_validate.py"
+    workflows_text = (root / source).read_text(encoding="utf-8")
+    old_loop = "for ledger_key, problems in results.items():"
+    previous_text = workflows_text.replace(
+        "for problems in results.values():", f"{old_loop}  # noqa: B007", 1
+    )
+    product_text = previous_text.replace(f"{old_loop}  # noqa: B007", old_loop, 1)
+    repo = _workflows_repo(
+        tmp_path, source, versions=(previous_text, workflows_text), seed_maint68=True
+    )
+    consumer = tmp_path / "consumer"
+    target = consumer / source
+    target.parent.mkdir(parents=True)
+    versions = {
+        "reported-edit": product_text,
+        "previous-copy": previous_text,
+        "workflows-copy": workflows_text,
+    }
+    target.write_text(versions[consumer_version], encoding="utf-8")
+    _git(consumer, "init", "-q", "-b", "main")
+    _git(consumer, "config", "user.name", "test")
+    _git(consumer, "config", "user.email", "test@example.invalid")
+    _git(consumer, "add", source)
+    _git(consumer, "commit", "-qm", "product edit")
+
+    base, head, changed_paths = changed_paths_for_range(repo, "HEAD^", "HEAD")
+    plan, scope = select_plan(
+        compile_manifest(root / ".github/sync-manifest.yml").to_plan(),
+        mode="source-delta",
+        changed_paths=changed_paths,
+        base_sha=base,
+        source_commit=head,
+    )
+    assert scope["selected_targets"] == [source]
+    _run_maint68_copy(tmp_path, plan, repo=consumer_repo, plan_scope="source-delta", dry_run=True)
+
+    result = json.loads((tmp_path / "product_edits.json").read_text(encoding="utf-8"))
+    assert result["product_edit_checked"] == [source]
+    assert result["product_edit_unknown"] == []
+    if consumer_version == "reported-edit":
+        (edit,) = result["product_edits"]
+        assert (edit["source"], edit["target"], edit["action"]) == (
+            source,
+            source,
+            dpe.ACTION_UNCHANGED,
+        )
+    else:
+        assert result["product_edits"] == []
+    expects_copy = consumer_version == "previous-copy"
+    assert (tmp_path / "github_output").read_text(encoding="utf-8").splitlines() == [
+        f"changes_count={int(expects_copy)}",
+        f"has_changes={str(expects_copy).lower()}",
+    ]
+    assert _git(consumer, "status", "--porcelain") == ""
+
+    issue = {
+        "number": 6925,
+        "title": dpe.ISSUE_TITLE_PREFIX + source,
+        "body": dpe.render_issue_body(
+            source,
+            [
+                {
+                    "repo": consumer_repo,
+                    "target": source,
+                    "action": dpe.ACTION_UNCHANGED,
+                    "upstream_diff": dpe.upstream_diff(previous_text, product_text, source),
+                }
+            ],
+        ),
+    }
+    issue_plan = dpe.plan_upstream_issues([{"repo": consumer_repo, **result}], [issue])
+    closed_issue_plan = {"upsert": [], "close": [{"source": source, "number": 6925}]}
+    if consumer_version == "reported-edit":
+        assert issue_plan["close"] == []
+        (updated_issue,) = issue_plan["upsert"]
+        assert updated_issue["number"] == issue["number"]
+
+        # Replay the next sync after the receiver adopts the canonical script.
+        target.write_text(workflows_text, encoding="utf-8")
+        _git(consumer, "commit", "-qam", "adopt Workflows ledger validator")
+        _run_maint68_copy(
+            tmp_path, plan, repo=consumer_repo, plan_scope="source-delta", dry_run=True
+        )
+
+        aligned = json.loads((tmp_path / "product_edits.json").read_text(encoding="utf-8"))
+        assert aligned["product_edit_checked"] == [source]
+        assert aligned["product_edits"] == aligned["product_edit_unknown"] == []
+        assert (
+            dpe.plan_upstream_issues([{"repo": consumer_repo, **aligned}], [updated_issue])
+            == closed_issue_plan
+        )
+    else:
+        assert issue_plan == closed_issue_plan
 
 
 def test_product_edit_survives_template_copy(tmp_path: Path) -> None:
