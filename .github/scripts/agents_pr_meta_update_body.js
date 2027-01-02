@@ -1357,6 +1357,44 @@ async function resolveSourceContextRepairComment({
   return true;
 }
 
+// Regions where GitHub does not read closing keywords: fenced code, HTML comments
+// and inline code. An inline span cannot run across a blank line or a new list
+// item, heading or quote, so a stray backtick cannot hide a later directive.
+const NON_CLOSING_MARKDOWN = [
+  '^ {0,3}(?<fence>`{3,}(?=[^`\\n]*$)|~{3,})[^\\n]*(?:\\n(?! {0,3}\\k<fence>[`~]*[ \\t]*\\r?$)[^\\n]*)*(?:\\n[^\\n]*)?',
+  '<!--[\\s\\S]*?-->',
+  '(?<!`)(?<ticks>`+)(?!`)(?:(?!\\n[ \\t]*(?:\\r?\\n|[-*+>#]|\\d+[.)]))[\\s\\S])*?(?<!`)\\k<ticks>(?!`)',
+].join('|');
+const ISSUE_REFERENCE = '(?:(?:[\\w.-]+\\/[\\w.-]+)?#|GH-)\\d+\\b';
+// GitHub ignores negation ("do not close #1" closes #1) and honours linked
+// references ("closes [#1](url)"), so both count as directives here.
+const CLOSING_DIRECTIVE = '(?<![A-Za-z0-9])(?<verb>(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[*_: \\t]+)'
+  + `(?:\\[(?<linked>${ISSUE_REFERENCE})\\]\\([^)\\s]*\\)|(?<plain>${ISSUE_REFERENCE})`
+  + '|(?<url>https?:\\/\\/github\\.com\\/[\\w.-]+\\/[\\w.-]+\\/issues\\/\\d+(?![\\w/#?-])))';
+
+/**
+ * Put the issue reference of each closing directive in a code span, which GitHub
+ * does not link or close. With `target`, only directives for that issue change.
+ */
+function neutralizeClosingDirectives(text, target = null) {
+  const pattern = new RegExp(`${NON_CLOSING_MARKDOWN}|${CLOSING_DIRECTIVE}`, 'gim');
+  return String(text || '').replace(pattern, (...args) => {
+    const { verb, linked, plain, url } = args.at(-1);
+    if (!verb) {
+      return args[0];
+    }
+    const reference = linked || plain || url;
+    if (target) {
+      const [, slug, number] = reference.match(/^(?:https?:\/\/github\.com\/)?(?:([\w.-]+\/[\w.-]+?)(?:#|\/issues\/)|#|GH-)(\d+)$/i);
+      const targetSlug = `${target.owner}/${target.repo}`.toLowerCase();
+      if (Number(number) !== target.issueNumber || (slug && slug.toLowerCase() !== targetSlug)) {
+        return args[0];
+      }
+    }
+    return `${verb}\`${reference}\``;
+  });
+}
+
 function buildPreamble(sections) {
   const lines = ['<!-- pr-preamble:start -->'];
   
@@ -1423,16 +1461,22 @@ function buildStatusBlock({scope, contextSection, tasks, acceptance, headSha, wo
   } else if (existingStates.size > 0 && core) {
     core.info(`Preserving ${existingStates.size} checked item(s) from existing status summary`);
   }
+  // Checkbox state is keyed by task text. Older bodies and agent comments carry the
+  // original wording, so key it by the neutralized wording as well.
+  for (const key of [...mergedStates.keys()]) {
+    mergedStates.set(neutralizeClosingDirectives(key), true);
+  }
 
   statusLines.push('#### Scope');
   // Scope is informational, not actionable - don't force checkbox format
   // Use italicized placeholder if missing, otherwise preserve original scope text
   let scopeFormatted = scope ? scope.trim() : '_Scope section missing from source issue._';
-  statusLines.push(scopeFormatted);
+  // Copied issue text must not close anything; only the preamble may.
+  statusLines.push(neutralizeClosingDirectives(scopeFormatted));
   statusLines.push('');
 
   if (contextBlock) {
-    statusLines.push(contextBlock);
+    statusLines.push(neutralizeClosingDirectives(contextBlock));
     statusLines.push('');
   }
 
@@ -1441,7 +1485,7 @@ function buildStatusBlock({scope, contextSection, tasks, acceptance, headSha, wo
   let tasksFormatted = tasksNormalized
     ? ensureChecklist(tasksNormalized)
     : fallbackChecklist('Tasks section missing from source issue.');
-  tasksFormatted = mergeCheckboxStates(tasksFormatted, mergedStates);
+  tasksFormatted = mergeCheckboxStates(neutralizeClosingDirectives(tasksFormatted), mergedStates);
   statusLines.push(tasksFormatted);
   statusLines.push('');
 
@@ -1450,7 +1494,7 @@ function buildStatusBlock({scope, contextSection, tasks, acceptance, headSha, wo
   let acceptanceFormatted = acceptanceNormalized
     ? ensureChecklist(acceptanceNormalized)
     : fallbackChecklist('Acceptance criteria section missing from source issue.');
-  acceptanceFormatted = mergeCheckboxStates(acceptanceFormatted, mergedStates);
+  acceptanceFormatted = mergeCheckboxStates(neutralizeClosingDirectives(acceptanceFormatted), mergedStates);
   statusLines.push(acceptanceFormatted);
   statusLines.push('');
 
@@ -1964,6 +2008,12 @@ async function run({github: rawGithub, context, core, inputs}) {
     }
   }
 
+  // GitHub reads the whole body, so a held issue must not be closed from any part of
+  // it. Once the evidence is complete, the preamble supplies the closing keyword.
+  if (runnerWorkflowClosureAllowed === false) {
+    newBody = neutralizeClosingDirectives(newBody, { issueNumber, owner, repo });
+  }
+
   if (newBody !== (pr.body || '')) {
     await withRetries(
       () => github.rest.pulls.update({
@@ -2016,6 +2066,7 @@ module.exports = {
   collectStatusWorkflowRuns,
   buildContextBlock,
   buildPreamble,
+  neutralizeClosingDirectives,
   fetchRunnerWorkflowPreambleClosureAllowed,
   isRunnerWorkflowTrackingIssue,
   RUNNER_WORKFLOW_TRACKING_ISSUE,
