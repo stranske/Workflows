@@ -2927,3 +2927,335 @@ def test_maint_68_upstream_issue_step_surfaces_actual_failure_and_nonzero_exit(
     summary_text = summary_file.read_text(encoding="utf-8")
     assert "Could not load pending_upstream_issue_upserts.json" in summary_text
     assert "API call refused" not in summary_text
+
+
+@pytest.mark.parametrize("later_action", [dpe.ACTION_KEPT, dpe.ACTION_MERGED])
+def test_later_edit_from_same_consumer_preserves_earlier_replaced_patch(
+    later_action: str,
+) -> None:
+    """Finding 1 (#6902): a newer edit from the same consumer must not erase a replaced patch."""
+    source = ".github/scripts/x.js"
+    consumer = "stranske/A"
+    original_diff = "--- a/x.js\n+++ b/x.js\n@@ -1 +1 @@\n-old\n+original-replaced-patch\n"
+    later_diff = "--- a/x.js\n+++ b/x.js\n@@ -1 +1 @@\n-old\n+later-product-edit\n"
+
+    ack_comment = dpe.render_replacement_ack_comment(source, consumer, original_diff)
+    assert "original-replaced-patch" in ack_comment
+
+    initial_body = dpe.render_issue_body(
+        source,
+        [
+            {
+                "repo": consumer,
+                "target": source,
+                "action": dpe.ACTION_REPLACED,
+                "last_product_commit": "commit-orig",
+                "upstream_diff": original_diff,
+            }
+        ],
+    )
+    issue = {
+        "number": 91,
+        "title": dpe.ISSUE_TITLE_PREFIX + source,
+        "body": initial_body,
+        "comments": [{"body": ack_comment}],
+    }
+
+    # Same consumer later introduces a different edit to the same file.
+    later_results = [
+        {
+            "repo": consumer,
+            "product_edits": [
+                {
+                    "source": source,
+                    "target": source,
+                    "action": later_action,
+                    "last_product_commit": "commit-later",
+                    "upstream_diff": later_diff,
+                }
+            ],
+            "product_edit_checked": [source],
+        }
+    ]
+    plan_after_later = dpe.plan_upstream_issues(later_results, [issue])
+    assert plan_after_later["close"] == []
+    assert len(plan_after_later["upsert"]) == 1
+    updated_body = plan_after_later["upsert"][0]["body"]
+    assert "original-replaced-patch" in updated_body
+    assert "later-product-edit" in updated_body
+    assert "commit-orig" in updated_body
+    assert "commit-later" in updated_body
+
+    updated_issue = {**issue, "body": updated_body}
+    # The newer edit is still recognized for conflict lookup alongside the replaced patch.
+    lookup = dpe.UpstreamIssueLookup(entries=[updated_issue])
+    matched_issue, reason = dpe._recorded_issue_for_conflict(lookup, source, consumer, later_diff)
+    assert matched_issue is not None, reason
+    assert matched_issue["number"] == 91
+
+    # When the newer edit later clears, the issue must NOT close and must still keep original_diff.
+    cleared_results = [
+        {
+            "repo": consumer,
+            "product_edits": [],
+            "product_edit_checked": [source],
+        }
+    ]
+    plan_after_clear = dpe.plan_upstream_issues(cleared_results, [updated_issue])
+    assert plan_after_clear["close"] == []
+    assert len(plan_after_clear["upsert"]) == 1
+    remaining_body = plan_after_clear["upsert"][0]["body"]
+    assert "original-replaced-patch" in remaining_body
+    assert "later-product-edit" not in remaining_body
+
+    # A subsequent cleared sync against the remaining replaced-only body is a no-op.
+    stable_issue = {**issue, "body": remaining_body}
+    plan_stable = dpe.plan_upstream_issues(cleared_results, [stable_issue])
+    assert plan_stable == {"upsert": [], "close": []}
+
+
+def test_run_upstream_issues_preserves_ack_only_replaced_patch_on_later_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When body still shows kept but ack comment recorded replacement, a later edit keeps it."""
+    source = ".github/scripts/x.js"
+    consumer = "stranske/A"
+    original_diff = "+ original-replaced-via-ack\n"
+    later_diff = "+ second-consumer-edit\n"
+
+    stored_issue = {
+        "number": 92,
+        "title": dpe.ISSUE_TITLE_PREFIX + source,
+        "body": dpe.render_issue_body(
+            source,
+            [
+                {
+                    "repo": consumer,
+                    "target": source,
+                    "action": dpe.ACTION_KEPT,
+                    "last_product_commit": "commit-orig",
+                    "upstream_diff": original_diff,
+                }
+            ],
+        ),
+        "labels": [{"name": "priority:normal"}],
+    }
+    stored_comments = [
+        {"body": dpe.render_replacement_ack_comment(source, consumer, original_diff)}
+    ]
+    closed_numbers: list[str] = []
+
+    def fake_gh(*args: str, input_text: str | None = None) -> str:
+        if args[:2] == ("issue", "list"):
+            return json.dumps([dict(stored_issue)])
+        if args[:3] == ("issue", "view", "92"):
+            return json.dumps({"comments": list(stored_comments)})
+        if args[:3] == ("issue", "edit", "92") and "--body-file" in args:
+            assert input_text is not None
+            stored_issue["body"] = input_text
+            return ""
+        if args[:2] == ("issue", "close"):
+            closed_numbers.append(args[2])
+            return ""
+        return ""
+
+    monkeypatch.setattr(dpe, "_gh", fake_gh)
+
+    run1 = tmp_path / "run1"
+    run1.mkdir()
+    (run1 / "a.json").write_text(
+        json.dumps(
+            {
+                "repo": consumer,
+                "product_edits": [
+                    {
+                        "source": source,
+                        "target": source,
+                        "action": dpe.ACTION_KEPT,
+                        "last_product_commit": "commit-later",
+                        "upstream_diff": later_diff,
+                    }
+                ],
+                "product_edit_checked": [source],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert dpe.run_upstream_issues(run1, "stranske/Workflows", False, "") == 0
+    assert "original-replaced-via-ack" in stored_issue["body"]
+    assert "second-consumer-edit" in stored_issue["body"]
+
+    # Now the second edit clears in a fresh results dir; the issue must stay open.
+    run2 = tmp_path / "run2"
+    run2.mkdir()
+    (run2 / "a.json").write_text(
+        json.dumps(
+            {
+                "repo": consumer,
+                "product_edits": [],
+                "product_edit_checked": [source],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert dpe.run_upstream_issues(run2, "stranske/Workflows", False, "") == 0
+    assert closed_numbers == []
+    assert "original-replaced-via-ack" in stored_issue["body"]
+    assert "second-consumer-edit" not in stored_issue["body"]
+
+
+def test_replacing_second_edit_from_same_consumer_preserves_both_replaced_patches() -> None:
+    """When a consumer's second edit is later replaced too, both replaced patches remain."""
+    source = ".github/scripts/x.js"
+    consumer = "stranske/A"
+    diff_one = "+ first-replaced-patch\n"
+    diff_two = "+ second-replaced-patch\n"
+
+    issue_body = dpe.render_issue_body(
+        source,
+        [
+            {
+                "repo": consumer,
+                "target": source,
+                "action": dpe.ACTION_REPLACED,
+                "last_product_commit": "c1",
+                "upstream_diff": diff_one,
+            },
+            {
+                "repo": consumer,
+                "target": source,
+                "action": dpe.ACTION_KEPT,
+                "last_product_commit": "c2",
+                "upstream_diff": diff_two,
+            },
+        ],
+    )
+    issue = {
+        "number": 93,
+        "title": dpe.ISSUE_TITLE_PREFIX + source,
+        "body": issue_body,
+        "comments": [
+            {"body": dpe.render_replacement_ack_comment(source, consumer, diff_one)},
+            {"body": dpe.render_replacement_ack_comment(source, consumer, diff_two)},
+        ],
+    }
+
+    replaced_second = [
+        {
+            "repo": consumer,
+            "product_edits": [
+                {
+                    "source": source,
+                    "target": source,
+                    "action": dpe.ACTION_REPLACED,
+                    "last_product_commit": "c2",
+                    "upstream_diff": diff_two,
+                }
+            ],
+            "product_edit_checked": [source],
+        }
+    ]
+    plan = dpe.plan_upstream_issues(replaced_second, [issue])
+    assert plan["close"] == []
+    assert len(plan["upsert"]) == 1
+    body = plan["upsert"][0]["body"]
+    assert "first-replaced-patch" in body
+    assert "second-replaced-patch" in body
+    meta = dpe._issue_meta({"body": body})
+    assert meta is not None
+    assert len(meta["entries"]) == 2
+    assert {entry["action"] for entry in meta["entries"]} == {dpe.ACTION_REPLACED}
+
+
+@pytest.mark.parametrize(
+    "import_stmt",
+    ["import pkg.helper\n", "from pkg import helper\n"],
+    ids=["import_pkg_helper", "from_pkg_import_helper"],
+)
+def test_absolute_import_not_shadowed_by_incidental_sibling_package_init(
+    tmp_path: Path, import_stmt: str
+) -> None:
+    """Finding 2 (#6902): incidental scripts/pkg/__init__.py must not hide root pkg/helper.py."""
+    consumer = tmp_path / "consumer"
+    (consumer / "scripts/pkg").mkdir(parents=True)
+    (consumer / "scripts/pkg/__init__.py").write_text("", encoding="utf-8")
+    (consumer / "pkg").mkdir(parents=True)
+    (consumer / "pkg/__init__.py").write_text("", encoding="utf-8")
+    (consumer / "pkg/helper.py").write_text("def helper():\n    return 1\n", encoding="utf-8")
+    (consumer / "scripts/run.py").write_text(import_stmt, encoding="utf-8")
+
+    deps = dpe.program_local_dependencies("scripts/run.py", import_stmt, consumer)
+    assert "pkg/helper.py" in deps
+    assert "pkg/__init__.py" in deps
+    if import_stmt.startswith("import "):
+        assert "scripts/pkg/__init__.py" not in deps
+
+
+def test_from_nested_package_not_shadowed_by_incidental_parent_init(tmp_path: Path) -> None:
+    """An incidental scripts/pkg/__init__.py must not stop discovery of root pkg/sub/helper.py."""
+    consumer = tmp_path / "consumer"
+    (consumer / "scripts/pkg").mkdir(parents=True)
+    (consumer / "scripts/pkg/__init__.py").write_text("", encoding="utf-8")
+    (consumer / "pkg/sub").mkdir(parents=True)
+    (consumer / "pkg/__init__.py").write_text("", encoding="utf-8")
+    (consumer / "pkg/sub/__init__.py").write_text("", encoding="utf-8")
+    (consumer / "pkg/sub/helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+    import_stmt = "from pkg.sub import helper\n"
+    (consumer / "scripts/run.py").write_text(import_stmt, encoding="utf-8")
+
+    deps = dpe.program_local_dependencies("scripts/run.py", import_stmt, consumer)
+    assert "pkg/sub/helper.py" in deps
+    assert "pkg/sub/__init__.py" in deps
+    assert "pkg/__init__.py" in deps
+    assert "scripts/pkg/__init__.py" not in deps
+
+
+@pytest.mark.parametrize(
+    "import_stmt",
+    ["import pkg.helper\n", "from pkg import helper\n"],
+    ids=["import_pkg_helper", "from_pkg_import_helper"],
+)
+def test_discover_co_keep_protects_root_helper_despite_incidental_scripts_pkg_init(
+    tmp_path: Path, import_stmt: str
+) -> None:
+    """Held scripts/run.py co-keeps root pkg/helper.py even when scripts/pkg/__init__.py exists."""
+    runner_src = "scripts/run.py"
+    helper_src = "pkg/helper.py"
+    repo = tmp_path / "workflows"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.invalid")
+    _git(repo, "config", "user.name", "test")
+
+    base_runner = f"{import_stmt}def main():\n    return 'base'\n"
+    base_helper = "def run():\n    return 1\n"
+    (repo / runner_src).parent.mkdir(parents=True, exist_ok=True)
+    (repo / helper_src).parent.mkdir(parents=True, exist_ok=True)
+    (repo / runner_src).write_text(base_runner, encoding="utf-8")
+    (repo / helper_src).write_text(base_helper, encoding="utf-8")
+    _git(repo, "add", runner_src, helper_src)
+    _git(repo, "commit", "-q", "-m", "base")
+
+    (repo / runner_src).write_text(
+        base_runner.replace("return 'base'", "return 'workflows'") + "# " + ("wf-" * 100) + "\n",
+        encoding="utf-8",
+    )
+    (repo / helper_src).write_text("def run():\n    return 2\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "upstream")
+
+    consumer = tmp_path / "consumer"
+    (consumer / "scripts/pkg").mkdir(parents=True)
+    (consumer / "scripts/pkg/__init__.py").write_text("", encoding="utf-8")
+    (consumer / "pkg").mkdir(parents=True)
+    (consumer / "pkg/__init__.py").write_text("", encoding="utf-8")
+    (consumer / runner_src).write_text(
+        base_runner.replace("return 'base'", "return 'product'"), encoding="utf-8"
+    )
+    (consumer / helper_src).write_text("def run():\n    return 'product'\n", encoding="utf-8")
+
+    co_keep = dpe.discover_co_keep_dependencies(
+        repo,
+        consumer,
+        [(repo / helper_src, consumer / helper_src), (repo / runner_src, consumer / runner_src)],
+    )
+    assert helper_src in co_keep
