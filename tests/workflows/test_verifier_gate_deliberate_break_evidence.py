@@ -21,9 +21,12 @@ const {fetchVerifierEvidence} = require(process.argv[1]);
 const acceptance = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const head = 'a'.repeat(40);
 const emptyComments = async () => ({ data: [] });
-const emptyRuns = async () => ({ data: { total_count: 0, workflow_runs: [] } });
+const workflowQueries = [];
 const github = { rest: {
-  actions: { listWorkflowRuns: emptyRuns, listWorkflowRunsForRepo: emptyRuns },
+  actions: { listWorkflowRuns: async ({ workflow_id, head_sha }) => {
+    workflowQueries.push({ workflow_id, head_sha });
+    return { data: { total_count: 0, workflow_runs: [] } };
+  } },
   issues: { listComments: emptyComments },
   pulls: { listReviewComments: emptyComments, listReviews: emptyComments },
   repos: { getContent: async () => ({ data: {
@@ -35,8 +38,9 @@ fetchVerifierEvidence({
   github, owner: 'octo', repo: 'product', pullNumber: 1,
   evidenceTexts: acceptance, pullRequestBody: acceptance.join('\\n'),
   associatedCommitShas: [head], pullRequest: { base: { sha: 'b'.repeat(40) }, head: { sha: head } },
+  workflows: ['ci.yml'],
   requiredEvidenceChannels: new Set(['comments']),
-}).then(evidence => process.stdout.write(JSON.stringify(evidence))).catch(error => {
+}).then(evidence => process.stdout.write(JSON.stringify({ evidence, workflowQueries }))).catch(error => {
   console.error(error);
   process.exitCode = 1;
 });
@@ -79,12 +83,16 @@ def _collector_bindings(acceptance_sections: list[str]) -> list[dict]:
 def test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present() -> None:
     acceptance = [
         "## Acceptance Criteria\n"
-        "- [ ] Deliberate-break → revert: `pytest tests/foo.py::test_bar` fails under break.\n"
-        "<!-- deliberate-break: test=tests/foo.py::test_bar "
-        "test-file=tests/foo.py break-file=src/x.py -->\n"
+        "- [ ] Named test: run `python -m pytest -q tests/test_feature.py::test_feature`.\n"
+        "- [ ] Deliberate-break → revert: temporarily revert `src/feature.py` and confirm "
+        "the named test fails, then restore the implementation.\n"
     ]
-    evidence = _run_collector_script(_NODE_COLLECT, acceptance, ROOT / TEMPLATE_CONTEXT_PATH)
-    bindings = evidence["diagnostics"].get("gate_context_sources", [])
+    result = _run_collector_script(_NODE_COLLECT, acceptance, ROOT / TEMPLATE_CONTEXT_PATH)
+    evidence = result["evidence"]
+    diagnostics = evidence["diagnostics"]
+    failures = diagnostics["failures"]
+    assert all(failure["kind"] != "gate_context_classification" for failure in failures), failures
+    bindings = diagnostics.get("gate_context_sources", [])
     assert bindings == [
         {
             "artifact_family": "gate-deliberate-break",
@@ -95,11 +103,15 @@ def test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present() ->
             "required": True,
         }
     ]
+    assert result["workflowQueries"] == [
+        {"workflow_id": "ci.yml", "head_sha": "a" * 40},
+        {"workflow_id": "pr-00-gate.yml", "head_sha": "a" * 40},
+    ]
     assert any(
         failure["kind"] == "gate_deliberate_break"
         and failure["artifact_family"] == "gate-deliberate-break"
         and failure["required_material"] is True
-        for failure in evidence["diagnostics"]["failures"]
+        for failure in failures
     )
     assert evidence["artifacts"]["status"] == "unavailable"
     assert evidence["artifacts"]["complete"] is False
