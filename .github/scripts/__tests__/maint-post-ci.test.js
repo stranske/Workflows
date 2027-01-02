@@ -1749,12 +1749,16 @@ const blockerComment = (id, user, prefix = '') => ({
 const BLOCKER_BOT = { type: 'Bot', login: 'agents-workflows-bot[bot]' };
 const BLOCKER_HUMAN = { type: 'User', login: 'someone' };
 
-async function publishBlocker(comments, body) {
+async function publishBlocker(comments, body, { liveBase, workflowRun, newerRuns = [] } = {}) {
+  const headSha = 'a'.repeat(40);
   const calls = { deleted: [], updated: [], created: 0 };
   const github = {
     paginate: async () => comments,
     rest: {
-      pulls: { get: async () => ({ data: { number: 5, head: { sha: 'a'.repeat(40) } } }) },
+      pulls: { get: async () => ({ data: { number: 5, head: { sha: headSha }, base: liveBase } }) },
+      actions: {
+        listWorkflowRuns: async () => ({ data: { workflow_runs: newerRuns } }),
+      },
       issues: {
         listComments() {},
         deleteComment: async ({ comment_id }) => { calls.deleted.push(comment_id); },
@@ -1764,11 +1768,60 @@ async function publishBlocker(comments, body) {
     },
   };
   await upsertGateBlockerComment({
-    github, core: createCore(), prNumber: 5, headSha: 'a'.repeat(40), body,
-    context: { repo: { owner: 'octo', repo: 'demo' }, payload: {} },
+    github, core: createCore(), prNumber: 5, headSha, body,
+    context: { repo: { owner: 'octo', repo: 'demo' }, payload: { workflow_run: workflowRun } },
   });
   return calls;
 }
+
+test('a delayed green Gate keeps the blocker after the PR is retargeted at the same head', async () => {
+  const head = { sha: 'a'.repeat(40) };
+  const originalBase = { ref: 'main', sha: 'b'.repeat(40) };
+  const workflowRun = {
+    id: 100,
+    run_attempt: 1,
+    workflow_id: 44,
+    conclusion: 'success',
+    head_sha: head.sha,
+    pull_requests: [{ number: 5, head, base: originalBase }],
+  };
+  const comments = [blockerComment(55, BLOCKER_BOT)];
+  const retargeted = await publishBlocker(comments, '', {
+    workflowRun,
+    liveBase: { ...originalBase, ref: 'release' },
+  });
+  assert.deepEqual(retargeted.deleted, []);
+
+  const sameBranch = await publishBlocker(comments, '', {
+    workflowRun,
+    liveBase: { ...originalBase, sha: 'c'.repeat(40) },
+  });
+  assert.deepEqual(sameBranch.deleted, [55]);
+});
+
+test('a newer Gate explicitly linked to a different PR does not suppress blocker cleanup', async () => {
+  const head = { sha: 'a'.repeat(40) };
+  const workflowRun = {
+    id: 100,
+    run_attempt: 1,
+    workflow_id: 44,
+    conclusion: 'success',
+    head_sha: head.sha,
+    head_branch: 'feat/demo',
+    pull_requests: [{ number: 5, head }],
+  };
+  const comments = [blockerComment(55, BLOCKER_BOT)];
+  const newerRun = { ...workflowRun, id: 101, pull_requests: [{ number: 6, head }] };
+  const cleanup = await publishBlocker(comments, '', { workflowRun, newerRuns: [newerRun] });
+  assert.deepEqual(cleanup.deleted, [55]);
+
+  const unassociatedRun = { ...newerRun, pull_requests: [] };
+  const possiblySuperseded = await publishBlocker(comments, '', {
+    workflowRun,
+    newerRuns: [unassociatedRun],
+  });
+  assert.deepEqual(possiblySuperseded.deleted, []);
+});
 
 test('a comment that only quotes the blocker marker is never deleted or replaced', async () => {
   const quotes = [
