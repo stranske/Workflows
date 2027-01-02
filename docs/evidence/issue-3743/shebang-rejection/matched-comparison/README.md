@@ -2,9 +2,9 @@
 
 Current matched comparison for the input bytes in input-bindings.json. summary.json, proof.tar.gz, path-lookup/, and replay-validation/ are historical receipts for earlier bytes. They are not this comparison.
 
-Check date: 2027-01-01
-cwd: `/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6196__closer`
-Interpreter: `/Users/teacher/.codex/py314/bin/python` (3.14.3 (main, Feb 12 2026, 00:29:58) [Clang 21.1.4 ])
+Check date: 2027-01-02
+cwd: `/home/runner/work/Workflows/Workflows`
+Interpreter: `/opt/hostedtoolcache/Python/3.14.11/x64/bin/python` (3.14.11 (main, Dec  9 2026, 00:29:10) [GCC 15.2.0])
 
 Selection: the twelve modules in replay-validation `baseline-command.json`,
 with only `tests/scripts/test_check_deliberate_break_shebang_rejection.py`

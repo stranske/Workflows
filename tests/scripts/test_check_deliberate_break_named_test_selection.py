@@ -166,3 +166,44 @@ def test_fallback_marker_parses_separate_file_and_name_backtick_spans(prefix: st
     assert spec.test_id == "tests/test_example.py::test_example"
     assert spec.break_file == "scripts/example.py"
     assert not spec.test_id.endswith("::")
+
+
+@pytest.mark.parametrize("prefix", _COPIES)
+def test_fallback_marker_strips_whitespace_only_extracted_name(
+    prefix: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    helper = _helper(prefix)
+    fallback_marker = helper["_fallback_marker"]
+    monkeypatch.setitem(
+        fallback_marker.__globals__,
+        "_extract_fallback_test_name",
+        lambda _line: "   ",
+    )
+    section = (
+        "- [ ] Named test: run `tests/test_example.py` with `test_example`.\n"
+        "- [ ] Deliberate-break: revert `scripts/example.py`.\n"
+    )
+    assert fallback_marker(section) is None
+
+
+@pytest.mark.parametrize("prefix", _COPIES)
+@pytest.mark.parametrize(
+    "named_line",
+    [
+        "- [ ] Named test: `tests/test_example.py::test_example::`.",
+        "- [ ] Named test: `tests/test_example.py::test_example::   `.",
+        "- [ ] Named test: run `tests/test_example.py::test_example::`.",
+        "- [ ] Named test: run `tests/test_example.py` with `TestClass::`.",
+        "- [ ] Named test: run `tests/test_example.py` with `::`.",
+        "- [ ] Named test: run `tests/test_example.py` with `:`.",
+        "- [ ] Named test: `tests/test_example.py::   ` in `tests/test_example.py`.",
+    ],
+)
+def test_fallback_marker_never_returns_test_id_ending_in_double_colon(
+    prefix: str, named_line: str
+) -> None:
+    fallback_marker = _helper(prefix)["_fallback_marker"]
+    section = f"{named_line}\n- [ ] Deliberate-break: revert `scripts/example.py`.\n"
+    spec = fallback_marker(section)
+    assert spec is None or not spec.test_id.endswith("::")
+    assert spec is None

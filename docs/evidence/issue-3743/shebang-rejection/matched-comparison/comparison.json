@@ -52,24 +52,24 @@
   "universes_identical": true,
   "universes": {
     "scripts/check_deliberate_break.py": {
-      "baseline_statements": 1043,
-      "candidate_statements": 1043,
+      "baseline_statements": 1045,
+      "candidate_statements": 1045,
       "baseline_branches": 508,
       "candidate_branches": 508,
-      "statement_universe": 1043,
-      "candidate_statement_universe": 1043,
+      "statement_universe": 1045,
+      "candidate_statement_universe": 1045,
       "branch_universe": 508,
       "candidate_branch_universe": 508,
       "statements_identical": true,
       "branches_identical": true
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "baseline_statements": 1043,
-      "candidate_statements": 1043,
+      "baseline_statements": 1045,
+      "candidate_statements": 1045,
       "baseline_branches": 508,
       "candidate_branches": 508,
-      "statement_universe": 1043,
-      "candidate_statement_universe": 1043,
+      "statement_universe": 1045,
+      "candidate_statement_universe": 1045,
       "branch_universe": 508,
       "candidate_branch_universe": 508,
       "statements_identical": true,
@@ -85,53 +85,53 @@
       "removed_lines": [],
       "added_branches": [
         [
-          1007,
-          1014
+          1009,
+          1016
         ]
       ],
       "removed_branches": []
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
       "added_lines": [
-        947,
-        948,
+        949,
         950,
-        953,
-        954,
-        960,
-        1006,
-        1007
+        952,
+        955,
+        956,
+        962,
+        1008,
+        1009
       ],
       "removed_lines": [],
       "added_branches": [
         [
-          949,
-          950
+          951,
+          952
         ],
         [
-          959,
-          960
-        ],
-        [
-          1005,
-          1006
+          961,
+          962
         ],
         [
           1007,
-          1014
+          1008
+        ],
+        [
+          1009,
+          1016
         ]
       ],
       "removed_branches": []
     }
   },
   "baseline_totals": {
-    "covered_lines": 1631,
-    "num_statements": 2086,
-    "percent_covered": 75.3384912959381,
+    "covered_lines": 1635,
+    "num_statements": 2090,
+    "percent_covered": 75.37025112685126,
     "percent_covered_display": "75",
     "missing_lines": 455,
     "excluded_lines": 0,
-    "percent_statements_covered": 78.18791946308725,
+    "percent_statements_covered": 78.22966507177034,
     "percent_statements_covered_display": "78",
     "num_branches": 1016,
     "num_partial_branches": 118,
@@ -141,13 +141,13 @@
     "percent_branches_covered_display": "69"
   },
   "candidate_totals": {
-    "covered_lines": 1639,
-    "num_statements": 2086,
-    "percent_covered": 75.75757575757575,
+    "covered_lines": 1643,
+    "num_statements": 2090,
+    "percent_covered": 75.78879587894399,
     "percent_covered_display": "76",
     "missing_lines": 447,
     "excluded_lines": 0,
-    "percent_statements_covered": 78.57142857142857,
+    "percent_statements_covered": 78.61244019138756,
     "percent_statements_covered_display": "79",
     "num_branches": 1016,
     "num_partial_branches": 115,
