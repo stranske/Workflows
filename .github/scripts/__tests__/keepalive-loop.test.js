@@ -876,11 +876,11 @@ test('acceptanceGatePlan upgrades legacy issue #6672 node-only gate to pytest de
   assert.doesNotMatch(plan.commands[0].command, /^node --test/);
 });
 
-test('task appendix resolves #6868 legacy partial acceptance to three pytest gates', async () => {
+test('task appendix resolves #6868 legacy prose-only acceptance to three pytest gates', async () => {
   const legacyAcceptance = [
     '- [ ] Named test: add `tests/workflows/test_verifier_gate_deliberate_break_evidence.py::test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present` asserting the collector marks the Gate artifact as `required` when acceptance criteria cite a deliberate-break pytest command.',
     '- [ ] Deliberate-break → revert: temporarily skip registering the new artifact family in `agents_verifier_context.js` → confirm the named test FAILS → revert.',
-    '- [ ] Run `python -m pytest -q tests/workflows/test_gate_label_permission.py::test_test_quality_keeps_pull_requests_read_and_exports_the_marker` → exit 0.',
+    '- [ ] Run `tests/workflows/test_gate_label_permission.py::test_test_quality_keeps_pull_requests_read_and_exports_the_marker` → exit 0.',
   ].join('\n');
   const pr = {
     number: 6880,
@@ -893,18 +893,12 @@ test('task appendix resolves #6868 legacy partial acceptance to three pytest gat
   };
   const deterministicGates = {
     markdown: `## Acceptance Criteria\n${legacyAcceptance}`,
-    commands: [
-      {
-        criterion: 2,
-        command:
-          'python -m pytest -q tests/workflows/test_gate_label_permission.py::test_test_quality_keeps_pull_requests_read_and_exports_the_marker',
-      },
-    ],
-    total: 1,
-    passed: 1,
+    commands: [],
+    total: 0,
+    passed: 0,
     results: [],
     head_sha: pr.head.sha,
-    source_hash: 'legacy-partial',
+    source_hash: 'legacy-prose',
     complete: true,
   };
   const appendixSections = await resolveAppendixAcceptanceSections(
@@ -922,11 +916,11 @@ test('task appendix resolves #6868 legacy partial acceptance to three pytest gat
   assert.match(appendix, /test_test_quality_keeps_pull_requests_read_and_exports_the_marker/);
 });
 
-test('acceptanceGatePlan upgrades legacy issue #6868 partial gate to three pytest gates', async () => {
+test('acceptanceGatePlan upgrades legacy issue #6868 prose-only criteria to three pytest gates', async () => {
   const issueBody = `## Acceptance Criteria
 - Named test: add \`tests/workflows/test_verifier_gate_deliberate_break_evidence.py::test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present\` asserting the collector marks the Gate artifact as \`required\` when acceptance criteria cite a deliberate-break pytest command.
 - Deliberate-break → revert: temporarily skip registering the new artifact family in \`agents_verifier_context.js\` → confirm the named test FAILS → revert.
-- Run \`python -m pytest -q tests/workflows/test_gate_label_permission.py::test_test_quality_keeps_pull_requests_read_and_exports_the_marker\` → exit 0.
+- Run \`tests/workflows/test_gate_label_permission.py::test_test_quality_keeps_pull_requests_read_and_exports_the_marker\` → exit 0.
 `;
   const pr = {
     number: 6880,

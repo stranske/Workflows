@@ -22,6 +22,16 @@ const acceptance = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const head = 'a'.repeat(40);
 const emptyComments = async () => ({ data: [] });
 const workflowQueries = [];
+const warnings = [];
+const gateWorkflow = [
+  'jobs:',
+  '  test-quality:',
+  '    steps:',
+  '      - uses: actions/upload-artifact@v7',
+  '        with:',
+  '          name: gate-deliberate-break',
+  '',
+].join('\\n');
 const github = { rest: {
   actions: { listWorkflowRuns: async ({ workflow_id, head_sha }) => {
     workflowQueries.push({ workflow_id, head_sha });
@@ -31,16 +41,17 @@ const github = { rest: {
   pulls: { listReviewComments: emptyComments, listReviews: emptyComments },
   repos: { getContent: async () => ({ data: {
     encoding: 'base64',
-    content: Buffer.from('        name: gate-deliberate-break\\n').toString('base64'),
+    content: Buffer.from(gateWorkflow).toString('base64'),
   } }) },
 } };
 fetchVerifierEvidence({
-  github, owner: 'octo', repo: 'product', pullNumber: 1,
+  github, core: { warning: msg => warnings.push(msg), info: () => {} },
+  owner: 'octo', repo: 'product', pullNumber: 1,
   evidenceTexts: acceptance, pullRequestBody: acceptance.join('\\n'),
   associatedCommitShas: [head], pullRequest: { base: { sha: 'b'.repeat(40) }, head: { sha: head } },
   workflows: ['ci.yml'],
   requiredEvidenceChannels: new Set(['comments']),
-}).then(evidence => process.stdout.write(JSON.stringify({ evidence, workflowQueries }))).catch(error => {
+}).then(evidence => process.stdout.write(JSON.stringify({ evidence, workflowQueries, warnings }))).catch(error => {
   console.error(error);
   process.exitCode = 1;
 });
@@ -88,6 +99,7 @@ def test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present() ->
         "the named test fails, then restore the implementation.\n"
     ]
     result = _run_collector_script(_NODE_COLLECT, acceptance, ROOT / TEMPLATE_CONTEXT_PATH)
+    assert result["warnings"] == []
     evidence = result["evidence"]
     diagnostics = evidence["diagnostics"]
     failures = diagnostics["failures"]
