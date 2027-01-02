@@ -26,6 +26,7 @@ try:
         COPY_SYNCED_SECTIONS,
         ROOT_SOURCE_SECTIONS,
         CompiledManifest,
+        DirectorySourceInventory,
         ManifestCompileError,
         ManifestEntry,
         compile_manifest,
@@ -38,6 +39,7 @@ except ImportError:  # Direct run: put the root of scripts/ on sys.path.
         COPY_SYNCED_SECTIONS,
         ROOT_SOURCE_SECTIONS,
         CompiledManifest,
+        DirectorySourceInventory,
         ManifestCompileError,
         ManifestEntry,
         compile_manifest,
@@ -341,23 +343,23 @@ def session_for_token(token: str, session_factory=requests.Session) -> requests.
     return session
 
 
-def probe_targets(compiled: CompiledManifest, sections: list[str]) -> list[str]:
+def probe_targets(
+    compiled: CompiledManifest, sections: list[str], directories: DirectorySourceInventory
+) -> list[str]:
     targets: list[str] = []
     for section in sections:
         section_target = ""
         for entry in compiled.section(section):
             if entry.sync_mode == "create_only":
                 continue
-            local_path = Path(entry.resolved_source)
+            local_path = directories.root / entry.resolved_source
             if not local_path.exists():
                 continue
             if entry.is_directory or local_path.is_dir():
-                first_child = next(
-                    (child for child in sorted(local_path.rglob("*")) if child.is_file()), None
-                )
-                if first_child:
+                children = directories.files(local_path)
+                if children:
                     section_target = join_remote_path(
-                        entry.target, first_child.relative_to(local_path)
+                        entry.target, children[0].relative_to(local_path)
                     )
             else:
                 section_target = entry.target
@@ -3023,6 +3025,7 @@ def main() -> int:
         )
         return 1
 
+    directories = DirectorySourceInventory(manifest_path.resolve().parent.parent)
     sections = list(COPY_SYNCED_SECTIONS)
     current_plan_id = str(compiled.to_plan()["plan_id"])
     try:
@@ -3054,7 +3057,7 @@ def main() -> int:
     session, token_diagnostics = select_read_token(
         candidates=candidates,
         repos=repos,
-        paths=probe_targets(compiled, sections),
+        paths=probe_targets(compiled, sections, directories),
     )
     if session is None:
         read_error = (
@@ -3190,7 +3193,7 @@ def main() -> int:
 
     for section in sections:
         for entry in compiled.section(section):
-            local_path = Path(entry.resolved_source)
+            local_path = directories.root / entry.resolved_source
             if not local_path.exists():
                 errors.add(f"{section}: missing local file for {entry.source}")
                 continue
@@ -3207,6 +3210,11 @@ def main() -> int:
                     if not repo_overwrites_create_only(entry, repo):
                         unmeasured_create_only.add(f"{repo}: {entry.target}")
 
+            is_directory = entry.is_directory or local_path.is_dir()
+            if is_directory:
+                # Use the compiler's source inventory for the same files Maint 68 delivers.
+                directory_files = directories.files(local_path)
+
             for repo in remote_trees:
                 skip_reason = manifest_skip_reason(entry, repo)
                 if skip_reason:
@@ -3216,13 +3224,11 @@ def main() -> int:
                     entry, repo
                 ):
                     continue
-                if entry.is_directory or local_path.is_dir():
-                    # Recursively compare all files within the directory
-                    for child in sorted(local_path.rglob("*")):
-                        if child.is_file():
-                            rel = child.relative_to(local_path)
-                            remote_target = join_remote_path(entry.target, rel)
-                            _check_file(child, remote_target, repo, entry=entry)
+                if is_directory:
+                    for child in directory_files:
+                        rel = child.relative_to(local_path)
+                        remote_target = join_remote_path(entry.target, rel)
+                        _check_file(child, remote_target, repo, entry=entry)
                 else:
                     _check_file(local_path, entry.target, repo, entry=entry)
 

@@ -14,6 +14,7 @@ from scripts.consumer_sync import check_consumer_sync_drift
 from scripts.list_registered_consumer_repos import extract_repos
 from scripts.sync_manifest_compiler import (
     CompiledManifest,
+    DirectorySourceInventory,
     ManifestEntry,
     RemovalEntry,
     SkipRepo,
@@ -729,9 +730,9 @@ def test_probe_targets_and_sync_pr_filtering_cover_manifest_and_api_shapes(tmp_p
         )
     }
     compiled = SimpleNamespace(section=lambda section: entries.get(section, ()))
-    assert check_consumer_sync_drift.probe_targets(compiled, ["workflows"]) == [
-        ".github/workflows/child.yml"
-    ]
+    assert check_consumer_sync_drift.probe_targets(
+        compiled, ["workflows"], DirectorySourceInventory(tmp_path)
+    ) == [".github/workflows/child.yml"]
 
     session = _Session(
         [
@@ -2010,7 +2011,9 @@ def test_probe_targets_samples_each_manifest_section(tmp_path, monkeypatch) -> N
     )
     compiled = compile_manifest(manifest_path)
 
-    assert check_consumer_sync_drift.probe_targets(compiled, ["workflows", "scripts", "docs"]) == [
+    assert check_consumer_sync_drift.probe_targets(
+        compiled, ["workflows", "scripts", "docs"], DirectorySourceInventory(tmp_path)
+    ) == [
         ".github/workflows/agents-weekly-metrics.yml",
         ".github/scripts/keepalive_gate.js",
         "docs/AGENT_ISSUE_FORMAT.md",
@@ -2842,9 +2845,9 @@ def test_probe_targets_skips_missing_and_create_only_entries_then_uses_directory
         )
     )
 
-    assert check_consumer_sync_drift.probe_targets(compiled, ["scripts"]) == [
-        ".github/scripts/nested.py"
-    ]
+    assert check_consumer_sync_drift.probe_targets(
+        compiled, ["scripts"], DirectorySourceInventory(tmp_path)
+    ) == [".github/scripts/nested.py"]
 
 
 def test_fetch_remote_tree_ignores_malformed_items_but_keeps_valid_entries() -> None:
@@ -2941,9 +2944,9 @@ def test_probe_targets_stops_at_token_probe_path_limit(tmp_path: Path, monkeypat
     compiled = SimpleNamespace(
         section=lambda section: (entries[0],) if section == "a" else (entries[1],)
     )
-    assert check_consumer_sync_drift.probe_targets(compiled, ["a", "b"]) == [
-        ".github/workflows/file-0.yml"
-    ]
+    assert check_consumer_sync_drift.probe_targets(
+        compiled, ["a", "b"], DirectorySourceInventory(tmp_path)
+    ) == [".github/workflows/file-0.yml"]
 
 
 def test_select_read_token_accepts_empty_probe_path() -> None:
@@ -3244,9 +3247,9 @@ def test_probe_targets_skips_empty_managed_directories(tmp_path: Path) -> None:
         )
     )
 
-    assert check_consumer_sync_drift.probe_targets(compiled, ["workflows"]) == [
-        ".github/filled/child.yml"
-    ]
+    assert check_consumer_sync_drift.probe_targets(
+        compiled, ["workflows"], DirectorySourceInventory(tmp_path)
+    ) == [".github/filled/child.yml"]
 
 
 def test_write_summary_markdown_skips_malformed_optional_sections(tmp_path: Path) -> None:
@@ -3412,6 +3415,65 @@ def test_main_directory_compare_skips_subdir_entries_and_absent_removals(
     assert f"owner/repo: {retained_path}" not in report["obsolete"]
     assert f"owner/other: {retained_path}" in report["obsolete"]
     assert report["counts"]["drift"] == 0
+
+
+@pytest.mark.parametrize("tracked_file_present", [True, False])
+def test_main_compares_only_deliverable_directory_files(
+    tmp_path: Path, monkeypatch, tracked_file_present: bool
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    subprocess.run(["git", "init"], check=True, capture_output=True)
+    managed = Path("scripts/runner_lib")
+    managed.mkdir(parents=True)
+    tracked = managed / "core.py"
+    tracked.write_text("pass\n", encoding="utf-8")
+    subprocess.run(["git", "add", str(tracked)], check=True, capture_output=True)
+    cache = managed / "__pycache__"
+    cache.mkdir()
+    (cache / "core.cpython-314.pyc").write_bytes(b"generated")
+    manifest = Path(".github/sync-manifest.yml")
+    manifest.parent.mkdir()
+    manifest.write_text(
+        "version: 1\nscripts:\n"
+        "  - source: scripts/runner_lib/\n"
+        "    description: Shared runner library\n"
+        "    is_directory: true\n",
+        encoding="utf-8",
+    )
+    output_path = tmp_path / "github-output"
+    report_path = tmp_path / "report.json"
+    args = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(manifest),
+        canaries="unused.json",
+        report_json=str(report_path),
+        summary="",
+    )
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output_path))
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_: set())
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [])
+    select_read = Mock(return_value=(object(), {}))
+    monkeypatch.setattr(check_consumer_sync_drift, "select_read_token", select_read)
+    tracked_target = tracked.as_posix()
+    remote_tree = {}
+    if tracked_file_present:
+        remote_tree[tracked_target] = {
+            "type": "blob",
+            "sha": check_consumer_sync_drift.git_blob_hash(tracked.read_bytes()),
+        }
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "fetch_remote_tree", lambda *_: (remote_tree, None)
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_: ([], None))
+
+    exit_code = check_consumer_sync_drift.main()
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["missing"] == ([] if tracked_file_present else [f"owner/repo: {tracked_target}"])
+    assert select_read.call_args.kwargs["paths"] == [tracked_target]
+    assert report["status"] == ("converged" if tracked_file_present else "drift")
+    assert exit_code == (0 if tracked_file_present else 1)
+    assert output_path.read_text(encoding="utf-8") == "comparison_complete=true\n"
 
 
 # --- Delivery anchor: the measuring window is Maint 68's draining window (round-2 A2) ---
