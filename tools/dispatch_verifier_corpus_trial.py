@@ -101,8 +101,30 @@ def load_registry_from_github_api(*, repo: str, ref: str, token: str) -> dict:
     return _registry_from_github_contents(payload)
 
 
-def _parse_origin_owner_repo(url: str) -> tuple[str, str, str] | None:
-    """Return ``(host, owner, name)`` parsed from a git remote URL."""
+def _target_github_host() -> str:
+    server_url = os.environ.get("GITHUB_SERVER_URL", "")
+    return (urlparse(server_url).hostname or "github.com").lower() if server_url else "github.com"
+
+
+def _is_valid_owner_repo(repo: str) -> bool:
+    parts = repo.split("/")
+    return len(parts) == 2 and all(part and not any(ch.isspace() for ch in part) for part in parts)
+
+
+def _normalize_repo_spec(value: str) -> str:
+    raw = (value or "").strip()
+    if not raw:
+        return ""
+    parts = [part for part in raw.split("/") if part]
+    if len(parts) == 2 and raw.count("/") == 1:
+        return f"{parts[0]}/{parts[1].removesuffix('.git')}"
+    if len(parts) == 3 and raw.count("/") == 2 and parts[0].lower() == _target_github_host():
+        return f"{parts[1]}/{parts[2].removesuffix('.git')}"
+    return raw
+
+
+def _parse_origin_owner_repo_raw(url: str) -> tuple[str, str, str] | None:
+    """Return ``(host, owner, name)`` parsed from a git remote URL, preserving owner/name case."""
     raw = url.strip()
     if not raw:
         return None
@@ -111,16 +133,65 @@ def _parse_origin_owner_repo(url: str) -> tuple[str, str, str] | None:
         host = host_part.removeprefix("git@").lower()
         repo_path = path.strip().removesuffix(".git")
         owner, slash, name = repo_path.partition("/")
-        if not slash:
+        if not slash or not owner or not name:
             return None
-        return host, owner.lower(), name.lower()
+        return host, owner, name
     parsed = urlparse(raw)
     host = (parsed.hostname or "").lower()
     repo_path = parsed.path.strip("/").removesuffix(".git")
     parts = repo_path.split("/", 1)
     if len(parts) != 2 or not parts[0] or not parts[1]:
         return None
-    return host, parts[0].lower(), parts[1].lower()
+    return host, parts[0], parts[1]
+
+
+def _parse_origin_owner_repo(url: str) -> tuple[str, str, str] | None:
+    """Return ``(host, owner, name)`` parsed from a git remote URL."""
+    parsed = _parse_origin_owner_repo_raw(url)
+    if parsed is None:
+        return None
+    host, owner, name = parsed
+    return host, owner.lower(), name.lower()
+
+
+def _origin_github_repo() -> str:
+    """Infer ``owner/name`` from git remote ``origin`` when it points to the target GitHub host."""
+    try:
+        proc = subprocess.run(
+            ["git", "remote", "get-url", "origin"],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=_REPO_ROOT,
+        )
+    except OSError:
+        return ""
+    if proc.returncode != 0:
+        return ""
+    parsed = _parse_origin_owner_repo_raw((proc.stdout or "").strip())
+    if parsed is None:
+        return ""
+    host, owner, name = parsed
+    if host.lower() != _target_github_host():
+        return ""
+    return f"{owner}/{name}"
+
+
+def resolve_dispatch_repo(explicit_repo: str = "") -> str:
+    """Resolve the target ``owner/name`` shared by preflight and dispatch.
+
+    Checks ``--repo``, ``GITHUB_REPOSITORY``, ``GH_REPO``, and finally local
+    git ``origin`` (when pointing at the target GitHub host).
+    """
+    for raw in (
+        explicit_repo,
+        default_github_repository(),
+        os.environ.get("GH_REPO") or "",
+    ):
+        normalized = _normalize_repo_spec(raw)
+        if normalized:
+            return normalized
+    return _origin_github_repo()
 
 
 def _local_origin_matches_repo(repo: str) -> bool:
@@ -138,15 +209,11 @@ def _local_origin_matches_repo(repo: str) -> bool:
         return False
     if proc.returncode != 0:
         return False
-    origin = _parse_origin_owner_repo(proc.stdout.strip())
+    origin = _parse_origin_owner_repo((proc.stdout or "").strip())
     if origin is None:
         return False
     host, owner, name = origin
-    server_url = os.environ.get("GITHUB_SERVER_URL", "")
-    target_host = (
-        (urlparse(server_url).hostname or "github.com").lower() if server_url else "github.com"
-    )
-    if host.lower() != target_host:
+    if host.lower() != _target_github_host():
         return False
     want_owner, want_name = repo.lower().split("/", 1)
     want_name = want_name.removesuffix(".git")
@@ -227,7 +294,9 @@ def load_registry_at_ref(ref: str, *, repo: str = "", token: str = "") -> dict:
     repo = repo.strip()
     token = token.strip()
 
-    if repo and "/" in repo:
+    if repo:
+        if not _is_valid_owner_repo(repo):
+            raise ValueError("repo must be owner/name")
         errors: list[str] = []
         if token:
             try:
@@ -323,6 +392,7 @@ def build_gh_argv(
     candidates: str,
     corpus_fresh: bool,
     adjudicator: str,
+    repo: str = "",
 ) -> list[str]:
     if not ref.strip():
         raise ValueError("ref must be non-empty")
@@ -335,6 +405,9 @@ def build_gh_argv(
             raise ValueError(f"invalid candidate {token!r}; expected provider:model")
     if adjudicator not in {"session", "api"}:
         raise ValueError("adjudicator must be session or api")
+    repo_clean = _normalize_repo_spec(repo)
+    if repo_clean and not _is_valid_owner_repo(repo_clean):
+        raise ValueError("repo must be owner/name")
     argv = [
         "gh",
         "workflow",
@@ -342,15 +415,21 @@ def build_gh_argv(
         WORKFLOW_TITLE,
         "--ref",
         ref,
-        "-f",
-        "corpus=true",
-        "-f",
-        f"corpus_candidates={cand}",
-        "-f",
-        f"corpus_adjudicator={adjudicator}",
-        "-f",
-        f"corpus_fresh={'true' if corpus_fresh else 'false'}",
     ]
+    if repo_clean:
+        argv.extend(["--repo", repo_clean])
+    argv.extend(
+        [
+            "-f",
+            "corpus=true",
+            "-f",
+            f"corpus_candidates={cand}",
+            "-f",
+            f"corpus_adjudicator={adjudicator}",
+            "-f",
+            f"corpus_fresh={'true' if corpus_fresh else 'false'}",
+        ]
+    )
     return argv
 
 
@@ -478,7 +557,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--repo",
         default="",
-        help="owner/repo for --via-api (default: GITHUB_REPOSITORY)",
+        help="owner/repo for preflight and dispatch (default: GITHUB_REPOSITORY, GH_REPO, or git origin)",
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
@@ -492,15 +571,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 2
 
-    preflight_repo = (args.repo or default_github_repository()).strip()
+    target_repo = resolve_dispatch_repo(args.repo)
     preflight_token = github_api_token()
 
     try:
         if not args.skip_preflight:
+            if not target_repo:
+                raise ValueError(
+                    "cannot determine target GitHub repository for preflight; "
+                    "pass --repo owner/name or set GITHUB_REPOSITORY"
+                )
             validate_corpus_dispatch(
                 args.candidates,
                 args.ref,
-                repo=preflight_repo,
+                repo=target_repo,
                 token=preflight_token,
             )
         cmd = build_gh_argv(
@@ -508,6 +592,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             candidates=args.candidates,
             corpus_fresh=corpus_fresh,
             adjudicator=args.adjudicator,
+            repo=target_repo,
         )
         api_inputs = workflow_dispatch_inputs(
             candidates=args.candidates,
@@ -529,12 +614,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if use_api:
-        repo = (args.repo or default_github_repository()).strip()
         if not token:
             print("GH_TOKEN or GITHUB_TOKEN required for --via-api", file=sys.stderr)
             return 2
         return dispatch_via_github_api(
-            repo=repo,
+            repo=target_repo,
             ref=args.ref,
             inputs=api_inputs,
             token=token,
