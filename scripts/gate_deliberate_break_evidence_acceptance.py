@@ -34,6 +34,7 @@ _LEGACY_NAMED_TEST_MARKER = (
     "test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present"
 )
 _LEGACY_COLLECTOR_MARKER = "agents_verifier_context.js"
+_LEGACY_PERMISSION_TEST_MARKER = "test_test_quality_keeps_pull_requests_read_and_exports_the_marker"
 
 _ACCEPTANCE_ITEMS = (
     f"- [ ] `{MANDATORY_ARTIFACT_GATE}` asserts the collector marks the Gate artifact as "
@@ -60,11 +61,13 @@ PR_ACCEPTANCE_CRITERIA_SECTION = ISSUE_6868_PR_ACCEPTANCE_CRITERIA.strip()
 
 
 def should_patch_body(body: str) -> bool:
-    """Upgrade partial legacy prose that exposes only the label-permission gate."""
+    """Upgrade legacy prose when at most the label-permission gate is extractable."""
     from scripts.runner_lib.acceptance_gate import extract_commands as _extract_commands
 
     extracted = {command.command for command in _extract_commands(body)}
     if _CANONICAL_GATES.issubset(extracted):
+        return False
+    if extracted and not all(_LEGACY_PERMISSION_TEST_MARKER in cmd for cmd in extracted):
         return False
     return _LEGACY_NAMED_TEST_MARKER in body and _LEGACY_COLLECTOR_MARKER in body
 
