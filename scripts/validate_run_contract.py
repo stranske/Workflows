@@ -983,6 +983,7 @@ def validate_identity_maps(*, paths: list[Path], schema_dir: Path) -> Report:
                     # Intake publishes provisional name-based IDs before registry resolution.
                     intake_name_anchored = (
                         intake_publisher
+                        and confidence is not None
                         and validator.is_type(confidence, "number")
                         and 0 <= confidence < 1.0
                     )
