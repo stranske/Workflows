@@ -1473,10 +1473,18 @@ depends on who merges (#7003):
   what is required.
 - **A person or another tool can still merge.** Only a required check stops that.
 
-The placeholder is not written while a Gate is running, so it cannot cover the
-verdict that Gate is about to report. This matters in `Manager-Database` and
-`Manager-Diagnostics`, where no workflow publishes the verdict again for the
-repository's own pull requests.
+The placeholder is not written while a Gate is running. A Gate that starts after
+that check can still report just before the placeholder is written.
+`.github/workflows/pr-00-gate-fork-status.yml` repairs this: it waits in the same
+queue for the head, and publishes the verdict of the finished run again. A held
+run has no verdict, so its status stays pending. That workflow is `create_only`,
+with two differences:
+
+- `Manager-Diagnostics` is in its `overwrite_repos`, because the copy it was
+  seeded with skipped the repository's own pull requests.
+- `Manager-Database` is in its `skip_repos`. It has kept its own copy since
+  stranske/Manager-Database#2135, which also ends without a failure for a pull
+  request to another base and for a superseded Gate run.
 
 Maint 68 implements these exceptions through each entry's typed manifest
 `skip_repos` rules. There is no separate hard-coded custom-Gate list in the

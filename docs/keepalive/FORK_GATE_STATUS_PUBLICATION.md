@@ -33,7 +33,8 @@ fails closed unless all of these bindings hold:
   either `summary` or `gate-summary` (case-sensitive allowlist; duplicate or
   mixed names fail closed). Only an explicit successful run and successful
   summary job can publish `success`; missing, ambiguous, neutral, skipped, or
-  incomplete evidence publishes a blocking `error`.
+  incomplete evidence publishes a blocking `error`. A same-repository run that is
+  held for approval has no jobs and no verdict, so it publishes `pending`.
 
 The existing statuses are read before the final run and PR fetch and
 latest-attempt check. Any head, base, changed-file count, run-attempt, status,
@@ -104,8 +105,8 @@ run or change a protected control path; capture the blocking error status and
 prove no stale success was written.
 
 The sync manifest keeps Gate publication `create_only`, with an explicit
-overwrite for `Template` and an exception for the custom Gate in
-`Manager-Database`. The initial rollout plan recorded this order:
+overwrite for `Template` and `Manager-Diagnostics` and an exception for
+`Manager-Database`, which maintains its own copy. The initial rollout plan recorded this order:
 
 1. `Template`, `Travel-Plan-Permission`, `trip-planner`, `Pension-Data`;
 2. `Inv-Man-Intake`, `Ready`, `learning-management-system`,
@@ -113,7 +114,7 @@ overwrite for `Template` and an exception for the custom Gate in
 3. `Trend_Model_Project`, `Counter_Risk`, `Fine-Art-Archive`, `Orchestrator`;
 4. `Doc-Lineage`, `Deliverable-Render`, `Manager-Mosaic`.
 
-`Manager-Database` remains excluded with its custom Gate workflow. When validating an installation,
+`Manager-Database` remains excluded: it maintains its own copy of the publisher. When validating an installation,
 record the current required contexts, one exact-head positive rehearsal, and one
 stale-head/control-surface negative rehearsal before continuing. Roll back by
 disabling or removing `pr-00-gate-fork-status.yml`; do not weaken branch
