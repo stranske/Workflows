@@ -1056,32 +1056,31 @@ def check_manager(document, entry, expected, key, report, entry_prefix):
     schema_path.parent.mkdir(parents=True)
     schema_path.write_bytes((root / schema).read_bytes())
     payload = consumer_root / "identity_map.json"
-    payload.write_text(
-        json.dumps(
-            {
-                "schema_version": "identity-map/v1",
-                "entity_type": "manager",
-                "publisher": consumer,
-                "published_at": "2026-12-31T12:00:00Z",
-                "entries": [
-                    {
-                        "canonical_id": "manager:summit_arc_advisors",
-                        "aliases": ["Summit Arc Advisors"],
-                        "native_keys": {},
-                        "confidence": 0.9,
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-    result = subprocess.run(
-        [sys.executable, "-I", str(target), "--identity-map", str(payload)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    entry = {
+        "canonical_id": "manager:summit_arc_advisors",
+        "aliases": ["Summit Arc Advisors"],
+        "native_keys": {},
+        "confidence": 0.9,
+    }
+    identity_map = {
+        "schema_version": "identity-map/v1",
+        "entity_type": "manager",
+        "publisher": consumer,
+        "published_at": "2026-12-31T12:00:00Z",
+        "entries": [entry],
+    }
+    command = [sys.executable, "-I", str(target), "--identity-map", str(payload)]
+    payload.write_text(json.dumps(identity_map), encoding="utf-8")
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
+
+    # The shared replacement still requires a backing registry ID for a CIK key.
+    entry["canonical_id"] = "manager:cik_0001067983"
+    payload.write_text(json.dumps(identity_map), encoding="utf-8")
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    assert result.returncode == 1
+    assert "manager without CIK or CRD requires an unresolved canonical_id" in result.stderr
+    assert "/entries/0/canonical_id" in result.stderr
 
     replay = dpe.reconcile(repo, source, repo / source, target, dry_run=True)
     assert replay.detection == dpe.NOT_EDITED
