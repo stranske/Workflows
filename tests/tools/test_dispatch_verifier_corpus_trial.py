@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import subprocess
+import urllib.request
 from urllib.error import HTTPError
 
 import pytest
@@ -32,6 +34,7 @@ def _stable_production_judges(monkeypatch):
         "load_registry_at_ref",
         lambda _ref, **_: json.loads(_registry_json()),
     )
+    monkeypatch.delenv("GITHUB_SERVER_URL", raising=False)
 
 
 def _registry_json() -> str:
@@ -206,6 +209,8 @@ def test_print_runbook_includes_promotion_step(capsys):
             "orch/issue-6490",
             "--candidates",
             "anthropic:claude-sonnet-5-6",
+            "--repo",
+            "github.com/fork-owner/Workflows",
             "--print-runbook",
         ]
     )
@@ -214,10 +219,12 @@ def test_print_runbook_includes_promotion_step(capsys):
     assert "apply_verifier_corpus_registry_promotion.py" in out
     assert "claude-sonnet-5-6" in out
     assert "orch/issue-6490" in out
+    assert out.count("--repo github.com/fork-owner/Workflows") == 3
 
 
 def test_main_skip_preflight_skips_registry_check(monkeypatch):
     monkeypatch.setattr(dispatch.shutil, "which", lambda _name: "/usr/bin/gh")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "stranske/Workflows")
 
     def boom(*_a, **_k):
         raise AssertionError("validate_corpus_dispatch should not run")
@@ -311,7 +318,8 @@ def test_load_registry_at_ref_tokenless_uses_git_fetch(monkeypatch):
     registry = json.loads(_registry_json())
     monkeypatch.setattr(dispatch, "load_registry_at_ref", _REAL_LOAD_REGISTRY_AT_REF)
 
-    def fake_fetch(*, repo: str, ref: str):
+    def fake_fetch(*, host: str, repo: str, ref: str):
+        assert host == "github.com"
         assert repo == "stranske/Workflows"
         assert ref == "main"
         return registry
@@ -350,7 +358,7 @@ def test_load_registry_at_ref_repo_api_failure_skips_unverified_git_show(monkeyp
 def test_load_registry_at_ref_repo_fetch_failure_raises_cannot_load(monkeypatch):
     monkeypatch.setattr(dispatch, "load_registry_at_ref", _REAL_LOAD_REGISTRY_AT_REF)
 
-    def fail_fetch(*, repo: str, ref: str):
+    def fail_fetch(*, host: str, repo: str, ref: str):
         raise ValueError(f"git fetch origin {ref!r} failed: nope")
 
     monkeypatch.setattr(dispatch, "_load_registry_after_git_fetch", fail_fetch)
@@ -432,10 +440,11 @@ def test_validate_corpus_dispatch_uses_remote_registry(monkeypatch):
 
     seen: dict[str, str] = {}
 
-    def fake_load_ref(ref: str, *, repo: str = "", token: str = ""):
+    def fake_load_ref(ref: str, *, repo: str = "", token: str = "", host: str):
         seen["ref"] = ref
         seen["repo"] = repo
         seen["token"] = token
+        seen["host"] = host
         return json_mod.loads(_registry_json())
 
     monkeypatch.setattr(dispatch, "load_registry_at_ref", fake_load_ref)
@@ -449,17 +458,19 @@ def test_validate_corpus_dispatch_uses_remote_registry(monkeypatch):
         "ref": "orch/issue-6490",
         "repo": "stranske/Workflows",
         "token": "gh",
+        "host": "github.com",
     }
 
 
 def test_main_preflight_passes_dispatch_repo(monkeypatch):
     seen: dict[str, str] = {}
 
-    def capture(candidates: str, ref: str, *, repo: str = "", token: str = ""):
+    def capture(candidates: str, ref: str, *, repo: str = "", token: str = "", host: str):
         seen["candidates"] = candidates
         seen["ref"] = ref
         seen["repo"] = repo
         seen["token"] = token
+        seen["host"] = host
 
     monkeypatch.setattr(dispatch, "validate_corpus_dispatch", capture)
     monkeypatch.setattr(dispatch.shutil, "which", lambda _name: None)
@@ -479,6 +490,7 @@ def test_main_preflight_passes_dispatch_repo(monkeypatch):
     assert rc == 0
     assert seen["repo"] == "stranske/Workflows"
     assert seen["token"] == "tok"
+    assert seen["host"] == "github.com"
 
 
 def test_main_invokes_gh(monkeypatch):
@@ -528,10 +540,10 @@ def test_main_gh_without_env_repo_validates_remote_origin_not_stale_local_git_sh
     }
     monkeypatch.setattr(dispatch, "_load_registry_via_git_show", lambda _ref, **_k: stale_local)
 
-    fetch_calls: list[tuple[str, str]] = []
+    fetch_calls: list[tuple[str, str, str]] = []
 
-    def fake_fetch(*, repo: str, ref: str):
-        fetch_calls.append((repo, ref))
+    def fake_fetch(*, host: str, repo: str, ref: str):
+        fetch_calls.append((host, repo, ref))
         return remote_promoted
 
     monkeypatch.setattr(dispatch, "_load_registry_after_git_fetch", fake_fetch)
@@ -557,7 +569,7 @@ def test_main_gh_without_env_repo_validates_remote_origin_not_stale_local_git_sh
         ]
     )
     assert rc == 2
-    assert fetch_calls == [("stranske/Workflows", "main")]
+    assert fetch_calls == [("github.com", "stranske/Workflows", "main")]
     assert gh_calls == []
     assert "already in the production pair" in capsys.readouterr().err
 
@@ -570,11 +582,12 @@ def test_main_gh_passes_explicit_repo_flag_to_gh(monkeypatch):
 
     preflight_seen: dict[str, str] = {}
 
-    def capture_preflight(candidates: str, ref: str, *, repo: str = "", token: str = ""):
+    def capture_preflight(candidates: str, ref: str, *, repo: str = "", token: str = "", host: str):
         preflight_seen["candidates"] = candidates
         preflight_seen["ref"] = ref
         preflight_seen["repo"] = repo
         preflight_seen["token"] = token
+        preflight_seen["host"] = host
 
     monkeypatch.setattr(dispatch, "validate_corpus_dispatch", capture_preflight)
 
@@ -598,10 +611,11 @@ def test_main_gh_passes_explicit_repo_flag_to_gh(monkeypatch):
     )
     assert rc == 0
     assert preflight_seen["repo"] == "fork-owner/Workflows"
+    assert preflight_seen["host"] == "github.com"
     assert len(gh_calls) == 1
     cmd = gh_calls[0]
     assert "--repo" in cmd
-    assert cmd[cmd.index("--repo") + 1] == "fork-owner/Workflows"
+    assert cmd[cmd.index("--repo") + 1] == "github.com/fork-owner/Workflows"
 
 
 def test_main_gh_fails_closed_when_target_repo_unresolvable(monkeypatch, capsys):
@@ -649,8 +663,9 @@ def test_main_gh_honors_gh_repo_env_for_both_preflight_and_dispatch(monkeypatch)
 
     preflight_seen: dict[str, str] = {}
 
-    def capture_preflight(candidates: str, ref: str, *, repo: str = "", token: str = ""):
+    def capture_preflight(candidates: str, ref: str, *, repo: str = "", token: str = "", host: str):
         preflight_seen["repo"] = repo
+        preflight_seen["host"] = host
 
     monkeypatch.setattr(dispatch, "validate_corpus_dispatch", capture_preflight)
 
@@ -672,8 +687,9 @@ def test_main_gh_honors_gh_repo_env_for_both_preflight_and_dispatch(monkeypatch)
     )
     assert rc == 0
     assert preflight_seen["repo"] == "other-owner/Workflows"
+    assert preflight_seen["host"] == "github.com"
     assert "--repo" in gh_calls[0]
-    assert gh_calls[0][gh_calls[0].index("--repo") + 1] == "other-owner/Workflows"
+    assert gh_calls[0][gh_calls[0].index("--repo") + 1] == "github.com/other-owner/Workflows"
 
 
 def test_load_registry_at_ref_rejects_malformed_repo_without_local_fallback(monkeypatch):
@@ -685,3 +701,157 @@ def test_load_registry_at_ref_rejects_malformed_repo_without_local_fallback(monk
     monkeypatch.setattr(dispatch, "_load_registry_via_git_show", fail_show)
     with pytest.raises(ValueError, match="repo must be owner/name"):
         dispatch.load_registry_at_ref("main", repo="invalid-repo", token="")
+
+
+def test_main_gh_pins_preflight_host_despite_conflicting_gh_host(monkeypatch):
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
+    monkeypatch.setenv("GH_HOST", "github.example.com")
+    monkeypatch.setenv("GH_TOKEN", "tok")
+    monkeypatch.setattr(dispatch.shutil, "which", lambda _name: "/usr/bin/gh")
+    monkeypatch.setattr(dispatch, "load_registry_at_ref", _REAL_LOAD_REGISTRY_AT_REF)
+    calls = []
+
+    def request(req, *, timeout):
+        assert timeout > 0
+        calls.append((req.method, req.full_url, req.get_header("Authorization")))
+        encoded = base64.b64encode(_registry_json().encode()).decode()
+        payload = {"type": "file", "encoding": "base64", "content": encoded}
+        return io.BytesIO(json.dumps(payload).encode())
+
+    def run(cmd, *, check):
+        assert check is False
+        calls.append((cmd[0], cmd[cmd.index("--repo") + 1]))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(urllib.request, "urlopen", request)
+    monkeypatch.setattr(dispatch.subprocess, "run", run)
+
+    assert (
+        dispatch.main(
+            [
+                "--ref",
+                "main",
+                "--candidates",
+                "anthropic:claude-sonnet-5-6",
+                "--repo",
+                "github.com/fork-owner/Workflows",
+            ]
+        )
+        == 0
+    )
+    assert calls == [
+        (
+            "GET",
+            "https://api.github.com/repos/fork-owner/Workflows/contents/config/model_registry.json?ref=main",
+            "Bearer tok",
+        ),
+        ("gh", "github.com/fork-owner/Workflows"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("origin", "expected_rc"),
+    [
+        ("https://github.example.com/fork-owner/Workflows.git", 0),
+        ("https://github.com/fork-owner/Workflows.git", 2),
+        ("https://github.example.com:8443/fork-owner/Workflows.git", 2),
+    ],
+)
+def test_main_gh_enterprise_requires_matching_origin(monkeypatch, capsys, origin, expected_rc):
+    monkeypatch.setenv("GH_HOST", "github.com")
+    monkeypatch.setenv("GH_TOKEN", "public-token")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "stranske/Workflows")
+    monkeypatch.setattr(dispatch.shutil, "which", lambda _name: "/usr/bin/gh")
+    monkeypatch.setattr(dispatch, "load_registry_at_ref", _REAL_LOAD_REGISTRY_AT_REF)
+    calls = []
+
+    def fail_request(*_args, **_kwargs):
+        pytest.fail("enterprise preflight must not call the public REST API")
+
+    def run(cmd, **_kwargs):
+        calls.append(cmd)
+        if cmd[:4] == ["git", "remote", "get-url", "origin"]:
+            return subprocess.CompletedProcess(cmd, 0, origin)
+        if cmd[:2] == ["git", "show"]:
+            return subprocess.CompletedProcess(cmd, 0, _registry_json())
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(dispatch, "request_json_once", fail_request)
+    monkeypatch.setattr(dispatch.subprocess, "run", run)
+
+    assert (
+        dispatch.main(
+            [
+                "--ref",
+                "main",
+                "--candidates",
+                "anthropic:claude-sonnet-5-6",
+                "--repo",
+                "github.example.com/fork-owner/Workflows",
+            ]
+        )
+        == expected_rc
+    )
+    assert calls[0] == ["git", "remote", "get-url", "origin"]
+    if expected_rc == 0:
+        assert calls[1:3] == [
+            ["git", "fetch", "--quiet", "origin", "main"],
+            ["git", "show", "FETCH_HEAD:config/model_registry.json"],
+        ]
+        assert len(calls) == 4
+        cmd = calls[3]
+        assert cmd[0] == "gh"
+        assert cmd[cmd.index("--repo") + 1] == "github.example.com/fork-owner/Workflows"
+    else:
+        assert len(calls) == 1
+        assert "local origin does not match dispatch repo" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("repo", "options", "gh_path", "message"),
+    [
+        ("github.com//Workflows", [], "/usr/bin/gh", "repo must be owner/name or host/owner/name"),
+        (
+            "github.example.com/fork-owner/Workflows",
+            ["--via-api"],
+            "/usr/bin/gh",
+            "--via-api only supports github.com",
+        ),
+        (
+            "github.example.com/fork-owner/Workflows",
+            [],
+            None,
+            "--via-api only supports github.com",
+        ),
+    ],
+)
+def test_main_rejects_unsupported_target_before_network(
+    monkeypatch, capsys, repo, options, gh_path, message
+):
+    monkeypatch.setenv("GH_TOKEN", "tok")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "stranske/Workflows")
+    monkeypatch.setattr(dispatch.shutil, "which", lambda _name: gh_path)
+    monkeypatch.setattr(dispatch, "load_registry_at_ref", _REAL_LOAD_REGISTRY_AT_REF)
+
+    def fail_request(*_args, **_kwargs):
+        pytest.fail("unsupported target must be rejected before any API request or subprocess")
+
+    monkeypatch.setattr(dispatch, "request_json_once", fail_request)
+    monkeypatch.setattr(dispatch, "post_github_api_no_content", fail_request)
+    monkeypatch.setattr(dispatch.subprocess, "run", fail_request)
+
+    assert (
+        dispatch.main(
+            [
+                "--ref",
+                "main",
+                "--candidates",
+                "anthropic:claude-sonnet-5-6",
+                "--repo",
+                repo,
+                *options,
+            ]
+        )
+        == 2
+    )
+    assert message in capsys.readouterr().err
