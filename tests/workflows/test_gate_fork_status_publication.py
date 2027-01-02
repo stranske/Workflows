@@ -53,6 +53,7 @@ def _publish_scenario(
     run_fields=None,
     status_created_at=None,
     extra_jobs=(),
+    publisher_script=HELPER,
 ):
     if pr is None:
         pr = {
@@ -109,7 +110,7 @@ def _publish_scenario(
             },
         )
     source = f"""
-const helper = require({json.dumps(str(HELPER))});
+const helper = require({json.dumps(str(publisher_script))});
 const scenario = {json.dumps(scenario)};
 process.env.GITHUB_RUN_ATTEMPT = {json.dumps(publisher_attempt)};
 let runReads = 0;
@@ -368,13 +369,14 @@ def test_same_repo_keeps_the_pending_of_a_cancelled_run_that_awaits_a_rerun(case
     assert outcome["writes"] == [], outcome
 
 
+@pytest.mark.parametrize("publisher_script", [HELPER, TEMPLATE_HELPER], ids=["source", "consumer"])
 @pytest.mark.parametrize("same_repo", [False, True], ids=["fork", "same-repository"])
 @pytest.mark.parametrize(
     ("previous_verdict", "verdict"),
     [("success", "success"), ("failure", "success"), ("failure", "failure")],
 )
 def test_a_status_from_an_earlier_attempt_does_not_stand_for_the_rerun(
-    same_repo, previous_verdict, verdict
+    publisher_script, same_repo, previous_verdict, verdict
 ):
     """A rerun keeps the run ID and URL, so only the status time tells the attempts apart."""
     rerun = {
@@ -383,6 +385,7 @@ def test_a_status_from_an_earlier_attempt_does_not_stand_for_the_rerun(
         "conclusion": verdict,
     }
     before = _publish_scenario(
+        publisher_script=publisher_script,
         same_repo=same_repo,
         bound_state=previous_verdict,
         run_fields=rerun,
@@ -407,6 +410,7 @@ def test_a_status_from_an_earlier_attempt_does_not_stand_for_the_rerun(
     ], before
 
     during = _publish_scenario(
+        publisher_script=publisher_script,
         same_repo=same_repo,
         bound_state=verdict,
         run_fields=rerun,
