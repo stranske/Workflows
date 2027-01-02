@@ -590,6 +590,8 @@ def validate_fact_sets(
             is_period_value = term_kind == "period_value"
             is_window_value = term_kind == "window_value"
             is_simulated_value = term_kind == "simulated_value"
+            # Kinds whose dictionary sign and entity_types are enforced on the fact.
+            enforces_term_constraints = term_kind in ("simulated_value", "snapshot_value")
 
             if is_period_value:
                 period_end = fact.get("period_end")
@@ -703,19 +705,6 @@ def validate_fact_sets(
                         )
             elif is_simulated_value:
                 _validate_simulation_record(report, fact.get("simulation"), fact_prefix)
-                # Simulators commonly report drawdown as a negative number; the
-                # dictionary term is a positive fraction, so refuse an unflipped sign.
-                if (
-                    isinstance(term, dict)
-                    and term.get("sign") == "non_negative"
-                    and isinstance(value, (int, float))
-                    and _is_finite_number(value)
-                    and value < 0
-                ):
-                    report.fail(
-                        f"value {value!r} must be >= 0 for {ontology_key!r} (sign non_negative)",
-                        f"{fact_prefix}value",
-                    )
                 for refused in ("as_of", "period_end", "window_start", "window_end"):
                     if refused in fact:
                         report.fail(
@@ -742,15 +731,31 @@ def validate_fact_sets(
                     f"{fact_prefix}as_of",
                 )
 
+            # Simulators commonly report drawdown as a negative number and an allocation
+            # weight is a share of total investments, so refuse a negative value when the
+            # dictionary term is non_negative.
+            if (
+                enforces_term_constraints
+                and isinstance(term, dict)
+                and term.get("sign") == "non_negative"
+                and isinstance(value, (int, float))
+                and _is_finite_number(value)
+                and value < 0
+            ):
+                report.fail(
+                    f"value {value!r} must be >= 0 for {ontology_key!r} (sign non_negative)",
+                    f"{fact_prefix}value",
+                )
+
             entity_ref = fact.get("entity_ref")
             if not isinstance(entity_ref, str) or not ENTITY_REF_RE.fullmatch(entity_ref):
                 report.fail(
                     "entity_ref must match ^[a-z0-9_]+:[a-z0-9][a-z0-9_.:-]*$",
                     f"{fact_prefix}entity_ref",
                 )
-            elif is_simulated_value:
-                # A simulated study describes a portfolio, never a fund's history, so
-                # the entity prefix must be one the term lists.
+            elif enforces_term_constraints:
+                # A simulated study describes a portfolio and an allocation snapshot a
+                # pension plan, so the entity prefix must be one the term lists.
                 term_entity_types = term.get("entity_types") if isinstance(term, dict) else None
                 allowed_entity_types = (
                     frozenset(t for t in term_entity_types if isinstance(t, str))

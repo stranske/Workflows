@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.72.1](https://github.com/stranske/Workflows/compare/v1.72.0...v1.72.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **contracts:** enforce sign and entity type on snapshot facts ([#6986](https://github.com/stranske/Workflows/issues/6986)) ([bb14a58](https://github.com/stranske/Workflows/commit/bb14a58d255fd400cc1a7d0bd9dd4f8445e33663))
+
 ## [1.72.0](https://github.com/stranske/Workflows/compare/v1.71.6...v1.72.0) (2027-01-02)
 
 

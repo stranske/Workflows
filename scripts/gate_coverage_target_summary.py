@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -125,10 +126,14 @@ def compare_summaries(baseline: TargetSummary, final: TargetSummary) -> dict[str
     }
 
 
-def gate_markers_for_repository(repository: Path) -> str:
-    """Read the ``python-ci`` marker expression from ``pr-00-gate.yml`` at ``repository``."""
-    gate_path = repository / ".github/workflows/pr-00-gate.yml"
-    workflow = yaml.safe_load(gate_path.read_text(encoding="utf-8"))
+def gate_markers_for_repository(repository: Path, *, revision: str | None = None) -> str:
+    """Read the Gate coverage marker from the worktree or a pinned commit."""
+    gate_path = Path(".github/workflows/pr-00-gate.yml")
+    if revision is None:
+        source = (repository / gate_path).read_text(encoding="utf-8")
+    else:
+        source = _git_output(repository, "show", f"{revision}:{gate_path.as_posix()}")
+    workflow = yaml.safe_load(source)
     jobs = workflow.get("jobs") if isinstance(workflow, dict) else None
     python_ci = jobs.get("python-ci") if isinstance(jobs, dict) else None
     inputs = python_ci.get("with") if isinstance(python_ci, dict) else None
@@ -138,12 +143,31 @@ def gate_markers_for_repository(repository: Path) -> str:
     return marker.strip()
 
 
+def _git_output(repository: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repository), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _resolve_commit(repository: Path, revision: str) -> str:
+    return _git_output(
+        repository, "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}"
+    )
+
+
 def gate_pytest_argv(
     python: str = sys.executable,
     *,
     markers: str = GATE_PYTEST_MARKERS,
+    registered_markers: tuple[str, ...] | None = None,
 ) -> list[str]:
     """Argv for the hosted Gate ``python-ci`` pytest step (with coverage)."""
+    override = (
+        [] if registered_markers is None else ["-o", "markers=" + "\n".join(registered_markers)]
+    )
     return [
         python,
         "-m",
@@ -156,6 +180,7 @@ def gate_pytest_argv(
         "--cov-report=xml:coverage.xml",
         "--cov-report=term-missing",
         "--cov-report=json:coverage.json",
+        *override,
         *GATE_PYTEST_ARGS,
     ]
 
@@ -180,15 +205,20 @@ def run_gate_coverage(
     python: str | None = None,
     env: dict[str, str] | None = None,
     markers: str | None = None,
+    registered_markers: tuple[str, ...] | None = None,
 ) -> Path:
     """Run the Gate python-ci pytest invocation and return the coverage.json path."""
     interpreter = python or sys.executable
     require_gate_python(interpreter)
     marker_expr = markers or gate_markers_for_repository(repository)
-    command = gate_pytest_argv(interpreter, markers=marker_expr)
+    command = gate_pytest_argv(
+        interpreter, markers=marker_expr, registered_markers=registered_markers
+    )
     run_env = os.environ.copy()
     if env:
         run_env.update(env)
+    if registered_markers is not None:
+        run_env.pop("PYTEST_ADDOPTS", None)
     run_env["PYTHONPATH"] = str(repository)
     completed = subprocess.run(
         command,
@@ -216,8 +246,23 @@ def measure_at_revision(
     python: str | None = None,
     write_coverage: Path | None = None,
 ) -> TargetSummary:
-    """Check out ``revision`` in a temporary worktree, run Gate coverage, return target counts."""
-    interpreter = python or sys.executable
+    """Run Gate coverage at a revision using that revision's Gate marker."""
+    return summarize_coverage(
+        _coverage_at_revision(
+            repository, revision, python=python or sys.executable, write_coverage=write_coverage
+        )
+    )
+
+
+def _coverage_at_revision(
+    repository: Path,
+    revision: str,
+    *,
+    python: str,
+    markers: str | None = None,
+    registered_markers: tuple[str, ...] | None = None,
+    write_coverage: Path | None = None,
+) -> dict:
     with tempfile.TemporaryDirectory(prefix="gate-coverage-target-") as tmp:
         worktree = Path(tmp) / "tree"
         subprocess.run(
@@ -227,21 +272,51 @@ def measure_at_revision(
         )
         try:
             coverage_path = run_gate_coverage(
-                worktree,
-                python=interpreter,
-                markers=gate_markers_for_repository(worktree),
+                worktree, python=python, markers=markers, registered_markers=registered_markers
             )
             if write_coverage is not None:
                 write_coverage.parent.mkdir(parents=True, exist_ok=True)
                 write_coverage.write_bytes(coverage_path.read_bytes())
-            data = json.loads(coverage_path.read_text(encoding="utf-8"))
-            return summarize_coverage(data)
+            return json.loads(coverage_path.read_text(encoding="utf-8"))
         finally:
             subprocess.run(
                 ["git", "-C", str(repository), "worktree", "remove", "--force", str(worktree)],
                 check=True,
                 capture_output=True,
             )
+
+
+def _registered_markers(repository: Path, baseline: str, final: str) -> tuple[str, ...]:
+    # Keep strict marker validation enabled. Historical revisions may predate a
+    # marker in the final Gate expression, such as requires_network.
+    by_name: dict[str, str] = {}
+    for revision in (baseline, final):
+        config = tomllib.loads(_git_output(repository, "show", f"{revision}:pyproject.toml"))
+        for marker in config["tool"]["pytest"]["ini_options"]["markers"]:
+            by_name[marker.split(":", 1)[0]] = marker
+    return tuple(by_name.values())
+
+
+def _compare_revision_report(
+    report: dict, baseline: str, final: str, suite: dict[str, object]
+) -> dict[str, object]:
+    if report.get("suite") != suite:
+        raise ValueError("report suite does not match the selected Python 3.14 Gate invocation")
+    summaries = []
+    for name, expected in (("baseline", baseline), ("final", final)):
+        measurement = report.get(name)
+        if not isinstance(measurement, dict) or measurement.get("revision") != expected:
+            raise ValueError(f"{name} report must match revision {expected}")
+        coverage = measurement.get("coverage")
+        if not isinstance(coverage, dict):
+            raise ValueError(f"{name} report is missing coverage data")
+        summaries.append(summarize_coverage(coverage))
+    return {
+        "baseline_revision": baseline,
+        "final_revision": final,
+        "suite": report["suite"],
+        **compare_summaries(*summaries),
+    }
 
 
 def _print_summary(label: str, summary: TargetSummary) -> None:
@@ -278,10 +353,16 @@ def main(argv: list[str] | None = None) -> int:
         "compare-revisions",
         help="measure merge parent vs final revision with the Gate suite",
     )
-    compare_rev.add_argument("--baseline", default=MERGE_PARENT_6327)
-    compare_rev.add_argument("--final", default="HEAD")
-    compare_rev.add_argument("--repository", type=Path, default=Path.cwd())
     compare_rev.add_argument("--python", default=sys.executable)
+    compare_rev.add_argument("--write-report", type=Path, help="save revision-bound Gate reports")
+    compare_reports = sub.add_parser(
+        "compare-reports", help="verify and compare saved Gate reports"
+    )
+    compare_reports.add_argument("report", type=Path)
+    for comparison in (compare_rev, compare_reports):
+        comparison.add_argument("--baseline", default=MERGE_PARENT_6327)
+        comparison.add_argument("--final", default="HEAD")
+        comparison.add_argument("--repository", type=Path, default=Path.cwd())
 
     args = parser.parse_args(argv)
 
@@ -310,14 +391,37 @@ def main(argv: list[str] | None = None) -> int:
         _print_summary(args.revision, summary)
         return 0
 
-    if args.command == "compare-revisions":
+    if args.command in ("compare-revisions", "compare-reports"):
         repo = args.repository.resolve()
-        baseline = measure_at_revision(repo, args.baseline, python=args.python)
-        final = measure_at_revision(repo, args.final, python=args.python)
-        _print_summary(f"baseline {args.baseline}", baseline)
-        _print_summary(f"final {args.final}", final)
-        report = compare_summaries(baseline, final)
-        print(json.dumps(report, indent=2, sort_keys=True))
+        baseline = _resolve_commit(repo, args.baseline)
+        final = _resolve_commit(repo, args.final)
+        markers = gate_markers_for_repository(repo, revision=final)
+        registered_markers = _registered_markers(repo, baseline, final)
+        suite = {
+            "python": GATE_COVERAGE_PYTHON,
+            "pytest_args": gate_pytest_argv(markers=markers, registered_markers=registered_markers)[
+                1:
+            ],
+        }
+        if args.command == "compare-revisions":
+            evidence: dict[str, object] = {"suite": suite}
+            for name, revision in (("baseline", baseline), ("final", final)):
+                coverage = _coverage_at_revision(
+                    repo,
+                    revision,
+                    python=args.python,
+                    markers=markers,
+                    registered_markers=registered_markers,
+                )
+                evidence[name] = {"revision": revision, "coverage": coverage}
+        else:
+            evidence = json.loads(args.report.read_text(encoding="utf-8"))
+            if not isinstance(evidence, dict):
+                raise ValueError("Gate report must be a JSON object")
+        verdict = _compare_revision_report(evidence, baseline, final, suite)
+        if args.command == "compare-revisions" and args.write_report is not None:
+            args.write_report.write_text(json.dumps(evidence), encoding="utf-8")
+        print(json.dumps(verdict, indent=2, sort_keys=True))
         return 0
 
     raise AssertionError(f"unhandled command {args.command}")

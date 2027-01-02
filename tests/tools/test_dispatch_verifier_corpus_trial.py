@@ -488,6 +488,7 @@ def test_main_invokes_gh(monkeypatch):
         calls.append(list(cmd))
         return subprocess.CompletedProcess(cmd, 0)
 
+    monkeypatch.setenv("GITHUB_REPOSITORY", "stranske/Workflows")
     monkeypatch.setattr(dispatch.shutil, "which", lambda _name: "/usr/bin/gh")
     monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
     rc = dispatch.main(
@@ -501,3 +502,186 @@ def test_main_invokes_gh(monkeypatch):
     assert rc == 0
     assert calls[0][0] == "gh"
     assert "corpus_fresh=true" in calls[0]
+
+
+def test_main_gh_without_env_repo_validates_remote_origin_not_stale_local_git_show(
+    monkeypatch, capsys
+):
+    """Default gh path must not validate a stale local branch when GITHUB_REPOSITORY is unset."""
+    monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)
+    monkeypatch.delenv("GH_REPO", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setattr(dispatch, "load_registry_at_ref", _REAL_LOAD_REGISTRY_AT_REF)
+    monkeypatch.setattr(dispatch.shutil, "which", lambda _name: "/usr/bin/gh")
+
+    stale_local = json.loads(_registry_json())
+    remote_promoted = {
+        "selections": [
+            {"profile": "verifier-balanced", "provider": "openai", "model_id": "gpt-6.2-sol"},
+            {
+                "profile": "verifier-balanced",
+                "provider": "anthropic",
+                "model_id": "claude-sonnet-5-6",
+            },
+        ]
+    }
+    monkeypatch.setattr(dispatch, "_load_registry_via_git_show", lambda _ref, **_k: stale_local)
+
+    fetch_calls: list[tuple[str, str]] = []
+
+    def fake_fetch(*, repo: str, ref: str):
+        fetch_calls.append((repo, ref))
+        return remote_promoted
+
+    monkeypatch.setattr(dispatch, "_load_registry_after_git_fetch", fake_fetch)
+
+    gh_calls: list[list[str]] = []
+
+    def fake_run(cmd, *args, **kwargs):  # noqa: ARG001
+        if cmd[:3] == ["git", "remote", "get-url"]:
+            return subprocess.CompletedProcess(
+                cmd, 0, "https://github.com/stranske/Workflows.git\n", ""
+            )
+        gh_calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+
+    rc = dispatch.main(
+        [
+            "--ref",
+            "main",
+            "--candidates",
+            "anthropic:claude-sonnet-5-6",
+        ]
+    )
+    assert rc == 2
+    assert fetch_calls == [("stranske/Workflows", "main")]
+    assert gh_calls == []
+    assert "already in the production pair" in capsys.readouterr().err
+
+
+def test_main_gh_passes_explicit_repo_flag_to_gh(monkeypatch):
+    """When --repo is supplied on the gh path, gh must dispatch to that same repository."""
+    monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)
+    monkeypatch.delenv("GH_REPO", raising=False)
+    monkeypatch.setattr(dispatch.shutil, "which", lambda _name: "/usr/bin/gh")
+
+    preflight_seen: dict[str, str] = {}
+
+    def capture_preflight(candidates: str, ref: str, *, repo: str = "", token: str = ""):
+        preflight_seen["candidates"] = candidates
+        preflight_seen["ref"] = ref
+        preflight_seen["repo"] = repo
+        preflight_seen["token"] = token
+
+    monkeypatch.setattr(dispatch, "validate_corpus_dispatch", capture_preflight)
+
+    gh_calls: list[list[str]] = []
+
+    def fake_run(cmd, check=False):  # noqa: ARG001
+        gh_calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+
+    rc = dispatch.main(
+        [
+            "--ref",
+            "main",
+            "--candidates",
+            "anthropic:claude-sonnet-5-6",
+            "--repo",
+            "fork-owner/Workflows",
+        ]
+    )
+    assert rc == 0
+    assert preflight_seen["repo"] == "fork-owner/Workflows"
+    assert len(gh_calls) == 1
+    cmd = gh_calls[0]
+    assert "--repo" in cmd
+    assert cmd[cmd.index("--repo") + 1] == "fork-owner/Workflows"
+
+
+def test_main_gh_fails_closed_when_target_repo_unresolvable(monkeypatch, capsys):
+    """Without --repo, env repo, or GitHub origin, preflight must fail closed instead of local git show."""
+    monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)
+    monkeypatch.delenv("GH_REPO", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setattr(dispatch, "load_registry_at_ref", _REAL_LOAD_REGISTRY_AT_REF)
+    monkeypatch.setattr(dispatch.shutil, "which", lambda _name: "/usr/bin/gh")
+    monkeypatch.setattr(
+        dispatch,
+        "_load_registry_via_git_show",
+        lambda *_a, **_k: json.loads(_registry_json()),
+    )
+
+    gh_calls: list[list[str]] = []
+
+    def fake_run(cmd, *args, **kwargs):  # noqa: ARG001
+        if cmd[:3] == ["git", "remote", "get-url"]:
+            return subprocess.CompletedProcess(cmd, 1, "", "fatal: No such remote 'origin'")
+        gh_calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+
+    rc = dispatch.main(
+        [
+            "--ref",
+            "main",
+            "--candidates",
+            "anthropic:claude-sonnet-5-6",
+        ]
+    )
+    assert rc == 2
+    assert gh_calls == []
+    assert "target GitHub repository" in capsys.readouterr().err
+
+
+def test_main_gh_honors_gh_repo_env_for_both_preflight_and_dispatch(monkeypatch):
+    """GH_REPO must align both preflight registry validation and gh workflow run --repo."""
+    monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)
+    monkeypatch.setenv("GH_REPO", "other-owner/Workflows")
+    monkeypatch.setattr(dispatch.shutil, "which", lambda _name: "/usr/bin/gh")
+
+    preflight_seen: dict[str, str] = {}
+
+    def capture_preflight(candidates: str, ref: str, *, repo: str = "", token: str = ""):
+        preflight_seen["repo"] = repo
+
+    monkeypatch.setattr(dispatch, "validate_corpus_dispatch", capture_preflight)
+
+    gh_calls: list[list[str]] = []
+
+    def fake_run(cmd, check=False):  # noqa: ARG001
+        gh_calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+
+    rc = dispatch.main(
+        [
+            "--ref",
+            "main",
+            "--candidates",
+            "anthropic:claude-sonnet-5-6",
+        ]
+    )
+    assert rc == 0
+    assert preflight_seen["repo"] == "other-owner/Workflows"
+    assert "--repo" in gh_calls[0]
+    assert gh_calls[0][gh_calls[0].index("--repo") + 1] == "other-owner/Workflows"
+
+
+def test_load_registry_at_ref_rejects_malformed_repo_without_local_fallback(monkeypatch):
+    monkeypatch.setattr(dispatch, "load_registry_at_ref", _REAL_LOAD_REGISTRY_AT_REF)
+
+    def fail_show(_ref: str):
+        raise AssertionError("local git show must not run for malformed repo")
+
+    monkeypatch.setattr(dispatch, "_load_registry_via_git_show", fail_show)
+    with pytest.raises(ValueError, match="repo must be owner/name"):
+        dispatch.load_registry_at_ref("main", repo="invalid-repo", token="")

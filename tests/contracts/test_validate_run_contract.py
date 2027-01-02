@@ -13,6 +13,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from collections import Counter
@@ -23,6 +24,8 @@ import pytest
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError, ValidationError
 from referencing.jsonschema import DRAFT202012
+from scripts.scope_consumer_sync_plan import select_plan
+from scripts.sync_manifest_compiler import compile_manifest
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 SCHEMA_DIR = ROOT / "docs" / "contracts" / "schemas"
@@ -1709,6 +1712,195 @@ def test_fact_set_refuses_snapshot_fact_without_as_of(
     assert any("as_of" in v.message for v in report.violations), [
         v.message for v in report.violations
     ]
+
+
+SNAPSHOT_ALLOCATION_KEYS = (
+    "alloc.equity_weight",
+    "alloc.fixed_income_weight",
+    "alloc.real_estate_weight",
+    "alloc.alternatives_weight",
+    "alloc.cash_weight",
+)
+
+
+@pytest.mark.parametrize("ontology_key", SNAPSHOT_ALLOCATION_KEYS)
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({}, None),
+        ({"value": 0}, None),
+        ({"value": -0.05}, ("value", "sign non_negative")),
+        ({"as_reported_value": -0.05}, None),
+        ({"value": -0.05, "as_reported_value": 0.05}, ("value", "sign non_negative")),
+        ({"entity_ref": "manager:example"}, ("entity_ref", "entity_ref type 'manager'")),
+        ({"entity_ref": "fund:example"}, ("entity_ref", "entity_ref type 'fund'")),
+        ({"entity_ref": "pension:fund:example"}, None),
+        ({"entity_ref": "fund:pension:example"}, ("entity_ref", "entity_ref type 'fund'")),
+        ({"value": None, "status": "not_disclosed"}, None),
+        (
+            {"value": None, "status": "not_disclosed", "entity_ref": "fund:example"},
+            ("entity_ref", "entity_ref type 'fund'"),
+        ),
+    ],
+    ids=[
+        "valid",
+        "zero",
+        "negative",
+        "negative_reported_value",
+        "negative_canonical_value_with_positive_reported_value",
+        "manager_entity",
+        "fund_entity",
+        "pension_with_nested_identifier",
+        "fund_with_pension_in_identifier",
+        "missing_value",
+        "missing_value_fund_entity",
+    ],
+)
+def test_fact_set_enforces_snapshot_allocation_constraints(
+    tmp_path: Path,
+    snapshot_allocation_fact_set: dict,
+    ontology_key: str,
+    changes: dict,
+    expected: tuple[str, str] | None,
+) -> None:
+    mod = _import_validator()
+    snapshot_allocation_fact_set["facts"][0].update(ontology_key=ontology_key, **changes)
+    path = tmp_path / "snapshot_constraints.json"
+    path.write_text(json.dumps(snapshot_allocation_fact_set), encoding="utf-8")
+
+    report = mod.validate_fact_sets(
+        paths=[path],
+        schema_dir=SCHEMA_DIR,
+        dictionary_path=SCHEMA_DIR.parent / "dictionary" / "terms.json",
+    )
+    if expected is None:
+        assert report.conformant, [v.message for v in report.violations]
+        return
+    field, message = expected
+    assert len(report.violations) == 1, [v.message for v in report.violations]
+    assert report.violations[0].path == f"{path}:/facts/0/{field}"
+    assert message in report.violations[0].message
+
+
+@pytest.mark.parametrize(
+    ("dictionary_changes", "rejects_sign", "rejects_entity"),
+    [
+        pytest.param({}, True, True, id="default-dictionary"),
+        pytest.param({"sign": "any"}, False, True, id="allow-negative"),
+        pytest.param({"entity_types": ["pension", "fund"]}, True, False, id="allow-fund"),
+        pytest.param(
+            {"sign": "any", "entity_types": ["pension", "fund"]},
+            False,
+            False,
+            id="allow-both",
+        ),
+    ],
+)
+def test_snapshot_fact_set_cli_enforces_dictionary_constraints(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    snapshot_allocation_fact_set: dict,
+    dictionary_changes: dict,
+    rejects_sign: bool,
+    rejects_entity: bool,
+) -> None:
+    mod = _import_validator()
+    fact = snapshot_allocation_fact_set["facts"][0]
+    fact.update(value=-0.05, entity_ref="fund:example")
+    fact_path = tmp_path / "snapshot.json"
+    fact_path.write_text(json.dumps(snapshot_allocation_fact_set), encoding="utf-8")
+    args = ["--fact-set", str(fact_path)]
+
+    if dictionary_changes:
+        dictionary_path = SCHEMA_DIR.parent / "dictionary" / "terms.json"
+        dictionary = json.loads(dictionary_path.read_text(encoding="utf-8"))
+        dictionary["terms"][fact["ontology_key"]].update(dictionary_changes)
+        alternate_path = tmp_path / "terms.json"
+        alternate_path.write_text(json.dumps(dictionary), encoding="utf-8")
+        args.extend(["--dictionary", str(alternate_path)])
+
+    assert mod.main(args) == int(rejects_sign or rejects_entity)
+    errors = capsys.readouterr().err
+    assert ("sign non_negative" in errors) == rejects_sign
+    assert ("entity_ref type 'fund'" in errors) == rejects_entity
+
+
+def test_synced_snapshot_fact_set_cli_enforces_bundled_dictionary_outside_checkout(
+    tmp_path: Path, snapshot_allocation_fact_set: dict
+) -> None:
+    validator_path = VALIDATOR.relative_to(ROOT).as_posix()
+    manifest = compile_manifest(ROOT / ".github" / "sync-manifest.yml", repo_root=ROOT)
+    plan, _ = select_plan(
+        manifest.to_plan(),
+        mode="source-delta",
+        changed_paths=[validator_path],
+        base_sha="1" * 40,
+        source_commit="2" * 40,
+    )
+    consumer = tmp_path / "consumer"
+    for entry in plan["entries"]:
+        destination = consumer / entry["target"]
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / entry["resolved_source"], destination)
+
+    facts = snapshot_allocation_fact_set["facts"]
+    valid_fact = facts[0]
+    invalid_allocations = [
+        {"ontology_key": "alloc.cash_weight", "value": -0.05},
+        {"ontology_key": "alloc.real_estate_weight", "entity_ref": "fund:example"},
+        {
+            "ontology_key": "alloc.fixed_income_weight",
+            "value": -0.05,
+            "entity_ref": "fund:example",
+        },
+    ]
+    for changes in invalid_allocations:
+        variable_id = f"var:{changes['ontology_key']}"
+        facts.append(
+            {
+                **valid_fact,
+                **changes,
+                "variable_id": variable_id,
+                "evidence": {
+                    **valid_fact["evidence"],
+                    "evidence_id": f"ev:{variable_id}",
+                    "fact_ref": variable_id,
+                },
+            }
+        )
+    fact_path = tmp_path / "snapshot.json"
+    fact_path.write_text(json.dumps(snapshot_allocation_fact_set), encoding="utf-8")
+    report_path = tmp_path / "report.json"
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(consumer / validator_path),
+            "--fact-set",
+            str(fact_path),
+            "--report-json",
+            str(report_path),
+        ],
+        # Consumers can call the synced validator from outside their checkout.
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["conformant"] is False
+    expected = {
+        f"{fact_path}:/facts/1/value": "sign non_negative",
+        f"{fact_path}:/facts/2/entity_ref": "entity_ref type 'fund'",
+        f"{fact_path}:/facts/3/value": "sign non_negative",
+        f"{fact_path}:/facts/3/entity_ref": "entity_ref type 'fund'",
+    }
+    violations = report["violations"]
+    assert len(violations) == len(expected)
+    assert {violation["path"] for violation in violations} == expected.keys()
+    for violation in violations:
+        assert expected[violation["path"]] in violation["message"]
 
 
 def test_tracked_variables_cli_works_with_two_schema_directory(tmp_path: Path, capsys) -> None:
