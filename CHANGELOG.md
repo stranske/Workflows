@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.72.0](https://github.com/stranske/Workflows/compare/v1.71.6...v1.72.0) (2027-01-02)
+
+
+### Features
+
+* **verifier:** bind Gate deliberate-break proof for post-merge review ([#6880](https://github.com/stranske/Workflows/issues/6880)) ([b0b3758](https://github.com/stranske/Workflows/commit/b0b375824795bd96e2200aa214fefb4e67d8886c))
+
+
+### Bug Fixes
+
+* **keepalive:** protect nested acceptance criteria and concurrent PR body edits ([#7049](https://github.com/stranske/Workflows/issues/7049)) ([#7053](https://github.com/stranske/Workflows/issues/7053)) ([a34a3b2](https://github.com/stranske/Workflows/commit/a34a3b2c4866ff100a6f2f3608abceea6fdc734a))
+* **pr-meta:** keep held and copied issue text from closing issues ([#7055](https://github.com/stranske/Workflows/issues/7055)) ([2c28363](https://github.com/stranske/Workflows/commit/2c28363df77ea4feda912d9cbc86c9d40649498a))
+
 ## [1.71.6](https://github.com/stranske/Workflows/compare/v1.71.5...v1.71.6) (2027-01-02)
 
 
