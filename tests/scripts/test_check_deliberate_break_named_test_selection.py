@@ -159,17 +159,22 @@ def test_prose_deliberate_break_preserves_the_selected_pytest_parameter() -> Non
 def test_fallback_marker_returns_none_for_whitespace_only_test_name(
     prefix: str, named_line: str, blank_span: str
 ) -> None:
-    fallback_marker = _helper(prefix)["_fallback_marker"]
+    helper = _helper(prefix)
+    fallback_marker = helper["_fallback_marker"]
+    parse_spec = helper["parse_deliberate_break_spec"]
     section = f"{named_line}\n- [ ] Deliberate-break: revert `scripts/example.py`.\n"
     assert fallback_marker(section) is None
+    assert parse_spec(f"## Acceptance Criteria\n{section}") is None
 
     # Replacing only the blank span with a real name resolves the expected spec,
     # proving the break file is resolvable and only the empty name is rejected.
-    valid = fallback_marker(section.replace(blank_span, "`test_example`", 1))
+    valid_section = section.replace(blank_span, "`test_example`", 1)
+    valid = fallback_marker(valid_section)
     assert valid is not None
     assert valid.test_file == "tests/test_example.py"
     assert valid.test_id == "tests/test_example.py::test_example"
     assert valid.break_file == "scripts/example.py"
+    assert parse_spec(f"## Acceptance Criteria\n{valid_section}") == valid
 
 
 @pytest.mark.parametrize("prefix", _COPIES, ids=["root", "template"])
@@ -201,7 +206,9 @@ def test_fallback_marker_returns_none_for_whitespace_only_test_name(
 def test_fallback_marker_parses_full_node_id_in_single_backtick_span(
     prefix: str, named_line: str, expected_test_id: str
 ) -> None:
-    fallback_marker = _helper(prefix)["_fallback_marker"]
+    helper = _helper(prefix)
+    fallback_marker = helper["_fallback_marker"]
+    parse_spec = helper["parse_deliberate_break_spec"]
     section = f"{named_line}\n- [ ] Deliberate-break: revert `scripts/example.py`.\n"
     spec = fallback_marker(section)
     assert spec is not None
@@ -210,6 +217,7 @@ def test_fallback_marker_parses_full_node_id_in_single_backtick_span(
     assert spec.break_file == "scripts/example.py"
     assert expected_test_id in spec.command
     assert not spec.test_id.endswith("::")
+    assert parse_spec(f"## Acceptance Criteria\n{section}") == spec
 
 
 @pytest.mark.parametrize("prefix", _COPIES, ids=["root", "template"])
@@ -237,7 +245,9 @@ def test_fallback_marker_parses_full_node_id_in_single_backtick_span(
 def test_fallback_marker_parses_separate_file_and_name_backtick_spans(
     prefix: str, named_line: str
 ) -> None:
-    fallback_marker = _helper(prefix)["_fallback_marker"]
+    helper = _helper(prefix)
+    fallback_marker = helper["_fallback_marker"]
+    parse_spec = helper["parse_deliberate_break_spec"]
     section = f"{named_line}\n- [ ] Deliberate-break: revert `scripts/example.py`.\n"
     spec = fallback_marker(section)
     assert spec is not None
@@ -246,18 +256,24 @@ def test_fallback_marker_parses_separate_file_and_name_backtick_spans(
     assert spec.break_file == "scripts/example.py"
     assert spec.test_id in spec.command
     assert not spec.test_id.endswith("::")
+    assert parse_spec(f"## Acceptance Criteria\n{section}") == spec
 
 
-@pytest.mark.parametrize("prefix", _COPIES)
+@pytest.mark.parametrize("prefix", _COPIES, ids=["root", "template"])
+@pytest.mark.parametrize(
+    "extracted_name",
+    [None, "", "   ", "\t\n "],
+    ids=["none", "empty", "spaces", "tab-newline"],
+)
 def test_fallback_marker_strips_whitespace_only_extracted_name(
-    prefix: str, monkeypatch: pytest.MonkeyPatch
+    prefix: str, extracted_name: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     helper = _helper(prefix)
     fallback_marker = helper["_fallback_marker"]
     monkeypatch.setitem(
         fallback_marker.__globals__,
         "_extract_fallback_test_name",
-        lambda _line: "   ",
+        lambda _line: extracted_name,
     )
     section = (
         "- [ ] Named test: run `tests/test_example.py` with `test_example`.\n"
