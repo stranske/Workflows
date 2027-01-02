@@ -22,6 +22,7 @@ IGNORE_COMMIT_PATTERNS = (
     re.compile(r"^chore\(ledger\)", re.IGNORECASE),
     re.compile(r"^chore\(codex", re.IGNORECASE),
 )
+BOOTSTRAP_MARKER_PATTERN = re.compile(r"^<!-- bootstrap for \S+ on issue #(\d+)(?: run:\S+)? -->$")
 HEADER_SCAN_EXCLUDE_DIRS = {".github", "plans", "tests", "templates"}
 
 
@@ -457,6 +458,38 @@ def collect_header_issue_numbers(file_path: Path, max_lines: int) -> set[int]:
     return numbers
 
 
+def inherited_bootstrap_issue_number(
+    file_path: Path, base_ref: str | None, base_sha: str | None, base_remote: str
+) -> int | None:
+    """Return the origin issue of a bootstrap marker already present on the base.
+
+    The issue bridge stamps each new agents/*.md with the issue that created it.
+    Later PRs editing that file inherit the marker; only a marker the PR itself
+    adds or changes says anything about the PR's own issue.
+    """
+    try:
+        with file_path.open("r", encoding="utf-8", errors="ignore") as handle:
+            marker = handle.readline().strip()
+    except OSError:
+        return None
+    match = BOOTSTRAP_MARKER_PATTERN.match(marker)
+    if not match:
+        return None
+    base_revision = _resolve_base_sha_for_head(base_sha)
+    if not base_revision and base_ref:
+        remote = _find_remote_with_ref(base_remote, base_ref)
+        base_revision = f"{remote}/{base_ref}" if remote else None
+    if not base_revision:
+        return None
+    try:
+        base_text = _run_git(["show", f"{base_revision}:{file_path.as_posix()}"])
+    except RuntimeError:
+        return None  # New file: its marker must match this PR.
+    if base_text.split("\n", 1)[0].strip() != marker:
+        return None
+    return int(match.group(1))
+
+
 def should_scan_header_file(file_path: Path) -> bool:
     if not file_path:
         return False
@@ -616,6 +649,10 @@ def main() -> int:
         if not should_scan_header_file(file_path):
             continue
         numbers = collect_header_issue_numbers(file_path, args.header_lines)
+        if any(num != pr_issue for num in numbers):
+            numbers.discard(
+                inherited_bootstrap_issue_number(file_path, args.base_ref, base_sha, base_remote)
+            )
         header_issue_numbers.update(numbers)
         if any(num != pr_issue for num in numbers):
             mismatched_files.append(str(file_path))

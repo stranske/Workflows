@@ -722,6 +722,57 @@ def test_main_reports_non_autofix_commit_and_header_mismatches(
     assert "File headers reference issue numbers" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("path", "text", "expected"),
+    [
+        ("agents/cursor-10.md", "<!-- bootstrap for cursor on issue #10 run:1-1 -->\nnew\n", 0),
+        ("agents/cursor-10.md", "<!-- bootstrap for cursor on issue #12 run:1-1 -->\nnew\n", 1),
+        (
+            "agents/cursor-10.md",
+            "<!-- bootstrap for cursor on issue #10 run:1-1 -->\n<!-- issue #12 -->\n",
+            1,
+        ),
+        ("agents/cursor-12.md", "<!-- bootstrap for cursor on issue #12 run:1-1 -->\n", 1),
+    ],
+    ids=["inherited-marker", "changed-marker", "other-header", "new-file"],
+)
+@pytest.mark.parametrize("use_sha", [True, False], ids=["base-sha", "base-ref"])
+def test_main_ignores_only_bootstrap_marker_inherited_from_base(
+    monkeypatch, capsys, tmp_path: Path, path: str, text: str, expected: int, use_sha: bool
+) -> None:
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    git("init", "-b", "main")
+    git("config", "user.email", "test@example.invalid")
+    git("config", "user.name", "Regression Test")
+    (tmp_path / "agents").mkdir()
+    (tmp_path / "agents/cursor-10.md").write_text(
+        "<!-- bootstrap for cursor on issue #10 run:1-1 -->\n"
+    )
+    git("add", ".")
+    git("commit", "-m", "bootstrap")
+    base = git("rev-parse", "HEAD")
+    git("remote", "add", "origin", "https://example.invalid/repo.git")
+    git("update-ref", "refs/remotes/origin/main", base)
+    (tmp_path / path).write_text(text)
+    git("add", ".")
+    git("commit", "-m", "docs: follow-up")
+
+    monkeypatch.chdir(tmp_path)
+    for name in ("GITHUB_EVENT_PATH", "GITHUB_BASE_SHA", "GITHUB_BASE_REF", "BASE_SHA"):
+        monkeypatch.delenv(name, raising=False)
+    if use_sha:
+        monkeypatch.setenv("BASE_SHA", base)
+    monkeypatch.setenv("BASE_REF", "main")
+    monkeypatch.setenv("BASE_REMOTE", "origin")
+    monkeypatch.setenv("PR_TITLE", "Follow-up (#11)")
+    monkeypatch.setenv("HEAD_REF", "orch/issue-11")
+    monkeypatch.setattr(sys, "argv", ["check_issue_consistency.py"])
+    assert check_issue_consistency.main() == expected
+    assert ("File headers reference" in capsys.readouterr().err) is bool(expected)
+
+
 def test_main_skips_unreliable_fallback_and_ambiguous_inference(monkeypatch, capsys) -> None:
     monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
     monkeypatch.setenv("PR_TITLE", "")

@@ -96,3 +96,27 @@ Live keepalive prompt for this round: **0** (round facts in agent prompt; streak
 ``PYTEST_ADDOPTS=-m not slow pytest tests/scripts/test_issue_6642_acceptance_gates.py::test_issue_6642_codex_task_checkboxes_link_to_fix_and_test`` → **pass**.
 ``pr_body_with_keepalive_gates`` rewrites the two legacy task lines to cite fix ``210bc146e`` and regression gates
 ``issue 6642 summary preserves streak on gate-pending`` / ``issue 6642 evaluate does not pre-increment streak`` (each with a ``deliberate-break`` marker).
+
+### Separate break evidence for the two dedicated gates (#6918)
+
+The deliberate breaks recorded above all ran the combined three-wait test. Each dedicated gate has its own record here.
+
+**Gate-pending summary** (``issue 6642 summary preserves streak on gate-pending without agent run``), from existing CI on #6645:
+
+| Outcome | Head | Evidence |
+| --- | --- | --- |
+| Baseline pass | ``1762d3c96`` | [github scripts tests](https://github.com/stranske/Workflows/actions/runs/52711773794/job/163137057567) |
+| Named failure | ``main`` copy of ``keepalive_loop.js``, without the fix | [test-quality](https://github.com/stranske/Workflows/actions/runs/52711773794/job/163137057233): ``summary recalculation must not increment on gate-pending``, ``3 !== 2``; verdict ``head-passed-base-failed`` |
+| Restored pass | ``4b1917d39`` (final #6645 head) | [github scripts tests](https://github.com/stranske/Workflows/actions/runs/52751151444/job/163269859430) |
+
+**Evaluate pre-increment** (``issue 6642 evaluate does not pre-increment streak before dispatch``). CI has the
+[pass at ``4b1917d39``](https://github.com/stranske/Workflows/actions/runs/52751151444/job/163269859430) but no dedicated break,
+so the break was run locally on 2027-01-01 in a throwaway copy of ``4b1917d39`` and repeated on ``main`` at ``514c7748d``, with the same result on both:
+
+Command: ``node --test --test-name-pattern='issue 6642 evaluate does not pre-increment streak' .github/scripts/__tests__/keepalive-loop.test.js``
+
+| Outcome | ``keepalive_loop.js`` | Result |
+| --- | --- | --- |
+| Baseline pass | unchanged | 1 pass, 0 fail (exit 0) |
+| Named failure | in ``evaluateKeepaliveLoop``, ``: prevRoundsWithoutCompletion;`` changed to ``: prevRoundsWithoutCompletion + 1;`` | 0 pass, 1 fail (exit 1): ``evaluate must surface persisted streak without pre-increment on dispatch``, ``3 !== 2`` |
+| Restored pass | original file restored, byte-identical | 1 pass, 0 fail (exit 0) |
