@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from scripts import sync_dev_dependencies as sdd
+from scripts.list_registered_consumer_repos import extract_repos
 
 PRESET_PATH = Path(__file__).resolve().parents[2] / "renovate-presets" / "fleet.json"
 REPO_ROOT = PRESET_PATH.parents[1]
@@ -162,6 +163,44 @@ def test_python_lock_refreshes_do_not_share_a_branch_with_npm_and_cargo() -> Non
     assert {c["groupName"] for c in other} == {"weekly npm and cargo lock file maintenance"}
     assert {c["minimumReleaseAge"] for c in python} == {None}
     assert {c["minimumReleaseAge"] for c in other} == {"3 days"}
+
+
+def test_native_automerge_is_limited_to_repos_that_require_the_gate() -> None:
+    """#7003: GitHub's native auto-merge ignores the optional pending Gate / gate placeholder.
+
+    Renovate's own merge waits for it, so a repository that is not known to require its Gate,
+    a newly registered one included, must get platformAutomerge: false.
+    """
+    preset = _preset()
+
+    def native_automerge(repo: str) -> bool:
+        value = preset.get("platformAutomerge", True)  # Renovate's default
+        for rule in preset["packageRules"]:  # Renovate applies matching rules in order
+            if "platformAutomerge" in rule:
+                assert {key for key in rule if key.startswith("match")} == {"matchRepositories"}
+                if repo in rule["matchRepositories"]:
+                    value = rule["platformAutomerge"]
+        return value
+
+    repos = extract_repos(REPO_ROOT / ".github/workflows/maint-68-sync-consumer-repos.yml")
+    assert {"stranske/Manager-Database", "stranske/Manager-Diagnostics"} <= set(repos)
+    # main of these required the Gate on 2027-01-01 (branch protection or a ruleset).
+    assert {
+        repo
+        for repo in [*repos, "stranske/Workflows", "stranske/newly-registered"]
+        if native_automerge(repo)
+    } == {
+        "stranske/Workflows",
+        "stranske/Inv-Man-Intake",
+        "stranske/Travel-Plan-Permission",
+        "stranske/Ready",
+        "stranske/Pension-Data",
+        "stranske/trip-planner",
+        "stranske/Portable-Alpha-Extension-Model",
+    }
+    # ignoreTests would let Renovate's own merge ignore the placeholder too.
+    for config in (preset, *preset["packageRules"]):
+        assert not config.get("ignoreTests")
 
 
 def test_workflows_and_consumer_entrypoints_share_the_bounded_fleet_policy() -> None:

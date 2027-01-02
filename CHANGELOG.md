@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.71.3](https://github.com/stranske/Workflows/compare/v1.71.2...v1.71.3) (2027-01-02)
+
+
+### Bug Fixes
+
+* finish stranske/Workflows[#6958](https://github.com/stranske/Workflows/issues/6958) (closer repair) ([#7028](https://github.com/stranske/Workflows/issues/7028)) ([6aa54aa](https://github.com/stranske/Workflows/commit/6aa54aaa1b0313aadce6ab15526afbce11d25ede))
+
+## [1.71.2](https://github.com/stranske/Workflows/compare/v1.71.1...v1.71.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* **check_deliberate_break:** parse full pytest node ids in fallback markers ([#6196](https://github.com/stranske/Workflows/issues/6196)) ([d4529eb](https://github.com/stranske/Workflows/commit/d4529eb8bdc90fa8e6bc56c3cc04c6076407f5e0))
+* finish stranske/Workflows[#6896](https://github.com/stranske/Workflows/issues/6896) (closer repair) ([#7016](https://github.com/stranske/Workflows/issues/7016)) ([514c774](https://github.com/stranske/Workflows/commit/514c7748dbce7fcdb8b9089623a9c5e7afe9f229))
+* **keepalive:** prefer explicit acceptance commands ([#6999](https://github.com/stranske/Workflows/issues/6999)) ([20f6d89](https://github.com/stranske/Workflows/commit/20f6d89ed2671c25846ec4aed344b10cfd29eaca))
+* **runners:** preserve resolved merges when PR branches advance ([#7013](https://github.com/stranske/Workflows/issues/7013)) ([afdc28e](https://github.com/stranske/Workflows/commit/afdc28ed0863825852b4db6b5671962af71759f3))
+
 ## [1.71.1](https://github.com/stranske/Workflows/compare/v1.71.0...v1.71.1) (2027-01-01)
 
 

@@ -18,7 +18,10 @@ three repos have production-grade resolution, three have weak/none.
 
 - Manager-Database (3/3): canonical `manager_id` + `aliases text[]` + `cik` +
   `lei` + `registry_ids jsonb`, with live EDGAR alias resolution
-  (`resolve_aliases.py:139-191`).
+  (`resolve_aliases.py:139-191`). Chat and API routes that accept a nonempty
+  manager selection (`manager_id`, `manager_ids`, or `manager_name`) stop the
+  request when no usable ID can be resolved; they do not widen the search to
+  the full corpus.
 - Pension-Data (3/3): `build_canonical_stable_id` →
   `<entity_type>:<normalized_name>[:<keys>]` (`entities/service.py:54-67`),
   exact/normalized/fuzzy matching, explicit `merge_canonical_entities`.

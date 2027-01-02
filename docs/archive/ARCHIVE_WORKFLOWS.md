@@ -51,6 +51,30 @@ Recover it from Git:
 git show 013aa699f80a6afa09749c7a016a1279b7fe9c70:.github/workflows/maint-65-sync-label-docs.yml
 ```
 
+### December 2026 retirements
+
+Recorded by the [January 2027 audit](audits/WORKFLOW_AUDIT_2027-01-01.md). All three files are absent from `.github/workflows/` on `main`.
+
+| Removed workflow | Reason | Replacement |
+|------------------|--------|-------------|
+| `maint-68-lms-pr46-handoff.yml` | One-time LMS handoff, completed. Added and removed on 2026-12-03 ([PR #5700](https://github.com/stranske/Workflows/pull/5700)) | None needed; its one run [succeeded](https://github.com/stranske/Workflows/actions/runs/47189947159) |
+| `agents-capability-check.yml` | The opener and closer lanes decide what an agent can start and what is checked after the merge. Retired 2026-12-24 ([PR #6180](https://github.com/stranske/Workflows/pull/6180)) | Opener and closer lanes; the consumer copy is removed through the [sync manifest](../../.github/sync-manifest.yml) |
+| `agents-auto-label.yml` | Issue filers set routing and priority labels directly. Retired 2026-12-29 ([PR #6451](https://github.com/stranske/Workflows/pull/6451)) | Labels set at filing; the consumer copy is removed through the [sync manifest](../../.github/sync-manifest.yml) |
+
+Recover a file from Git and compare its SHA-256:
+
+```sh
+git show 5174e07c81665a1b23f7dd70fc3371f484f66a71:.github/workflows/maint-68-lms-pr46-handoff.yml
+git show 082bb780b392526e9cb76925e6e98b816592e0ae:.github/workflows/agents-capability-check.yml
+git show 26b737890a4ebf64a19328415420a50bcf7c0d98:.github/workflows/agents-auto-label.yml
+```
+
+| Filename | SHA-256 |
+| --- | --- |
+| `maint-68-lms-pr46-handoff.yml` | `973dff6fb505d2dc133b9ac6426aeefad26047005ec5cb0141b6736c82fdc56b` |
+| `agents-capability-check.yml` | `430026f317f429572c9f618bdece84813ccf8826fd0d2f813d27e6e5f21a0230` |
+| `agents-auto-label.yml` | `07e2adefe162b7b53abdc98d1987cfad0df2e5b8d73022a63d5824317d853b8c` |
+
 ### CI signature guard
 
 The standalone `health-43-ci-signature-guard.yml` verified a static fixture pair

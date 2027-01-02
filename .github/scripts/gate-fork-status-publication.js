@@ -78,6 +78,10 @@ function publicationState({ run, jobs, changedFiles = [], sameRepository = false
   if (run.status !== 'completed') {
     return { state: 'pending', description: 'Trusted Gate run is in progress' };
   }
+  // A held run is completed/action_required without a job: it has no verdict, so it stays pending.
+  if (sameRepository && run.conclusion === 'action_required' && jobs.length === 0) {
+    return { state: 'pending', description: 'Gate run waits for approval' };
+  }
   const summaries = jobs.filter(job => SUMMARY_JOB_NAMES.has(job.name));
   if (summaries.length !== 1 || jobs.some(job => job.status !== 'completed')) {
     return { state: 'error', description: 'Gate job set is missing or incomplete' };
