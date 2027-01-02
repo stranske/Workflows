@@ -1,5 +1,6 @@
 import importlib
 import json
+import shutil
 import subprocess
 import sys
 import types
@@ -907,20 +908,30 @@ def test_main_reports_no_ledgers(tmp_path: Path, monkeypatch, capsys) -> None:
     assert "No ledger files found." in capsys.readouterr().out
 
 
-def test_cli_prints_errors_to_stderr_in_first_seen_path_order(tmp_path: Path) -> None:
-    script = Path(__file__).resolve().parents[2] / "scripts" / "ledger_validate.py"
-    first_ledger = tmp_path / "z.yml"
+@pytest.mark.parametrize("discover", [False, True], ids=["explicit-paths", "gate-discovery"])
+def test_cli_prints_errors_to_stderr_in_ledger_order(tmp_path: Path, discover: bool) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    source_scripts = Path(__file__).resolve().parents[2] / "scripts"
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir()
+    for name in ("ledger_validate.py", "belt_ledger_completion.py"):
+        shutil.copyfile(source_scripts / name, scripts_dir / name)
+
+    ledger_dir = tmp_path / ".agents"
+    ledger_dir.mkdir()
+    first_ledger = ledger_dir / "issue-2-ledger.yml"
     first_ledger.write_text(
         "version: 0\nissue: invalid\nbase: main\nbranch: feature\ntasks: []\n",
         encoding="utf-8",
     )
-    second_ledger = tmp_path / "a.yml"
+    second_ledger = ledger_dir / "issue-1-ledger.yml"
     second_ledger.write_text("[]\n", encoding="utf-8")
 
-    # A repeated path must print its diagnostics once, in its original position.
+    # Explicit paths retain their first occurrence. Gate discovers paths in sorted order.
+    paths = [] if discover else [str(first_ledger), str(second_ledger), str(first_ledger)]
     result = subprocess.run(
-        [sys.executable, str(script), str(first_ledger), str(second_ledger), str(first_ledger)],
-        cwd=script.parents[1],
+        [sys.executable, "scripts/ledger_validate.py", *paths],
+        cwd=tmp_path,
         capture_output=True,
         text=True,
         check=False,
@@ -928,11 +939,14 @@ def test_cli_prints_errors_to_stderr_in_first_seen_path_order(tmp_path: Path) ->
 
     assert result.returncode == 1
     assert result.stdout == ""
-    assert result.stderr == (
+    first_errors = (
         f"{first_ledger}: version must be 1\n"
         f"{first_ledger}: issue must be an integer\n"
         f"{first_ledger}: tasks must be a non-empty list\n"
-        f"{second_ledger}: top-level document must be a mapping\n"
+    )
+    second_errors = f"{second_ledger}: top-level document must be a mapping\n"
+    assert result.stderr == (
+        second_errors + first_errors if discover else first_errors + second_errors
     )
 
 
