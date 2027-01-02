@@ -126,7 +126,7 @@ Issue filed ──▶ Format guard / optimizer ──▶ Opener lane starts an a
 | **Start** | The opener lane picks the agent and mode from the `agent:*` label and the registry, then starts hosted keepalive or a local delegate | opener lane |
 | **Keepalive** | Event-driven loop: Gate completion → task appendix → registry-backed agent dispatch → push → repeat | `agents-81-gate-followups.yml` (consumers), keepalive loop (this repo) |
 | **Merge, verify, close** | The closer lane merges green PRs, applies `verify:compare`, reads the verdict, files bounded follow-ups, and closes the issue | closer lane, `agents-verifier.yml` |
-| **Follow-up** | On CONCERNS/FAIL, `verify:create-issue` makes an issue-only follow-up and `verify:create-new-pr` a bootstrapped follow-up PR; the new-PR path enforces the chain-depth cap. Both label follow-ups through `verification_followup_labels.js` | `agents-verify-to-issue-v2.yml`, `agents-80-pr-event-hub.yml` |
+| **Follow-up** | On CONCERNS/FAIL, `verify:create-issue` and `verify:create-new-pr` each create a follow-up issue, not a PR. The `verify:create-new-pr` workflow outputs the issue number and URL for the shared opener, which may later create a PR; this path enforces the chain-depth cap. Only `verify:create-issue` labels through `verification_followup_labels.js`; `verify:create-new-pr` applies `follow-up` | `agents-verify-to-issue-v2.yml`, `agents-verify-to-new-pr.yml`, `agents-80-pr-event-hub.yml` |
 
 ### Key Design Decisions
 

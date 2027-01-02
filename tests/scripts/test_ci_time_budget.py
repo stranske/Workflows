@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import threading
 from datetime import UTC, datetime, timedelta
@@ -290,8 +291,8 @@ class ActionsAPI:
 
     def pages(self, path, key=None, **params):
         assert key == "jobs"
-        assert params == {"filter": "latest"}
-        return self.jobs[int(path.split("/")[-2])]
+        assert params == ({} if "/attempts/" in path else {"filter": "latest"})
+        return self.jobs[int(path.split("/runs/")[1].split("/")[0])]
 
 
 def job(name, minutes, **overrides):
@@ -693,6 +694,71 @@ def test_completed_run_jobs_are_reused_only_for_the_exact_revision(tmp_path):
     assert api.reads == 7
 
 
+@pytest.mark.parametrize("cache_layer", ["empty", "jobs", "summary"])
+def test_measure_reads_the_discovered_attempt_when_a_rerun_supersedes_it(
+    tmp_path, monkeypatch, cache_layer
+):
+    run = {
+        "id": 123,
+        "run_attempt": 1,
+        "status": "completed",
+        "conclusion": "success",
+        "head_sha": "a" * 40,
+        "updated_at": (NOW - timedelta(minutes=1)).isoformat(),
+    }
+    monkeypatch.setattr(budget, "gate_runs", lambda *_: [run])
+
+    class RerunAPI(budget.GitHub):
+        def pages(self, path, key=None, **params):
+            assert key == "jobs"
+            if path == f"/repos/{REPO}/actions/runs/123/attempts/1/jobs":
+                assert params == {}
+                return [job("test", 12, run_id=123, status="completed")]
+            assert path == f"/repos/{REPO}/actions/runs/123/jobs"
+            assert params == {"filter": "latest"}
+            return [
+                job(
+                    "test",
+                    2,
+                    run_id=123,
+                    status="completed",
+                    started_at=NOW.isoformat(),
+                    completed_at=(NOW + timedelta(minutes=2)).isoformat(),
+                )
+            ]
+
+    api = RerunAPI("fixture-token")
+    api.cache_dir = tmp_path
+    identity = budget.immutable_run_identity(REPO, run)
+    assert identity is not None
+    key = budget.run_summary_key(identity)
+    # A pre-fix cache can contain a later attempt's jobs under the earlier key.
+    wrong_jobs = [job("test", 2, run_id=123, status="completed")]
+    prior_summaries = {}
+    if cache_layer == "jobs":
+        (tmp_path / f"{key}.json").write_text(
+            json.dumps(
+                {
+                    "schema": "ci-budget-jobs/v1",
+                    "identity": identity,
+                    "jobs": wrong_jobs,
+                    "sha256": hashlib.sha256(
+                        json.dumps(wrong_jobs, sort_keys=True).encode()
+                    ).hexdigest(),
+                }
+            )
+        )
+    elif cache_layer == "summary":
+        prior_summaries[key] = {
+            "schema": "ci-budget-run-summary/v2",
+            "identity": identity,
+            "jobs": wrong_jobs,
+        }
+    measured = budget.measure(REPO, api=api, now=NOW, prior_run_summaries=prior_summaries)
+    assert measured["sample_count"] == 1
+    assert measured["p50"] == 12
+
+
 def test_github_client_and_pagination_edge_cases(tmp_path, monkeypatch):
     monkeypatch.setattr(budget, "is_owner_excluded", lambda repo: repo == "excluded/repo")
     api = budget.GitHub("tok")
@@ -959,7 +1025,9 @@ def test_wall_clock_matches_latest_summary_without_changing_budget(monkeypatch):
         assert "gate_wall_clock" not in budget.observation(previous, measured, NOW)
 
 
-def test_wall_clock_uses_existing_v1_job_cache_and_reports_missing_coverage(tmp_path, monkeypatch):
+def test_wall_clock_reuses_exact_attempt_job_cache_and_reports_missing_coverage(
+    tmp_path, monkeypatch
+):
     class Cached(budget.GitHub):
         reads = 0
 
@@ -984,7 +1052,6 @@ def test_wall_clock_uses_existing_v1_job_cache_and_reports_missing_coverage(tmp_
     }
     monkeypatch.setattr(budget, "gate_runs", lambda *_: [run])
     api.run_jobs(budget.SOURCE_REPO, run)
-    assert json.loads(next(tmp_path.glob("*.json")).read_text())["schema"] == "ci-budget-jobs/v1"
     result = budget.measure(budget.SOURCE_REPO, api=api, now=NOW)
     assert result["p50"] == pytest.approx(533 / 60)
     assert result["gate_wall_clock"]["p50"] == pytest.approx(733 / 60)
@@ -1624,6 +1691,37 @@ def test_hard_failure_exit_treats_backfill_halt_as_recoverable():
     )
 
 
+def test_repeated_wall_clock_exhaustion_gives_skipped_repos_a_turn(monkeypatch):
+    repos = ["stranske/Orchestrator", "stranske/Trend_Model_Project", budget.SOURCE_REPO]
+    clock = [0.0]
+    attempted = []
+    persisted = {}
+
+    def measure_one(repo, **kwargs):
+        attempted.append(repo)
+        clock[0] += budget.BACKFILL_WALL_CLOCK_BUDGET_SECONDS
+        return {**metrics(p50=8), "sample_count": 1}
+
+    def publish(report, **kwargs):
+        persisted.update(json.loads(json.dumps(report)))
+        return "next"
+
+    monkeypatch.setattr(budget.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(budget, "gate_runs", lambda *_: [])
+    monkeypatch.setattr(budget, "load_report", lambda api: (persisted.copy(), "previous"))
+    monkeypatch.setattr(budget, "measure", measure_one)
+    monkeypatch.setattr(budget, "publish", publish)
+    monkeypatch.setattr(budget, "reconcile", lambda *_: None)
+
+    for day in range(len(repos) + 1):
+        now = NOW + timedelta(days=day)
+        assert budget.run(FakeGitHub(), repos[:-1], now) == 0
+
+    assert attempted == [*repos, repos[0]]
+    source_day = (NOW + timedelta(days=2)).date().isoformat()
+    assert persisted[budget.SOURCE_REPO]["p50_series"][source_day] == 8
+
+
 def test_wall_clock_budget_halts_backfill_publishes_summaries_and_resumes(tmp_path, monkeypatch):
     """Hitting the wall-clock budget halts job reads, publishes checkpoints, and resumes warm."""
     assert 0 < budget.BACKFILL_WALL_CLOCK_BUDGET_SECONDS < 60 * 60
@@ -1977,3 +2075,46 @@ def test_read_limit_bounds_one_invocation_and_the_next_one_continues(monkeypatch
     )
     assert reads == [7]
     assert result["sample_count"] == 7
+
+
+def test_read_limit_gives_unread_repos_the_next_turn(monkeypatch):
+    """A repo reached after the read cap was not attempted, so it goes first next time."""
+    monkeypatch.setattr(budget, "is_owner_excluded", lambda repo: repo == budget.SOURCE_REPO)
+    monkeypatch.setattr(budget, "reconcile", lambda *_: None)
+    small, large = "stranske/Small", "stranske/Large"
+    windows = {
+        small: [_gate_run(n) for n in range(1, 5)],
+        large: [_gate_run(n) for n in range(11, 17)],
+    }
+    monkeypatch.setattr(budget, "gate_runs", lambda api, repo, start, end: windows[repo])
+    saved = {}
+    monkeypatch.setattr(budget, "load_report", lambda api: (json.loads(json.dumps(saved)), "sha"))
+    monkeypatch.setattr(
+        budget, "publish", lambda report, *, api, sha: saved.update(report) or "sha"
+    )
+    reads = []
+
+    class API:
+        backfill_deadline = None
+        backfill_halted = False
+
+        def __init__(self):
+            self.backfill_reads_left = 4
+
+        def run_jobs(self, repo, run):
+            reads.append(repo)
+            return [job("test", 5, run_id=run["id"], status="completed")]
+
+    assert budget.run(API(), [small, large], NOW) == 0
+    assert reads == [small] * 4
+    assert saved[small]["status"] == "measured"
+    assert saved[large]["status"] == "unknown"
+    assert saved[large]["error"] == budget.BACKFILL_READ_LIMIT_ERROR
+    assert saved[large]["backfill"] == {"eligible_runs": 6, "pending_runs": 6}
+    assert "backfill_attempted_at" not in saved[large]
+
+    # Small gains fewer runs than Large still owes, yet Large keeps its turn.
+    windows[small] = [*windows[small], _gate_run(5)]
+    reads.clear()
+    assert budget.run(API(), [small, large], NOW + timedelta(minutes=1)) == 0
+    assert reads == [large] * 4
