@@ -85,10 +85,11 @@ def test_readme_compare_profile_semantics() -> None:
         Loader=yaml.BaseLoader,
     )
     assert workflow["on"]["workflow_call"]["inputs"]["evidence_profile"]["default"] == "standard"
-    assert "`evidence_profile=standard` aggregates the available result rows" in readme
-    assert "without requiring both configured provider slots to be present" in readme
-    assert "a single completed judge can yield PASS" in readme
-    assert "standard PASS alone does not prove two judges ran" in readme
+    assert "`evidence_profile=standard` requires judges from two provider families" in readme
+    assert "a missing or errored judge withholds PASS" in readme
+    assert "a configured capacity backup can stand in for it" in readme
+    assert "a single completed judge can yield PASS" not in readme
+    assert "standard PASS alone does not prove both configured judges ran" in readme
     assert (
         "Reported FAIL/CONCERNS verdicts, unavailable/error results, and CI/evidence floors still withhold PASS"
         in readme

@@ -314,9 +314,9 @@ Reusable workflows with caller-facing `workflow_call` outputs:
 | `reusable-claude-run.yml` | `error-category` | string | Error category if failure occurred. | `needs.claude.outputs.error-category` |
 | `reusable-claude-run.yml` | `error-type` | string | Error type if failure occurred. | `needs.claude.outputs.error-type` |
 | `reusable-claude-run.yml` | `error-recovery` | string | Suggested recovery action if failure occurred. | `needs.claude.outputs.error-recovery` |
-| `reusable-cursor-run.yml` | `final-message` .. `error-recovery` (24 outputs) | string / enum | Same standard runner, capability-evidence, LLM-analysis, and error outputs as `reusable-claude-run.yml` (without `reported-model`); see [`docs/ci/WORKFLOW_OUTPUTS.md`](ci/WORKFLOW_OUTPUTS.md) for the full per-key table. | `needs.cursor.outputs.final-message-summary` |
-| `reusable-muse-run.yml` | `final-message` .. `duration-seconds` (25 outputs) | string / enum | Same standard runner, capability-evidence, LLM-analysis, and error outputs as `reusable-cursor-run.yml` plus `duration-seconds`; see [`docs/ci/WORKFLOW_OUTPUTS.md`](ci/WORKFLOW_OUTPUTS.md). | `needs.muse.outputs.duration-seconds` |
-| `reusable-gemini-run.yml` | `final-message` .. `error-recovery` (24 outputs) | string / enum | Same standard runner, capability-evidence, LLM-analysis, and error outputs as `reusable-cursor-run.yml`; see [`docs/ci/WORKFLOW_OUTPUTS.md`](ci/WORKFLOW_OUTPUTS.md). | `needs.gemini.outputs.final-message-summary` |
+| `reusable-cursor-run.yml` | `final-message` .. `error-recovery` (27 outputs) | string / enum | Same standard runner, capability-evidence, LLM-analysis, and error outputs as `reusable-claude-run.yml` (without `reported-model`); see [`docs/ci/WORKFLOW_OUTPUTS.md`](ci/WORKFLOW_OUTPUTS.md) for the full per-key table. | `needs.cursor.outputs.final-message-summary` |
+| `reusable-muse-run.yml` | `final-message` .. `duration-seconds` (28 outputs) | string / enum | Same standard runner, capability-evidence, LLM-analysis, and error outputs as `reusable-cursor-run.yml` plus `duration-seconds`; see [`docs/ci/WORKFLOW_OUTPUTS.md`](ci/WORKFLOW_OUTPUTS.md). | `needs.muse.outputs.duration-seconds` |
+| `reusable-gemini-run.yml` | `final-message` .. `error-recovery` (27 outputs) | string / enum | Same standard runner, capability-evidence, LLM-analysis, and error outputs as `reusable-cursor-run.yml`; see [`docs/ci/WORKFLOW_OUTPUTS.md`](ci/WORKFLOW_OUTPUTS.md). | `needs.gemini.outputs.final-message-summary` |
 | `reusable-agents-verifier.yml` | `verdict` | string | Trusted verifier verdict for caller-owned source closure. | `needs.verifier.outputs.verdict` |
 | `reusable-agents-verifier.yml` | `target_sha` | string | Trusted verifier target_sha for caller-owned source closure. | `needs.verifier.outputs.target_sha` |
 | `reusable-agents-verifier.yml` | `pr_number` | string | Trusted verifier pr_number for caller-owned source closure. | `needs.verifier.outputs.pr_number` |
@@ -365,7 +365,7 @@ jobs:
       typecheck: true
       coverage-min: '70'
     secrets:
-      pypi-token: ${{ secrets.PYPI_TOKEN }}  # Optional, for publishing
+      pypi-token: ${{ secrets.PYPI_TOKEN }}  # Optional, for installing private dependencies
 ```
 
 ---
@@ -413,7 +413,7 @@ Set these in your repo's Settings → Secrets → Actions:
 | `GITHUB_TOKEN` | Always | Automatic |
 | `SERVICE_BOT_PAT` | Agent workflows | Create PAT with `repo` scope |
 | `OWNER_PR_PAT` | Agent PR creation and workflow-file source proposals | Create classic PAT with `repo` and `workflow` scopes |
-| `PYPI_TOKEN` | Publishing packages | From pypi.org |
+| `PYPI_TOKEN` | Installing private Python dependencies in reusable CI (optional) | From pypi.org |
 
 > **This table is a starting point, not the full set.** A first-party consumer
 > actually carries ~20 secrets (App IDs and private keys for the Workflows,
@@ -499,8 +499,9 @@ included as untrusted evidence rather than instructions. Directory records are
 harmless archive structure, but any non-directory payload entry excluded by the
 allowlist makes the artifact evidence unavailable even if other text was read.
 Evaluate/compare accept only a complete Git patch as code: a diff summary,
-garbled `--diff-file`, malformed quoted path, or budget-truncated patch floors
-the verdict at CONCERNS rather than treating zero parsed files as no change.
+garbled `--diff-file`, malformed quoted path, or budget-truncated patch turns
+a PASS into `UNVERIFIABLE_INPUT` (`CONCERNS` when required evidence is confirmed
+absent) rather than treating zero parsed files as no change.
 Binary-only descriptors (`Binary files ... differ` or `GIT binary patch`) are
 omitted code coverage, not inspectable contents. Evidence-delivery requirements
 such as "Include an artifact" remain required; mentioning an API/UI change
@@ -805,15 +806,15 @@ these workflows are held independently.
 
 ### Startup Failure (Caller Workflow Permissions)
 
-**Cause:** Caller workflow has a top-level `permissions:` block when calling a reusable workflow.
+**Cause:** The caller grants less than a job in the reusable workflow requests. Scopes omitted from a `permissions:` block are `none`.
 
 **Symptoms:**
 - Same as above: `startup_failure`, no logs, zero jobs started
 - The reusable workflow also specifies permissions
 
-**Fix:** Remove the `permissions:` block from the caller workflow:
+**Fix:** Grant the requested scopes on the calling job:
 ```yaml
-# WRONG - causes startup_failure
+# WRONG - causes startup_failure: `actions: read` is missing
 permissions:
   contents: read
   pull-requests: write
@@ -822,9 +823,12 @@ jobs:
   ci:
     uses: stranske/Workflows/.github/workflows/reusable-10-ci-python.yml@main
 
-# CORRECT - let the reusable workflow handle permissions
+# CORRECT - the calling job supplies every requested scope
 jobs:
   ci:
+    permissions:
+      contents: read
+      actions: read
     uses: stranske/Workflows/.github/workflows/reusable-10-ci-python.yml@main
 ```
 
@@ -884,7 +888,7 @@ curl -sL https://raw.githubusercontent.com/stranske/Workflows/main/templates/con
 
 | Workflow | Purpose | Triggers |
 |----------|---------|----------|
-| `ci.yml` | Python CI (lint, format, tests, typecheck) | push, PR |
+| `ci.yml` | Python CI (lint, format, tests, typecheck) | Push to `main`, manual dispatch (Gate covers PRs) |
 | `agents-issue-intake.yml` | Routes issues to registry-backed agents or runs ChatGPT topic sync | `issues` (`opened`, `reopened`, `labeled`, `unlabeled` with `agent:*`/`agents:*`), `workflow_dispatch` |
 | `agents-80-pr-event-hub.yml` | Routes PR metadata, bot comments, and verification follow-ups | PR events and comments |
 | `agents-81-gate-followups.yml` | Coordinates keepalive, autofix recovery and generated-delivery wakeups | Gate completion, base-side PR events or manual dispatch |
@@ -1074,7 +1078,7 @@ parallel. An explicit `python-version` remains a single-runtime override; a none
 runtime defaults to shared `CI_PYTHON_VERSION` when selected, otherwise the first
 selected runtime. Workflows Gate and the new consumer Gate template request
 coverage on 3.14 only through
-`coverage-python-version`; both runtimes retain identical test selection. Consumers should set
+`coverage-python-version`; all three selected runtimes (3.13, 3.14 and 3.15) retain identical test selection. Consumers should set
 `coverage-python-version` equal to `primary-python-version`, and `COVERAGE_REFERENCE_RUNTIME` in the Gate
 coverage stats step must match that same runtime. The non-reference leg (for example Python 3.13 when
 3.14 is primary) still runs the full test matrix but without coverage instrumentation. Measured on the
