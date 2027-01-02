@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
 import os
 import re
@@ -833,24 +834,13 @@ def _authenticated_actor_login(token: str) -> str:
     return login
 
 
-def _verified_health_71_dead_schedule_workflow(
+def _dead_schedule_workflow_for_actor(
     issue: dict[str, Any],
     *,
     authenticated_login: str,
     authenticated_id: int | None = None,
 ) -> str | None:
-    """Return the workflow filename only when ``issue`` has verified Health 71 ownership.
-
-    An editable issue-body marker alone cannot prove Health 71 ownership for
-    closures executed with ``OWNER_PR_PAT``. Verification requires:
-    1. Immutable issue creator ``user.login`` (and numeric ``user.id`` when
-       provided by ``GET /user``) matches the authenticated actor, and
-       ``performed_via_github_app`` is absent/None.
-    2. The body starts with the exact Health 71 dead-schedule marker line
-       naming a single ``.yml``/``.yaml`` workflow file (not a quoted marker
-       embedded in prose or a code fence, and without path/URL metacharacters).
-    3. The issue title matches Health 71's exact title for that same workflow.
-    """
+    """Identify alert candidates from the creator and leading workflow marker."""
     expected_login = authenticated_login.strip()
     if not expected_login:
         return None
@@ -868,13 +858,42 @@ def _verified_health_71_dead_schedule_workflow(
             return None
     if issue.get("performed_via_github_app") is not None:
         return None
-    wf_file = _extract_leading_dead_schedule_workflow(issue.get("body"))
-    if wf_file is None:
-        return None
-    title = issue.get("title")
-    if not isinstance(title, str) or title.strip() != dead_schedule_issue_title(wf_file):
-        return None
-    return wf_file
+    return _extract_leading_dead_schedule_workflow(issue.get("body"))
+
+
+def _dead_schedule_ownership_receipt(
+    repo: str, workflow: str, issue_id: Any, issue_number: Any, token: str
+) -> str:
+    """Bind the receipt to the issued GitHub identity and original workflow.
+
+    The PAT is already available to the job. Rotating it invalidates prior
+    receipts for automatic closure while preserving read-only alert tracking.
+    """
+    if (
+        type(issue_id) is not int
+        or issue_id < 1
+        or type(issue_number) is not int
+        or issue_number < 1
+    ):
+        raise ValueError("GitHub issue response missing a valid issue ID or number")
+    payload = json.dumps(
+        ["health-71:dead-schedule:v1", repo.casefold(), issue_id, issue_number, workflow]
+    )
+    digest = hmac.digest(token.encode(), payload.encode(), "sha256").hex()
+    return f"<!-- health-71:dead-schedule:receipt:v1={digest} -->"
+
+
+def _has_dead_schedule_ownership_receipt(repo: str, issue: dict[str, Any], token: str) -> bool:
+    expected = _dead_schedule_ownership_receipt(
+        repo, issue["workflow"], issue["id"], issue["number"], token
+    )
+    # The receipt is posted immediately after creation, before normal discussion.
+    comments = api_client.fetch_issue_comments(repo, issue["number"], token)
+    for comment in comments:
+        body = comment.get("body") if isinstance(comment, dict) else None
+        if isinstance(body, str) and body.isascii() and hmac.compare_digest(body, expected):
+            return True
+    return False
 
 
 def _utc_now() -> datetime:
@@ -1489,7 +1508,7 @@ def _list_dead_schedule_issues(
     authenticated_login: str | None = None,
     authenticated_id: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Return issues in ``repo`` with ``state`` that have verified Health 71 ownership."""
+    """List alert candidates for deduplication and the UTC opening budget."""
     if isinstance(authenticated_login, str) and authenticated_login.strip():
         actor_login = authenticated_login.strip()
         actor_id = authenticated_id
@@ -1510,7 +1529,7 @@ def _list_dead_schedule_issues(
         for issue in batch:
             if not isinstance(issue, dict) or "pull_request" in issue:
                 continue
-            wf_file = _verified_health_71_dead_schedule_workflow(
+            wf_file = _dead_schedule_workflow_for_actor(
                 issue,
                 authenticated_login=actor_login,
                 authenticated_id=actor_id,
@@ -1529,13 +1548,13 @@ def _list_dead_schedule_issues(
                 {
                     "repo": repo,
                     "workflow": wf_file,
+                    "id": issue.get("id"),
                     "number": int(issue["number"]),
                     "state": str(issue.get("state") or state),
                     "created_at": str(issue.get("created_at") or ""),
                     "html_url": issue.get("html_url"),
                     "creator_login": creator_login,
                     "creator_id": creator_id,
-                    "verified_health_71_owner": True,
                 }
             )
         if len(batch) < 100:
@@ -1551,7 +1570,7 @@ def _list_open_dead_schedule_issues(
     authenticated_login: str | None = None,
     authenticated_id: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Return open issues in ``repo`` with verified Health 71 dead-schedule ownership."""
+    """Return open dead-schedule alert candidates in ``repo``."""
     return _list_dead_schedule_issues(
         repo,
         token,
@@ -1716,19 +1735,14 @@ def manage_dead_schedules(
                         )
 
             if close_reason is not None:
-                if (
-                    authenticated_login is None
-                    or issue.get("verified_health_71_owner") is not True
-                    or str(issue.get("creator_login") or "").casefold()
-                    != authenticated_login.casefold()
-                    or (
-                        authenticated_id is not None
-                        and (
-                            isinstance(issue.get("creator_id"), bool)
-                            or issue.get("creator_id") != authenticated_id
-                        )
-                    )
-                ):
+                try:
+                    verified_owner = _has_dead_schedule_ownership_receipt(repo, issue, auth)
+                except Exception as exc:
+                    not_read.append({"repo": repo, "workflow": wf_file, "error": str(exc)})
+                    verified_owner = False
+                if not verified_owner:
+                    open_workflow_keys.add(cache_key)
+                    already_open.append(issue)
                     continue
                 if not dry_run:
                     try:
@@ -1843,6 +1857,21 @@ def manage_dead_schedules(
             }
         )
         open_workflow_keys.add((repo, wf_file))
+        try:
+            receipt = _dead_schedule_ownership_receipt(
+                repo, wf_file, created.get("id"), created.get("number"), auth
+            )
+            api_client.create_issue_comment(repo, created["number"], auth, receipt)
+        except Exception as exc:
+            write_errors.append(
+                {
+                    "repo": repo,
+                    "workflow": wf_file,
+                    "action": "record ownership",
+                    "issue": created.get("number"),
+                    "error": str(exc),
+                }
+            )
 
     refused_reads = len(not_read)
     refused_writes = len(write_errors)
