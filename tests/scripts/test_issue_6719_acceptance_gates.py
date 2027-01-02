@@ -82,9 +82,38 @@ def test_resolve_acceptance_markdown_replaces_the_snapshot_gate() -> None:
 - [ ] `python -m pytest tests/scripts/test_gate_coverage_target_summary.py::test_recorded_origin_main_python314_gate_target_counts -m "not slow"` passes.
 """
     resolved = resolve_acceptance_markdown(body, 6719)
-    assert resolved != body
     assert "test_recorded_origin_main_python314_gate_target_counts" not in resolved
-    assert "test_live_revision_gate_reports" in resolved
+    assert extract_commands(resolved) == [
+        Command(
+            0,
+            "python -m pytest tests/scripts/test_gate_coverage_target_summary.py::"
+            'test_compare_revisions_uses_final_gate_selection_for_both_worktrees -m "not slow"',
+        ),
+        Command(1, DELIBERATE_BREAK_GATE),
+    ]
+    assert "requires fresh Python 3.14 Gate coverage for both resolved revisions" in resolved
+    measure = (
+        "python3.14 -m scripts.gate_coverage_target_summary compare-revisions "
+        "--final origin/main --write-report gate-coverage-report.json"
+    )
+    verify = (
+        "python -m pytest tests/scripts/test_gate_coverage_target_summary.py::"
+        "test_live_revision_gate_reports -m slow -s"
+    )
+    assert resolved.index(measure) < resolved.index(verify)
+
+
+def test_resolve_acceptance_markdown_upgrades_the_live_only_gate() -> None:
+    body = """
+## Acceptance Criteria
+
+- [ ] Verify with `python -m pytest tests/scripts/test_gate_coverage_target_summary.py::test_live_revision_gate_reports -m slow -s`.
+"""
+    resolved = resolve_acceptance_markdown(body, 6719)
+    assert extract_commands(resolved) == [
+        Command(0, REVISION_REPORT_GATE),
+        Command(1, DELIBERATE_BREAK_GATE),
+    ]
 
 
 def test_issue_6719_documented_deliberate_break_gate_passes() -> None:
