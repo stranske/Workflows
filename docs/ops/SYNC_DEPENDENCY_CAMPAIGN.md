@@ -151,12 +151,16 @@ write leaves the thread blocking. Its log line gives the active, filed and still
 blocking counts with the reasons. It runs in Maint 82 and not in Maint 71, because
 Maint 82 does not start Maint 71 for a plan with active threads.
 
-"The same" means that the file at the pull request head has the same Git blob as a
-file in the delivery's source commit, and that this commit is on main. These keep
-blocking: failed checks, a file that the receiver changed or that is generated per
-receiver, a thread with any answer that this step did not write, and every finding in a private
-receiver, because Workflows issues are public. To undo the decision, revert the
-change that added the step.
+"The same" means that the delivery manifest (`.github/sync-manifest.yml`) at the
+delivery's source commit maps that target path for that receiver to a copy-synced
+source file whose Git blob matches the file at the pull request head, and that
+source commit is on main. Before resolving a thread, the step rechecks both the
+thread comments and the pull request head so a head replacement by Maint 68 or a
+new answer leaves the thread blocking. These keep blocking: failed checks, a file
+that is not delivered by the manifest for that receiver, a file that the receiver
+changed or that is generated per receiver, a thread with any answer that this step
+did not write, and every finding in a private receiver, because Workflows issues
+are public. To undo the decision, revert the change that added the step.
 
 Any other active review thread remains a hard merge block. For those threads, bot
 authorship on a manifest-managed consumer path does not authorize automatic

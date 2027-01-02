@@ -9,6 +9,15 @@ const crypto = require('crypto');
 
 const HEADS = ['sync/workflows-candidate', 'sync/workflows-delivery'];
 const LABELS = ['sync', 'automated'];
+const MANIFEST_PATH = '.github/sync-manifest.yml';
+const COPY_SYNCED_SECTIONS = new Set([
+  'workflows', 'prompts', 'scripts', 'codex_config', 'copilot_config',
+  'templates', 'actions', 'docs', 'llm_config', 'git_config',
+  'issue_templates', 'user_docs',
+]);
+const ROOT_SOURCE_SECTIONS = new Set(['scripts', 'templates']);
+const ALLOWED_SOURCE_TREES = new Set(['root', 'template']);
+const ALLOWED_SYNC_MODES = new Set(['sync', 'create_only']);
 const REPLY_MARKER = '<!-- sync-source-finding:v1 -->';
 const MAX_QUOTE = 1500;
 const MAX_BODY = 55000;
@@ -17,6 +26,221 @@ const SHA = /^[0-9a-f]{40}$/;
 const pathMarker = (path) =>
   `<!-- sync-source-findings:v1 path=${crypto.createHash('sha256').update(path).digest('hex').slice(0, 16)} -->`;
 const lower = (values) => new Set([...values].map((value) => String(value || '').toLowerCase()).filter(Boolean));
+
+function isSafeRelativePath(value) {
+  if (typeof value !== 'string' || !value || value.startsWith('/') || value.endsWith('/')
+    || value.includes('\\') || value.includes('\0') || value.includes('//')) return false;
+  return value.split('/').every((part) => Boolean(part) && part !== '.' && part !== '..');
+}
+
+function parseYamlScalar(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || trimmed.startsWith('#')) return '';
+  if ((trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2)
+    || (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed.replace(/\s+#.*$/, '').trim();
+}
+
+function parseFlowList(raw) {
+  const match = String(raw || '').trim().match(/^\[(.*)\]\s*(?:#.*)?$/);
+  if (!match) return null;
+  const inner = match[1].trim();
+  if (!inner) return [];
+  return inner.split(',').map((item) => parseYamlScalar(item)).filter(Boolean);
+}
+
+const isBlockScalar = (raw) => /^[|>][+-]?\d*(?:\s+#.*)?$/.test(String(raw || '').trim());
+
+function parseDeliveryManifest(yamlText) {
+  const entries = [];
+  let section = '';
+  let entryIndent = -1;
+  let current = null;
+  let listField = '';
+  let listIndent = -1;
+  let blockScalarIndent = -1;
+
+  const flush = () => {
+    if (!current) return;
+    const item = current;
+    current = null;
+    listField = '';
+    listIndent = -1;
+    if (!COPY_SYNCED_SECTIONS.has(item.section)) return;
+    if (item.delivery && item.delivery !== 'copy') return;
+    if (item.syncMode && !ALLOWED_SYNC_MODES.has(item.syncMode)) return;
+    const sourceTree = item.sourceTree || (ROOT_SOURCE_SECTIONS.has(item.section) ? 'root' : 'template');
+    if (!ALLOWED_SOURCE_TREES.has(sourceTree)) return;
+    const rawSource = String(item.source || '');
+    const rawTarget = String(item.target || rawSource);
+    const isDirectory = item.isDirectory === true || rawSource.endsWith('/') || rawTarget.endsWith('/');
+    const source = isDirectory ? rawSource.replace(/\/+$/, '') : rawSource;
+    const target = isDirectory ? rawTarget.replace(/\/+$/, '') : rawTarget;
+    if (!isSafeRelativePath(source) || !isSafeRelativePath(target)) return;
+    if (item.includeRepos !== null && item.includeRepos.size === 0) return;
+    entries.push({
+      section: item.section,
+      source,
+      target,
+      sourceTree,
+      isDirectory,
+      includeRepos: item.includeRepos,
+      skipRepos: item.skipRepos,
+    });
+  };
+
+  const applyField = (key, rawValue, fieldIndent) => {
+    if (isBlockScalar(rawValue)) { blockScalarIndent = fieldIndent; return; }
+    if (key === 'source') { current.source = parseYamlScalar(rawValue); return; }
+    if (key === 'target') { current.target = parseYamlScalar(rawValue); return; }
+    if (key === 'source_tree') { current.sourceTree = parseYamlScalar(rawValue); return; }
+    if (key === 'delivery') { current.delivery = parseYamlScalar(rawValue); return; }
+    if (key === 'sync_mode') { current.syncMode = parseYamlScalar(rawValue); return; }
+    if (key === 'is_directory') { current.isDirectory = parseYamlScalar(rawValue).toLowerCase() === 'true'; return; }
+    if (key === 'include_repos') {
+      current.includeRepos = new Set();
+      const flow = parseFlowList(rawValue);
+      if (flow) {
+        for (const repo of flow) current.includeRepos.add(repo.toLowerCase());
+      } else if (!parseYamlScalar(rawValue)) {
+        listField = 'include_repos';
+        listIndent = fieldIndent;
+      }
+      return;
+    }
+    if (key === 'skip_repos') {
+      const flow = parseFlowList(rawValue);
+      if (flow) {
+        for (const repo of flow) current.skipRepos.add(repo.toLowerCase());
+      } else if (!parseYamlScalar(rawValue)) {
+        listField = 'skip_repos';
+        listIndent = fieldIndent;
+      }
+    }
+  };
+
+  for (const line of String(yamlText || '').replace(/\r\n/g, '\n').split('\n')) {
+    if (/^\s*(?:#.*)?$/.test(line)) continue;
+    const indent = line.match(/^ */)[0].length;
+    const trimmed = line.slice(indent);
+    if (blockScalarIndent >= 0) {
+      if (indent > blockScalarIndent) continue;
+      blockScalarIndent = -1;
+    }
+    if (indent === 0) {
+      const sectionMatch = trimmed.match(/^([A-Za-z][A-Za-z0-9_]*):(?:\s*(.*))?$/);
+      if (sectionMatch) {
+        flush();
+        section = sectionMatch[1];
+        entryIndent = -1;
+        if (isBlockScalar(sectionMatch[2])) blockScalarIndent = 0;
+      }
+      continue;
+    }
+    if (!COPY_SYNCED_SECTIONS.has(section)) continue;
+    if (listField && indent <= listIndent) {
+      listField = '';
+      listIndent = -1;
+    }
+    if (listField && current) {
+      if (trimmed.startsWith('- ') || trimmed === '-') {
+        const afterDash = trimmed.slice(1).trim();
+        if (listField === 'include_repos') {
+          const repo = parseYamlScalar(afterDash).toLowerCase();
+          if (repo) current.includeRepos.add(repo);
+        } else {
+          const kv = afterDash.match(/^([A-Za-z_][A-Za-z0-9_]*):(?:\s*(.*))?$/);
+          if (kv) {
+            if (isBlockScalar(kv[2])) blockScalarIndent = indent + 2;
+            else if (kv[1] === 'repo') {
+              const repo = parseYamlScalar(kv[2]).toLowerCase();
+              if (repo) current.skipRepos.add(repo);
+            }
+          } else {
+            const repo = parseYamlScalar(afterDash).toLowerCase();
+            if (repo) current.skipRepos.add(repo);
+          }
+        }
+      } else if (listField === 'skip_repos') {
+        const kv = trimmed.match(/^([A-Za-z_][A-Za-z0-9_]*):(?:\s*(.*))?$/);
+        if (kv) {
+          if (isBlockScalar(kv[2])) blockScalarIndent = indent;
+          else if (kv[1] === 'repo') {
+            const repo = parseYamlScalar(kv[2]).toLowerCase();
+            if (repo) current.skipRepos.add(repo);
+          }
+        }
+      }
+      continue;
+    }
+    if (trimmed.startsWith('- ') && (entryIndent < 0 || indent <= entryIndent)) {
+      flush();
+      entryIndent = indent;
+      current = {
+        section, source: '', target: '', sourceTree: '', isDirectory: false,
+        delivery: '', syncMode: '', includeRepos: null, skipRepos: new Set(),
+      };
+      const kv = trimmed.slice(2).trim().match(/^([A-Za-z_][A-Za-z0-9_]*):(?:\s*(.*))?$/);
+      if (kv) applyField(kv[1], kv[2] ?? '', indent + 2);
+      continue;
+    }
+    if (current && indent > entryIndent) {
+      const kv = trimmed.match(/^([A-Za-z_][A-Za-z0-9_]*):(?:\s*(.*))?$/);
+      if (kv) applyField(kv[1], kv[2] ?? '', indent);
+    }
+  }
+  flush();
+  return entries;
+}
+
+function isEligibleForReceiver(entry, receiver) {
+  const repo = String(receiver || '').trim().toLowerCase();
+  if (!repo) return false;
+  if (entry.includeRepos !== null && !entry.includeRepos.has(repo)) return false;
+  if (entry.skipRepos.has(repo)) return false;
+  return true;
+}
+
+function resolveDeliveredSource(targetPath, receiver, manifest) {
+  const cleanPath = String(targetPath || '').trim();
+  if (!isSafeRelativePath(cleanPath)) return null;
+  const exactMatches = manifest.filter((entry) => !entry.isDirectory && entry.target === cleanPath);
+  if (exactMatches.length > 0) {
+    const matched = exactMatches.find((entry) => isEligibleForReceiver(entry, receiver));
+    if (!matched) return null;
+    return {
+      entry: matched,
+      sourcePath: matched.sourceTree === 'template'
+        ? `templates/consumer-repo/${matched.source}`
+        : matched.source,
+    };
+  }
+  let bestPrefixLen = -1;
+  let bestMatches = [];
+  for (const entry of manifest) {
+    if (!entry.isDirectory || !cleanPath.startsWith(`${entry.target}/`)) continue;
+    if (entry.target.length > bestPrefixLen) {
+      bestPrefixLen = entry.target.length;
+      bestMatches = [entry];
+    } else if (entry.target.length === bestPrefixLen) {
+      bestMatches.push(entry);
+    }
+  }
+  if (!bestMatches.length) return null;
+  const matched = bestMatches.find((entry) => isEligibleForReceiver(entry, receiver));
+  if (!matched) return null;
+  const relativePath = cleanPath.slice(matched.target.length + 1);
+  if (!isSafeRelativePath(relativePath)) return null;
+  const resolvedSource = `${matched.source}/${relativePath}`;
+  return {
+    entry: matched,
+    sourcePath: matched.sourceTree === 'template'
+      ? `templates/consumer-repo/${resolvedSource}`
+      : resolvedSource,
+  };
+}
 
 function deliverySource(body) {
   const found = String(body || '').match(/<!-- workflows-consumer-sync:v1 (\{[^\n]*\}) -->/);
@@ -91,23 +315,53 @@ async function fileSourceFindings({ github, core, source, receivers, reviewerLog
   const onlyReviewer = ({ nodes, pageInfo }) => nodes.length > 0 && !pageInfo.hasNextPage && byReviewer(nodes[0])
     && nodes.every((comment) => byReviewer(comment) || ownReply(comment));
 
-  // Blob → paths of one Workflows commit. Only main and its ancestors count as the source.
-  const sourceBlobs = async (ref) => {
+  // Tree + delivery manifest of one Workflows commit. Only main and its ancestors count as the source.
+  const sourceState = async (ref) => {
     if (trees.has(ref)) return trees.get(ref);
     const { data: span } = await withRetry((client) => client.rest.repos.compareCommitsWithBasehead({
       owner, repo, basehead: `${ref}...main`, per_page: 1 }));
-    let blobs = null;
+    let state = null;
     if (['ahead', 'identical'].includes(span.status)) {
       const { data } = await withRetry((client) => client.rest.git.getTree({ owner, repo, tree_sha: ref, recursive: 'true' }));
       if (data.truncated === false) {
-        blobs = new Map();
+        const files = new Map();
         for (const file of data.tree) {
-          if (file.type === 'blob') blobs.set(file.sha, [...(blobs.get(file.sha) || []), file.path]);
+          if (file.type === 'blob') files.set(file.path, file.sha);
+        }
+        const manifestSha = files.get(MANIFEST_PATH);
+        if (manifestSha) {
+          const { data: blob } = await withRetry((client) => client.rest.git.getBlob({
+            owner, repo, file_sha: manifestSha }));
+          const text = blob?.encoding === 'base64' && typeof blob.content === 'string'
+            ? Buffer.from(blob.content, 'base64').toString('utf8')
+            : (blob?.encoding === 'utf-8' && typeof blob.content === 'string' ? blob.content : '');
+          const manifest = parseDeliveryManifest(text);
+          if (manifest.length > 0) state = { files, manifest };
         }
       }
     }
-    trees.set(ref, blobs);
-    return blobs;
+    trees.set(ref, state);
+    return state;
+  };
+
+  const recheckThread = async (item) => {
+    const [itemOwner, itemRepo] = item.repository.split('/');
+    const { repository, node } = await withRetry((client) => client.graphql(
+      `query($owner:String!,$repo:String!,$pr:Int!,$thread:ID!){
+        repository(owner:$owner,name:$repo){isPrivate pullRequest(number:$pr){state headRefOid headRefName isCrossRepository}}
+        node(id:$thread){... on PullRequestReviewThread{isResolved isOutdated path ${COMMENTS}}}
+      }`,
+      { owner: itemOwner, repo: itemRepo, pr: item.pr, thread: item.thread }));
+    const pr = repository?.pullRequest;
+    if (repository?.isPrivate !== false || !pr || pr.state !== 'OPEN' || pr.isCrossRepository
+      || String(pr.headRefOid || '').toLowerCase() !== item.head || pr.headRefName !== item.branch) {
+      return 'pull request changed meanwhile';
+    }
+    if (!node || node.isResolved || node.isOutdated || node.path !== item.path) {
+      return 'thread changed meanwhile';
+    }
+    if (!onlyReviewer(node.comments)) return 'answered meanwhile';
+    return '';
   };
 
   const found = [];
@@ -115,31 +369,44 @@ async function fileSourceFindings({ github, core, source, receivers, reviewerLog
     const [receiverOwner, receiverRepo] = receiver.split('/');
     try {
       const data = await withRetry((client) => client.graphql(THREADS, { owner: receiverOwner, repo: receiverRepo }));
-      for (const pr of HEADS.flatMap((_, index) => data.repository[`head${index}`].nodes)) {
-        const active = pr.reviewThreads.nodes.filter((thread) => !thread.isResolved && !thread.isOutdated);
-        report.active += active.length;
-        if (!active.length) continue;
-        if (data.repository.isPrivate !== false) { leave('private receiver', active.length); continue; }
-        if (pr.isCrossRepository || !actors.has(String(pr.author?.login || '').toLowerCase())) {
-          leave('not a trusted delivery', active.length); continue;
-        }
-        if (pr.reviewThreads.pageInfo.hasNextPage) { leave('too many threads to read', active.length); continue; }
-        const ref = deliverySource(pr.body);
-        const blobs = ref && await sourceBlobs(ref);
-        if (!blobs) { leave('source commit not confirmed', active.length); continue; }
-        for (const thread of active) {
-          const comments = thread.comments.nodes;
-          if (!onlyReviewer(thread.comments)) {
-            leave('a person takes part'); continue;
+      for (const [index, headBranch] of HEADS.entries()) {
+        for (const pr of data.repository[`head${index}`].nodes) {
+          const active = pr.reviewThreads.nodes.filter((thread) => !thread.isResolved && !thread.isOutdated);
+          report.active += active.length;
+          if (!active.length) continue;
+          if (data.repository.isPrivate !== false) { leave('private receiver', active.length); continue; }
+          if (pr.isCrossRepository || !actors.has(String(pr.author?.login || '').toLowerCase())) {
+            leave('not a trusted delivery', active.length); continue;
           }
-          const { repository } = await withRetry((client) => client.graphql(
-            'query($owner:String!,$repo:String!,$file:String!){repository(owner:$owner,name:$repo){object(expression:$file){oid}}}',
-            { owner: receiverOwner, repo: receiverRepo, file: `${pr.headRefOid}:${thread.path}` }));
-          const sources = blobs.get(repository.object?.oid);
-          if (!sources) { leave('file differs from the source'); continue; }
-          found.push({ repository: receiver, pr: pr.number, thread: thread.id, path: thread.path, sources, ref,
-            body: comments[0].body, url: comments[0].url,
-            replied: comments.some(ownReply) });
+          if (pr.reviewThreads.pageInfo.hasNextPage) { leave('too many threads to read', active.length); continue; }
+          const head = String(pr.headRefOid || '').toLowerCase();
+          if (!SHA.test(head)) { leave('pull request head not confirmed', active.length); continue; }
+          const ref = deliverySource(pr.body);
+          const sourceInfo = ref && await sourceState(ref);
+          if (!sourceInfo) { leave('source commit not confirmed', active.length); continue; }
+          for (const thread of active) {
+            const comments = thread.comments.nodes;
+            if (!onlyReviewer(thread.comments)) {
+              leave('a person takes part'); continue;
+            }
+            const resolved = resolveDeliveredSource(thread.path, receiver, sourceInfo.manifest);
+            const expectedSha = resolved && sourceInfo.files.get(resolved.sourcePath);
+            if (!expectedSha) { leave('file not delivered from source'); continue; }
+            const { repository } = await withRetry((client) => client.graphql(
+              'query($owner:String!,$repo:String!,$file:String!){repository(owner:$owner,name:$repo){object(expression:$file){... on Blob{oid}}}}',
+              { owner: receiverOwner, repo: receiverRepo, file: `${head}:${thread.path}` }));
+            if (repository?.object?.oid !== expectedSha) { leave('file differs from the source'); continue; }
+            const twin = resolved.sourcePath.startsWith('templates/consumer-repo/')
+              ? resolved.sourcePath.slice('templates/consumer-repo/'.length)
+              : `templates/consumer-repo/${resolved.sourcePath}`;
+            const sources = sourceInfo.files.get(twin) === expectedSha
+              ? [resolved.sourcePath, twin]
+              : [resolved.sourcePath];
+            found.push({ repository: receiver, pr: pr.number, branch: headBranch, head, thread: thread.id,
+              path: thread.path, sources, ref,
+              body: comments[0].body, url: comments[0].url,
+              replied: comments.some(ownReply) });
+          }
         }
       }
     } catch (error) {
@@ -181,14 +448,15 @@ async function fileSourceFindings({ github, core, source, receivers, reviewerLog
         const issue = recorded(item);
         if (!issue) { leave('no room in the issue yet'); continue; }
         if (!item.replied) {
+          const beforeReply = await recheckThread(item);
+          if (beforeReply) { leave(beforeReply); continue; }
           await withRetry((client) => client.graphql(
             'mutation($thread:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$thread,body:$body}){comment{id}}}',
             { thread: item.thread, body: `${REPLY_MARKER}\nThis file is the same as in ${source}, so the finding is recorded there: ${source}#${issue.number}. It does not block this delivery unless somebody answers here.` }));
         }
-        // Somebody may have answered since the first read.
-        const { node } = await withRetry((client) => client.graphql(
-          `query($thread:ID!){node(id:$thread){... on PullRequestReviewThread{${COMMENTS}}}}`, { thread: item.thread }));
-        if (!onlyReviewer(node.comments)) { leave('answered meanwhile'); continue; }
+        // Somebody may have answered or Maint 68 may have replaced the PR head since the first read.
+        const changed = await recheckThread(item);
+        if (changed) { leave(changed); continue; }
         await withRetry((client) => client.graphql(
           'mutation($thread:ID!){resolveReviewThread(input:{threadId:$thread}){thread{isResolved}}}', { thread: item.thread }));
         report.filed += 1;
@@ -204,4 +472,13 @@ async function fileSourceFindings({ github, core, source, receivers, reviewerLog
   return report;
 }
 
-module.exports = { fileSourceFindings, deliverySource, issueBody, pathMarker, quote, REPLY_MARKER };
+module.exports = {
+  fileSourceFindings,
+  deliverySource,
+  issueBody,
+  parseDeliveryManifest,
+  pathMarker,
+  quote,
+  resolveDeliveredSource,
+  REPLY_MARKER,
+};
