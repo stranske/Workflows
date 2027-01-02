@@ -13,12 +13,15 @@ import runpy
 from pathlib import Path
 
 import pytest
+import scripts.check_deliberate_break as check_deliberate_break
 
 _ROOT = Path(__file__).resolve().parents[2]
 _COPIES = ["", "templates/consumer-repo/"]
 
 
 def _helper(prefix: str) -> dict[str, object]:
+    if not prefix:
+        return vars(check_deliberate_break)
     return runpy.run_path(str(_ROOT / prefix / "scripts/check_deliberate_break.py"))
 
 
@@ -127,44 +130,121 @@ def test_prose_deliberate_break_preserves_the_selected_pytest_parameter() -> Non
     assert node in spec.command
 
 
-@pytest.mark.parametrize("prefix", _COPIES)
-def test_fallback_marker_returns_none_for_whitespace_only_test_name(prefix: str) -> None:
+@pytest.mark.parametrize("prefix", _COPIES, ids=["root", "template"])
+@pytest.mark.parametrize(
+    ("named_line", "blank_span"),
+    [
+        pytest.param(
+            "- [ ] Named test: run `tests/test_example.py` with `   `.",
+            "`   `",
+            id="run-with-spaces",
+        ),
+        pytest.param(
+            "- [ ] Named test: run `tests/test_example.py` test `   `.",
+            "`   `",
+            id="run-test-spaces",
+        ),
+        pytest.param(
+            "- [ ] Named test: `tests/test_example.py` with `   `.",
+            "`   `",
+            id="direct-with-spaces",
+        ),
+        pytest.param(
+            "- [ ] Named test: run `tests/test_example.py` with ` \t `.",
+            "` \t `",
+            id="run-with-tab",
+        ),
+    ],
+)
+def test_fallback_marker_returns_none_for_whitespace_only_test_name(
+    prefix: str, named_line: str, blank_span: str
+) -> None:
     fallback_marker = _helper(prefix)["_fallback_marker"]
-    for separator in ("with", "test"):
-        section = (
-            f"- [ ] Named test: run `tests/test_example.py` {separator} `   `.\n"
-            "- [ ] Deliberate-break: revert `scripts/example.py`.\n"
-        )
-        assert fallback_marker(section) is None
+    section = f"{named_line}\n- [ ] Deliberate-break: revert `scripts/example.py`.\n"
+    assert fallback_marker(section) is None
+
+    # Replacing only the blank span with a real name resolves the expected spec,
+    # proving the break file is resolvable and only the empty name is rejected.
+    valid = fallback_marker(section.replace(blank_span, "`test_example`", 1))
+    assert valid is not None
+    assert valid.test_file == "tests/test_example.py"
+    assert valid.test_id == "tests/test_example.py::test_example"
+    assert valid.break_file == "scripts/example.py"
 
 
-@pytest.mark.parametrize("prefix", _COPIES)
-def test_fallback_marker_parses_full_node_id_in_single_backtick_span(prefix: str) -> None:
+@pytest.mark.parametrize("prefix", _COPIES, ids=["root", "template"])
+@pytest.mark.parametrize(
+    ("named_line", "expected_test_id"),
+    [
+        pytest.param(
+            "- [ ] Named test: `tests/test_example.py::test_example`.",
+            "tests/test_example.py::test_example",
+            id="direct-node-id",
+        ),
+        pytest.param(
+            "- [ ] Named test: run `tests/test_example.py::test_example` and confirm it fails.",
+            "tests/test_example.py::test_example",
+            id="prose-prefixed-node-id",
+        ),
+        pytest.param(
+            "- [ ] Named test: `tests/test_example.py::test_example[case-1]`.",
+            "tests/test_example.py::test_example[case-1]",
+            id="direct-parametrized-node-id",
+        ),
+        pytest.param(
+            "- [ ] Named test: run `tests/test_example.py::test_example[case-1]`.",
+            "tests/test_example.py::test_example[case-1]",
+            id="prose-prefixed-parametrized-node-id",
+        ),
+    ],
+)
+def test_fallback_marker_parses_full_node_id_in_single_backtick_span(
+    prefix: str, named_line: str, expected_test_id: str
+) -> None:
     fallback_marker = _helper(prefix)["_fallback_marker"]
-    section = (
-        "- [ ] Named test: `tests/test_example.py::test_example`.\n"
-        "- [ ] Deliberate-break: revert `scripts/example.py`.\n"
-    )
+    section = f"{named_line}\n- [ ] Deliberate-break: revert `scripts/example.py`.\n"
     spec = fallback_marker(section)
     assert spec is not None
     assert spec.test_file == "tests/test_example.py"
-    assert spec.test_id == "tests/test_example.py::test_example"
+    assert spec.test_id == expected_test_id
     assert spec.break_file == "scripts/example.py"
+    assert expected_test_id in spec.command
     assert not spec.test_id.endswith("::")
 
 
-@pytest.mark.parametrize("prefix", _COPIES)
-def test_fallback_marker_parses_separate_file_and_name_backtick_spans(prefix: str) -> None:
+@pytest.mark.parametrize("prefix", _COPIES, ids=["root", "template"])
+@pytest.mark.parametrize(
+    "named_line",
+    [
+        pytest.param(
+            "- [ ] Named test: run `tests/test_example.py` with `test_example`.",
+            id="run-file-with-name",
+        ),
+        pytest.param(
+            "- [ ] Named test: `tests/test_example.py` with `test_example`.",
+            id="direct-file-with-name",
+        ),
+        pytest.param(
+            "- [ ] Named test: run `tests/test_example.py` test `test_example`.",
+            id="run-file-test-name",
+        ),
+        pytest.param(
+            "- [ ] Named test: `test_example` in `tests/test_example.py`.",
+            id="name-in-file",
+        ),
+    ],
+)
+def test_fallback_marker_parses_separate_file_and_name_backtick_spans(
+    prefix: str, named_line: str
+) -> None:
     fallback_marker = _helper(prefix)["_fallback_marker"]
-    section = (
-        "- [ ] Named test: run `tests/test_example.py` with `test_example`.\n"
-        "- [ ] Deliberate-break: revert `scripts/example.py`.\n"
-    )
+    section = f"{named_line}\n- [ ] Deliberate-break: revert `scripts/example.py`.\n"
     spec = fallback_marker(section)
     assert spec is not None
     assert spec.test_file == "tests/test_example.py"
     assert spec.test_id == "tests/test_example.py::test_example"
     assert spec.break_file == "scripts/example.py"
+    assert spec.test_id in spec.command
     assert not spec.test_id.endswith("::")
 
 
