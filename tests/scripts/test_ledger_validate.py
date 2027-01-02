@@ -919,16 +919,23 @@ def test_cli_prints_errors_to_stderr_in_ledger_order(tmp_path: Path, discover: b
 
     ledger_dir = tmp_path / ".agents"
     ledger_dir.mkdir()
-    first_ledger = ledger_dir / "issue-2-ledger.yml"
+    first_ledger = ledger_dir / "issue-3-ledger.yml"
     first_ledger.write_text(
         "version: 0\nissue: invalid\nbase: main\nbranch: feature\ntasks: []\n",
+        encoding="utf-8",
+    )
+    valid_ledger = ledger_dir / "issue-2-ledger.yml"
+    valid_ledger.write_text(
+        "version: 1\nissue: 2\nbase: main\nbranch: feature\n"
+        "tasks: [{id: task-1, title: Check ledger, status: todo}]\n",
         encoding="utf-8",
     )
     second_ledger = ledger_dir / "issue-1-ledger.yml"
     second_ledger.write_text("[]\n", encoding="utf-8")
 
     # Explicit paths retain their first occurrence. Gate discovers paths in sorted order.
-    paths = [] if discover else [str(first_ledger), str(second_ledger), str(first_ledger)]
+    explicit_paths = [first_ledger, valid_ledger, second_ledger, first_ledger]
+    paths = [] if discover else [str(path) for path in explicit_paths]
     result = subprocess.run(
         [sys.executable, "scripts/ledger_validate.py", *paths],
         cwd=tmp_path,
