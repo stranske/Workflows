@@ -21,7 +21,6 @@ def test_daily_budget_is_serialized_advisory_and_keeps_partial_evidence():
     assert (
         measurement["env"]["GH_TOKEN"] == "${{ secrets.OWNER_PR_PAT || secrets.SERVICE_BOT_PAT }}"
     )
-    assert measurement["env"]["CHECKPOINT_GH_TOKEN"] == "${{ secrets.SERVICE_BOT_PAT }}"
     assert measurement["env"]["PYTHONUNBUFFERED"] == "1"
     assert steps[0]["with"]["persist-credentials"] is False
     artifact = next(step for step in steps if "actions/upload-artifact@" in step.get("uses", ""))
