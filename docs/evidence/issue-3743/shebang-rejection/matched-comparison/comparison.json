@@ -1,8 +1,8 @@
 {
-  "baseline_nodes": 413,
-  "candidate_nodes": 421,
-  "baseline_pass": 413,
-  "candidate_pass": 421,
+  "baseline_nodes": 415,
+  "candidate_nodes": 423,
+  "baseline_pass": 415,
+  "candidate_pass": 423,
   "added_nodes": [
     [
       "tests.scripts.test_check_deliberate_break_shebang_rejection",
@@ -125,35 +125,35 @@
     }
   },
   "baseline_totals": {
-    "covered_lines": 1630,
+    "covered_lines": 1631,
     "num_statements": 2086,
-    "percent_covered": 75.20954223081883,
+    "percent_covered": 75.3384912959381,
     "percent_covered_display": "75",
-    "missing_lines": 456,
+    "missing_lines": 455,
     "excluded_lines": 0,
-    "percent_statements_covered": 78.13998082454458,
+    "percent_statements_covered": 78.18791946308725,
     "percent_statements_covered_display": "78",
     "num_branches": 1016,
-    "num_partial_branches": 121,
-    "covered_branches": 703,
-    "missing_branches": 313,
-    "percent_branches_covered": 69.19291338582677,
+    "num_partial_branches": 118,
+    "covered_branches": 706,
+    "missing_branches": 310,
+    "percent_branches_covered": 69.48818897637796,
     "percent_branches_covered_display": "69"
   },
   "candidate_totals": {
-    "covered_lines": 1638,
+    "covered_lines": 1639,
     "num_statements": 2086,
-    "percent_covered": 75.62862669245648,
+    "percent_covered": 75.75757575757575,
     "percent_covered_display": "76",
-    "missing_lines": 448,
+    "missing_lines": 447,
     "excluded_lines": 0,
-    "percent_statements_covered": 78.52348993288591,
+    "percent_statements_covered": 78.57142857142857,
     "percent_statements_covered_display": "79",
     "num_branches": 1016,
-    "num_partial_branches": 118,
-    "covered_branches": 708,
-    "missing_branches": 308,
-    "percent_branches_covered": 69.68503937007874,
+    "num_partial_branches": 115,
+    "covered_branches": 711,
+    "missing_branches": 305,
+    "percent_branches_covered": 69.98031496062993,
     "percent_branches_covered_display": "70"
   },
   "expected_added_nodes": [
@@ -1925,6 +1925,16 @@
       [
         "tests.scripts.test_check_deliberate_break_fallback_target_selection",
         "test_root_and_template_parse_ignore_extras_fixture_consistently",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_whitespace_only_fallback_test_name_yields_no_spec[root]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_whitespace_only_fallback_test_name_yields_no_spec[template]",
         "passed"
       ],
       [
@@ -3992,6 +4002,16 @@
       [
         "tests.scripts.test_check_deliberate_break_fallback_target_selection",
         "test_root_and_template_parse_ignore_extras_fixture_consistently",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_whitespace_only_fallback_test_name_yields_no_spec[root]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_whitespace_only_fallback_test_name_yields_no_spec[template]",
         "passed"
       ],
       [

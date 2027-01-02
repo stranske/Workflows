@@ -11,9 +11,11 @@ branch version, and pushes the remaining changes instead.
 Subcommands:
 
 ``push``
-    Push ``HEAD`` to the branch, retrying ordinary failures after a fetch/rebase. Used by the
+    Push ``HEAD`` to the branch, retrying ordinary failures after syncing. Used by the
     Claude, Cursor, Gemini and Muse runners. With a target PR number, check that it is open
     immediately before every push and preserve the work if publication is blocked.
+``sync-fetched``
+    Integrate the fetched target, preserving any local merge commits and their resolutions.
 ``split``
     Given the log of a push that already failed, strip the refused workflow files when the log is
     a workflow-permission refusal. Used by the Codex runner, whose pinned publisher performs the
@@ -429,15 +431,31 @@ def preserve_unpushed_commits(
     ), preserved.summaries
 
 
+def sync_fetched_tip(tip: str) -> bool:
+    """Integrate the fetched target without replaying a completed merge."""
+    if _git("merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode == 0:
+        return True
+    if _git("rev-parse", "--verify", "-q", "MERGE_HEAD", check=False).returncode == 0:
+        print("::warning::Cannot sync while a merge is in progress.", file=sys.stderr)
+        return False
+    if _unpushed_includes_merge(tip):
+        print("Merging the fetched target to preserve unpushed merges.", file=sys.stderr)
+    elif _git("rebase", tip, check=False).returncode == 0:
+        return True
+    else:
+        print("::warning::Rebase failed; attempting merge.", file=sys.stderr)
+        _git("rebase", "--abort", check=False)
+    if _git("merge", "--no-edit", "--allow-unrelated-histories", tip, check=False).returncode == 0:
+        return True
+    _git("merge", "--abort", check=False)
+    print("::warning::Could not merge the fetched target.", file=sys.stderr)
+    return False
+
+
 def sync_onto_remote(remote: str, branch: str) -> None:
-    """Rebase onto the advanced branch, falling back to a merge, as the runners always did."""
-    if fetch_remote_tip(remote, branch) is None:
-        return
-    if _git("rebase", "FETCH_HEAD", check=False).returncode == 0:
-        return
-    print("::warning::Rebase failed on retry; attempting merge.", file=sys.stderr)
-    _git("rebase", "--abort", check=False)
-    _git("pull", "--no-rebase", remote, branch, "--allow-unrelated-histories", check=False)
+    tip = fetch_remote_tip(remote, branch)
+    if tip is not None:
+        sync_fetched_tip(tip)
 
 
 def _exists_at(rev: str, path: str) -> bool:
@@ -445,8 +463,7 @@ def _exists_at(rev: str, path: str) -> bool:
 
 
 def _unpushed_includes_merge(base: str) -> bool:
-    log = _git("log", "--format=%P", f"{base}..HEAD").stdout.strip()
-    return any(len(parents.split()) >= 2 for parents in log.splitlines() if parents)
+    return bool(_git("rev-list", "--merges", "-n", "1", f"{base}..HEAD").stdout.strip())
 
 
 def _workflow_paths_in_unpushed_history(base: str) -> list[str]:
@@ -1016,6 +1033,11 @@ def upsert_comment(repo: str, pr_number: str, body: str) -> str:
     return "created"
 
 
+def _cmd_sync_fetched(_args: argparse.Namespace) -> int:
+    tip = _git("rev-parse", "--verify", "FETCH_HEAD", check=False)
+    return int(tip.returncode == 0 and not sync_fetched_tip(tip.stdout.strip()))
+
+
 def _cmd_push(args: argparse.Namespace) -> int:
     return push_agent_changes(
         args.remote,
@@ -1267,6 +1289,7 @@ def main(argv: list[str] | None = None) -> int:
     push.add_argument("--sleep-seconds", type=float, default=5.0)
     push.add_argument("--pr-number", default="")
     push.set_defaults(func=_cmd_push)
+    sub.add_parser("sync-fetched").set_defaults(func=_cmd_sync_fetched)
     split = sub.choices["split"]
     split.add_argument("--push-log", required=True)
     split.set_defaults(func=_cmd_split)

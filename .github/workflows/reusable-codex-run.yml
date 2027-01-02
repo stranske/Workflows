@@ -1334,15 +1334,8 @@ jobs:
                       --no-verify || true
                   fi
                 fi
-                # Rebase onto remote before pushing to avoid non-fast-forward rejection
-                if git rev-parse FETCH_HEAD >/dev/null 2>&1; then
-                  if ! git rebase FETCH_HEAD 2>/dev/null; then
-                    echo "::warning::Watchdog rebase failed; attempting merge fallback."
-                    git rebase --abort 2>/dev/null || true
-                    git pull --no-rebase "${REMOTE_URL}" "${TARGET_BRANCH}" \
-                      --allow-unrelated-histories 2>/dev/null || true
-                  fi
-                fi
+                # Sync the fetched PR branch before pushing.
+                python3 .workflows-lib/scripts/push_agent_changes.py sync-fetched || true
                 # Note 4 above run:.
                 watchdog_publish() {
                   local saved_sha
@@ -1365,16 +1358,10 @@ jobs:
                 elif [ "$push_status" -eq 78 ] || [ "$push_status" -eq 79 ]; then
                   exit 0
                 else
-                  echo "::warning::Watchdog push failed (attempt 1), retrying after fetch/rebase..."
+                  echo "::warning::Watchdog push failed (attempt 1), retrying after sync..."
                   sleep 3
                   git fetch "${REMOTE_URL}" "${TARGET_BRANCH}" 2>/dev/null || true
-                  if git rev-parse FETCH_HEAD >/dev/null 2>&1; then
-                    git rebase FETCH_HEAD 2>/dev/null || {
-                      git rebase --abort 2>/dev/null || true
-                      git pull --no-rebase "${REMOTE_URL}" "${TARGET_BRANCH}" \
-                        --allow-unrelated-histories 2>/dev/null || true
-                    }
-                  fi
+                  python3 .workflows-lib/scripts/push_agent_changes.py sync-fetched || true
                   push_status=0
                   watchdog_publish || push_status=$?
                   if [ "$push_status" -eq 0 ]; then

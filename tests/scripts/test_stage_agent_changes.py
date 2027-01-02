@@ -70,6 +70,42 @@ def index_bytes(repo):
     return (repo / ".git/index").read_bytes()
 
 
+@pytest.mark.parametrize("deleted_on_main", [True, False])
+def test_workflow_deletion_resolution_matches_main(repo, deleted_on_main):
+    workflow = ".github/workflows/ci.yml"
+    write(repo, workflow, "name: original\n")
+    git(repo, "add", workflow)
+    git(repo, "commit", "-qm", "add workflow")
+    git(repo, "branch", "-M", "main")
+    git(repo, "branch", "feature")
+    if deleted_on_main:
+        (repo / workflow).unlink()
+    else:
+        write(repo, workflow, "name: main\n")
+    write(repo, "source.py", "main change\n")
+    git(repo, "commit", "-qam", "main change")
+    git(repo, "checkout", "-q", "feature")
+    write(repo, workflow, "name: feature\n")
+    write(repo, "source.py", "feature change\n")
+    git(repo, "commit", "-qam", "feature change")
+    merge = subprocess.run(["git", "merge", "main"], cwd=repo, capture_output=True)
+    assert merge.returncode == 1, merge.stderr
+    (repo / workflow).unlink()
+    write(repo, "source.py", "combined resolution\n")
+
+    before = index_bytes(repo)
+    result = subprocess.run([sys.executable, str(HELPER)], cwd=repo, capture_output=True)
+    if deleted_on_main:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert not git(repo, "ls-files", "--unmerged", "-z")
+        assert not git(repo, "ls-files", "--", workflow)
+        assert git(repo, "show", ":source.py") == b"combined resolution\n"
+    else:
+        assert result.returncode != 0
+        assert b"Refusing excluded conflict resolution" in result.stderr
+        assert index_bytes(repo) == before
+
+
 def test_resolution_equal_to_main_is_kept(repo):
     workflow = ".github/workflows/ci.yml"
     write(repo, workflow, "name: CI\n")
@@ -660,7 +696,7 @@ def test_codex_checkpoint_records_an_empty_tree_merge(repo, pre_staged):
         stage(repo)
     text = (ROOT / ".github/workflows/reusable-codex-run.yml").read_text()
     start = text.index('              if [ "$CHANGED" -gt 0 ] || [ "$UNPUSHED" -gt 0 ]')
-    end = text.index("                # Rebase onto remote before pushing", start)
+    end = text.index("                # Sync the fetched PR branch before pushing.", start)
     block = textwrap.dedent(text[start:end]) + "\nfi\n"
     block = block.replace(".workflows-lib/scripts/stage_agent_changes.py", str(HELPER))
     env = {**os.environ, "CHANGED": "0" if pre_staged else "1", "UNPUSHED": "0"}

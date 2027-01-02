@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import stat
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 from typing import Any
 
@@ -719,7 +721,11 @@ def test_refusal_only_publish_binds_to_the_rejected_target_head(
 
 
 def _merge_refusal_fixture(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, revert_workflow_at_tip: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    revert_workflow_at_tip: bool,
+    resolution: str = "",
 ) -> tuple[Path, Path, str, str, str, Path, Path]:
     for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
         monkeypatch.delenv(key, raising=False)
@@ -748,7 +754,11 @@ def _merge_refusal_fixture(
     _git(work, "checkout", "-q", "feature")
     (work / "src/app.py").write_text("VALUE = 2\n", encoding="utf-8")
     _git(work, "commit", "-q", "-am", "feature work")
-    _git(work, "merge", "-q", "--no-ff", "main", "-m", "merge main with workflow")
+    _git(work, "merge", "-q", "--no-ff", "--no-commit", "main")
+    if resolution:
+        (work / "src/app.py").write_text(resolution, encoding="utf-8")
+        _git(work, "add", "src/app.py")
+    _git(work, "commit", "-qm", "merge main with workflow")
     merge_commit = _git(work, "rev-parse", "HEAD")
     if revert_workflow_at_tip:
         (work / ".github/workflows/ci.yml").write_text("name: CI\n", encoding="utf-8")
@@ -766,6 +776,113 @@ def _merge_refusal_fixture(
     head_before_push = _git(work, "rev-parse", "HEAD")
     patch = tmp_path / "out" / pac.PATCH_NAME
     return remote, work, remote_tip, head_before_push, merge_commit, output, patch
+
+
+def _run_host_push(agent: str, work: Path, remote: Path, patch: Path) -> None:
+    root = Path(__file__).resolve().parents[2]
+    workflow = yaml.safe_load((root / f".github/workflows/reusable-{agent}-run.yml").read_text())
+    step_id = "run_codex" if agent == "codex" else "commit"
+    script = next(
+        step["run"]
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+        if step.get("id") == step_id
+    )
+    if agent == "codex":
+        start = script.index('    TARGET_BRANCH="${TARGET_BRANCH#refs/heads/}"')
+        end = script.index("\n  ) &", start)
+        script = textwrap.dedent(script[start:end])
+        script = script.replace("${{ steps.run_base.outputs.push_token }}", "test-token")
+    script = script.replace("${{ github.repository }}", "owner/repo")
+    push_driver = patch.parent.parent / "push_with_open_pr.py"
+    push_driver.write_text(
+        f"""import sys
+
+sys.path.insert(0, {str(root)!r})
+from scripts import push_agent_changes as pac
+
+pac.request_json_once = lambda *_: {{"state": "open"}}
+sys.exit(pac.main(sys.argv[1:]))
+""",
+        encoding="utf-8",
+    )
+    for helper, path in (
+        ("push_agent_changes.py", push_driver),
+        ("stage_agent_changes.py", root / "scripts/stage_agent_changes.py"),
+    ):
+        script = script.replace(
+            f"python3 .workflows-lib/scripts/{helper}",
+            shlex.join([sys.executable, str(path)]),
+        )
+    fake_url = "https://x-access-token:test-token@github.com/owner/repo"
+    if agent != "codex":
+        fake_url += ".git"
+    _git(work, "config", f"url.{remote}.insteadOf", fake_url)
+
+    env = {
+        **os.environ,
+        "GITHUB_REPOSITORY": "owner/repo",
+        "GIT_ALLOW_PROTOCOL": "file",
+        "MODE": "keepalive",
+        "PR_NUM": "7",
+        "PR_NUMBER": "7",
+        "PR_REF": "feature",
+        "PUSH_ALLOWED": "true",
+        "PUSH_CODEX_BRANCH": 'git push "$4" "HEAD:$3" >&2 && git rev-parse HEAD',
+        "PUSH_TOKEN": "test-token",
+        "REFUSED_PATCH": str(patch),
+        "RUNNER_TEMP": str(patch.parent.parent),
+        "TARGET_BRANCH": "feature",
+    }
+    result = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", script], cwd=work, capture_output=True, env=env
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("agent", "has_uncommitted_changes"),
+    [
+        pytest.param(agent, dirty, id=f"{agent}-{'dirty' if dirty else 'committed'}")
+        for agent in ("cursor", "claude", "gemini", "muse", "codex")
+        for dirty in (False, True)
+    ]
+    + [pytest.param("push-retry", False, id="push-retry")],
+)
+def test_runner_bundles_original_merge_after_remote_advances(
+    tmp_path, monkeypatch, agent, has_uncommitted_changes
+):
+    resolution = "VALUE = 3\n"
+    remote, work, base, _, original_merge, output, patch = _merge_refusal_fixture(
+        tmp_path, monkeypatch, revert_workflow_at_tip=False, resolution=resolution
+    )
+    _git(work, "checkout", "-qb", "concurrent", base)
+    (work / "concurrent.txt").write_text("someone else's work\n")
+    _git(work, "add", "concurrent.txt")
+    _git(work, "commit", "-qm", "concurrent feature update")
+    advanced = _git(work, "rev-parse", "HEAD")
+    _git(work, "push", "-q", str(remote), "HEAD:refs/heads/feature")
+    _git(work, "checkout", "-q", "feature")
+    if has_uncommitted_changes:
+        (work / "checkpoint.txt").write_text("new runner work\n")
+
+    if agent == "push-retry":
+        # The first push is non-fast-forward, so the retry has to sync before refusal.
+        assert pac.push_agent_changes(str(remote), "feature", patch, sleep_seconds=0) == 0
+    else:
+        _run_host_push(agent, work, remote, patch)
+    outcomes = _outputs(output)
+    prefix = "watchdog-" if agent == "codex" else ""
+    assert outcomes.get(f"{prefix}push-outcome") == pac.WORKFLOW_MERGE_PUSH_REFUSED
+    assert outcomes[f"{prefix}refusal-head-sha"] == advanced
+    assert _git(remote, "rev-parse", "refs/heads/feature") == advanced
+    bundle = patch.with_name(pac.BUNDLE_NAME)
+    _git(remote, "fetch", str(bundle), "HEAD")
+    _git(remote, "merge-base", "--is-ancestor", original_merge, "FETCH_HEAD")
+    assert _git(remote, "show", "FETCH_HEAD:src/app.py") == resolution.strip()
+    assert _git(remote, "show", "FETCH_HEAD:concurrent.txt") == "someone else's work"
+    if has_uncommitted_changes:
+        assert _git(remote, "show", "FETCH_HEAD:checkpoint.txt") == "new runner work"
 
 
 def _assert_merge_refusal_preserved(
