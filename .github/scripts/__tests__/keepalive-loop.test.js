@@ -10542,6 +10542,110 @@ test('autoReconcileTasks treats Acceptance notes heading as non-acceptance', asy
   assert.equal(outcome.body.split('\n')[1], `- [x] ${task}`);
 });
 
+for (const [caseId, heading, nested] of [
+  ['nested heading', '## Acceptance Criteria', '#### Runtime checks'],
+  ['bold section label', '**Acceptance Criteria**', '**Runtime checks**'],
+  ['commented heading', '## Acceptance Criteria', '<!--\n## Notes\n-->'],
+]) {
+  test(`autoReconcileTasks never cascades onto an acceptance criterion (${caseId})`, async () => {
+    const body = [
+      '## Tasks',
+      '- [ ] Add widget.js',
+      '  - [ ] Define scope for: Add widget.js',
+      '',
+      heading,
+      nested,
+      '- [x] Service starts',
+      '  - [ ] Service survives a restart',
+      '',
+      '## Notes',
+      '- [x] Noted',
+      '  - [ ] Noted detail',
+    ].join('\n');
+    const outcome = await runAutoReconcile(body, ['Add widget.js']);
+    const expected = body
+      .replace('- [ ] Add widget.js', '- [x] Add widget.js')
+      .replace('- [ ] Define scope', '- [x] Define scope')
+      .replace('- [ ] Noted detail', '- [x] Noted detail');
+    assert.equal(outcome.result.updated, true);
+    assert.equal(outcome.body, expected);
+  });
+}
+
+// Simulates a PR body edit that lands while commit analysis is running.
+async function runReconcileWithConcurrentEdit({ before, during, failReread = false }) {
+  let body = before;
+  let edited = false;
+  const writes = [];
+  const github = {
+    rest: {
+      pulls: {
+        async get() {
+          if (edited && failReread) throw new Error('re-read failed');
+          return { data: { number: 1, body, head: { sha: 'h' }, base: { sha: 'b' } } };
+        },
+        async update({ body: next }) {
+          writes.push(next);
+          body = next;
+          return { data: {} };
+        },
+        async listFiles() {
+          return { data: [] };
+        },
+      },
+      repos: {
+        async compareCommits() {
+          body = during;
+          edited = true;
+          return { data: { commits: [] } };
+        },
+      },
+    },
+  };
+  const result = await autoReconcileTasks({
+    github,
+    context: { repo: { owner: 'o', repo: 'r' } },
+    prNumber: 1,
+    baseSha: 'base',
+    headSha: 'head',
+    llmCompletedTasks: ['Add widget.js'],
+    core: buildCore(),
+  });
+  assert.equal(edited, true, 'the edit must land during commit analysis');
+  return { result, body, writes };
+}
+
+const CONCURRENT_EDIT_BODY = [
+  '## Tasks',
+  '- [ ] Add widget.js',
+  '',
+  '## Acceptance Criteria',
+  '- [ ] All tests pass',
+].join('\n');
+
+test('autoReconcileTasks keeps a PR body edit made during commit analysis', async () => {
+  const during = `${CONCURRENT_EDIT_BODY}\n- [ ] Widget survives a restart`;
+  const outcome = await runReconcileWithConcurrentEdit({ before: CONCURRENT_EDIT_BODY, during });
+  assert.equal(outcome.result.updated, true);
+  assert.equal(outcome.body, during.replace('- [ ] Add widget.js', '- [x] Add widget.js'));
+});
+
+test('autoReconcileTasks does not write when the matched task was removed during analysis', async () => {
+  const during = CONCURRENT_EDIT_BODY.replace('Add widget.js', 'Add gadget.js');
+  const outcome = await runReconcileWithConcurrentEdit({ before: CONCURRENT_EDIT_BODY, during });
+  assert.equal(outcome.result.updated, false);
+  assert.deepEqual(outcome.writes, []);
+});
+
+test('autoReconcileTasks does not write a stale body when the re-read fails', async () => {
+  const outcome = await runReconcileWithConcurrentEdit({
+    before: CONCURRENT_EDIT_BODY, during: CONCURRENT_EDIT_BODY, failReread: true,
+  });
+  assert.equal(outcome.result.updated, false);
+  assert.match(outcome.result.details, /re-read failed/);
+  assert.deepEqual(outcome.writes, []);
+});
+
 // ========================================================
 // normaliseChecklistSection tests - Simple checkbox conversion
 // ========================================================
