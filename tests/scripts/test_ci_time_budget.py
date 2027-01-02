@@ -1848,7 +1848,7 @@ def _gate_run(run_id):
 
 
 def test_large_backlog_does_not_starve_later_repos(tmp_path, monkeypatch, capsys):
-    """Reports of 2026-12-31 and 2027-01-01: one repo took every read, eight stayed at zero.
+    """Reports of 2026-12-31 and 2027-01-01: one repo took the reads, nine stayed at zero.
 
     Alpha's window gains as many runs per day as one invocation can read, so a fixed
     alphabetical order never reaches the repos after it.
