@@ -125,3 +125,44 @@ def test_prose_deliberate_break_preserves_the_selected_pytest_parameter() -> Non
     assert spec.test_file == "tests/test_app.py"
     assert spec.break_file == "scripts/app.py"
     assert node in spec.command
+
+
+@pytest.mark.parametrize("prefix", _COPIES)
+def test_fallback_marker_returns_none_for_whitespace_only_test_name(prefix: str) -> None:
+    fallback_marker = _helper(prefix)["_fallback_marker"]
+    for separator in ("with", "test"):
+        section = (
+            f"- [ ] Named test: run `tests/test_example.py` {separator} `   `.\n"
+            "- [ ] Deliberate-break: revert `scripts/example.py`.\n"
+        )
+        assert fallback_marker(section) is None
+
+
+@pytest.mark.parametrize("prefix", _COPIES)
+def test_fallback_marker_parses_full_node_id_in_single_backtick_span(prefix: str) -> None:
+    fallback_marker = _helper(prefix)["_fallback_marker"]
+    section = (
+        "- [ ] Named test: `tests/test_example.py::test_example`.\n"
+        "- [ ] Deliberate-break: revert `scripts/example.py`.\n"
+    )
+    spec = fallback_marker(section)
+    assert spec is not None
+    assert spec.test_file == "tests/test_example.py"
+    assert spec.test_id == "tests/test_example.py::test_example"
+    assert spec.break_file == "scripts/example.py"
+    assert not spec.test_id.endswith("::")
+
+
+@pytest.mark.parametrize("prefix", _COPIES)
+def test_fallback_marker_parses_separate_file_and_name_backtick_spans(prefix: str) -> None:
+    fallback_marker = _helper(prefix)["_fallback_marker"]
+    section = (
+        "- [ ] Named test: run `tests/test_example.py` with `test_example`.\n"
+        "- [ ] Deliberate-break: revert `scripts/example.py`.\n"
+    )
+    spec = fallback_marker(section)
+    assert spec is not None
+    assert spec.test_file == "tests/test_example.py"
+    assert spec.test_id == "tests/test_example.py::test_example"
+    assert spec.break_file == "scripts/example.py"
+    assert not spec.test_id.endswith("::")
