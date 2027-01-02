@@ -285,6 +285,35 @@ def test_synced_error_tuples_pass_consumer_naming_rules() -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.parametrize(
+    "lint_args",
+    [
+        pytest.param(
+            ["--select", "B007", "--ignore-noqa", "--config", 'lint.dummy-variable-rgx="^$"'],
+            id="unused-loop-binding",
+        ),
+        pytest.param(["--select", "B007,RUF100"], id="unused-lint-suppression"),
+    ],
+)
+def test_ledger_validator_passes_b007_without_inline_suppression(lint_args: list[str]) -> None:
+    """Reject unused bindings even when their names start with an underscore."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "ruff",
+            "check",
+            "--isolated",
+            *lint_args,
+            str(ROOT / "scripts/ledger_validate.py"),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_shipment_check_d_scripts_pass_counter_risk_ruff_config(tmp_path: Path) -> None:
     """Counter_Risk#1309: full consumer ``lint-ruff`` selection on the titled paths."""
     docs_drift = (ROOT / "scripts/check_docs_drift.py").read_text(encoding="utf-8")

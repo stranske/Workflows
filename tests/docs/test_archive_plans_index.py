@@ -77,6 +77,7 @@ def test_archive_plans_ledger_links_resolve() -> None:
         "audits/WORKFLOW_AUDIT_2026-01-09.md",
         "audits/WORKFLOW_AUDIT_2026-11-19.md",
         "audits/WORKFLOW_AUDIT_2026-12-01.md",
+        "audits/WORKFLOW_AUDIT_2027-01-01.md",
         "audits/TEMPLATE_REPO_EVALUATION.md",
         "audits/issue-3060-verifier-evidence.md",
         "audits/issue-4427-wasm-pytest-handoff.md",

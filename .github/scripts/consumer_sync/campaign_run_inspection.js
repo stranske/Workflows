@@ -8,7 +8,8 @@
 // need network and credentials, so the verdict logic lives here as pure
 // functions over run-log text and is exercised with fixtures in tests.
 // Operators feed real logs via the CLI at the bottom of this file, or run
-// it with `--via-gh` to list, select, and download the runs itself.
+// it with `--via-gh --since <merge time>` to list, select, and download the
+// first campaign runs created on main after that merge.
 
 const AUTHORIZED_LINE = 'Authorized exact-head fleet commit';
 const HELD_LINE = 'Fleet commit remains held';
@@ -18,6 +19,22 @@ const PREFLIGHT_PREFIX = 'Fleet commit preflight:';
 // `[candidate]`, `[delivery]`, or `[unscoped]` instead.
 const CAMPAIGN_MARKER = '[campaign]';
 const WORKFLOW_FILE = 'maint-71-merge-sync-prs.yml';
+const DEFAULT_BRANCH = 'main';
+const DAY_MS = 24 * 60 * 60 * 1000;
+// GitHub returns at most 1000 runs for a filtered run list.
+const RUN_LIST_CAP = 1000;
+
+// The text each log line printed, without the `job<TAB>step<TAB>` columns of
+// `gh run view --log` and the runner timestamp. Actions also echoes the step
+// source into the log, including the messages of branches that never execute,
+// so callers must match a message at the START of this text: an echoed line
+// starts with a color code or with the surrounding source (`console.log(`).
+function printedLines(logText) {
+  return String(logText || '').split(/\r?\n/).map((line) => line.replace(
+    /^(?:[^\t]*\t[^\t]*\t)?\uFEFF?(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z )?/,
+    '',
+  ));
+}
 
 function parseCanaryRepos(canaryConfig) {
   const entries = Array.isArray(canaryConfig)
@@ -34,11 +51,8 @@ function parseCanaryRepos(canaryConfig) {
 // excluded here.
 function parseNotReadyEntries(logText) {
   const entries = [];
-  for (const line of String(logText || '').split(/\r?\n/)) {
-    // Real `gh run view --log` lines carry job/step/timestamp prefixes
-    // before the summary text, so the `- repo: status` marker is not
-    // necessarily at the start of the line.
-    const match = line.match(/- ([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+): ([a-z0-9_ -]+)$/);
+  for (const line of printedLines(logText)) {
+    const match = line.match(/^- ([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+): ([a-z0-9_ -]+)$/);
     if (!match) continue;
     const [, repository, status] = match;
     if (status.startsWith('not delivered')) continue;
@@ -48,13 +62,14 @@ function parseNotReadyEntries(logText) {
 }
 
 function evaluateCampaignRunLog({ logText = '', canaries = [] } = {}) {
-  const log = String(logText || '');
+  const lines = printedLines(logText);
+  const printed = (message) => lines.some((line) => line.startsWith(message));
   const canarySet = new Set(parseCanaryRepos(canaries));
-  const isCampaign = log.includes(PREFLIGHT_PREFIX)
-    || log.includes(AUTHORIZED_LINE)
-    || log.includes(HELD_LINE);
-  const authorized = log.includes(AUTHORIZED_LINE);
-  const notReady = parseNotReadyEntries(log);
+  const held = printed(HELD_LINE);
+  const isCampaign = held || printed(PREFLIGHT_PREFIX) || printed(AUTHORIZED_LINE);
+  // The step prints exactly one of the two messages; a held line wins.
+  const authorized = printed(AUTHORIZED_LINE) && !held;
+  const notReady = parseNotReadyEntries(logText);
   const canariesNotReady = notReady.filter((row) => canarySet.has(row.repository));
   const nonCanaryNotReady = notReady.filter((row) => !canarySet.has(row.repository));
   const reasons = [];
@@ -100,23 +115,52 @@ function isCampaignRun(run) {
   return selector === 'campaign';
 }
 
-// `gh run list` returns newest first; keep that order and take the first
-// `limit` campaign-mode runs, skipping other selectors and scheduled passes.
-// A run that is still queued or in progress has no complete log to inspect,
-// so when the list carries a status it only counts once completed; older
-// completed campaign runs then fill the window instead of an unusable head.
-function selectCampaignRuns(runs = [], limit = 3) {
-  const selected = [];
-  for (const run of Array.isArray(runs) ? runs : []) {
-    if (selected.length >= limit) break;
-    if (!isCampaignRun(run)) continue;
-    if (run.status && String(run.status) !== 'completed') continue;
-    selected.push({
+function parseSince(since) {
+  const time = Date.parse(String(since || ''));
+  if (Number.isNaN(time)) throw new Error('a merge cutoff (since) is required, as an ISO 8601 time');
+  return time;
+}
+
+// The first `limit` campaign-mode runs created on `branch` after the merge at
+// `since`, oldest first. Runs without a branch or creation time cannot be
+// placed, so they are left out. An unfinished run keeps its place: replacing
+// it with a later run would move the window past the runs to be judged.
+function selectCampaignRuns(runs = [], { since, branch = DEFAULT_BRANCH, limit = 3 } = {}) {
+  const cutoff = parseSince(since);
+  return (Array.isArray(runs) ? runs : [])
+    .map((run) => ({
       ...run,
       id: run.databaseId ?? run.id ?? run.run_id ?? null,
-    });
+      createdMs: Date.parse(run.createdAt || run.created_at || ''),
+    }))
+    .filter((run) => isCampaignRun(run)
+      && (run.headBranch || run.head_branch) === branch
+      && run.createdMs > cutoff)
+    .sort((left, right) => left.createdMs - right.createdMs)
+    .slice(0, limit);
+}
+
+function isPendingRun(run) {
+  return Boolean(run.status) && String(run.status) !== 'completed';
+}
+
+// `gh run list` returns newest first and is capped, so one query can miss the
+// first runs after an older merge. Walk forward from the cutoff a day at a
+// time until the window is full or the present is reached.
+// `listWindow(from, to)` returns the runs created between two ISO times.
+function collectRunsSince({ since, now = Date.now(), branch = DEFAULT_BRANCH, limit = 3, listWindow }) {
+  const runs = new Map();
+  for (let from = parseSince(since); from < now; from += DAY_MS) {
+    const to = Math.min(from + DAY_MS, now);
+    const listed = listWindow(new Date(from).toISOString(), new Date(to).toISOString());
+    if (listed.length >= RUN_LIST_CAP) {
+      throw new Error(`run list from ${new Date(from).toISOString()} is truncated at ${RUN_LIST_CAP} runs`);
+    }
+    // Adjacent windows share a boundary, so a run can be listed twice.
+    for (const run of listed) runs.set(run.databaseId ?? run.id, run);
+    if (selectCampaignRuns([...runs.values()], { since, branch, limit }).length >= limit) break;
   }
-  return selected;
+  return [...runs.values()];
 }
 
 // Accepts `gh run list --json ...` output (an array) or the REST
@@ -130,13 +174,19 @@ function parseGhRunList(text) {
 
 // Pure glue for the live check: select from a saved run list, look up each
 // selected run's log text by id, and evaluate only those runs.
-function evaluateGhCampaignInspection({ runListText = '', logsById = {}, canaries = [], limit = 3 } = {}) {
-  const selected = selectCampaignRuns(parseGhRunList(runListText), limit);
-  const runs = selected.map((run) => ({
+function evaluateGhCampaignInspection({
+  runListText = '', logsById = {}, canaries = [], since, branch = DEFAULT_BRANCH, limit = 3,
+} = {}) {
+  const selected = selectCampaignRuns(parseGhRunList(runListText), { since, branch, limit });
+  const runs = selected.filter((run) => !isPendingRun(run)).map((run) => ({
     id: run.id,
     logText: logsById instanceof Map ? logsById.get(run.id) || '' : logsById[run.id] || '',
   }));
-  return { selectedRunIds: selected.map((run) => run.id), ...evaluateCampaignRuns({ runs, canaries, limit }) };
+  return {
+    selectedRunIds: selected.map((run) => run.id),
+    pendingRunIds: selected.filter(isPendingRun).map((run) => run.id),
+    ...evaluateCampaignRuns({ runs, canaries, limit }),
+  };
 }
 
 function evaluateCampaignRuns({ runs = [], canaries = [], limit = 3 } = {}) {
@@ -169,19 +219,21 @@ module.exports = {
   runTitle,
   isCampaignRun,
   selectCampaignRuns,
+  collectRunsSince,
   parseGhRunList,
   evaluateGhCampaignInspection,
 };
 
 if (require.main === module) {
   // File mode: node campaign_run_inspection.js --canaries config/consumer_sync_canaries.json run1.log [run2.log ...]
-  // Live mode: node campaign_run_inspection.js --canaries config/consumer_sync_canaries.json --via-gh [--limit 3]
+  // Live mode: node campaign_run_inspection.js --canaries config/consumer_sync_canaries.json --via-gh --since <merge time, ISO 8601> [--limit 3]
+  // File mode judges the logs it is given; the caller picks the runs.
   // Exit 0: acceptance met in the inspected campaign runs; 1: not met; 2: usage.
   const fs = require('node:fs');
   const args = process.argv.slice(2);
   const canariesAt = args.indexOf('--canaries');
   if (canariesAt === -1 || !args[canariesAt + 1]) {
-    console.error('usage: node campaign_run_inspection.js --canaries <canaries.json> (<run.log>... | --via-gh)');
+    console.error('usage: node campaign_run_inspection.js --canaries <canaries.json> (<run.log>... | --via-gh --since <ISO time>)');
     process.exit(2);
   }
   const canaries = parseCanaryRepos(JSON.parse(fs.readFileSync(args[canariesAt + 1], 'utf8')));
@@ -194,13 +246,25 @@ if (require.main === module) {
       console.error('--limit must be a positive integer');
       process.exit(2);
     }
-    const listText = execFileSync('gh', [
-      'run', 'list', `--workflow=${WORKFLOW_FILE}`, `--limit=${Math.max(limit * 10, 30)}`,
-      '--json', 'databaseId,displayTitle,status,conclusion,createdAt,url',
-    ], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-    const selected = selectCampaignRuns(parseGhRunList(listText), limit);
+    const sinceAt = args.indexOf('--since');
+    const since = sinceAt === -1 ? '' : args[sinceAt + 1];
+    if (Number.isNaN(Date.parse(since))) {
+      console.error('--via-gh needs --since <ISO time>: the merge time of the change under inspection');
+      process.exit(2);
+    }
+    const listed = collectRunsSince({
+      since,
+      limit,
+      listWindow: (from, to) => parseGhRunList(execFileSync('gh', [
+        'run', 'list', `--workflow=${WORKFLOW_FILE}`, `--branch=${DEFAULT_BRANCH}`,
+        `--created=${from}..${to}`, `--limit=${RUN_LIST_CAP}`,
+        '--json', 'databaseId,displayTitle,status,conclusion,createdAt,headBranch,url',
+      ], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })),
+    });
+    const selected = selectCampaignRuns(listed, { since, limit });
     const logsById = {};
     for (const run of selected) {
+      if (isPendingRun(run)) continue;
       try {
         logsById[run.id] = execFileSync('gh', ['run', 'view', String(run.id), '--log'], {
           encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
@@ -213,7 +277,8 @@ if (require.main === module) {
       }
     }
     result = evaluateGhCampaignInspection({
-      runListText: listText,
+      runListText: JSON.stringify(listed),
+      since,
       logsById,
       canaries,
       limit,
@@ -223,7 +288,7 @@ if (require.main === module) {
       (arg, index) => arg !== '--canaries' && index !== canariesAt + 1,
     );
     if (logPaths.length === 0) {
-      console.error('usage: node campaign_run_inspection.js --canaries <canaries.json> (<run.log>... | --via-gh)');
+      console.error('usage: node campaign_run_inspection.js --canaries <canaries.json> (<run.log>... | --via-gh --since <ISO time>)');
       process.exit(2);
     }
     result = evaluateCampaignRuns({

@@ -90,7 +90,9 @@ cutover is unchanged by this retirement.
    deletion and non-fast-forward protection. The live branch readback below
    shows which ruleset supplied each rule. A branch deletion rule applies to
    the branch ref. File-level delete and rename enforcement for the covered
-   workflows is the job of the CI guard and this policy.
+   workflows is the job of the CI guard and this policy. The guard allowlists
+   deletion of `agents-63-issue-intake.yml`, so only this policy protects that
+   file from removal.
 3. **CI guardrail** – the `Health 45 Agents Guard` check (see
    `.github/workflows/agents-guard.yml`) applies its file and authorization
    controls to eligible pull requests. For protected modifications, it accepts
@@ -208,8 +210,8 @@ When one of these scenarios applies:
    steps.
 4. Verify the Health 45 result when its protected-file evaluation applies.
    Act on any remaining guard finding using the controls above.
-5. Remove the label once merged so the guardrail resumes full enforcement on
-   future PRs.
+5. The label applies only to the pull request that carries it. The guard reads
+   each future PR's own labels.
 
 ## Emergency override procedure
 

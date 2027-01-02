@@ -317,6 +317,15 @@ async function verifyGateBlockerApplicability({
     return { applicable: false, pull };
   }
 
+  const runPull = Array.isArray(workflowRun?.pull_requests)
+    ? workflowRun.pull_requests.find(ref => Number(ref?.number) === pr)
+    : null;
+  const runBaseRef = runPull?.base?.ref;
+  if (runBaseRef && runBaseRef !== pull?.base?.ref) {
+    core.notice(`Gate blocker run base does not match live PR #${pr} base; skipping comment update.`);
+    return { applicable: false, pull };
+  }
+
   const runId = Number(workflowRun?.id || 0);
   if (runId > 0) {
     const runAttempt = Number(workflowRun?.run_attempt || 0);
@@ -357,13 +366,16 @@ async function verifyGateBlockerApplicability({
         const runHeadLower = String(workflowRun.head_sha || '').trim().toLowerCase();
         const hasNewerRun = runs.some(other => {
           if (!other || Number(other.id || 0) <= runId) return false;
+          const otherPulls = Array.isArray(other.pull_requests) ? other.pull_requests : [];
+          const samePull = otherPulls.find(ref => Number(ref?.number) === pr);
+          // Explicit PR associations take precedence over SHA matching.
+          if (!samePull && otherPulls.some(ref => Number(ref?.number) > 0)) return false;
+
           const otherHead = String(other.head_sha || '').trim().toLowerCase();
           if (otherHead && (otherHead === shaLower || (runHeadLower && otherHead === runHeadLower))) {
             return true;
           }
-          return Array.isArray(other.pull_requests) && other.pull_requests.some(ref =>
-            Number(ref?.number || 0) === pr
-            && String(ref?.head?.sha || '').trim().toLowerCase() === shaLower);
+          return String(samePull?.head?.sha || '').trim().toLowerCase() === shaLower;
         });
         if (hasNewerRun) {
           core.notice(

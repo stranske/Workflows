@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -100,6 +101,225 @@ def _outputs(path: Path) -> dict[str, str]:
 def _refusals(remote: Path) -> int:
     log = remote / "refusals.log"
     return len(log.read_text(encoding="utf-8").splitlines()) if log.exists() else 0
+
+
+@pytest.mark.parametrize(
+    ("runner", "failure", "state"),
+    [
+        ("claude", "ordinary", "closed"),
+        ("gemini", "ordinary", "closed"),
+        ("muse", "ordinary", "closed"),
+        ("claude", "workflow_refusal", "closed"),
+        ("claude", "ordinary", "unavailable"),
+    ],
+)
+def test_runner_rechecks_target_pr_before_retry(
+    agent_repo: dict[str, Any], tmp_path: Path, runner: str, failure: str, state: str
+) -> None:
+    root = Path(pac.__file__).resolve().parents[1]
+    workflow = root / f".github/workflows/reusable-{runner}-run.yml"
+    steps = yaml.safe_load(workflow.read_text())["jobs"][runner]["steps"]
+    commit_step = next(step for step in steps if step.get("id") == "commit")
+    work, remote = agent_repo["work"], agent_repo["remote"]
+    push_attempts = tmp_path / "push-attempts"
+    hook = remote / "hooks/pre-receive"
+    reject = (
+        'if [ "$(wc -l < "$PUSH_ATTEMPTS")" -eq 1 ]; then exit 1; fi\n'
+        if failure == "ordinary"
+        else PRE_RECEIVE.removeprefix("#!/bin/sh\n")
+    )
+    hook.write_text(f'#!/bin/sh\necho push >> "$PUSH_ATTEMPTS"\n{reject}', encoding="utf-8")
+    _git(
+        work,
+        "config",
+        f"url.{remote}.insteadOf",
+        "https://x-access-token:test-app@github.com/stranske/Workflows.git",
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    driver = bin_dir / "python3"
+    driver.write_text(
+        f"#!{sys.executable}\n" + """import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, os.environ["WORKFLOWS_TEST_ROOT"])
+from scripts import push_agent_changes as pac
+
+def read_pull(method, path, token):
+    assert (method, path, token) == ("GET", "/repos/stranske/Workflows/pulls/7", "test-app")
+    if not Path(os.environ["PUSH_ATTEMPTS"]).exists():
+        return {"state": "open"}
+    if os.environ["LATE_PR_STATE"] == "unavailable":
+        raise pac.PushError("PR lookup unavailable")
+    return {"state": "closed"}
+
+pac.request_json_once = read_pull
+pac.time.sleep = lambda _: None
+sys.exit(pac.main(sys.argv[2:]))
+""",
+        encoding="utf-8",
+    )
+    driver.chmod(0o700)
+    artifact_dir = tmp_path / "unpushed-commits"
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "GIT_ALLOW_PROTOCOL": "file",
+        "WORKFLOWS_TEST_ROOT": str(root),
+        "PUSH_ATTEMPTS": str(push_attempts),
+        "LATE_PR_STATE": state,
+        "GITHUB_REPOSITORY": "stranske/Workflows",
+        "PR_REF": "refs/heads/feature",
+        "PR_NUMBER": "7",
+        "MODE": "keepalive",
+        "START_SHA": agent_repo["base"],
+        "PUSH_TOKEN": "test-app",
+        "PUSH_ALLOWED": "true",
+        "REFUSED_PATCH": str(agent_repo["patch"]),
+        "UNPUSHED_ARTIFACT_DIR": str(artifact_dir),
+    }
+    result = subprocess.run(
+        ["bash", "-c", commit_step["run"]], env=env, capture_output=True, text=True
+    )
+
+    assert push_attempts.read_text().splitlines() == ["push"]
+    assert result.returncode == (0 if state == "closed" else 1), result.stderr
+    assert _git(remote, "rev-parse", "refs/heads/feature") == agent_repo["base"]
+    outputs = _outputs(agent_repo["output"])
+    assert outputs["changes-made"] == "false"
+    assert outputs["commit-sha"] == ""
+    assert outputs["unpushed-commits-artifact"] == str(artifact_dir)
+    bundle = artifact_dir / "unpushed-commits.bundle"
+    assert _git(work, "bundle", "list-heads", str(bundle), "HEAD").split()[0] == _git(
+        work, "rev-parse", "HEAD"
+    )
+    if failure == "workflow_refusal":
+        assert outputs["push-outcome"] == pac.WORKFLOW_FILE_REFUSED
+        assert agent_repo["patch"].is_file()
+
+
+@pytest.mark.parametrize("runner", ["claude", "gemini", "muse"])
+@pytest.mark.parametrize("dirty", [False, True], ids=["committed", "dirty"])
+@pytest.mark.parametrize("closes", [False, True], ids=["open", "closes-after-refusal"])
+def test_runner_publishes_with_pre_guard_tooling(
+    agent_repo: dict[str, Any], tmp_path: Path, runner: str, dirty: bool, closes: bool
+) -> None:
+    root = Path(__file__).resolve().parents[2]
+    workflow = root / f".github/workflows/reusable-{runner}-run.yml"
+    steps = yaml.safe_load(workflow.read_text())["jobs"][runner]["steps"]
+    commit_step = next(step for step in steps if step.get("id") == "commit")
+    work, remote = agent_repo["work"], agent_repo["remote"]
+    if dirty:
+        _git(work, "reset", "--mixed", agent_repo["base"])
+
+    old_scripts = work / ".workflows-lib/scripts"
+    old_scripts.mkdir(parents=True)
+    files = ("push_agent_changes.py", "api_client.py", "__init__.py", "stage_agent_changes.py")
+    base = "514c7748dbce7fcdb8b9089623a9c5e7afe9f229"
+    has_base = (
+        subprocess.run(["git", "cat-file", "-e", base], cwd=root, capture_output=True).returncode
+        == 0
+    )
+    for name in files:
+        source = f"scripts/{name}"
+        data = (
+            subprocess.check_output(["git", "show", f"{base}:{source}"], cwd=root)
+            if has_base
+            else (root / source).read_bytes()
+        )
+        (old_scripts / name).write_bytes(data)
+    if not has_base:
+        # Gate uses a shallow checkout. Reproduce the base CLI contract there without a fetch.
+        old_push = old_scripts / "push_agent_changes.py"
+        old_push.rename(old_scripts / "_push_agent_changes.py")
+        old_push.write_text("""import argparse
+import runpy
+import sys
+from pathlib import Path
+
+if sys.argv[1] == "push" and "--pr-number" in sys.argv[2:]:
+    argparse.ArgumentParser().error("unrecognized arguments: --pr-number")
+runpy.run_path(str(Path(__file__).with_name("_push_agent_changes.py")), run_name="__main__")
+""")
+
+    # Emulate Actions materializing the sparse checkout at the reusable workflow revision.
+    for step in steps:
+        checkout = step.get("with", {})
+        if checkout.get("repository") == "${{ fromJSON(toJSON(job)).workflow_repository }}":
+            assert checkout["ref"] == "${{ fromJSON(toJSON(job)).workflow_sha }}"
+            assert checkout["sparse-checkout-cone-mode"] is False
+            for source in checkout["sparse-checkout"].split():
+                destination = work / checkout["path"] / source
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(root / source, destination)
+    with (work / ".git/info/exclude").open("a") as exclude:
+        exclude.write("\n.workflows-lib\n.workflows-actions\n")
+
+    _git(
+        work,
+        "config",
+        f"url.{remote}.insteadOf",
+        "https://x-access-token:test-app@github.com/stranske/Workflows.git",
+    )
+    attempts = tmp_path / "push-attempts"
+    hook = remote / "hooks/pre-receive"
+    hook.write_text('#!/bin/sh\necho push >> "$PUSH_ATTEMPTS"\n' + PRE_RECEIVE.split("\n", 1)[1])
+    (tmp_path / "sitecustomize.py").write_text("""import io
+import json
+import os
+import time
+import urllib.request
+from pathlib import Path
+
+def read_pull(request, **kwargs):
+    assert request.full_url == "https://api.github.com/repos/stranske/Workflows/pulls/7"
+    assert request.get_header("Authorization") == "Bearer test-app"
+    closed = os.environ["CLOSES"] == "true" and Path(os.environ["PUSH_ATTEMPTS"]).exists()
+    return io.BytesIO(json.dumps({"state": "closed" if closed else "open"}).encode())
+
+urllib.request.urlopen = read_pull
+time.sleep = lambda _: None
+""")
+    artifact_dir = tmp_path / "unpushed-commits"
+    env = {
+        **os.environ,
+        "PATH": f"{Path(sys.executable).parent}:{os.environ['PATH']}",
+        "PYTHONPATH": str(tmp_path),
+        "GIT_ALLOW_PROTOCOL": "file",
+        "GITHUB_REPOSITORY": "stranske/Workflows",
+        "PR_REF": "refs/heads/feature",
+        "PR_NUMBER": "7",
+        "MODE": "keepalive",
+        "START_SHA": agent_repo["base"],
+        "PUSH_ALLOWED": "true",
+        "PUSH_TOKEN": "test-app",
+        "REFUSED_PATCH": str(agent_repo["patch"]),
+        "UNPUSHED_ARTIFACT_DIR": str(artifact_dir),
+        "PUSH_ATTEMPTS": str(attempts),
+        "CLOSES": str(closes).lower(),
+    }
+    result = subprocess.run(
+        ["bash", "-c", commit_step["run"]], env=env, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    outputs = _outputs(agent_repo["output"])
+    assert outputs["push-outcome"] == pac.WORKFLOW_FILE_REFUSED
+    assert agent_repo["patch"].is_file()
+    if closes:
+        assert attempts.read_text().splitlines() == ["push"]
+        assert _git(remote, "rev-parse", "feature") == agent_repo["base"]
+        assert outputs["unpushed-commits-artifact"] == str(artifact_dir)
+        assert outputs["changes-made"] == "false"
+        assert outputs["commit-sha"] == ""
+        _git(remote, "fetch", str(artifact_dir / "unpushed-commits.bundle"), "HEAD")
+        assert _git(remote, "show", "FETCH_HEAD:src/app.py") == "VALUE = 2"
+    else:
+        assert attempts.read_text().splitlines() == ["push", "push"]
+        assert outputs["changes-made"] == "true"
+        assert outputs["commit-sha"] == _git(remote, "rev-parse", "feature")
+        assert _git(remote, "show", "feature:src/app.py") == "VALUE = 2"
+        assert not artifact_dir.exists()
 
 
 def test_refused_workflow_file_keeps_other_changes(agent_repo: dict[str, Any]) -> None:
@@ -698,11 +918,30 @@ def _run_host_push(agent: str, work: Path, remote: Path, patch: Path) -> None:
         script = textwrap.dedent(script[start:end])
         script = script.replace("${{ steps.run_base.outputs.push_token }}", "test-token")
     script = script.replace("${{ github.repository }}", "owner/repo")
-    for helper in ("push_agent_changes.py", "stage_agent_changes.py"):
+    push_driver = patch.parent.parent / "push_with_open_pr.py"
+    push_driver.write_text(
+        f"""import sys
+
+sys.path.insert(0, {str(root)!r})
+from scripts import push_agent_changes as pac
+
+pac.request_json_once = lambda *_: {{"state": "open"}}
+sys.exit(pac.main(sys.argv[1:]))
+""",
+        encoding="utf-8",
+    )
+    for helper, path in (
+        ("push_agent_changes.py", push_driver),
+        ("stage_agent_changes.py", root / "scripts/stage_agent_changes.py"),
+    ):
         script = script.replace(
             f"python3 .workflows-lib/scripts/{helper}",
-            shlex.join([sys.executable, str(root / "scripts" / helper)]),
+            shlex.join([sys.executable, str(path)]),
         )
+    script = script.replace(
+        "python3 .workflows-actions/publisher/scripts/push_agent_changes.py",
+        shlex.join([sys.executable, str(push_driver)]),
+    )
     fake_url = "https://x-access-token:test-token@github.com/owner/repo"
     if agent != "codex":
         fake_url += ".git"

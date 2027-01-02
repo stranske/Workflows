@@ -50,7 +50,7 @@ export still reports its pool as healthy. A later provider failure does not
 clear another provider's backoff; TTL expiry or measured progress does.
 
 With `agent:auto` and no current agent, initial selection also requires an `ok`
-provider pool when capacity data is available. This applies to the concrete opener
+or `warn` provider pool when capacity data is available. This applies to the concrete opener
 label, route ranking, exploration and registry default. If no runnable pool is
 eligible, selection returns no agent. Exports without capacity data retain the
 legacy `ok` assumption; explicit agent selection without `agent:auto` is unchanged.
@@ -84,7 +84,7 @@ On an eligible stalled PR carrying `agent:auto`, the [delegation policy](../../.
 
 Keepalive is event-driven via Gate `workflow_run` completion. The root loop accepts Gate runs whose source event was `pull_request` or `workflow_dispatch`, so push-to-default-branch Gate runs are rejected at the job condition before a runner is allocated without suppressing operator reruns. A PR or manual Gate whose `pull_requests` association is empty remains eligible and is resolved by head SHA inside `evaluateKeepaliveLoop`.
 
-Every non-transient run/fix failure records automation-owned recovery state and explicitly dispatches a bounded retry through the active workflow (`agents-keepalive-loop.yml` in the root lane or `agents-81-gate-followups.yml` in consumers). A failed direct dispatch defers that durable lease for the hourly sweep instead of adding a sticky `agent:retry` label; after 3 failures, the current strategy pauses for the same hourly recovery sweep. It does not infer that a human is required. Each hourly sweep wakeup bypasses state debounce so current state is re-evaluated, while ordinary wakeups retain completed-runner debounce. A possible authority boundary enters an independent scheduled challenge whose durable fingerprint is derived only from the routed agent's registry-backed required credentials, shared registry authority credentials, finite permission targets, and HTTP 401/403; arbitrary runner text is never copied or persisted. Both the root and consolidated consumer lanes require a dedicated keepalive or Workflows App token before marking an agent running or writing the final summary, so every mutation of App-owned state uses the same trusted writer class. Every keepalive reader selects durable state only from a marked summary comment owned by `stranske-keepalive[bot]`, `agents-workflows-bot[bot]`, the identity-checked PAT fallbacks `stranske` and `stranske-automation-bot`, or the migration-only legacy `github-actions[bot]` writer; arbitrary users cannot override an earlier trusted state marker. When the selected App encounters a summary from the known legacy writer or the other dedicated App, it preserves the parsed state in a new comment owned by that App because editing the old comment would retain its original author. The hourly sweep signs a v2 claim binding repository, PR, current ledger generation, boundary fingerprint, due time, expiry, head, nonce, and exact sweep run/attempt. The claim grants a debounce bypass only after a conditional single-use receipt is written to the PR-wide authority ledger on `keepalive-authority-state`. A generic retry, replayed claim, or another workflow sharing `github-actions[bot]` cannot grant or confirm the challenge; the owning downstream attempt must present its receipt and actual worker execution evidence. Missing signing material fails closed to an ordinary non-forced recheck. A matching second failure may record the projected human action and apply `needs-human`. A different auth failure stays automation-owned and is challenged again on the next sweep.
+Every non-transient run/fix failure records automation-owned recovery state and explicitly dispatches a bounded retry through the active workflow (`agents-keepalive-loop.yml` in the root lane or `agents-81-gate-followups.yml` in consumers). A failed direct dispatch defers that durable lease for the hourly sweep instead of adding a sticky `agent:retry` label; after 3 failures, the current strategy pauses for the same hourly recovery sweep. It does not infer that a human is required. Each hourly sweep wakeup bypasses state debounce so current state is re-evaluated, while ordinary wakeups retain completed-runner debounce. A possible authority boundary enters an independent scheduled challenge whose durable fingerprint is derived only from the routed agent's registry-backed required credentials, shared registry authority credentials, finite permission targets, and HTTP 401/403; arbitrary runner text is never copied or persisted. Both the root and consolidated consumer lanes require a dedicated keepalive or Workflows App token to write the final summary. The root lane also requires one to mark an agent running; the consumer mark-running step additionally accepts an identity-checked `ACTIONS_BOT_PAT` or `SERVICE_BOT_PAT`. Every keepalive reader selects durable state only from a marked summary comment owned by `stranske-keepalive[bot]`, `agents-workflows-bot[bot]`, the identity-checked PAT fallbacks `stranske` and `stranske-automation-bot`, or the migration-only legacy `github-actions[bot]` writer; arbitrary users cannot override an earlier trusted state marker. When the selected App encounters a summary from the known legacy writer or the other dedicated App, it preserves the parsed state in a new comment owned by that App because editing the old comment would retain its original author. The hourly sweep signs a v2 claim binding repository, PR, current ledger generation, boundary fingerprint, due time, expiry, head, nonce, and exact sweep run/attempt. The claim grants a debounce bypass only after a conditional single-use receipt is written to the PR-wide authority ledger on `keepalive-authority-state`. A generic retry, replayed claim, or another workflow sharing `github-actions[bot]` cannot grant or confirm the challenge; the owning downstream attempt must present its receipt and actual worker execution evidence. Missing signing material fails closed to an ordinary non-forced recheck. A matching second failure may record the projected human action and apply `needs-human`. A different auth failure stays automation-owned and is challenged again on the next sweep.
 
 ### Repository playbook
 
@@ -129,7 +129,7 @@ The retired Auto-Pilot and belt passed control through issue labels and dispatch
 
 2. **Agent Agnostic**: The keepalive prompt is agent-agnostic. Routing is determined by the `agent:*` label, not hardcoded agent names.
    - Manual intake accepts the selected `agent:<name>` label. Ordinary shared-opener work receives its agent and ownership record when the opener admits it.
-   - **Capacity-aware intake**: When the `bridge_agent` input is empty, `agents-63-issue-intake.yml` and the consumer `agents-issue-intake.yml` use `fetchRouteWeights()` and `chooseAgentForIntake('implement', routeWeights, registry.agents)` to resolve the default. The chooser selects the highest-posterior runner-backed agent whose registry preflight is not disabled (`preflight.enabled: false` excludes intake) and whose pool state is `ok` (exports without capacity data treat pools as `ok`) and logs the decision to the step summary. Weighted intake requires affirmative boolean `evidence_ok === true` for the task; missing or malformed evidence retains the static default with reason `route-weights-evidence-not-affirmed`. Explicit boolean `evidence_ok: false` retains the static default with the existing reason `route-weights-insufficient-evidence`. Registry/module loading or export failures log a warning and retain the static default (`codex`). Existing label requirements, `agent:auto` handling, and bridge-input precedence still apply; root preflight requires exactly one agent label when an issue number is present, except that an `issues` event with no agent label (only control labels such as `agents:formatted`, or the last agent label removed) sets `no_agent=true` and skips the bridge without failing, as the consumer `check_labels` gate does.
+   - **Capacity-aware intake**: When the `bridge_agent` input is empty, `agents-63-issue-intake.yml` and the consumer `agents-issue-intake.yml` use `loadRouteWeightsWithStatus()` and `chooseAgentForIntake('implement', routeWeightsLoad.document, registry.agents)` to resolve the default. The chooser selects the highest-posterior runner-backed agent whose registry preflight is not disabled (`preflight.enabled: false` excludes intake) and whose pool state is `ok` or `warn` (exports without capacity data treat pools as `ok`) and logs the decision to the step summary. Weighted intake requires affirmative boolean `evidence_ok === true` for the task; missing or malformed evidence retains the static default with reason `route-weights-evidence-not-affirmed`. Explicit boolean `evidence_ok: false` retains the static default with the existing reason `route-weights-insufficient-evidence`. Registry/module loading or export failures log a warning and retain the static default (`codex`). Existing label requirements, `agent:auto` handling, and bridge-input precedence still apply; root preflight requires exactly one agent label when an issue number is present, except that an `issues` event with no agent label (only control labels such as `agents:formatted`, or the last agent label removed) sets `no_agent=true` and skips the bridge without failing, as the consumer `check_labels` gate does.
      Orchestrator's additive `capacity_schema: orchestrator.route-weights-capacity/v1` block is supported with routing schema `orchestrator.route-weights/v1`; a schema bump is not required. Its `capacity.<agent>.state` takes precedence over legacy ranking-row state hints, so a row marked `ok` cannot override a published `shed`, `exhausted`, or `unknown` pool. An absent capacity block, empty block, or missing agent entry retains the legacy `ok` assumption and posterior ordering.
 
 3. **No `@codex` in Prompts**: Do not use `@codex` or other agent mentions in automated prompts—this can trigger the UI version of agents. Let the routing handle which agent runs.
@@ -220,8 +220,8 @@ leave the evidence in the run summary with a warning, and a failed source-issue
 comment only warns. `pr_number` is required and must be a positive integer; the
 run fails before Cursor executes otherwise. Before Cursor starts, the persisted
 credentials of both checkouts are removed (authenticated pre-run fetches still
-work, and pushes use their explicit-token URLs). The state lookup retries
-transient errors three times; an exhausted lookup fails the step and withholds
+work, and pushes use their explicit-token URLs). The state lookup makes
+up to three attempts on transient errors; an exhausted lookup fails the step and withholds
 push permission. Every blocked delivery uploads
 `cursor-blocked-delivery-<run_id>-<attempt>` with a bundle of unpushed commits,
 staged and unstaged patches, an untracked-file archive and a receipt; the source
@@ -298,7 +298,7 @@ Task completion analysis uses `WORKFLOWS_ANALYSIS_CLI=codex` (or `claude` for th
 Claude runner). `tools/subscription_llm.py` resolves the cheap-tier model from
 `.github/agents/registry.yml`, reuses the current analysis prompt/parser, and
 passes only account-auth environment values to the read-only CLI. Codex analysis
-disables shell/unified_exec and related tools, runs ephemeral with an empty cwd,
+disables `shell_tool` (which controls command execution) and related tools, runs ephemeral with an empty cwd,
 and never relies on sandbox read-only alone to protect `CODEX_HOME/auth.json`.
 Claude analysis uses `--tools ""`. Its availability check looks for `.credentials.json`
 under `CLAUDE_CONFIG_DIR` when set, otherwise under `~/.claude`, matching the
@@ -310,16 +310,15 @@ from its temporary working directory. API-provider, GitHub, and tracing keys are
 excluded from the child environment. Missing CLI, account auth, timeout, or
 invalid CLI output never falls back to an API. Optional Cursor/Gemini/Muse
 analysis skips with `llm-analysis-run=false` without an already
-installed/authenticated Codex CLI. Progress review prepares Codex from the existing
-subscription secret and uses the same transport, without LangChain dependencies.
+installed/authenticated Codex CLI.
 
 The shared `scripts/langchain/_llm_client.py` factory keeps ordinary chat callers
 on the standard client factory, including when `WORKFLOWS_ANALYSIS_CLI` is set.
 Provider/model selections (including `force_openai` and the
 `LANGCHAIN_PROVIDER`/`LANGCHAIN_MODEL` environment overrides) retain their standard
-routing. Auxiliary progress review explicitly calls `build_auxiliary_client()`
-in subscription mode to request the registry analysis profile, independently of
-chat defaults. That entrypoint wraps subscription clients in a callable adapter
+routing. `build_auxiliary_client()` requests the registry analysis profile in
+subscription mode, independently of chat defaults; no production caller uses it
+since progress review was retired. That entrypoint wraps subscription clients in a callable adapter
 accepted by LangChain's `template | client` composition and renders prompt values
 with `to_string()` before invoking the CLI. Subscription failures propagate
 without an API retry, and auxiliary analysis requires no LangChain dependency.

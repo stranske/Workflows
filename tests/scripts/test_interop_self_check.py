@@ -37,6 +37,60 @@ def test_level2_fixture_prints_level_2_and_no_next_rule() -> None:
     assert "next: none" in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("entity_ref", "value", "violation"),
+    [
+        pytest.param("pension:example", 0.624, None, id="valid-allocation"),
+        pytest.param("pension:example", -0.05, "sign non_negative", id="negative-allocation"),
+        pytest.param("fund:example", 0.624, "entity_ref type 'fund'", id="non-pension-entity"),
+    ],
+)
+def test_level2_profile_enforces_snapshot_dictionary_constraints(
+    tmp_path: Path, entity_ref: str, value: float, violation: str | None
+) -> None:
+    run_dir = tmp_path / "run"
+    shutil.copytree(FIX / "level2", run_dir)
+    facts_path = run_dir / "facts.json"
+    payload = json.loads(facts_path.read_text(encoding="utf-8"))
+    fact = payload["facts"][0]
+    fact.update(
+        ontology_key="alloc.equity_weight", entity_ref=entity_ref, value=value, unit="ratio"
+    )
+    for field in ("step", "step_label", "as_reported_value", "as_reported_unit"):
+        del fact[field]
+    fact["evidence"]["excerpt"] = None
+    facts_bytes = json.dumps(payload).encode("utf-8")
+    facts_path.write_bytes(facts_bytes)
+
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["artifacts"][0].update(
+        sha256=hashlib.sha256(facts_bytes).hexdigest(), bytes=len(facts_bytes)
+    )
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    expected_pages = tmp_path / "expected_pages.json"
+    expected_pages.write_text(
+        json.dumps(
+            {
+                "schema_version": "interop-expected-pages/v1",
+                "facts": [{"ontology_key": "alloc.equity_weight", "page_index": 2}],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = _run(
+        str(run_dir), "--second-run", str(run_dir), "--expected-pages", str(expected_pages)
+    )
+    assert result.returncode == 0, result.stderr
+    if violation is None:
+        assert "level: 2" in result.stdout, result.stdout
+    else:
+        assert "level: 1" in result.stdout, result.stdout
+        assert "level 2 profiles: fail" in result.stdout
+        assert violation in result.stdout
+
+
 def test_dictionary_term_missing_gives_level_1_and_names_rule_a1() -> None:
     result = _run(
         str(FIX / "level1"),

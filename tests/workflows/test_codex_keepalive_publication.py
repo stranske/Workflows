@@ -98,6 +98,7 @@ def publisher(tmp_path):
                 shift
                 for arg in "$@"; do
                   if [ "$arg" = assert-open-target-pr ]; then
+                    printf 'read\n' >> "$CALLS"
                     case "${STATE:-open}" in
                       closed) exit 78 ;;
                       open) exit 0 ;;
@@ -230,7 +231,7 @@ def run_final(publisher):
 
 
 def assert_work_saved(env, outputs):
-    """A closed pull request gets no push, so the commit must be in the uploaded folder."""
+    """A blocked publication must leave recoverable work in the upload step's folder."""
     assert outputs["artifact"] == env["RECOVERY_ARTIFACT"]
     bundle = Path(env["RUNNER_TEMP"]) / env["BLOCKED_DELIVERY_DIR"] / "commits.bundle"
     assert bundle.is_file()
@@ -256,6 +257,30 @@ def test_closed_pr_refuses_final_publication(publisher, work):
     assert outputs["commit-sha"] == ""
 
 
+@pytest.mark.parametrize("already_committed", [False, True], ids=["staged", "committed"])
+def test_autofix_preserves_delivery_when_publication_lookup_fails(publisher, already_committed):
+    _, final, local, bare, patch, env, _, _ = publisher
+    env.update(
+        PUSH_CODEX_BRANCH=final["env"]["PUSH_CODEX_BRANCH"], MODE="autofix", STATE="unavailable"
+    )
+    patch.write_text("new work\n")
+    if already_committed:
+        git(local, "commit", "-qam", "worker commit")
+
+    # The final commit step runs only after the earlier check has allowed publication.
+    result, calls, outputs = run_final(publisher)
+    assert result.returncode == 1, result.stderr
+    assert calls == ["read"]
+    assert git(bare, "rev-parse", "refs/heads/topic") == env["PR_HEAD"]
+    assert outputs["changes-made"] == "false"
+    assert outputs["commit-sha"] == ""
+    assert_work_saved(env, outputs)
+    bundle = Path(env["RUNNER_TEMP"]) / env["BLOCKED_DELIVERY_DIR"] / "commits.bundle"
+    head = git(local, "rev-parse", "HEAD")
+    assert git(local, "bundle", "list-heads", str(bundle), "HEAD") == f"{head} HEAD"
+    assert git(local, "show", f"{head}:tracked.txt") == "new work"
+
+
 @pytest.mark.parametrize(
     ("state", "head_repo", "mode", "pr_number", "expected"),
     [
@@ -265,7 +290,7 @@ def test_closed_pr_refuses_final_publication(publisher, work):
         ("unauthorized", REPO, "keepalive", "5232", ["read"]),
         ("redirect", REPO, "keepalive", "5232", ["read"]),
         ("unknown", REPO, "keepalive", "5232", ["read"]),
-        ("closed", REPO, "autofix", "5232", []),
+        ("closed", REPO, "autofix", "5232", ["read"]),
         ("closed", REPO, "keepalive", "", ["push"]),
     ],
     ids=[

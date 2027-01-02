@@ -14,10 +14,12 @@ const evidenceClassifier = path.resolve(
   '../../../scripts/verifier/classify_collector_required_channels.py',
 );
 const classifierOutputs = new Map();
+const classifierReplies = new Map();
 
-// Reuse successful results for identical fixture inputs. Explicit overrides
-// still exercise the classifier subprocess in both implementations.
+// Reuse successful results for identical fixture inputs. Tests can supply a
+// synthetic reply or use an explicit override that exercises the subprocess.
 test.mock.method(childProcess, 'execFileSync', (command, args, options) => {
+  if (classifierReplies.has(command)) return classifierReplies.get(command);
   if (process.env.VERIFIER_EVIDENCE_CLASSIFIER || args?.length !== 1 || args[0] !== evidenceClassifier) {
     return execFileSync(command, args, options);
   }
@@ -39,6 +41,9 @@ const {
   summarizeDiff,
   buildContextSourceCoverage,
   fullDiffArtifactBytes,
+  buildGateContextSourceObligations,
+  GATE_DELIBERATE_BREAK_CONTEXT_SOURCES,
+  resolveRequiredEvidenceChannels,
 } = require('../agents_verifier_context.js');
 
 const fixturesDir = path.join(__dirname, 'fixtures');
@@ -7819,7 +7824,10 @@ test('the deliberate-break report stays untrusted after exact-head binding', () 
 test('the deliberate-break artifact is required only where the Gate uploads it', async () => {
   const head = 'b'.repeat(40);
   const base = 'a'.repeat(40);
-  const upload = 'jobs:\n  quality:\n    steps:\n      - with:\n          name: gate-deliberate-break\n';
+  const upload = 'jobs:\n  test-quality:\n    steps:\n      - uses: actions/upload-artifact@v7\n'
+    + '        with:\n          name: gate-deliberate-break\n          path: gate-deliberate-break.json\n';
+  const flowUpload = 'jobs:\n  test-quality:\n    steps:\n      - uses: actions/upload-artifact@v7\n'
+    + '        with: {path: gate-deliberate-break.json, "name": "gate-deliberate-break"}\n';
   const plain = 'jobs:\n  python-ci:\n    steps: []\n  # name: gate-deliberate-break-notes\n';
   const criterion = '<!-- deliberate-break: test=tests/test_a.py::test_b test-file=tests/test_a.py break-file=src/x.py -->';
   const collect = async (gates, pullRequest = { base: { sha: base }, head: { sha: head } }) => {
@@ -7849,8 +7857,14 @@ test('the deliberate-break artifact is required only where the Gate uploads it',
   assert.equal((await collect({ [base]: plain, [head]: upload })).required, true);
   // Removing the upload step in the pull request does not remove the obligation.
   assert.equal((await collect({ [base]: upload, [head]: plain })).required, true);
+  assert.equal((await collect({ [base]: flowUpload, [head]: flowUpload })).required, true);
+  assert.equal((await collect({ [base]: flowUpload, [head]: plain })).required, true);
+  assert.equal((await collect({ [base]: plain, [head]: flowUpload })).required, true);
+  const unrelated = upload.replace('actions/upload-artifact@v7', 'actions/download-artifact@v7');
+  assert.equal((await collect({ [base]: unrelated, [head]: plain })).required, false);
   // Not knowing is not the same as knowing that there is none.
   assert.equal((await collect({ [base]: 500, [head]: plain })).required, true);
+  assert.equal((await collect({ [base]: 'jobs: {', [head]: plain })).required, true);
   assert.equal((await collect({ [base]: plain, [head]: plain }, { head: { sha: head } })).required, true);
 });
 
@@ -7908,6 +7922,79 @@ test('a selected artifact from an older run of the pull request is labelled as o
   assert.match(text, /Older run of this pull request — not current-revision proof/);
 });
 
+function withClassifierOutput(t, env, callback) {
+  const command = `test-classifier-${t.name.replace(/\W+/g, '-')}`;
+  t.after(() => classifierReplies.delete(command));
+  return withEnv(env, command, () => callback(stdout => classifierReplies.set(command, stdout)));
+}
+
+test('the Gate classifier reports empty stdout as unavailable', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  await withClassifierOutput(t, 'VERIFIER_GATE_DELIBERATE_BREAK_CLASSIFIER', stdout => {
+    const acceptance = ['Check the Gate deliberate-break result.'];
+    for (const empty of ['', ' \n\t']) {
+      stdout(empty);
+      assert.throws(() => buildGateContextSourceObligations(acceptance), /binding classification unavailable/);
+    }
+    stdout('[]');
+    assert.deepEqual(buildGateContextSourceObligations(acceptance), []);
+    stdout('');
+    assert.deepEqual(buildGateContextSourceObligations(acceptance), []);
+  });
+});
+
+test('the collector recovers a required Gate artifact binding after empty classifier stdout', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  await withClassifierOutput(t, 'VERIFIER_GATE_DELIBERATE_BREAK_CLASSIFIER', async stdout => {
+    const binding = { ...GATE_DELIBERATE_BREAK_CONTEXT_SOURCES[0], required: true };
+    const collect = () => fetchVerifierEvidence({
+      github: buildGithubStub(), core: buildCore(), owner: 'octo', repo: 'workflows',
+      pullNumber: 700, pullRequestBody: '',
+      evidenceTexts: ['<!-- deliberate-break: test=tests/test_a.py::test_b test-file=tests/test_a.py break-file=src/x.py -->'],
+    });
+    stdout('');
+    const first = await collect();
+    stdout(JSON.stringify([binding]));
+    const second = await collect();
+    assert.deepEqual(second.diagnostics.gate_context_sources, [binding]);
+    assert.ok(second.diagnostics.failures.some(failure =>
+      failure.kind === 'gate_deliberate_break' && failure.required_material));
+    assert.equal(first.artifacts.status, 'unavailable');
+    assert.ok(first.diagnostics.failures.some(failure =>
+      failure.kind === 'gate_context_classification' && failure.required_material));
+  });
+});
+
+test('the evidence classifier retries after a JSON object and recovers the required body channel', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  await withClassifierOutput(t, 'VERIFIER_EVIDENCE_CLASSIFIER', stdout => {
+    const core = buildCore();
+    const acceptance = ['Evidence must be included in the PR body.'];
+    stdout('{}');
+    assert.deepEqual([...resolveRequiredEvidenceChannels(acceptance, core)], ['comments', 'artifacts']);
+    stdout('["body"]');
+    assert.deepEqual([...resolveRequiredEvidenceChannels(acceptance, core)], ['body']);
+  });
+});
+
+test('the classifiers reject invalid array entries before caching the result', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const acceptance = ['Evidence must be included in the PR body.'];
+  await withClassifierOutput(t, 'VERIFIER_GATE_DELIBERATE_BREAK_CLASSIFIER', stdout => {
+    stdout('[{}]');
+    assert.throws(() => buildGateContextSourceObligations(acceptance), /binding classification unavailable/);
+    stdout('[]');
+    assert.deepEqual(buildGateContextSourceObligations(acceptance), []);
+  });
+  await withClassifierOutput(t, 'VERIFIER_EVIDENCE_CLASSIFIER', stdout => {
+    const core = buildCore();
+    stdout('["unknown"]');
+    assert.deepEqual([...resolveRequiredEvidenceChannels(acceptance, core)], ['comments', 'artifacts']);
+    stdout('["body"]');
+    assert.deepEqual([...resolveRequiredEvidenceChannels(acceptance, core)], ['body']);
+  });
+});
+
 test('the evidence classifier runs once per question and is asked again after a failure', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'classifier-once-'));
   const calls = path.join(dir, 'calls');
@@ -7920,7 +8007,7 @@ test('the evidence classifier runs once per question and is asked again after a 
     if (call === 2) { console.log('not JSON'); process.exit(0); }
     console.log('["body"]');
   `);
-  const {resolveRequiredEvidenceChannels: ask} = require('../agents_verifier_context.js');
+  const ask = resolveRequiredEvidenceChannels;
   const count = () => fs.readFileSync(calls, 'utf8').length;
   const quiet = {warning: () => {}};
   try {
@@ -7981,7 +8068,8 @@ test('an older run\'s deliberate-break artifact is not required as proof of the 
     artifactDownloads: { 101: archive, 102: archive },
   });
   github.rest.repos = { ...github.rest.repos, getContent: async () => ({ data: { encoding: 'base64',
-    content: Buffer.from('jobs:\n  q:\n    steps:\n      - with:\n          name: gate-deliberate-break\n').toString('base64') } }) };
+    content: Buffer.from('jobs:\n  test-quality:\n    steps:\n      - uses: actions/upload-artifact@v7\n'
+      + '        with: {name: gate-deliberate-break, path: gate-deliberate-break.json}\n').toString('base64') } }) };
   const material = JSON.stringify([{ kind: 'artifact_member', run_id: 12, artifact_id: 102, path: 'gate-deliberate-break.json' }]);
   const evidence = await withEnv('VERIFICATION_MATERIAL', material, () => fetchVerifierEvidence({
     github, core: buildCore(), owner: 'octo', repo: 'workflows', pullNumber: 700,

@@ -239,6 +239,11 @@ It requires an ISO calendar date in `as_of` and a zero-based page index in
 `evidence.locator.page`. The `alloc.*_weight` terms describe a pension plan's
 actual allocations in decimal fractions of total investments.
 
+- The `entity_ref` type prefix must be listed in the term's `entity_types`
+  (`pension` for the `alloc.*_weight` terms).
+- `value` must be `>= 0` when the term's `sign` is `non_negative` (all
+  `alloc.*_weight` terms).
+
 This `alloc.equity_weight` fact combines the three equity lines on page
 index 80 (printed page 79) of the Oklahoma Firefighters Pension and Retirement
 System's FY2024 report.

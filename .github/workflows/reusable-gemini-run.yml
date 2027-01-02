@@ -351,6 +351,22 @@ jobs:
           target_checkout_ready: true
           bootstrap_token: ${{ steps.bootstrap_app_token.outputs.token || '' }}
 
+      # Read the publisher from the reusable job's revision so its CLI matches this workflow.
+      - name: Checkout guarded publisher
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Round-trip the job context for the pinned actionlint version.
+          repository: ${{ fromJSON(toJSON(job)).workflow_repository }}
+          ref: ${{ fromJSON(toJSON(job)).workflow_sha }}
+          path: .workflows-actions/publisher
+          sparse-checkout: |
+            scripts/__init__.py
+            scripts/api_client.py
+            scripts/push_agent_changes.py
+          sparse-checkout-cone-mode: false
+          token: ${{ steps.bootstrap_app_token.outputs.token || github.token }}
+          persist-credentials: false
+
       # Ensure Workflows deps BEFORE calling setup-api-client for .workflows-lib.
       # setup-api-client invokes create_vendor_aliases.js + npm and will fail
       # with ENOENT exit 254 if it runs first against a blobless-clone ghost dir.
@@ -1190,8 +1206,9 @@ jobs:
             # --force-with-lease to reject with "stale info".
             # One push; a workflow-permission refusal is not retried. The refused files go to
             # $REFUSED_PATCH and the remaining changes are pushed (#6138).
-            python3 .workflows-lib/scripts/push_agent_changes.py push \
+            python3 .workflows-actions/publisher/scripts/push_agent_changes.py push \
               --remote "$REMOTE_URL" --branch "$target_branch" \
+              --pr-number "$PR_NUMBER" \
               --patch-file "$REFUSED_PATCH" || exit 1
           }
 
@@ -1299,8 +1316,9 @@ jobs:
 
           # One push; a workflow-permission refusal is not retried. The refused files go to
           # $REFUSED_PATCH and the remaining changes are pushed (#6138).
-          python3 .workflows-lib/scripts/push_agent_changes.py push \
+          python3 .workflows-actions/publisher/scripts/push_agent_changes.py push \
             --remote "$REMOTE_URL" --branch "$target_branch" \
+            --pr-number "$PR_NUMBER" \
             --patch-file "$REFUSED_PATCH" || exit 1
           exit 0
 

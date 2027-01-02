@@ -18,11 +18,12 @@ AGENTS_POLICY_DOC = Path("docs/AGENTS_POLICY.md")
 CI_AGENTS_POLICY_DOC = Path("docs/ci/AGENTS_POLICY.md")
 WORKFLOW_SYSTEM_DOC = Path("docs/ci/WORKFLOW_SYSTEM.md")
 WORKFLOW_GUIDE_DOC = Path("docs/WORKFLOW_GUIDE.md")
+LABELS_DOC = Path("docs/LABELS.md")
 ACTIVE_VERIFIER_DOCS = (
     Path("README.md"),
     WORKFLOW_GUIDE_DOC,
     Path("docs/ci/WORKFLOWS.md"),
-    Path("docs/LABELS.md"),
+    LABELS_DOC,
 )
 
 
@@ -85,10 +86,11 @@ def test_readme_compare_profile_semantics() -> None:
         Loader=yaml.BaseLoader,
     )
     assert workflow["on"]["workflow_call"]["inputs"]["evidence_profile"]["default"] == "standard"
-    assert "`evidence_profile=standard` aggregates the available result rows" in readme
-    assert "without requiring both configured provider slots to be present" in readme
-    assert "a single completed judge can yield PASS" in readme
-    assert "standard PASS alone does not prove two judges ran" in readme
+    assert "`evidence_profile=standard` requires judges from two provider families" in readme
+    assert "a missing or errored judge withholds PASS" in readme
+    assert "a configured capacity backup can stand in for it" in readme
+    assert "a single completed judge can yield PASS" not in readme
+    assert "standard PASS alone does not prove both configured judges ran" in readme
     assert (
         "Reported FAIL/CONCERNS verdicts, unavailable/error results, and CI/evidence floors still withhold PASS"
         in readme
@@ -274,3 +276,48 @@ def test_active_docs_do_not_claim_automatic_verifier_followup() -> None:
         "Active verifier docs imply automatic follow-up issue creation without "
         "the manual verify:create-issue / verify:create-new-pr caveat:\n" + "\n".join(failures)
     )
+
+
+def _flat(path: Path) -> str:
+    return " ".join(path.read_text(encoding="utf-8").split())
+
+
+def test_guides_apply_verifier_label_after_merge_and_name_the_recovery() -> None:
+    caller = yaml.safe_load((WORKFLOWS_DIR / "agents-verifier.yml").read_text(encoding="utf-8"))
+    triggers = caller[True]  # YAML 1.1 reads the bare key `on` as a boolean.
+    assert triggers["pull_request_target"]["types"] == ["labeled"]
+    assert "pull_request.merged == true" in caller["jobs"]["check"]["if"]
+    assert {"pr_number", "mode"} <= set(triggers["workflow_dispatch"]["inputs"])
+
+    guide = _flat(WORKFLOW_GUIDE_DOC)
+    labels = _flat(LABELS_DOC)
+    mode_labels = "`verify:checkbox`, `verify:evaluate` or `verify:compare` after"
+    assert f"Apply {mode_labels} the merge" in guide
+    assert "the mode label was applied after merge" in guide
+    assert "Remove the label and apply it again" in guide
+    assert "Dispatch **Agents Verifier** from the Actions tab with `pr_number`" in guide
+    assert f"Apply {mode_labels} merge" in labels
+    assert "remove it and apply it again" in labels
+    assert "dispatch **Agents Verifier** with `pr_number` and `mode`" in labels
+
+    stale = re.compile(
+        r"(?i)labels? to the PR before merging|Ensure[^.]*label was applied before merge"
+    )
+    for path in ACTIVE_VERIFIER_DOCS:
+        assert not stale.search(_flat(path)), f"{path} says to label the PR before merge"
+
+
+def test_docs_hand_the_followup_issue_to_the_shared_opener() -> None:
+    workflow = (WORKFLOWS_DIR / "agents-verify-to-new-pr.yml").read_text(encoding="utf-8")
+    assert "core.setOutput('issue_number', issue.data.number)" in workflow
+    assert "core.setOutput('issue_url', issue.data.html_url)" in workflow
+    assert "pulls.create(" not in workflow
+
+    handoff = "the issue number and URL for the shared opener, which may later create a PR"
+    stale = re.compile(
+        r"(?i)bootstrap(?:s|ped)\b[^.|]*follow-up PR|follow-up issues? (?:and|or) PRs?\b"
+    )
+    for path in (README, WORKFLOW_GUIDE_DOC, LABELS_DOC):
+        text = _flat(path)
+        assert handoff in text, f"{path} does not name the issue outputs and the opener"
+        assert not stale.search(text), f"{path} promises a PR from the follow-up workflow"
