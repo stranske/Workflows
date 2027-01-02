@@ -368,6 +368,27 @@ def test_same_repo_keeps_the_pending_of_a_cancelled_run_that_awaits_a_rerun(case
     assert outcome["writes"] == [], outcome
 
 
+def test_only_a_held_same_repository_run_without_jobs_is_pending():
+    """#7003: a held run has no verdict, so it must not turn the placeholder into an error."""
+
+    def state(same_repo, conclusion, jobs):
+        run = {"status": "completed", "conclusion": conclusion}
+        scenario = {"run": run, "jobs": jobs, "sameRepository": same_repo}
+        source = f"""
+const helper = require({json.dumps(str(HELPER))});
+process.stdout.write(helper.publicationState({json.dumps(scenario)}).state);
+"""
+        return subprocess.run(
+            ["node", "-e", source], check=True, capture_output=True, text=True
+        ).stdout
+
+    summary = [{"name": "summary", "status": "completed", "conclusion": "success"}]
+    assert state(True, "action_required", []) == "pending"
+    assert state(True, "action_required", summary) == "failure"
+    assert state(True, "success", []) == "error"
+    assert state(False, "action_required", []) == "error"
+
+
 @pytest.mark.parametrize("same_repo", [False, True])
 def test_a_status_from_an_earlier_attempt_does_not_stand_for_the_rerun(same_repo):
     """A rerun keeps the run ID and URL, so only the status time tells the attempts apart."""

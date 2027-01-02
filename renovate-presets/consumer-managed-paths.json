@@ -259,13 +259,12 @@
       "enabled": false
     },
     {
-      "description": "stranske/Counter_Risk, stranske/Doc-Lineage, stranske/Inv-Man-Intake, stranske/Manager-Database, stranske/Manager-Diagnostics, stranske/Pension-Data, stranske/Ready, stranske/Travel-Plan-Permission, stranske/learning-management-system additionally has 9 manifest-managed path(s) that at least one other consumer owns via include_repos, skip_repos, create_only, or an overwrite_repos opt-in.",
+      "description": "stranske/Counter_Risk, stranske/Doc-Lineage, stranske/Inv-Man-Intake, stranske/Manager-Database, stranske/Pension-Data, stranske/Ready, stranske/Travel-Plan-Permission, stranske/learning-management-system additionally has 9 manifest-managed path(s) that at least one other consumer owns via include_repos, skip_repos, create_only, or an overwrite_repos opt-in.",
       "matchRepositories": [
         "stranske/Counter_Risk",
         "stranske/Doc-Lineage",
         "stranske/Inv-Man-Intake",
         "stranske/Manager-Database",
-        "stranske/Manager-Diagnostics",
         "stranske/Pension-Data",
         "stranske/Ready",
         "stranske/Travel-Plan-Permission",
@@ -317,6 +316,25 @@
         ".github/scripts/package.json",
         ".github/workflows/backplane-conformance.yml",
         ".github/workflows/ci-python-versions.env"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "stranske/Manager-Diagnostics additionally has 10 manifest-managed path(s) that at least one other consumer owns via include_repos, skip_repos, create_only, or an overwrite_repos opt-in.",
+      "matchRepositories": [
+        "stranske/Manager-Diagnostics"
+      ],
+      "matchFileNames": [
+        ".github/scripts/gate_summary.py",
+        ".github/scripts/node_modules/balanced-match/**",
+        ".github/scripts/node_modules/brace-expansion/**",
+        ".github/scripts/node_modules/minimatch/**",
+        ".github/scripts/package.json",
+        ".github/workflows/backplane-conformance.yml",
+        ".github/workflows/ci-python-versions.env",
+        ".github/workflows/pr-00-gate-fork-status.yml",
+        "AGENTS.md",
+        "CLAUDE.md"
       ],
       "enabled": false
     },
