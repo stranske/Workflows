@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.71.5](https://github.com/stranske/Workflows/compare/v1.71.4...v1.71.5) (2027-01-02)
+
+
+### Bug Fixes
+
+* **consumer-sync:** judge campaign runs by printed output after the merge ([#7044](https://github.com/stranske/Workflows/issues/7044)) ([f89fb78](https://github.com/stranske/Workflows/commit/f89fb78cec5721746397339e03a3159e9365c97c)), refs [#7042](https://github.com/stranske/Workflows/issues/7042)
+
 ## [1.71.4](https://github.com/stranske/Workflows/compare/v1.71.3...v1.71.4) (2027-01-02)
 
 
