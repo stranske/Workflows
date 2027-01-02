@@ -1758,8 +1758,27 @@ def test_fact_set_enforces_snapshot_allocation_constraints(
     assert message in report.violations[0].message
 
 
+@pytest.mark.parametrize(
+    ("dictionary_changes", "rejects_sign", "rejects_entity"),
+    [
+        pytest.param({}, True, True, id="default-dictionary"),
+        pytest.param({"sign": "any"}, False, True, id="allow-negative"),
+        pytest.param({"entity_types": ["pension", "fund"]}, True, False, id="allow-fund"),
+        pytest.param(
+            {"sign": "any", "entity_types": ["pension", "fund"]},
+            False,
+            False,
+            id="allow-both",
+        ),
+    ],
+)
 def test_snapshot_fact_set_cli_enforces_dictionary_constraints(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], snapshot_allocation_fact_set: dict
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    snapshot_allocation_fact_set: dict,
+    dictionary_changes: dict,
+    rejects_sign: bool,
+    rejects_entity: bool,
 ) -> None:
     mod = _import_validator()
     fact = snapshot_allocation_fact_set["facts"][0]
@@ -1768,19 +1787,18 @@ def test_snapshot_fact_set_cli_enforces_dictionary_constraints(
     fact_path.write_text(json.dumps(snapshot_allocation_fact_set), encoding="utf-8")
     args = ["--fact-set", str(fact_path)]
 
-    assert mod.main(args) == 1
+    if dictionary_changes:
+        dictionary_path = SCHEMA_DIR.parent / "dictionary" / "terms.json"
+        dictionary = json.loads(dictionary_path.read_text(encoding="utf-8"))
+        dictionary["terms"][fact["ontology_key"]].update(dictionary_changes)
+        alternate_path = tmp_path / "terms.json"
+        alternate_path.write_text(json.dumps(dictionary), encoding="utf-8")
+        args.extend(["--dictionary", str(alternate_path)])
+
+    assert mod.main(args) == int(rejects_sign or rejects_entity)
     errors = capsys.readouterr().err
-    assert "sign non_negative" in errors
-    assert "entity_ref type 'fund'" in errors
-
-    dictionary_path = SCHEMA_DIR.parent / "dictionary" / "terms.json"
-    dictionary = json.loads(dictionary_path.read_text(encoding="utf-8"))
-    term = dictionary["terms"][fact["ontology_key"]]
-    term.update(sign="any", entity_types=["pension", "fund"])
-    alternate_path = tmp_path / "terms.json"
-    alternate_path.write_text(json.dumps(dictionary), encoding="utf-8")
-
-    assert mod.main([*args, "--dictionary", str(alternate_path)]) == 0
+    assert ("sign non_negative" in errors) == rejects_sign
+    assert ("entity_ref type 'fund'" in errors) == rejects_entity
 
 
 def test_tracked_variables_cli_works_with_two_schema_directory(tmp_path: Path, capsys) -> None:
