@@ -1454,6 +1454,51 @@ class FakeResponse:
         return json.loads(self.text)
 
 
+def test_failed_incremental_checkpoint_keeps_summaries_and_reconciles(tmp_path, monkeypatch):
+    clock = [0.0]
+    writes = []
+    reconciled = []
+    repos = [budget.SOURCE_REPO, REPO]
+    monkeypatch.setattr(budget.time, "monotonic", lambda: clock[0])
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(budget, "load_report", lambda _: ({}, "old"))
+    monkeypatch.setattr(budget, "gate_runs", lambda *_: [])
+
+    def measure(repo, **kwargs):
+        if repo == budget.SOURCE_REPO:
+            clock[0] += budget.CHECKPOINT_INTERVAL_SECONDS
+        return {**metrics(), "_run_summaries": {"run": {"identity": {"repo": repo}}}}
+
+    def request(method, _url, **kwargs):
+        assert method == "PUT"
+        payload = kwargs["json"]
+        content = json.loads(base64.b64decode(payload["content"]))
+        writes.append((payload["sha"], content))
+        if len(writes) == 1:
+            return FakeResponse(503, {"message": "Service unavailable"})
+        return FakeResponse(200, {"content": {"sha": f"blob-{len(writes)}"}})
+
+    def reconcile(api, repo, row):
+        assert len(writes) == 2  # The complete report must be durable before issue writes.
+        reconciled.append(repo)
+        row["issue_numbers"] = [42]
+
+    monkeypatch.setattr(budget, "measure", measure)
+    monkeypatch.setattr(budget, "reconcile", reconcile)
+    api = budget.GitHub("tok")
+    monkeypatch.setattr(api._session, "request", request)
+
+    assert budget.run(api, [REPO], NOW) == 0
+    assert reconciled == sorted(repos)
+    assert [sha for sha, _ in writes] == ["old", "old", "blob-2"]
+    assert set(writes[0][1]) == {budget.SOURCE_REPO}
+    for report in (writes[1][1], writes[2][1]):
+        assert set(report) == set(repos)
+        for repo in repos:
+            assert report[repo]["run_summaries"] == {"run": {"identity": {"repo": repo}}}
+    assert all(row["issue_numbers"] == [42] for row in writes[-1][1].values())
+
+
 def test_load_report_reads_report_via_raw_when_contents_missing_inline():
     """Above 1 MB the default media type fails; only object and raw reads may be used."""
     report = {budget.SOURCE_REPO: {"p50": 9, "padding": "x" * 1_100_000}}
@@ -1961,6 +2006,52 @@ def test_throttle_wait_respects_remaining_wall_clock_budget(monkeypatch):
         api.request("GET", f"/repos/{REPO}/actions/runs/1/jobs")
     assert slept == []
     assert api.backfill_halted is True
+
+
+@pytest.mark.parametrize("sessionless", [False, True], ids=["session", "module"])
+@pytest.mark.parametrize("failure", ["http", "network", "throttle"])
+@pytest.mark.parametrize("oversleep", [0.0, 3.0], ids=["time-left", "deadline-reached"])
+def test_backfill_rechecks_deadline_and_caps_each_attempt(
+    monkeypatch, sessionless, failure, oversleep
+):
+    clock = [100.0]
+    attempts = []
+    monkeypatch.setattr(budget.time, "monotonic", lambda: clock[0])
+
+    def sleep(delay):
+        clock[0] += delay + oversleep
+
+    monkeypatch.setattr(budget.time, "sleep", sleep)
+    api = budget.GitHub("tok")
+    api.backfill_deadline = 104.0
+
+    def request(method, _url, *, timeout, **kwargs):
+        attempts.append((clock[0], timeout))
+        if method == "GET" and len(attempts) == 1:
+            if failure == "network":
+                raise budget.api_client.requests.RequestException("connection reset")
+            if failure == "throttle":
+                return FakeResponse(429, {"message": "Rate limit"}, {"Retry-After": "1"})
+            return FakeResponse(503, {"message": "Service unavailable"})
+        return FakeResponse(200, {"ok": True})
+
+    if sessionless:
+        api._session = None
+        monkeypatch.setattr(budget.api_client.requests, "request", request)
+    else:
+        monkeypatch.setattr(api._session, "request", request)
+
+    path = f"/repos/{REPO}/actions/runs/1/jobs"
+    if oversleep:
+        with pytest.raises(RuntimeError, match=budget.BACKFILL_WALL_CLOCK_ERROR):
+            api.request("GET", path)
+        assert attempts == [(100.0, 4.0)]
+        assert api.backfill_halted
+        assert api.request("PUT", "/report", {}) == {"ok": True}
+        assert attempts[-1] == (104.0, budget.api_client.DEFAULT_TIMEOUT)
+    else:
+        assert api.request("GET", path) == {"ok": True}
+        assert attempts == [(100.0, 4.0), (101.0, 3.0)]
 
 
 def test_configure_line_buffered_output_reconfigures_streams(monkeypatch):

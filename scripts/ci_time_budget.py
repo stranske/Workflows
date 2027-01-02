@@ -309,14 +309,17 @@ class GitHub:
             return False
         return "/actions/" in path
 
-    def _ensure_can_read(self, method: str, path: str) -> None:
-        if not self._blocks_backfill_reads(method, path):
-            return
-        if _backfill_budget_exhausted(self.backfill_deadline):
-            self.backfill_halted = True
-            raise RuntimeError(BACKFILL_WALL_CLOCK_ERROR)
+    def _backfill_request_timeout(self) -> float:
+        timeout = api_client.DEFAULT_TIMEOUT
+        if self.backfill_deadline is not None:
+            remaining = self.backfill_deadline - time.monotonic()
+            if remaining <= 0:
+                self.backfill_halted = True
+                raise RuntimeError(BACKFILL_WALL_CLOCK_ERROR)
+            timeout = min(timeout, remaining)
         if self.backfill_halted:
             raise RuntimeError("GitHub API rate limit exhausted")
+        return timeout
 
     def run_jobs(self, repo: str, run: dict) -> list[dict]:
         """Completed jobs are immutable for an exact run attempt/update revision."""
@@ -405,11 +408,10 @@ class GitHub:
         accept: str = "application/vnd.github+json",
         parse_json: bool = True,
     ) -> Any:
-        self._ensure_can_read(method, path)
         max_attempts = 3 if method == "GET" else 1
         url = f"{api_client.GITHUB_API}{path}"
         backfill = self._blocks_backfill_reads(method, path)
-        if self._session is None:
+        if self._session is None and not backfill:
             try:
                 response = api_client._request_response(
                     method,
@@ -422,8 +424,6 @@ class GitHub:
             except RuntimeError as exc:
                 if self._is_rate_limit_error(exc):
                     self.rate_limited = True
-                    if backfill:
-                        self.backfill_halted = True
                 raise
             if response.status_code >= 400:
                 raise RuntimeError(f"GitHub API error {response.status_code}: {response.text}")
@@ -432,8 +432,6 @@ class GitHub:
                 self.rate_limited = True
             elif remaining is not None:
                 self.rate_limited = False
-            if backfill and remaining is not None and remaining <= CHECKPOINT_QUOTA_RESERVE:
-                self.backfill_halted = True
             if response.status_code == 204:
                 return None
             return response.json() if parse_json else response.text
@@ -447,14 +445,22 @@ class GitHub:
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
         transport = self._session
-        request_error = api_client.requests.RequestException if api_client.requests else Exception
+        requests_module = api_client.requests
+        if transport is None:
+            # Backfill must use the deadline-aware loop even without a Session.
+            if requests_module is None:
+                import requests as requests_module
+
+            transport = requests_module
+        request_error = requests_module.RequestException if requests_module else Exception
         attempt = 1
         throttle_waits = 0
         while True:
+            timeout = self._backfill_request_timeout() if backfill else api_client.DEFAULT_TIMEOUT
             try:
                 kwargs: dict[str, Any] = {
                     "headers": headers,
-                    "timeout": api_client.DEFAULT_TIMEOUT,
+                    "timeout": timeout,
                 }
                 if payload is not None:
                     kwargs["json"] = payload
@@ -1345,7 +1351,7 @@ def run(
     ]
     started_at = time.monotonic()
     deadline = started_at + BACKFILL_WALL_CLOCK_BUDGET_SECONDS
-    last_checkpoint_at = started_at
+    last_checkpoint_attempt_at = started_at
     pending_checkpoint_summaries = False
     had_deadline_attr = hasattr(api, "backfill_deadline")
     prior_deadline = getattr(api, "backfill_deadline", None)
@@ -1442,20 +1448,25 @@ def run(
                 pending_checkpoint_summaries
                 and has_more_repos
                 and not backfill_stopped
-                and time.monotonic() - last_checkpoint_at >= CHECKPOINT_INTERVAL_SECONDS
+                and time.monotonic() - last_checkpoint_attempt_at >= CHECKPOINT_INTERVAL_SECONDS
             ):
                 checkpoint = {
                     name: report[name] if name in report else previous[name]
                     for name in target_repos
                     if name in report or name in previous
                 }
-                sha = _publish_report(checkpoint, api=api, sha=sha, publish_api=publish_api)
-                last_checkpoint_at = time.monotonic()
-                pending_checkpoint_summaries = False
-                print(
-                    f"{repo}: checkpointed run_summaries "
-                    f"({len(report[repo].get('run_summaries') or {})} retained)"
-                )
+                try:
+                    sha = _publish_report(checkpoint, api=api, sha=sha, publish_api=publish_api)
+                except RuntimeError as exc:
+                    # Keep the last confirmed SHA and carry these summaries into the next publish.
+                    print(f"{repo}: incremental checkpoint failed ({exc}); continuing backfill")
+                else:
+                    pending_checkpoint_summaries = False
+                    print(
+                        f"{repo}: checkpointed run_summaries "
+                        f"({len(report[repo].get('run_summaries') or {})} retained)"
+                    )
+                last_checkpoint_attempt_at = time.monotonic()
     finally:
         if had_deadline_attr:
             api.backfill_deadline = prior_deadline
