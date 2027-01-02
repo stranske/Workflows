@@ -604,10 +604,16 @@ Latched-gate answers:
 Missing/failed API evidence yields `status=unknown`, null metrics/share and no
 issue mutations; it never counts toward recovery. Other repos still proceed,
 the partial report is published, and the health job fails visibly. It does not
-fail Gate or block merges. The PAT (`OWNER_PR_PAT`, otherwise `SERVICE_BOT_PAT`)
+fail Gate or block merges. Runs prioritize `stranske/Workflows` (unless it
+stalled on its previous attempt) and least-recently-attempted repositories while
+rotating stalled repositories last so a 35-minute backfill cutoff cannot starve
+the rest of the fleet. The PAT (`OWNER_PR_PAT`, otherwise `SERVICE_BOT_PAT`)
 needs fleet Actions read and Issues write, plus Workflows Contents write for
-the report branch. A missing credential fails explicitly; it does not fall back
-to the source-only workflow token. Publication uses expected file SHAs and the
+the report branch. When `OWNER_PR_PAT` is rate-limited, checkpoint publication
+falls back to `CHECKPOINT_GH_TOKEN` (`SERVICE_BOT_PAT` when distinct) and
+otherwise uses a dedicated publish wait budget within the job's post-backfill
+headroom. A missing credential fails explicitly; it does not fall back to the
+source-only workflow token. Publication uses expected file SHAs and the
 workflow serializes executions. A failed state read/write prevents unsafe
 issue reconciliation; a later run resumes from the persisted measurements.
 

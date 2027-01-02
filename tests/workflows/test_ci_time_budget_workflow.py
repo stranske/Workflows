@@ -21,6 +21,7 @@ def test_daily_budget_is_serialized_advisory_and_keeps_partial_evidence():
     assert (
         measurement["env"]["GH_TOKEN"] == "${{ secrets.OWNER_PR_PAT || secrets.SERVICE_BOT_PAT }}"
     )
+    assert measurement["env"]["CHECKPOINT_GH_TOKEN"] == "${{ secrets.SERVICE_BOT_PAT }}"
     assert measurement["env"]["PYTHONUNBUFFERED"] == "1"
     assert steps[0]["with"]["persist-credentials"] is False
     artifact = next(step for step in steps if "actions/upload-artifact@" in step.get("uses", ""))
@@ -32,6 +33,7 @@ def test_daily_budget_is_serialized_advisory_and_keeps_partial_evidence():
 def test_health85_job_timeout_leaves_publish_headroom_after_backfill():
     config = yaml.safe_load(WORKFLOW.read_text())
     timeout_seconds = config["jobs"]["report"]["timeout-minutes"] * 60
+    assert 0 < budget.PUBLISH_THROTTLE_WAIT_BUDGET_SECONDS < budget.PUBLISH_HEADROOM_SECONDS
     assert (
         timeout_seconds
         >= budget.BACKFILL_WALL_CLOCK_BUDGET_SECONDS + budget.PUBLISH_HEADROOM_SECONDS
