@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 from scripts import issue_6358_acceptance, issue_6642_acceptance
-from scripts.runner_lib.acceptance_gate import Command, extract_commands
+from scripts.runner_lib.acceptance_gate import (
+    Command,
+    extract_commands,
+    resolve_acceptance_markdown,
+)
 from scripts.runner_lib.keepalive_canonical_acceptance import (
     patch_issue_body_for_extractable_gates,
     patch_pr_body_for_extractable_gates,
@@ -97,21 +101,132 @@ def test_patch_issue_6672_upgrades_node_only_gate_to_pytest_deliberate_break() -
     assert commands == [Command(0, DELIBERATE_BREAK_GATE)]
 
 
-def test_patch_issue_6868_upgrades_partial_legacy_prose_to_three_pytest_gates() -> None:
-    from scripts.gate_deliberate_break_evidence_acceptance import (
-        DELIBERATE_BREAK_REGISTRATION_GATE,
-        GATE_LABEL_PERMISSION_GATE,
-        MANDATORY_ARTIFACT_GATE,
-    )
+_ISSUE_6868_LEGACY_ISSUE_BODY = """## Scope
+Bind Gate deliberate-break evidence for post-merge review.
 
-    legacy = """## Acceptance Criteria
+## Acceptance Criteria
 - Named test: add `tests/workflows/test_verifier_gate_deliberate_break_evidence.py::test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present` asserting the collector marks the Gate artifact as `required` when acceptance criteria cite a deliberate-break pytest command.
 - Deliberate-break → revert: temporarily skip registering the new artifact family in `agents_verifier_context.js` → confirm the named test FAILS → revert.
 - Run `python -m pytest -q tests/workflows/test_gate_label_permission.py::test_test_quality_keeps_pull_requests_read_and_exports_the_marker` → exit 0.
 """
-    patched = patch_issue_body_for_extractable_gates(6868, legacy)
-    assert extract_commands(patched) == [
+
+_ISSUE_6868_LEGACY_PR_BODY = """### Tasks
+- [x] Collector marks Gate deliberate-break artifact required.
+
+### Acceptance Criteria
+The PR is complete when ALL of these are satisfied:
+
+- [ ] Named test: add `tests/workflows/test_verifier_gate_deliberate_break_evidence.py::test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present` asserting the collector marks the Gate artifact as `required` when acceptance criteria cite a deliberate-break pytest command.
+- [ ] Deliberate-break → revert: temporarily skip registering the new artifact family in `agents_verifier_context.js` → confirm the named test FAILS → revert.
+- [ ] Run `python -m pytest -q tests/workflows/test_gate_label_permission.py::test_test_quality_keeps_pull_requests_read_and_exports_the_marker` → exit 0.
+
+<!-- auto-status-summary:end -->
+"""
+
+
+def test_patch_issue_6868_upgrades_partial_legacy_prose_to_three_pytest_gates() -> None:
+    from scripts.gate_deliberate_break_evidence_acceptance import (
+        DELIBERATE_BREAK_REGISTRATION_GATE,
+        GATE_LABEL_PERMISSION_GATE,
+        ISSUE_6868_ACCEPTANCE_CRITERIA,
+        MANDATORY_ARTIFACT_GATE,
+        should_patch_body,
+    )
+
+    assert extract_commands(_ISSUE_6868_LEGACY_ISSUE_BODY) == [
+        Command(2, GATE_LABEL_PERMISSION_GATE),
+    ]
+    assert should_patch_body(_ISSUE_6868_LEGACY_ISSUE_BODY) is True
+
+    expected = [
         Command(0, MANDATORY_ARTIFACT_GATE),
         Command(1, DELIBERATE_BREAK_REGISTRATION_GATE),
         Command(2, GATE_LABEL_PERMISSION_GATE),
     ]
+    patched = patch_issue_body_for_extractable_gates(6868, _ISSUE_6868_LEGACY_ISSUE_BODY)
+    assert extract_commands(patched) == expected
+    assert should_patch_body(patched) is False
+    assert patch_issue_body_for_extractable_gates(6868, patched) == patched
+
+    canonical_issue = (
+        "## Scope\nBind Gate deliberate-break evidence.\n" + ISSUE_6868_ACCEPTANCE_CRITERIA
+    )
+    assert should_patch_body(canonical_issue) is False
+    assert patch_issue_body_for_extractable_gates(6868, canonical_issue) == canonical_issue
+
+
+def test_patch_pr_6868_upgrades_partial_legacy_prose_and_preserves_canonical() -> None:
+    from scripts.gate_deliberate_break_evidence_acceptance import (
+        DELIBERATE_BREAK_REGISTRATION_GATE,
+        GATE_LABEL_PERMISSION_GATE,
+        ISSUE_6868_PR_ACCEPTANCE_CRITERIA,
+        MANDATORY_ARTIFACT_GATE,
+        should_patch_body,
+    )
+
+    assert extract_commands(_ISSUE_6868_LEGACY_PR_BODY) == [
+        Command(2, GATE_LABEL_PERMISSION_GATE),
+    ]
+    assert should_patch_body(_ISSUE_6868_LEGACY_PR_BODY) is True
+
+    expected = [
+        Command(0, MANDATORY_ARTIFACT_GATE),
+        Command(1, DELIBERATE_BREAK_REGISTRATION_GATE),
+        Command(2, GATE_LABEL_PERMISSION_GATE),
+    ]
+    patched = patch_pr_body_for_extractable_gates(6868, _ISSUE_6868_LEGACY_PR_BODY)
+    assert "<!-- auto-status-summary:end -->" in patched
+    assert extract_commands(patched) == expected
+    assert should_patch_body(patched) is False
+    assert patch_pr_body_for_extractable_gates(6868, patched) == patched
+
+    canonical_pr = (
+        "### Tasks\n- [x] Collector marks Gate deliberate-break artifact required.\n"
+        + ISSUE_6868_PR_ACCEPTANCE_CRITERIA
+        + "\n<!-- auto-status-summary:end -->\n"
+    )
+    assert should_patch_body(canonical_pr) is False
+    assert patch_pr_body_for_extractable_gates(6868, canonical_pr) == canonical_pr
+
+
+def test_resolve_acceptance_markdown_6868_upgrades_legacy_and_preserves_canonical() -> None:
+    from scripts.gate_deliberate_break_evidence_acceptance import (
+        DELIBERATE_BREAK_REGISTRATION_GATE,
+        GATE_LABEL_PERMISSION_GATE,
+        ISSUE_6868_ACCEPTANCE_CRITERIA,
+        ISSUE_6868_PR_ACCEPTANCE_CRITERIA,
+        MANDATORY_ARTIFACT_GATE,
+        should_patch_body,
+    )
+
+    expected = [
+        Command(0, MANDATORY_ARTIFACT_GATE),
+        Command(1, DELIBERATE_BREAK_REGISTRATION_GATE),
+        Command(2, GATE_LABEL_PERMISSION_GATE),
+    ]
+
+    for legacy in (_ISSUE_6868_LEGACY_ISSUE_BODY, _ISSUE_6868_LEGACY_PR_BODY):
+        resolved = resolve_acceptance_markdown(legacy, 6868)
+        assert extract_commands(resolved) == expected
+
+    canonical_issue = (
+        "## Scope\nBind Gate deliberate-break evidence.\n" + ISSUE_6868_ACCEPTANCE_CRITERIA
+    )
+    canonical_pr = (
+        "### Tasks\n- [x] Collector marks Gate deliberate-break artifact required.\n"
+        + ISSUE_6868_PR_ACCEPTANCE_CRITERIA
+    )
+    assert resolve_acceptance_markdown(canonical_issue, 6868) == canonical_issue
+    assert resolve_acceptance_markdown(canonical_pr, 6868) == canonical_pr
+
+    custom_canonical = """## Tasks
+- [x] Keep `test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present` and `agents_verifier_context.js` wired.
+
+## Acceptance Criteria
+- [ ] `pytest -q tests/workflows/test_verifier_gate_deliberate_break_evidence.py` exits 0.
+- [ ] `pytest -q tests/workflows/test_gate_label_permission.py::test_test_quality_keeps_pull_requests_read_and_exports_the_marker` exits 0.
+"""
+    assert should_patch_body(custom_canonical) is False
+    assert patch_issue_body_for_extractable_gates(6868, custom_canonical) == custom_canonical
+    assert patch_pr_body_for_extractable_gates(6868, custom_canonical) == custom_canonical
+    assert resolve_acceptance_markdown(custom_canonical, 6868) == custom_canonical

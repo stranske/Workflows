@@ -216,3 +216,22 @@ def test_canonical_6719_acceptance_module_is_not_under_scripts_issue_basename() 
     canonical_path = SCRIPTS_ROOT / "gate_coverage_target_comparison_acceptance.py"
     assert not forbidden_path.is_file()
     assert canonical_path.is_file()
+
+
+def test_deliberate_break_restore_issue_6868_acceptance_is_forbidden(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deliberate-break guard: scripts/issue_6868_acceptance.py must not be added (#7056)."""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "issue_6868_acceptance.py").write_text("# stub\n", encoding="utf-8")
+    monkeypatch.setattr("tests.scripts.test_no_single_issue_gate_scripts.SCRIPTS_ROOT", scripts)
+    monkeypatch.setattr("tests.scripts.test_no_single_issue_gate_scripts.REPO_ROOT", tmp_path)
+    assert _violations() == ["scripts/issue_6868_acceptance.py"]
+
+
+def test_canonical_6868_acceptance_module_is_not_under_scripts_issue_basename() -> None:
+    forbidden_path = SCRIPTS_ROOT / "issue_6868_acceptance.py"
+    canonical_path = SCRIPTS_ROOT / "gate_deliberate_break_evidence_acceptance.py"
+    assert not forbidden_path.is_file()
+    assert canonical_path.is_file()
