@@ -32,6 +32,7 @@ def test_daily_budget_is_serialized_advisory_and_keeps_partial_evidence():
 def test_health85_job_timeout_leaves_publish_headroom_after_backfill():
     config = yaml.safe_load(WORKFLOW.read_text())
     timeout_seconds = config["jobs"]["report"]["timeout-minutes"] * 60
+    assert 0 < budget.PUBLISH_THROTTLE_WAIT_BUDGET_SECONDS < budget.PUBLISH_HEADROOM_SECONDS
     assert (
         timeout_seconds
         >= budget.BACKFILL_WALL_CLOCK_BUDGET_SECONDS + budget.PUBLISH_HEADROOM_SECONDS

@@ -1754,9 +1754,13 @@ def test_repeated_wall_clock_exhaustion_gives_skipped_repos_a_turn(monkeypatch):
         now = NOW + timedelta(days=day)
         assert budget.run(FakeGitHub(), repos[:-1], now) == 0
 
-    assert attempted == [*repos, repos[0]]
-    source_day = (NOW + timedelta(days=2)).date().isoformat()
-    assert persisted[budget.SOURCE_REPO]["p50_series"][source_day] == 8
+    expected = [budget.SOURCE_REPO, "stranske/Orchestrator", "stranske/Trend_Model_Project"]
+    assert attempted == [*expected, expected[0]]
+    assert persisted[budget.SOURCE_REPO]["p50_series"][NOW.date().isoformat()] == 8
+    assert (
+        persisted[budget.SOURCE_REPO]["p50_series"][(NOW + timedelta(days=3)).date().isoformat()]
+        == 8
+    )
 
 
 def test_wall_clock_budget_halts_backfill_publishes_summaries_and_resumes(tmp_path, monkeypatch):
@@ -1810,12 +1814,16 @@ def test_wall_clock_budget_halts_backfill_publishes_summaries_and_resumes(tmp_pa
     clock = [1000.0]
     monkeypatch.setattr(budget.time, "monotonic", lambda: clock[0])
 
+    prior_attempt = (NOW - timedelta(days=1)).isoformat()
     state: dict = {
         "report": {
+            repo_a: {"backfill_attempted_at": prior_attempt},
+            repo_b: {"backfill_attempted_at": prior_attempt},
             repo_c: {
                 "p50_series": {(NOW - timedelta(days=1)).date().isoformat(): 9.0},
                 "status": "measured",
-            }
+                "backfill_attempted_at": prior_attempt,
+            },
         },
         "published": [],
         "run_reads": [],
@@ -1969,6 +1977,407 @@ def test_configure_line_buffered_output_reconfigures_streams(monkeypatch):
     monkeypatch.setattr(budget.sys, "stderr", FakeStream("stderr"))
     budget._configure_line_buffered_output()
     assert calls == [("stdout", True), ("stderr", True)]
+
+
+def test_backfill_cutoff_does_not_starve_tail_repos_or_source_repo(tmp_path, monkeypatch):
+    """A slow mid-alphabet repo hitting the 35-min cutoff must not starve tail repos or Workflows."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(budget, "reconcile", lambda *_args, **_kwargs: None)
+
+    repo_a = "stranske/Alpha"
+    repo_slow = "stranske/Orchestrator"
+    repo_tail = "stranske/TailConsumer"
+    repo_source = budget.SOURCE_REPO
+
+    def make_runs(base_id: int, count: int, at: datetime) -> list[dict]:
+        return [
+            {
+                "id": base_id + idx,
+                "status": "completed",
+                "conclusion": "success",
+                "run_attempt": 1,
+                "head_sha": f"{(base_id + idx) % 16:x}" * 40,
+                "updated_at": (at - timedelta(hours=idx + 1)).isoformat(),
+            }
+            for idx in range(count)
+        ]
+
+    clock = [1000.0]
+    monkeypatch.setattr(budget.time, "monotonic", lambda: clock[0])
+
+    # Start from a legacy production-shaped report (no new ordering fields yet):
+    # Alpha measured, Orchestrator halted mid-backfill with partial summaries,
+    # TailConsumer and Workflows skipped with 0 summaries.
+    day0 = NOW
+    day1 = NOW + timedelta(days=1)
+    day2 = NOW + timedelta(days=2)
+    prior_summary = {
+        "schema": budget.RUN_SUMMARY_SCHEMA,
+        "identity": {
+            "repo": repo_slow,
+            "id": 900,
+            "run_attempt": 1,
+            "head_sha": "a" * 40,
+            "updated_at": (day0 - timedelta(hours=1)).isoformat(),
+        },
+        "created_at": None,
+        "jobs": [
+            {
+                "name": "test",
+                "conclusion": "success",
+                "started_at": (day0 - timedelta(minutes=8)).isoformat(),
+                "completed_at": (day0 - timedelta(minutes=1)).isoformat(),
+                "html_url": "https://example.org/job",
+            }
+        ],
+    }
+    state: dict = {
+        "report": {
+            repo_a: {
+                "status": "measured",
+                "p50": 5.0,
+                "measured_at": day0.isoformat(),
+                "p50_series": {day0.date().isoformat(): 5.0},
+                "run_summaries": {},
+            },
+            repo_slow: {
+                "status": "unknown",
+                "p50": None,
+                "measured_at": day0.isoformat(),
+                "error": budget.BACKFILL_WALL_CLOCK_ERROR,
+                "p50_series": {day0.date().isoformat(): None},
+                "run_summaries": {budget.run_summary_key(prior_summary["identity"]): prior_summary},
+            },
+            repo_tail: {
+                "status": "unknown",
+                "p50": None,
+                "measured_at": day0.isoformat(),
+                "error": budget.BACKFILL_WALL_CLOCK_ERROR,
+                "p50_series": {day0.date().isoformat(): None},
+                "run_summaries": {},
+            },
+            repo_source: {
+                "status": "unknown",
+                "p50": None,
+                "measured_at": day0.isoformat(),
+                "error": budget.BACKFILL_WALL_CLOCK_ERROR,
+                "p50_series": {day0.date().isoformat(): None},
+                "run_summaries": {},
+            },
+        },
+        "runs_by_repo": {},
+        "attempt_order": [],
+    }
+
+    def transport(method, url, **kwargs):
+        path = urlsplit(url).path
+        if method == "PUT":
+            state["report"] = json.loads(base64.b64decode(kwargs["json"]["content"]))
+            return FakeResponse(200, {"content": {"sha": "next-sha"}})
+        if "/git/ref/" in path:
+            return FakeResponse(200, {"ref": "refs/heads/ci-time-budget"})
+        if "/contents/" in path:
+            content = base64.b64encode(json.dumps(state["report"]).encode()).decode()
+            return FakeResponse(200, {"sha": "blob-sha", "content": content})
+        parts = path.split("/")
+        repo = f"{parts[2]}/{parts[3]}"
+        if path.endswith("/pr-00-gate.yml/runs"):
+            runs = state["runs_by_repo"][repo]
+            return FakeResponse(200, {"total_count": len(runs), "workflow_runs": runs})
+        state["attempt_order"].append(repo)
+        run_id = int(path.split("/runs/")[1].split("/")[0])
+        if repo == repo_slow:
+            # Orchestrator exhausts the 35-minute wall-clock cutoff on its first uncached job.
+            clock[0] += budget.BACKFILL_WALL_CLOCK_BUDGET_SECONDS + 1.0
+        jobs = [job("test", 8, run_id=run_id, status="completed")]
+        return FakeResponse(
+            200, {"total_count": 1, "jobs": jobs}, {"X-RateLimit-Remaining": "4500"}
+        )
+
+    def invoke(name: str, at: datetime) -> int:
+        clock[0] = 1000.0
+        state["attempt_order"] = []
+        state["runs_by_repo"] = {
+            repo_a: make_runs(100, 1, at),
+            repo_slow: make_runs(200 + int((at - day0).days) * 10, 2, at),
+            repo_tail: make_runs(300, 1, at),
+            repo_source: make_runs(400, 1, at),
+        }
+        api = budget.GitHub("tok")
+        api.cache_dir = tmp_path / name
+        api._session.request = transport
+        return budget.run(api, [repo_a, repo_slow, repo_tail], at)
+
+    # Day 1: Workflows and previously skipped TailConsumer must run BEFORE slow Orchestrator.
+    assert invoke("day1", day1) == 0
+    assert state["report"][repo_source]["status"] == "measured"
+    assert state["report"][repo_tail]["status"] == "measured"
+    assert state["attempt_order"][0] == repo_source
+    assert state["attempt_order"].index(repo_tail) < state["attempt_order"].index(repo_slow)
+    assert state["report"][repo_a]["status"] == "measured"
+    assert state["report"][repo_slow]["status"] == "unknown"
+
+    # Day 2: Orchestrator still stalls, yet Workflows, Alpha, and TailConsumer all stay measured.
+    assert invoke("day2", day2) == 0
+    assert state["attempt_order"][0] == repo_source
+    assert state["report"][repo_source]["status"] == "measured"
+    assert state["report"][repo_tail]["status"] == "measured"
+    assert state["report"][repo_a]["status"] == "measured"
+    assert state["report"][repo_source]["p50_series"][day1.date().isoformat()] is not None
+    assert state["report"][repo_source]["p50_series"][day2.date().isoformat()] is not None
+
+
+def test_rate_limit_600s_reset_still_persists_collected_summaries(tmp_path, monkeypatch):
+    """Primary rate limit with a 600s reset must not lose newly collected run_summaries."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(budget, "is_owner_excluded", lambda repo: repo == budget.SOURCE_REPO)
+    monkeypatch.setattr(budget, "reconcile", lambda *_args, **_kwargs: None)
+    # Finish the first two reads before the next batch hits the rate limit.
+    monkeypatch.setattr(budget, "BACKFILL_READ_WORKERS", 2, raising=False)
+
+    now_epoch = [1_700_000_000.0]
+    reset_at = now_epoch[0] + 600.0
+    slept: list[float] = []
+
+    def fake_sleep(seconds: float) -> None:
+        slept.append(seconds)
+        now_epoch[0] += seconds
+
+    monkeypatch.setattr(budget.time, "time", lambda: now_epoch[0])
+    monkeypatch.setattr(budget.time, "sleep", fake_sleep)
+
+    runs = [
+        {
+            "id": run_id,
+            "status": "completed",
+            "conclusion": "success",
+            "run_attempt": 1,
+            "head_sha": "e" * 40,
+            "updated_at": (NOW - timedelta(hours=run_id)).isoformat(),
+        }
+        for run_id in (1, 2, 3)
+    ]
+    state: dict = {"report": {}, "rate_limited": False}
+
+    def transport(method, url, **kwargs):
+        path = urlsplit(url).path
+        if state["rate_limited"] and now_epoch[0] < reset_at:
+            return FakeResponse(
+                403,
+                {"message": "API rate limit exceeded for user ID 1."},
+                {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(int(reset_at))},
+            )
+        if method == "PUT":
+            state["report"] = json.loads(base64.b64decode(kwargs["json"]["content"]))
+            return FakeResponse(200, {"content": {"sha": "saved-sha"}})
+        if "/git/ref/" in path:
+            return FakeResponse(200, {"ref": "refs/heads/ci-time-budget"})
+        if "/contents/" in path:
+            content = base64.b64encode(json.dumps(state["report"]).encode()).decode()
+            return FakeResponse(200, {"sha": "blob", "content": content})
+        if path.endswith("/pr-00-gate.yml/runs"):
+            return FakeResponse(200, {"total_count": 3, "workflow_runs": runs})
+        run_id = int(path.split("/runs/")[1].split("/")[0])
+        if run_id == 3:
+            state["rate_limited"] = True
+            return FakeResponse(
+                403,
+                {"message": "API rate limit exceeded for user ID 1."},
+                {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(int(reset_at))},
+            )
+        jobs = [job("test", run_id * 10, run_id=run_id, status="completed")]
+        return FakeResponse(
+            200, {"total_count": 1, "jobs": jobs}, {"X-RateLimit-Remaining": "4000"}
+        )
+
+    api = budget.GitHub("tok")
+    api.cache_dir = tmp_path / "cache"
+    api._session.request = transport
+    assert budget.run(api, [REPO], NOW) == 1
+    assert slept == [600.0]
+    assert {row["identity"]["id"] for row in state["report"][REPO]["run_summaries"].values()} == {
+        1,
+        2,
+    }
+
+
+def test_stalled_source_repo_rotates_behind_skipped_consumers():
+    """Even Workflows must rotate behind skipped consumers if it itself stalled."""
+    day1 = NOW.isoformat()
+    previous = {
+        budget.SOURCE_REPO: {
+            "status": "unknown",
+            "backfill_attempted_at": day1,
+            "backfill_stalled": True,
+            "error": budget.BACKFILL_WALL_CLOCK_ERROR,
+        },
+        "stranske/Alpha": {
+            "status": "unknown",
+            "error": budget.BACKFILL_WALL_CLOCK_ERROR,
+        },
+        "stranske/Beta": {
+            "status": "measured",
+            "backfill_attempted_at": day1,
+        },
+    }
+    ordered = budget._order_repos(
+        ["stranske/Alpha", "stranske/Beta", budget.SOURCE_REPO],
+        previous,
+        {},
+    )
+    assert ordered == ["stranske/Alpha", "stranske/Beta", budget.SOURCE_REPO]
+
+
+def test_rate_limit_checkpoint_uses_fallback_publish_credential_without_waiting(
+    tmp_path, monkeypatch
+):
+    """A separate publish credential persists summaries immediately even on a 3600s reset."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(budget, "is_owner_excluded", lambda repo: repo == budget.SOURCE_REPO)
+    monkeypatch.setattr(budget, "reconcile", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(budget, "BACKFILL_READ_WORKERS", 2)
+
+    now_epoch = [1_700_000_000.0]
+    reset_at = now_epoch[0] + 3600.0
+    slept: list[float] = []
+    monkeypatch.setattr(budget.time, "time", lambda: now_epoch[0])
+    monkeypatch.setattr(budget.time, "sleep", slept.append)
+
+    runs = [
+        {
+            "id": run_id,
+            "status": "completed",
+            "conclusion": "success",
+            "run_attempt": 1,
+            "head_sha": "f" * 40,
+            "updated_at": (NOW - timedelta(hours=run_id)).isoformat(),
+        }
+        for run_id in (1, 2, 3)
+    ]
+    state: dict = {"report": {}, "rate_limited": False, "publish_tokens": []}
+
+    def primary_transport(method, url, **kwargs):
+        path = urlsplit(url).path
+        if state["rate_limited"]:
+            return FakeResponse(
+                403,
+                {"message": "API rate limit exceeded for user ID 1."},
+                {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(int(reset_at))},
+            )
+        if "/git/ref/" in path:
+            return FakeResponse(200, {"ref": "refs/heads/ci-time-budget"})
+        if "/contents/" in path:
+            content = base64.b64encode(json.dumps(state["report"]).encode()).decode()
+            return FakeResponse(200, {"sha": "blob", "content": content})
+        if path.endswith("/pr-00-gate.yml/runs"):
+            return FakeResponse(200, {"total_count": 3, "workflow_runs": runs})
+        run_id = int(path.split("/runs/")[1].split("/")[0])
+        if run_id == 3:
+            state["rate_limited"] = True
+            return FakeResponse(
+                403,
+                {"message": "API rate limit exceeded for user ID 1."},
+                {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(int(reset_at))},
+            )
+        jobs = [job("test", run_id * 10, run_id=run_id, status="completed")]
+        return FakeResponse(
+            200, {"total_count": 1, "jobs": jobs}, {"X-RateLimit-Remaining": "4000"}
+        )
+
+    def fallback_transport(method, url, **kwargs):
+        assert method == "PUT"
+        state["publish_tokens"].append(kwargs["headers"]["Authorization"])
+        state["report"] = json.loads(base64.b64decode(kwargs["json"]["content"]))
+        return FakeResponse(200, {"content": {"sha": "fallback-sha"}})
+
+    api = budget.GitHub("primary-token")
+    api.cache_dir = tmp_path / "cache"
+    api._session.request = primary_transport
+    publish_api = budget.GitHub("checkpoint-token")
+    publish_api._session.request = fallback_transport
+
+    assert budget.run(api, [REPO], NOW, publish_api=publish_api) == 1
+    assert slept == []
+    assert state["publish_tokens"] == ["Bearer checkpoint-token", "Bearer checkpoint-token"]
+    assert {row["identity"]["id"] for row in state["report"][REPO]["run_summaries"].values()} == {
+        1,
+        2,
+    }
+
+
+def test_publish_falls_back_to_primary_wait_if_fallback_credential_fails(tmp_path, monkeypatch):
+    """A misconfigured optional fallback token must not block primary credential wait/publish."""
+    monkeypatch.chdir(tmp_path)
+    now_epoch = [1_700_000_000.0]
+    reset_at = now_epoch[0] + 600.0
+    slept: list[float] = []
+
+    def fake_sleep(seconds: float) -> None:
+        slept.append(seconds)
+        now_epoch[0] += seconds
+
+    monkeypatch.setattr(budget.time, "time", lambda: now_epoch[0])
+    monkeypatch.setattr(budget.time, "sleep", fake_sleep)
+
+    def primary_transport(method, url, **kwargs):
+        if now_epoch[0] < reset_at:
+            return FakeResponse(
+                403,
+                {"message": "API rate limit exceeded"},
+                {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(int(reset_at))},
+            )
+        return FakeResponse(200, {"content": {"sha": "recovered-sha"}})
+
+    api = budget.GitHub("primary-token")
+    api.rate_limited = True
+    api._session.request = primary_transport
+
+    broken_fallback = budget.GitHub("bad-token")
+    broken_fallback._session.request = lambda *_a, **_kw: FakeResponse(
+        403, {"message": "Resource not accessible by personal access token"}
+    )
+
+    assert budget.publish({}, api=api, sha="old", publish_api=broken_fallback) == "recovered-sha"
+    assert slept == [600.0]
+
+    # When api was not yet flagged rate_limited, a throttle on PUT switches immediately to fallback.
+    slept.clear()
+    fresh_primary = budget.GitHub("primary-token")
+    fresh_primary._session.request = lambda *_a, **_kw: FakeResponse(
+        403,
+        {"message": "API rate limit exceeded"},
+        {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(int(now_epoch[0] + 600.0))},
+    )
+    working_fallback = budget.GitHub("checkpoint-token")
+    working_fallback._session.request = lambda *_a, **_kw: FakeResponse(
+        200, {"content": {"sha": "direct-fallback-sha"}}
+    )
+    assert (
+        budget.publish({}, api=fresh_primary, sha="old", publish_api=working_fallback)
+        == "direct-fallback-sha"
+    )
+    assert slept == []
+
+
+def test_main_wires_distinct_checkpoint_token_into_publish_api(monkeypatch):
+    captured: list[tuple[str, str | None]] = []
+
+    def fake_run(api, repos, now, *, publish_api=None):
+        captured.append((api.token, publish_api.token if publish_api else None))
+        return 0
+
+    monkeypatch.setattr("sys.argv", ["ci_time_budget.py"])
+    monkeypatch.setattr(budget, "extract_repos", lambda _p: [REPO])
+    monkeypatch.setattr(budget, "run", fake_run)
+
+    monkeypatch.setenv("GH_TOKEN", "owner-token")
+    monkeypatch.setenv("CHECKPOINT_GH_TOKEN", "bot-token")
+    assert budget.main() == 0
+
+    monkeypatch.setenv("CHECKPOINT_GH_TOKEN", "owner-token")
+    assert budget.main() == 0
+
+    assert captured == [("owner-token", "bot-token"), ("owner-token", None)]
 
 
 def _gate_run(run_id):
