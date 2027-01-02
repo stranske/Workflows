@@ -61,12 +61,12 @@ workflows:
     sync_mode: create_only
     overwrite_repos:
       - stranske/Template
-      # Its seeded copy skipped finished same-repository runs, so a late placeholder stayed (#7003).
+      # Its seeded copy skipped finished same-repository runs, so a late placeholder stayed.
       - stranske/Manager-Diagnostics
 
     skip_repos:
       - repo: stranske/Manager-Database
-        reason: "Maintains its own copy of this publisher next to its custom Gate (stranske/Manager-Database#2135)."
+        reason: "Maintains its own copy of this publisher next to its custom Gate."
 
   - source: .github/workflows/agents-guard-fork-status.yml
     description: "Trusted default-branch publisher for exact-head Health 45 Agents Guard / guard statuses on fork pull requests; centrally managed so existing consumers receive the required context."
