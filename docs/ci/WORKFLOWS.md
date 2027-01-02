@@ -540,6 +540,18 @@ local opener rule reserves `ceil(share * cap)` slots for `ci-budget` issues in
 each over-target repo before other materializations; this workflow exposes the
 field and does not change the opener. Under-target repos reserve zero slots.
 
+Backfill: each run's executed jobs are stored once in the row's `run_summaries`, so
+later invocations read only runs they have not seen. One invocation lists every
+repo's window, then reads the repos with the fewest unread runs first, four job lists
+at a time, until `BACKFILL_WALL_CLOCK_BUDGET_SECONDS`, `BACKFILL_READ_LIMIT` or the
+API quota reserve stops it. A fixed order let one large backlog take every read while the repos after it
+stayed at zero samples (#6921). `backfill` in each row gives `eligible_runs` and
+`pending_runs` together: a measured row has zero pending, an unknown row states what
+is still unread, and `null` means the window itself could not be listed. These
+limits apply to one invocation only, and the next daily run continues from the stored
+summaries. The JSON is published without indentation to keep it uploadable; read it
+with the raw media type and `jq`.
+
 When over target, one open issue labelled `ci-budget` and `priority:high` is
 created if none exists. Existing checklists are preserved; measurements are
 updated in daily comments. First detection is persisted before issue writes,
