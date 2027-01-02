@@ -110,9 +110,11 @@ def _setup_repo(
 
     # Mount the real repository under .workflows-lib without polluting git status.
     (work / ".workflows-lib").symlink_to(ROOT)
+    (work / ".workflows-actions").mkdir()
+    (work / ".workflows-actions/publisher").symlink_to(ROOT)
     exclude = work / ".git/info/exclude"
     exclude.write_text(
-        exclude.read_text(encoding="utf-8") + "\n.workflows-lib\n",
+        exclude.read_text(encoding="utf-8") + "\n.workflows-lib\n.workflows-actions\n",
         encoding="utf-8",
     )
 
