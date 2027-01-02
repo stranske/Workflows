@@ -293,7 +293,10 @@ async function gateUploadsDeliberateBreakArtifact({ github, core, owner, repo, b
       });
       if (data?.encoding !== 'base64' || typeof data.content !== 'string') return true;
       const workflow = Buffer.from(data.content, 'base64').toString('utf8');
-      const uploads = runClassifier(classifierArgv, workflow);
+      const [command, ...args] = classifierArgv;
+      const uploads = JSON.parse(execFileSync(command, args, {
+        cwd: WORKFLOWS_REPO_ROOT, input: workflow, encoding: 'utf8', timeout: 30000,
+      }).trim());
       if (uploads === true) return true;
       if (uploads !== false) throw new Error('Unable to classify Gate artifact uploads');
     } catch (error) {
