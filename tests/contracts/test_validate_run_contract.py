@@ -1734,6 +1734,8 @@ SNAPSHOT_ALLOCATION_KEYS = (
         ({"value": -0.05, "as_reported_value": 0.05}, ("value", "sign non_negative")),
         ({"entity_ref": "manager:example"}, ("entity_ref", "entity_ref type 'manager'")),
         ({"entity_ref": "fund:example"}, ("entity_ref", "entity_ref type 'fund'")),
+        ({"entity_ref": "pension:fund:example"}, None),
+        ({"entity_ref": "fund:pension:example"}, ("entity_ref", "entity_ref type 'fund'")),
         ({"value": None, "status": "not_disclosed"}, None),
         (
             {"value": None, "status": "not_disclosed", "entity_ref": "fund:example"},
@@ -1748,6 +1750,8 @@ SNAPSHOT_ALLOCATION_KEYS = (
         "negative_canonical_value_with_positive_reported_value",
         "manager_entity",
         "fund_entity",
+        "pension_with_nested_identifier",
+        "fund_with_pension_in_identifier",
         "missing_value",
         "missing_value_fund_entity",
     ],
