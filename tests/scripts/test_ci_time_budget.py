@@ -282,7 +282,7 @@ class ActionsAPI:
     def request(self, method, path, payload=None):
         self.calls.append(path)
         query = parse_qs(urlsplit(path).query)
-        assert query["status"] == ["completed"]
+        assert "status" not in query
         assert "2026-10-10" in query["created"][0]
         return {
             "total_count": len(self.jobs),
@@ -367,6 +367,43 @@ def test_filtered_run_ceiling_is_subdivided_and_boundaries_deduplicated():
             }
 
     assert len(budget.gate_runs(API(), REPO, NOW - timedelta(days=7), NOW)) == 1001
+
+
+def test_run_finishing_while_listing_does_not_discard_the_window():
+    """A busy repo always has a Gate finishing; its window must still be measured."""
+
+    class API(ActionsAPI):
+        def __init__(self):
+            super().__init__({1: [job("test", 20)], 2: [job("test", 99)]})
+            self.listed = 0
+
+        def request(self, method, path, payload=None):
+            self.listed += 1
+            second = "success" if self.listed > 1 else None  # run 2 finishes after the count
+            runs = [{"id": 1, "conclusion": "success"}, {"id": 2, "conclusion": second}]
+            if "status=completed" in path:
+                runs = [run for run in runs if run["conclusion"]]
+            return {"total_count": len(runs), "workflow_runs": runs}
+
+    assert budget.measure(REPO, api=API(), now=NOW)["sample_count"] == 2
+
+
+def test_unfinished_runs_are_listed_but_not_counted_or_read():
+    class API(ActionsAPI):
+        def request(self, method, path, payload=None):
+            page = super().request(method, path, payload)
+            page["workflow_runs"][1]["conclusion"] = None
+            return page
+
+    api = API({1: [job("test", 20)], 2: [job("test", 99)]})
+    runs = budget.gate_runs(api, REPO, NOW - timedelta(days=7), NOW)
+    assert [run["id"] for run in budget.pending_runs(REPO, runs, {})] == [1]
+    assert budget.backfill_coverage(REPO, {"status": "unknown"}, runs) == {
+        "eligible_runs": 1,
+        "pending_runs": 1,
+    }
+    measured = budget.measure(REPO, api=api, now=NOW)
+    assert (measured["p50"], measured["sample_count"]) == (20, 1)
 
 
 def test_publish_json_includes_drain_and_uses_expected_sha(tmp_path, monkeypatch):

@@ -471,9 +471,14 @@ def timestamp(value: str) -> datetime:
 
 
 def gate_runs(api: GitHub, repo: str, start: datetime, end: datetime) -> list[dict]:
-    """Subdivide before Actions' 1,000-result filtered-query ceiling."""
+    """Every Gate run created in the window, finished or not; callers use ``conclusion``.
+
+    Subdivide before Actions' 1,000-result filtered-query ceiling. Do not filter on
+    completed status: in a busy repo a run finishing mid-listing changes that count
+    and discards the whole window, while the count of created runs stays fixed.
+    """
     path = f"/repos/{repo}/actions/workflows/pr-00-gate.yml/runs"
-    params = {"created": f"{start.isoformat()}..{end.isoformat()}", "status": "completed"}
+    params = {"created": f"{start.isoformat()}..{end.isoformat()}"}
     first = api.request("GET", f"{path}?{urlencode({**params, 'per_page': 1})}")
     if first["total_count"] > 1000:
         if (end - start).total_seconds() <= 1:
