@@ -59,8 +59,14 @@ SHARED_SCRIPT_STEPS = {
     "Install Python dependencies": "bash .workflows-lib/scripts/runner_lib/install_python_deps.sh",
     "Surface merge conflicts": "bash .workflows-lib/scripts/runner_lib/surface_merge_conflicts.sh",
 }
-# The only checkouts a runner may keep inline; everything else is in agent-run-base.
+# Common runner checkouts. Claude, Gemini, and Muse also load their publisher
+# from the reusable job revision to match the CLI used by the workflow.
 RUNNER_OWNED_CHECKOUTS = {"Checkout target repository", "Checkout Workflows run-base action"}
+GUARDED_PUBLISHER_RUNNERS = {
+    ".github/workflows/reusable-claude-run.yml",
+    ".github/workflows/reusable-gemini-run.yml",
+    ".github/workflows/reusable-muse-run.yml",
+}
 RUN_BASE_ACTION = ".github/actions/agent-run-base/action.yml"
 RUN_BASE_CHECKOUT_PATH = ".workflows-actions"
 RUN_BASE_USE_BASES = {
@@ -221,14 +227,25 @@ def test_every_runner_calls_the_shared_base(workflow_rel: str) -> None:
         refpack_calls[0]["with"]["checkout_token"] == "${{ steps.run_base.outputs.checkout_token }}"
     )
 
+    checkouts = [step for step in steps if _uses_base(step) == "actions/checkout"]
+    allowed_checkouts = RUNNER_OWNED_CHECKOUTS
+    if workflow_rel in GUARDED_PUBLISHER_RUNNERS:
+        publisher_name = "Checkout guarded publisher"
+        publishers = [step for step in checkouts if step.get("name") == publisher_name]
+        assert len(publishers) == 1, f"{workflow_rel}: expected one guarded publisher checkout"
+        publisher = publishers[0]["with"]
+        assert publisher["repository"] == "${{ fromJSON(toJSON(job)).workflow_repository }}"
+        assert publisher["ref"] == "${{ fromJSON(toJSON(job)).workflow_sha }}"
+        assert publisher["path"] == ".workflows-actions/publisher"
+        assert publisher["persist-credentials"] is False
+        allowed_checkouts = allowed_checkouts | {publisher_name}
+
     inline_checkouts = [
-        step.get("name")
-        for step in steps
-        if _uses_base(step) == "actions/checkout" and step.get("name") not in RUNNER_OWNED_CHECKOUTS
+        step.get("name") for step in checkouts if step.get("name") not in allowed_checkouts
     ]
     assert not inline_checkouts, (
-        f"{workflow_rel}: checkout steps {inline_checkouts} duplicate agent-run-base; "
-        "the runner may only own the target and run-base-action checkouts"
+        f"{workflow_rel}: unexpected inline checkout steps {inline_checkouts}; "
+        f"allowed checkouts: {sorted(allowed_checkouts)}"
     )
     inline_named = [
         step.get("name")
