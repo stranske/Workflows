@@ -980,12 +980,13 @@ def validate_identity_maps(*, paths: list[Path], schema_dir: Path) -> Report:
                     )
                 elif expected is None and not key.startswith("unresolved_"):
                     confidence = entry.get("confidence")
-                    # Intake publishes provisional name-based IDs before registry resolution.
+                    # Intake permits provisional names, but registry keys need matching IDs.
                     intake_name_anchored = (
                         intake_publisher
                         and confidence is not None
                         and validator.is_type(confidence, "number")
                         and 0 <= confidence < 1.0
+                        and re.fullmatch(r"(?:cik_[0-9]{10}|crd_[0-9]{1,9})", key) is None
                     )
                     if not intake_name_anchored:
                         report.fail(

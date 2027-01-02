@@ -3310,6 +3310,27 @@ def test_identity_map_validator_accepts_map_without_resolved(tmp_path: Path) -> 
         pytest.param(
             "stranske/Inv-Man-Intake",
             0.9,
+            {"canonical_id": "manager:cik_0001067983"},
+            ("canonical_id",),
+            id="cik-key-without-registry-id",
+        ),
+        pytest.param(
+            "stranske/Inv-Man-Intake",
+            0.9,
+            {"canonical_id": "manager:crd_105958"},
+            ("canonical_id",),
+            id="crd-key-without-registry-id",
+        ),
+        pytest.param(
+            "stranske/Inv-Man-Intake",
+            0.9,
+            {"canonical_id": "manager:crd_advisors"},
+            (),
+            id="name-starting-with-crd",
+        ),
+        pytest.param(
+            "stranske/Inv-Man-Intake",
+            0.9,
             {"registry_ids": {"sec_file_number": "801-12345", "lei": "5493001KJTIIGC8Y1R12"}},
             (),
             id="registry-ids-without-cik-or-crd",
