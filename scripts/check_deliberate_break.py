@@ -1829,17 +1829,16 @@ def _verify_spec(
         )
 
     # A parametrized test may skip some cases. The proof then needs a case that failed on base
-    # and was not skipped on head; cases that passed on both sides do not show sensitivity.
+    # and passed on head; no other combination of cases shows sensitivity to the change.
     skipped_phase = None
     if is_pytest:
         base_failed = _pytest_selected_nodes(base_run, spec.test_id, "FAILED")
-        if _pytest_test_was_skipped(base_run, spec.test_id) or (
-            not base_failed and _pytest_selected_nodes(base_run, spec.test_id, "SKIPPED")
-        ):
+        base_skipped = _pytest_selected_nodes(base_run, spec.test_id, "SKIPPED")
+        head_skipped = _pytest_selected_nodes(head_run, spec.test_id, "SKIPPED")
+        head_passed = _pytest_selected_nodes(head_run, spec.test_id, "PASSED")
+        if _pytest_test_was_skipped(base_run, spec.test_id) or (base_skipped and not base_failed):
             skipped_phase = "base"
-        elif base_failed and base_failed <= _pytest_selected_nodes(
-            head_run, spec.test_id, "SKIPPED"
-        ):
+        elif base_failed and (base_skipped or head_skipped) and not base_failed & head_passed:
             skipped_phase = "head"
     if skipped_phase is not None:
         return _json_result(
