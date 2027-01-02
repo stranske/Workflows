@@ -24,6 +24,7 @@ import pytest
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError, ValidationError
 from referencing.jsonschema import DRAFT202012
+from scripts.scope_consumer_sync_plan import select_plan
 from scripts.sync_manifest_compiler import compile_manifest
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -1819,15 +1820,20 @@ def test_snapshot_fact_set_cli_enforces_dictionary_constraints(
 def test_synced_snapshot_fact_set_cli_reports_each_invalid_allocation(
     tmp_path: Path, snapshot_allocation_fact_set: dict
 ) -> None:
+    validator_path = VALIDATOR.relative_to(ROOT).as_posix()
     manifest = compile_manifest(ROOT / ".github" / "sync-manifest.yml", repo_root=ROOT)
-    entries = {entry.target: entry for entry in manifest.all_entries()}
-    validator = entries[VALIDATOR.relative_to(ROOT).as_posix()]
+    plan, _ = select_plan(
+        manifest.to_plan(),
+        mode="source-delta",
+        changed_paths=[validator_path],
+        base_sha="1" * 40,
+        source_commit="2" * 40,
+    )
     consumer = tmp_path / "consumer"
-    for target in (validator.target, *validator.requires):
-        entry = entries[target]
-        destination = consumer / target
+    for entry in plan["entries"]:
+        destination = consumer / entry["target"]
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / entry.resolved_source, destination)
+        shutil.copyfile(ROOT / entry["resolved_source"], destination)
 
     facts = snapshot_allocation_fact_set["facts"]
     valid_fact = facts[0]
@@ -1856,7 +1862,7 @@ def test_synced_snapshot_fact_set_cli_reports_each_invalid_allocation(
     result = subprocess.run(
         [
             sys.executable,
-            str(consumer / validator.target),
+            str(consumer / validator_path),
             "--fact-set",
             str(fact_path),
             "--report-json",
