@@ -1696,7 +1696,6 @@ _EXTEND_ONLY_FIELDS = (
     "strongest_objection",
 )
 _EXTEND_COPY_TEXT_FIELDS = ("title", "required_change")
-_EXTEND_COPY_LIST_FIELDS = ("tasks", "acceptance_criteria")
 _EXTEND_SUBSTRING_MIN_CHARS = 15
 
 
@@ -1736,23 +1735,17 @@ def _text_copies_extend_field(
     )
 
 
-def _list_copies_extend_field(
-    proposal_value: Any,
-    extend_value: Any,
-    base_value: Any,
-) -> bool:
-    if not isinstance(proposal_value, list) or not isinstance(extend_value, list):
-        return False
-    norm_proposal = [item for item in (_normalize_extend_text(v) for v in proposal_value) if item]
-    norm_extend = [item for item in (_normalize_extend_text(v) for v in extend_value) if item]
-    if not norm_proposal or not norm_extend:
-        return False
-    norm_base = (
-        [item for item in (_normalize_extend_text(v) for v in base_value) if item]
-        if isinstance(base_value, list)
-        else []
-    )
-    return norm_proposal == norm_extend and norm_extend != norm_base
+def _normalized_task_set(value: Any) -> set[str]:
+    if not isinstance(value, list):
+        return set()
+    return {text for item in value if (text := _normalize_extend_text(item))}
+
+
+def _tasks_copy_extend(proposal_value: Any, extend_value: Any, base_value: Any) -> bool:
+    extend_tasks = _normalized_task_set(extend_value)
+    proposal_tasks = _normalized_task_set(proposal_value)
+    base_tasks = _normalized_task_set(base_value)
+    return extend_tasks <= proposal_tasks and bool(extend_tasks - base_tasks)
 
 
 def _ref_points_to_extend(
@@ -1825,8 +1818,8 @@ def _resolution_without_extend_merge(
         for candidate in round1_index.values()
         if _normalize_extend_text(candidate.get("scope")) == "extend"
     ]
-    # Merge marks can copy a monthly proposal with whitespace/casing edits or without
-    # its scope or source reference.
+    # Match copied framing or implementation tasks. Acceptance checklists can
+    # describe the same verification steps for unrelated changes.
     copies_extend = any(
         any(
             _text_copies_extend_field(
@@ -1836,13 +1829,8 @@ def _resolution_without_extend_merge(
             )
             for field_name in _EXTEND_COPY_TEXT_FIELDS
         )
-        or any(
-            _list_copies_extend_field(
-                proposal.get(field_name),
-                candidate.get(field_name),
-                base_candidate.get(field_name),
-            )
-            for field_name in _EXTEND_COPY_LIST_FIELDS
+        or _tasks_copy_extend(
+            proposal.get("tasks"), candidate.get("tasks"), base_candidate.get("tasks")
         )
         for candidate in extend_candidates
     )

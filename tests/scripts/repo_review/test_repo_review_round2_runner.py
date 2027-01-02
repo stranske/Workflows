@@ -14,6 +14,7 @@ from scripts import repo_review_round2_runner as runner
 from scripts import upload_repo_review_issues as uploader
 from scripts.repo_review_improvements import write_improvements
 from scripts.repo_review_queue_builder import build_queue
+from scripts.repo_review_round2_schema import validate_extend_candidate
 
 
 def test_invoke_codex_uses_supported_approval_flag(
@@ -2504,6 +2505,22 @@ def test_monthly_extend_deliberate_break_without_merge_strip_fails(
             id="copied-extend-tasks-list",
         ),
         pytest.param(
+            lambda extend: {
+                "title": "Show usage by month in the report",
+                "required_change": "Report calendar-month usage from recorded events.",
+                "tasks": [*extend["tasks"], "Add a regression test for empty usage logs."],
+            },
+            id="copied-extend-tasks-with-extra-task",
+        ),
+        pytest.param(
+            lambda extend: {
+                "title": "Show usage by month in the report",
+                "required_change": "Report calendar-month usage from recorded events.",
+                "tasks": list(reversed(extend["tasks"])),
+            },
+            id="copied-extend-tasks-reordered",
+        ),
+        pytest.param(
             lambda _extend: {
                 "title": "Rephrased title referencing extend via merged_from",
                 "required_change": "Rephrased change referencing extend candidate index.",
@@ -2611,7 +2628,6 @@ Exercise `scripts/example.py` from `tests/scripts/test_example.py`.
 
     assert len(payload["extend_candidates"]) == 1
     assert payload["extend_candidates"][0]["scope"] == "extend"
-    assert [item["title"] for item in payload["converged_candidates"]] == [fix["title"]]
 
     converged_path = runner.round2_converged_path(output_dir, repo)
     converged_path.parent.mkdir(parents=True)
@@ -2639,14 +2655,28 @@ Exercise `scripts/example.py` from `tests/scripts/test_example.py`.
     )
     assert uploader.main() == 0
     assert created == [fix["title"]], "normal upload must select only the regular repair"
+    assert [item["title"] for item in payload["converged_candidates"]] == [fix["title"]]
 
 
-def test_legitimate_fix_merge_preserved_when_extend_proposal_present(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "shared_checklist", [False, True], ids=["distinct-checklists", "shared-checklist"]
+)
+def test_legitimate_fix_merge_preserved_when_extend_proposal_present(
+    tmp_path: Path, shared_checklist: bool
+) -> None:
     """#6756: tightening extend copy detection must not strip an unrelated fix-to-fix merge."""
     repo = "stranske/Example"
     output_dir = tmp_path / "review"
     extend = _monthly_extend_candidate()
     fix = {**_candidate("Regular repair"), "scope": "fix"}
+    merged_checklist = [
+        "The targeted regression test passes with the fix applied.",
+        "The new regression test fails without the change.",
+        "The existing test suite continues to pass.",
+    ]
+    if shared_checklist:
+        extend["acceptance_criteria"] = merged_checklist
+    assert validate_extend_candidate(extend, "extend") == []
     codex_path = runner.round1_findings_path(output_dir, "codex", repo)
     codex_path.parent.mkdir(parents=True, exist_ok=True)
     codex_path.write_text(
@@ -2674,6 +2704,7 @@ def test_legitimate_fix_merge_preserved_when_extend_proposal_present(tmp_path: P
     merge_proposal = {
         "title": "Combined regular repair",
         "required_change": "Consolidate both regular repair checks into one regression test.",
+        "acceptance_criteria": merged_checklist,
     }
     resolution = runner.CandidateResolution(
         key=fix_key,
@@ -2697,6 +2728,7 @@ def test_legitimate_fix_merge_preserved_when_extend_proposal_present(tmp_path: P
     assert payload["converged_candidates"][0]["required_change"] == (
         "Consolidate both regular repair checks into one regression test."
     )
+    assert payload["converged_candidates"][0]["acceptance_criteria"] == merged_checklist
 
 
 def test_shared_gap_text_does_not_strip_unrelated_fix_merge(tmp_path: Path) -> None:
