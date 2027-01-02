@@ -3307,12 +3307,20 @@ def test_identity_map_validator_accepts_map_without_resolved(tmp_path: Path) -> 
     ("publisher", "confidence", "entry_overrides", "error_fields"),
     [
         pytest.param("stranske/Inv-Man-Intake", 0.9, {}, (), id="intake-fallback"),
+        pytest.param(
+            "stranske/Inv-Man-Intake",
+            0.9,
+            {"registry_ids": {"sec_file_number": "801-12345", "lei": "5493001KJTIIGC8Y1R12"}},
+            (),
+            id="registry-ids-without-cik-or-crd",
+        ),
         pytest.param("stranske/Inv-Man-Intake", 0, {}, (), id="zero-confidence"),
         pytest.param(
             "stranske/Inv-Man-Intake", 0.9999999999999999, {}, (), id="just-below-full-confidence"
         ),
         pytest.param("stranske/Inv-Man-Intake", 1.0, {}, ("canonical_id",), id="full-confidence"),
         pytest.param("stranske/Pension-Data", 0.9, {}, ("canonical_id",), id="other-publisher"),
+        pytest.param("example/Inv-Man-Intake", 0.9, {}, ("canonical_id",), id="intake-fork"),
         pytest.param(
             "stranske/Inv-Man-Intake", "0.9", {}, ("confidence", "canonical_id"), id="non-numeric"
         ),
