@@ -365,7 +365,7 @@ jobs:
       typecheck: true
       coverage-min: '70'
     secrets:
-      pypi-token: ${{ secrets.PYPI_TOKEN }}  # Optional, for installing private dependencies
+      pypi-token: ${{ secrets.PYPI_TOKEN }}  # Optional, authenticates pip to pypi.org during CI installs
 ```
 
 ---
@@ -413,7 +413,7 @@ Set these in your repo's Settings → Secrets → Actions:
 | `GITHUB_TOKEN` | Always | Automatic |
 | `SERVICE_BOT_PAT` | Agent workflows | Create PAT with `repo` scope |
 | `OWNER_PR_PAT` | Agent PR creation and workflow-file source proposals | Create classic PAT with `repo` and `workflow` scopes |
-| `PYPI_TOKEN` | Installing private Python dependencies in reusable CI (optional) | From pypi.org |
+| `PYPI_TOKEN` | Authenticating pip to pypi.org in reusable CI installs (optional) | From pypi.org |
 
 > **This table is a starting point, not the full set.** A first-party consumer
 > actually carries ~20 secrets (App IDs and private keys for the Workflows,
