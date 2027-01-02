@@ -595,13 +595,10 @@ def fetch_open_sync_prs(
     session: requests.Session, repo: str
 ) -> tuple[list[dict[str, object]], str | None]:
     """Find open Workflows sync PRs, including older PRs on later pages."""
-    page_size = 50
     page = 1
     items: list[object] = []
     while True:
-        url = (
-            f"https://api.github.com/repos/{repo}/pulls?state=open&per_page={page_size}&page={page}"
-        )
+        url = f"https://api.github.com/repos/{repo}/pulls?state=open&per_page=50&page={page}"
         try:
             response = session.get(url)
             if response.status_code >= 400:
@@ -612,7 +609,8 @@ def fetch_open_sync_prs(
         if not isinstance(batch, list):
             return [], f"{repo}: sync PR lookup failed (expected a list of pull requests)"
         items.extend(batch)
-        if len(batch) < page_size:
+        links = requests.utils.parse_header_links(response.headers.get("Link", ""))
+        if not any(link.get("rel") == "next" for link in links):
             break
         page += 1
 
