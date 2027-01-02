@@ -907,7 +907,7 @@ def test_main_reports_no_ledgers(tmp_path: Path, monkeypatch, capsys) -> None:
     assert "No ledger files found." in capsys.readouterr().out
 
 
-def test_cli_prints_errors_to_stderr_in_input_order(tmp_path: Path) -> None:
+def test_cli_prints_errors_to_stderr_in_first_seen_path_order(tmp_path: Path) -> None:
     script = Path(__file__).resolve().parents[2] / "scripts" / "ledger_validate.py"
     first_ledger = tmp_path / "z.yml"
     first_ledger.write_text(
@@ -917,8 +917,9 @@ def test_cli_prints_errors_to_stderr_in_input_order(tmp_path: Path) -> None:
     second_ledger = tmp_path / "a.yml"
     second_ledger.write_text("[]\n", encoding="utf-8")
 
+    # A repeated path must print its diagnostics once, in its original position.
     result = subprocess.run(
-        [sys.executable, str(script), str(first_ledger), str(second_ledger)],
+        [sys.executable, str(script), str(first_ledger), str(second_ledger), str(first_ledger)],
         cwd=script.parents[1],
         capture_output=True,
         text=True,
@@ -927,12 +928,12 @@ def test_cli_prints_errors_to_stderr_in_input_order(tmp_path: Path) -> None:
 
     assert result.returncode == 1
     assert result.stdout == ""
-    assert result.stderr.splitlines() == [
-        f"{first_ledger}: version must be 1",
-        f"{first_ledger}: issue must be an integer",
-        f"{first_ledger}: tasks must be a non-empty list",
-        f"{second_ledger}: top-level document must be a mapping",
-    ]
+    assert result.stderr == (
+        f"{first_ledger}: version must be 1\n"
+        f"{first_ledger}: issue must be an integer\n"
+        f"{first_ledger}: tasks must be a non-empty list\n"
+        f"{second_ledger}: top-level document must be a mapping\n"
+    )
 
 
 def test_main_json_output_includes_errors(tmp_path: Path, monkeypatch, capsys) -> None:
