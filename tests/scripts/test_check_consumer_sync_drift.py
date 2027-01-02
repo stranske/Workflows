@@ -2512,19 +2512,60 @@ def test_main_recovers_from_scheduled_repo_access_failure(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize(
-    ("remote_text", "tree_error", "pr_lookup_pages", "expected_exit", "expected_status"),
+    (
+        "remote_text",
+        "tree_error",
+        "pr_lookup_pages",
+        "page_failure",
+        "expected_exit",
+        "expected_status",
+    ),
     [
         pytest.param(
-            "# remote header\nname: Example\n", None, (), 0, "converged", id="header-only"
+            "# remote header\nname: Example\n", None, (), None, 0, "converged", id="header-only"
         ),
-        pytest.param("name: Changed\n", None, (), 1, "drift", id="blocking-drift"),
-        pytest.param("name: Changed\n", None, (1,), 0, "covered", id="coverage-on-full-final-page"),
-        pytest.param("name: Changed\n", None, (1, 2), 0, "covered", id="coverage-on-second-page"),
+        pytest.param("name: Changed\n", None, (), None, 1, "drift", id="blocking-drift"),
         pytest.param(
-            "name: Changed\n", None, (1, 2, 2), 0, "covered", id="coverage-after-second-page-retry"
+            "name: Changed\n", None, (1,), None, 0, "covered", id="coverage-on-full-final-page"
         ),
         pytest.param(
-            None, "owner/repo: repository tree fetch failed", (), 1, "drift", id="checker-error"
+            "name: Changed\n", None, (1, 2), None, 0, "covered", id="coverage-on-second-page"
+        ),
+        pytest.param(
+            "name: Changed\n",
+            None,
+            (1, 2, 2),
+            _Response(status_code=503),
+            0,
+            "covered",
+            id="coverage-after-second-page-retry",
+        ),
+        pytest.param(
+            "name: Changed\n",
+            None,
+            (1, 2, 2),
+            check_consumer_sync_drift.requests.ReadTimeout(),
+            0,
+            "covered",
+            id="coverage-after-second-page-timeout",
+        ),
+        pytest.param(
+            "name: Changed\n",
+            None,
+            (1, 2, 2),
+            check_consumer_sync_drift.requests.ConnectionError(),
+            0,
+            "covered",
+            id="coverage-after-second-page-connection-error",
+        ),
+        pytest.param(
+            None,
+            "owner/repo: repository tree fetch failed",
+            (),
+            None,
+            1,
+            "drift",
+            id="checker-error",
         ),
     ],
 )
@@ -2534,6 +2575,7 @@ def test_main_distinguishes_blocking_drift_from_comparison_errors(
     remote_text,
     tree_error,
     pr_lookup_pages,
+    page_failure,
     expected_exit,
     expected_status,
 ) -> None:
@@ -2589,8 +2631,8 @@ def test_main_distinguishes_blocking_drift_from_comparison_errors(
                 ),
                 _Response(payload=[sync_pr], headers={"Link": f'<{pulls_url}&page=1>; rel="prev"'}),
             ]
-            if pr_lookup_pages == (1, 2, 2):
-                responses.insert(1, _Response(status_code=503))
+            if page_failure is not None:
+                responses.insert(1, page_failure)
     session = Mock()
     session.get.side_effect = responses
     monkeypatch.setattr(
@@ -2610,6 +2652,7 @@ def test_main_distinguishes_blocking_drift_from_comparison_errors(
     assert report["status"] == expected_status
     assert report["drift"] == expected_drift
     assert report["errors"] == ([tree_error] if tree_error else [])
+    assert report["sync_remediation"]["lookup_errors"] == []
     if pr_lookup_pages:
         assert [call.args[0] for call in session.get.call_args_list] == [
             f"{pulls_url}&page={page}" for page in pr_lookup_pages
@@ -2932,13 +2975,28 @@ def test_path_prefix_handles_unknown_and_nested_roots() -> None:
 
 
 @pytest.mark.parametrize("successful_first_page", [False, True], ids=["first-page", "second-page"])
-@pytest.mark.parametrize("status, reason", [(403, "rate_limited"), (503, "HTTP 503")])
-def test_fetch_open_sync_prs_reports_http_failures(
-    successful_first_page: bool, status: int, reason: str
+@pytest.mark.parametrize(
+    "failure, attempts, reason",
+    [
+        pytest.param(
+            _Response(status_code=403, headers={"x-ratelimit-remaining": "0"}),
+            1,
+            "rate_limited",
+            id="rate-limit",
+        ),
+        pytest.param(_Response(status_code=503), 2, "HTTP 503", id="service-unavailable"),
+        pytest.param(
+            check_consumer_sync_drift.requests.ReadTimeout(),
+            2,
+            "requests.ReadTimeout",
+            id="timeout",
+        ),
+    ],
+)
+def test_fetch_open_sync_prs_reports_page_failures(
+    successful_first_page: bool, failure: _Response | Exception, attempts: int, reason: str
 ) -> None:
-    headers = {"x-ratelimit-remaining": "0"} if status == 403 else {}
-    failure = _Response(status_code=status, headers=headers)
-    responses = [failure] if status == 403 else [failure, failure]
+    responses = [failure] * attempts
     if successful_first_page:
         first_page = [{"head": {"ref": "sync/workflows-delivery"}}] + [{} for _ in range(49)]
         next_page = "https://api.github.com/repos/owner/repo/pulls?state=open&per_page=50&page=2"
@@ -2946,9 +3004,12 @@ def test_fetch_open_sync_prs_reports_http_failures(
             0, _Response(payload=first_page, headers={"Link": f'<{next_page}>; rel="next"'})
         )
 
-    prs, error = check_consumer_sync_drift.fetch_open_sync_prs(_Session(responses), "owner/repo")
+    session = Mock()
+    session.get.side_effect = responses
+    prs, error = check_consumer_sync_drift.fetch_open_sync_prs(session, "owner/repo")
     assert prs == []
     assert error == f"owner/repo: sync PR lookup failed ({reason})"
+    assert session.get.call_count == attempts + int(successful_first_page)
 
 
 def test_write_summary_markdown_partial_follow_up_and_zero_repo_totals(tmp_path: Path) -> None:
