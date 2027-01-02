@@ -1817,7 +1817,7 @@ def test_snapshot_fact_set_cli_enforces_dictionary_constraints(
     assert ("entity_ref type 'fund'" in errors) == rejects_entity
 
 
-def test_synced_snapshot_fact_set_cli_reports_each_invalid_allocation(
+def test_synced_snapshot_fact_set_cli_enforces_bundled_dictionary_outside_checkout(
     tmp_path: Path, snapshot_allocation_fact_set: dict
 ) -> None:
     validator_path = VALIDATOR.relative_to(ROOT).as_posix()
@@ -1873,7 +1873,8 @@ def test_synced_snapshot_fact_set_cli_reports_each_invalid_allocation(
             "--report-json",
             str(report_path),
         ],
-        cwd=consumer,
+        # Consumers can call the synced validator from outside their checkout.
+        cwd=tmp_path,
         capture_output=True,
         text=True,
         check=False,
