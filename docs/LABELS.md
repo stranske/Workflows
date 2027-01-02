@@ -1,13 +1,13 @@
 # Label Reference Guide
 
-This document describes all labels that trigger automated workflows or affect CI/CD behavior in repositories using the Workflows system.
+This document describes the main labels that trigger automated workflows or affect CI/CD behavior in repositories using the Workflows system.
 
 ## Quick Reference
 
 | Label | Trigger | Effect
 |-------|---------|--------
 | `autofix` | PR labeled | Triggers automated code fixes
-| `autofix:clean` | PR labeled | Triggers clean-mode autofix (more aggressive)
+| `autofix:clean` | PR labeled | Triggers clean-mode autofix
 | `autofix:applied` | Auto-applied | Records that autofix committed formatting/lint changes to the PR
 | `autofix:patch` | Auto-applied | Records that autofix uploaded a patch artifact for the PR
 | `agent:codex` | Issue or PR labeled | Routes the issue or PR to the Codex agent
@@ -16,7 +16,7 @@ This document describes all labels that trigger automated workflows or affect CI
 | `agent:muse` | Issue or PR labeled | Routes keepalive (`agents-keepalive-loop.yml` / `agents-81-gate-followups.yml`) and autofix to the Muse runner (subscription login key)
 | `agent:gemini` | Issue or PR labeled | Routes keepalive (`agents-keepalive-loop.yml` / `agents-81-gate-followups.yml`) to the Gemini runner
 | `agent:vibe` | Issue or PR labeled | Local opener/closer lanes (`stranske/Orchestrator`) recognize the family; no hosted keepalive runner exists in `.github/agents/registry.yml`, so hosted keepalive and autofix refuse the label
-| `agent:copilot` | Issue labeled | Assigns GitHub Copilot (synced via `.github/labels-core.yml`)
+| `agent:copilot` | Issue labeled | Synced via `.github/labels-core.yml`, but has no registry entry: no workflow assigns Copilot, and the issue bridge rejects the unknown agent
 | `agent:auto` | Issue or PR labeled | Delegates routing to the auto-delegation policy; may sit alongside one concrete `agent:<name>` label, which keepalive routing overrides
 | `agent:retry` | PR labeled | Requests a bounded keepalive retry in Workflows and in consolidated consumers (`USE_CONSOLIDATED_WORKFLOWS == 'true'`) when `agents:keepalive` is present; non-consolidated consumers dispatch Gate Followups manually. |
 | `agent:rate-limited` | Auto-applied | Marks a PR as backing off from a rate-limit failure
@@ -48,9 +48,9 @@ This document describes all labels that trigger automated workflows or affect CI
 | `needs-human` | Issue or PR labeled | Blocks automation until a human clears the blocker
 | `security:bypass-guard` | Issue or PR labeled | Bypasses prompt-injection guard after explicit approval
 | `agents:allow-change` | PR labeled | Allows guarded automation changes that require explicit permission
-| `agent-high-privilege` | PR labeled | Selects the `agent-high-privilege` GitHub environment for keepalive, autofix, and Gate jobs instead of `agent-standard`
+| `agent-high-privilege` | PR labeled | Selects the `agent-high-privilege` GitHub environment for keepalive and autofix jobs instead of `agent-standard`
 | `automerge` | PR labeled | Marks a completed agent PR for Gate Followups' guarded merge (consumer repos; Workflows does not write it)
-| `risk:low` / `risk:medium` / `risk:high` | PR labeled | Risk classification labels (`risk:low` is checked by guarded automerge and `health-40-repo-selfcheck.yml`)
+| `risk:low` / `risk:medium` / `risk:high` | PR labeled | Risk classification labels (`risk:low` is checked by `health-40-repo-selfcheck.yml`)
 | `runtime-ac` / runtime verification labels | PR labeled | Blocks external auto-merge until local Orchestrator runtime AC checks pass
 | `status:in-progress` | Issue labeled | Records an existing legacy Belt claim; merge or the applicable sweep can clear it
 | `from:<agent>` (`from:codex`, `from:claude`, `from:cursor`, `from:muse`, `from:copilot`) | PR labeled | Records the automation agent that produced the PR |
@@ -160,7 +160,7 @@ must not carry this label.
    - Code formatting using the repository's configured formatters
    - Import organization
    - Trailing whitespace
-   - Type annotation fixes (mypy suggestions)
+   - Ruff's automatic lint fixes
 3. Posts a summary comment on the PR
 
 **Prerequisites:**
@@ -178,12 +178,9 @@ must not carry this label.
 
 **Trigger:** When applied to an open, non-draft PR
 
-**Effect:** Triggers a more aggressive "clean" mode autofix that:
-1. Performs all standard autofix operations
-2. Additionally runs cosmetic repairs
-3. May reorganize imports more aggressively
-
-**Note:** This label provides a stronger fix that might make more changes than the standard `autofix` label.
+**Effect:** Triggers a "clean" mode autofix that:
+1. Runs the same Ruff and Black fixes as the standard `autofix` label
+2. Continues when Black fails, and reports its result separately
 
 **Workflow:** `autofix.yml` (CI Autofix Loop)
 
@@ -199,18 +196,19 @@ these holds:
 - its author is the repository owner, a member or a collaborator;
 - its author is a fleet app (`github-actions[bot]`, `agents-workflows-bot[bot]`, `stranske-keepalive[bot]`,
   `renovate[bot]`, `dependabot[bot]`);
-- the repository owner caused the event, for example by adding a label to someone else's issue;
+- the repository owner caused the event (for intake, any event except `labeled`);
+- for intake on a `labeled` event: anyone but the issue's author added an `agent:*` label,
+  which takes triage rights;
 - for the optimizer, which reacts only to a label: anyone but the issue's author added it,
   which takes triage rights.
 
-Any other issue stays open and unprocessed until the repository owner adds a label (that `labeled` event is
-owner-caused and satisfies the trust rule above). Consumer intake skips its routing job entirely until then.
+Any other issue stays open and unprocessed until one of these events occurs. Consumer intake skips its routing job entirely until then.
 Closing an issue always runs the format guard,
 for its label cleanup only.
 
 The shared issue bridge (`reusable-agents-issue-bridge.yml`), which creates the branch and the pull request,
-looks at the author alone (the first two rules). A label on someone else's issue wakes the workflows
-above but starts no agent; the run summary then says so. To start one, run the intake workflow by hand with
+looks at the author alone (the first two rules). A label on someone else's issue can wake the
+workflows that react to it but starts no agent; when intake runs, the bridge's run summary says so. To start one, run the intake workflow by hand with
 the issue number, which takes write access. To add an account, change the list in every
 workflow that `tests/workflows/test_issue_author_gate.py` names; the test fails while they differ.
 
@@ -224,13 +222,13 @@ workflow that `tests/workflows/test_issue_author_gate.py` names; the test fails 
 
 **Effect:**
 1. Activates the Codex agent assignment workflow
-2. Validates that a valid agent assignee is present
+2. Validates that the issue has exactly one agent label and no intake hold
 3. If validated, enables automated code generation for the issue
 4. Creates a `codex/issue-<number>` branch for agent work
 5. On PRs, routes keepalive evaluation through the local sweep and the registry-backed shared runner
 
 **Prerequisites:**
-- Issue must have a valid agent assignee (configured in repository settings)
+- Issue must have exactly one `agent:<name>` label
 - Issue should have clear requirements in the description
 
 **Workflow:** `agents-63-issue-intake.yml` (or `agents-issue-intake.yml` in consumers); on PRs, `agents-keepalive-loop.yml` (or `agents-81-gate-followups.yml` in consumers) and `agents-keepalive-sweep.yml` route evaluation to the shared registry-backed implementation.
@@ -245,7 +243,7 @@ workflow that `tests/workflows/test_issue_author_gate.py` names; the test fails 
 
 **Effect:**
 1. Routes the issue or PR to the Claude Code agent, the parallel surface to `agent:codex`
-2. On issues, drives the same intake path as `agent:codex`; issue-triggered runs use invite mode and post human instructions rather than creating a branch/PR directly
+2. On issues, drives the same intake path as `agent:codex`; in Workflows, issue-triggered runs use invite mode, which creates the branch and posts instructions for opening the PR; consumers use create mode, which also opens the PR
 3. On PRs, keepalive dispatches work via `reusable-claude-run.yml` per `.github/agents/registry.yml`
 4. Branch prefix `claude/issue-<number>` is used for agent work (see `.github/agents/registry.yml`)
 
@@ -325,7 +323,7 @@ workflow that `tests/workflows/test_issue_author_gate.py` names; the test fails 
 1. Delegates routing to the auto-delegation policy in `.github/scripts/agent_delegation_policy.js`
 2. The policy selects an eligible registered agent using the initial-selection order below, then uses stall/effectiveness signals to decide whether to switch
 3. Used to recover from capacity-stuck PRs: **add** `agent:auto` to the PR (alongside the existing `agent:<name>` label); keepalive uses the available concrete label as the initial seed, then routes subsequent choices through auto-delegation
-4. Selects a runner through the delegation policy without mutating labels; if no current agent is recorded, the policy first uses a co-present available concrete `agent:<name>` label, otherwise uses evidence-bearing route weights, and otherwise chooses the default available agent or the first available alternative
+4. Selects a runner through the delegation policy; a switch replaces the concrete `agent:<name>` label and adds `agents:tried-<agent>` for the previous one. If no current agent is recorded, the policy first uses a co-present available concrete `agent:<name>` label, otherwise uses evidence-bearing route weights, and otherwise chooses the default available agent or the first available alternative
 
 **Prerequisites:**
 - When `agent:auto` is present, a co-present concrete `agent:<name>` label seeds the first round's agent, and the delegation policy decides after that; `agent:auto` always wins
@@ -378,8 +376,8 @@ Provider classification requires a quota or HTTP 429 signal. Retry timing alone
 **Effect:**
 1. Marks the PR as currently backed off due to API/runner rate limits
 2. Used with the matching concrete `agent:<name>` label to flag backoff for the current route; to hand routing to the delegation policy, add `agent:auto` alongside the concrete label (see `agent:auto`)
-3. With `agent:auto`, a persisted `completion.reason=rate_limited` bypasses stall history and cooldown in the same evaluate, selecting the next untried runner in route order whose pool is `ok` (legacy exports without capacity data treat pools as `ok`). The previous agent receives `agents:tried-<agent>`; no eligible alternative means wait until the receipt expires. Explicit agent routing stays unchanged.
-4. The loop automatically clears this marker when the latest persisted completion by any agent reports measured branch or checklist progress (`completion.reason=progressed`). Provider receipts and their associated tried labels also expire after `RATE_LIMIT_RECEIPT_TTL_HOURS` (default 6, shared by writer and reader); the hourly evaluation makes the original provider eligible again. Measured progress clears tried labels as well. GitHub API quota deferral remains unchanged.
+3. With `agent:auto`, a persisted `completion.reason=rate_limited` bypasses stall history and cooldown in the same evaluate, selecting the next untried runner in route order whose pool is `ok` or `warn` (legacy exports without capacity data treat pools as `ok`). The previous agent receives `agents:tried-<agent>`; no eligible alternative means wait until the receipt expires. Explicit agent routing stays unchanged.
+4. The loop automatically clears this marker when the latest persisted completion by any agent reports measured branch or checklist progress (`completion.reason=progressed`, or `workflow_file_refused` when the round still produced work). Provider receipts and their associated tried labels also expire after `RATE_LIMIT_RECEIPT_TTL_HOURS` (default 6, shared by writer and reader); the hourly evaluation makes the original provider eligible again. Measured progress clears tried labels as well. GitHub API quota deferral remains unchanged.
 
 **Prerequisites:**
 - Applied automatically; no manual action required
@@ -431,7 +429,7 @@ Provider classification requires a quota or HTTP 429 signal. Retry timing alone
      `agents-autofix-loop.yml` and consumer `agents-81-gate-followups.yml`)
    - Agent requests clarification
 
-**Action Required:** Review the issue/PR, address concerns, and remove the label to resume agent processing.
+**Action Required:** Review the issue/PR and address concerns. The label does not block hosted keepalive, so removing it is not needed to resume.
 
 **Workflow:** Multiple workflows may apply this label
 
@@ -480,7 +478,7 @@ These labels control the LangChain-powered issue formatting pipeline introduced 
 **Effect:**
 1. Indicates the issue has been formatted to AGENT_ISSUE_TEMPLATE
 2. Signals the issue is ready for agent processing
-3. Prevents re-formatting (workflows skip issues with this label)
+3. Does not block re-formatting: if a later edit makes the body invalid, the format guard removes this label and dispatches the optimizer again
 
 **Note:** This is a result label, not a trigger label. Do not apply manually.
 
@@ -524,7 +522,7 @@ These labels control the LangChain-powered issue formatting pipeline introduced 
 1. Extracts approved suggestions from the analysis comment
 2. Applies all suggestions to reformat the issue body
 3. Moves blocked tasks to "## Deferred Tasks (Requires Human)" section
-4. Removes both `agents:optimize` and `agents:apply-suggestions` labels
+4. Removes `agents:optimize`; keeps `agents:apply-suggestions` for state tracking
 5. Adds `agents:formatted` label
 
 **Workflow:** `agents-issue-optimizer.yml`
@@ -546,7 +544,7 @@ Workflows source classification without forcing a GitHub issue.
 | `dependency:repair-promotion` | Pull Requests | Agent-owned replacement whose first commit reproduces a classified dependency-bot delta.
 | `workflow:source-review-followup` | Pull Requests | PR source is review feedback follow-up.
 | `workflow:source-direct-pr` | Pull Requests | PR was started directly on GitHub without a source issue.
-| `workflow:no-automation` | Pull Requests | Fully opts the PR out of automation management and automation-triggered follow-up actions.
+| `workflow:no-automation` | Pull Requests | Skips PR-body sync and comment-triggered keepalive dispatch. Does not stop the keepalive loop, autofix or the verifier.
 | `workflow:source-needed` | Pull Requests | Source context is missing or ambiguous.
 
 The Workflow Source table is validated as a three-column Markdown table so label
@@ -573,7 +571,7 @@ once the PR is merged, or dispatch **Agents Verifier** with `pr_number` and `mod
 
 **Effect:** Verifies acceptance criteria checkbox completion and posts a verdict; follow-up issues are triggered manually or by automation via `verify:create-issue` or `verify:create-new-pr`.
 
-**CI failure hard gate:** If any polled CI workflow concludes `failure` on the merge commit, the verdict is floored at CONCERNS before the LLM runs, so a merge that breaks `main` can never verify PASS.
+**CI failure hard gate:** If any polled CI workflow concludes `failure` on the merge commit, a PASS verdict from the LLM is lowered to CONCERNS, so a merge that breaks `main` can never verify PASS.
 
 **Workflow:** `agents-verifier.yml`
 
@@ -589,7 +587,7 @@ once the PR is merged, or dispatch **Agents Verifier** with `pr_number` and `mod
 
 **Who applies it:** a person, by hand. Auto-Pilot used to add it after merge and was retired in #5379; no workflow applies it now. The closer lane (`closer-core`) labels merged agent PRs `verify:compare` instead.
 
-**CI failure hard gate:** If any polled CI workflow concludes `failure` on the merge commit, the verdict is floored at CONCERNS before the LLM runs, so a merge that breaks `main` can never verify PASS.
+**CI failure hard gate:** If any polled CI workflow concludes `failure` on the merge commit, a PASS verdict from the LLM is lowered to CONCERNS, so a merge that breaks `main` can never verify PASS.
 
 **Workflow:** `agents-verifier.yml`
 
@@ -611,7 +609,7 @@ once the PR is merged, or dispatch **Agents Verifier** with `pr_number` and `mod
 
 **Effect:** Runs the verifier across multiple models and posts a comparison report.
 
-**CI failure hard gate:** If any polled CI workflow concludes `failure` on the merge commit, the verdict is floored at CONCERNS before the LLM runs, so a merge that breaks `main` can never verify PASS.
+**CI failure hard gate:** If any polled CI workflow concludes `failure` on the merge commit, a PASS verdict from the LLM is lowered to CONCERNS, so a merge that breaks `main` can never verify PASS.
 
 **Workflow:** `agents-verifier.yml`
 
@@ -731,7 +729,7 @@ the scope of the hold and the conditions for resuming.
 
 **Prerequisites:**
 - PR must have an `agent:*` label
-- Gate workflow must pass
+- Gate workflow must have completed for the head, except that a merge conflict is dispatched first; a fixable Gate failure dispatches a fix round
 
 **Workflow:** `agents-keepalive-loop.yml` (Workflows) and `agents-81-gate-followups.yml` (consumers)
 
@@ -746,7 +744,7 @@ the scope of the hold and the conditions for resuming.
 **Effect:**
 1. Caps concurrent keepalive runs for a PR; it does not limit the total round budget.
 2. `agents:max-runs:0` is an explicit hold and prevents dispatch.
-3. Supported nonzero values are `K = 1–5`. Values above 5 are clamped to an effective cap of 5 by the keepalive loop; `max_iterations` controls total rounds.
+3. Supported nonzero values are `K = 1–5`. Values above 5 are clamped to an effective cap of 5 by `keepalive_gate.js`; `max_iterations` controls total rounds.
 
 **Consumer:** `.github/scripts/keepalive_gate.js` parses the prefix, and
 `.github/scripts/keepalive_loop.js` enforces the zero-run hold alongside
@@ -764,8 +762,8 @@ the scope of the hold and the conditions for resuming.
 1. Stops automation until a human removes the label.
 2. Marks an independently confirmed policy, product, or external authority
    blocker; automation failure or exhausted retries alone are insufficient.
-3. May be applied by verifier follow-up policy, only after it records the exact
-   human action. Keepalive
+3. May be applied by verifier follow-up policy, with a comment that gives the
+   reason. Keepalive
    failures use automation-owned retry state or `agent:needs-attention` (only a
    confirmed signed authority challenge escalates to `needs-human`), not
    failure-count inference.
@@ -848,7 +846,7 @@ Prefixed labels such as `verify:runtime-ac` are treated the same as
 1. Marks a completed agent PR as eligible for the guarded automerge path.
 2. Does not bypass required checks, branch protection, or review policy.
 3. Is applied by keepalive on a tasks-complete success terminal in consumer repos. Workflows' own
-   keepalive loop passes `apply_automerge_label: false`: nothing in Workflows reads the label, and the
+   keepalive loop passes `apply_automerge_label: false`: no merger in Workflows reads the label, and the
    local closer merges Workflows' agent PRs. Which merger handles which case:
    [docs/ops/LOCAL_LANES.md](ops/LOCAL_LANES.md) ("Who merges an agent PR").
 
@@ -861,7 +859,7 @@ Prefixed labels such as `verify:runtime-ac` are treated the same as
 
 **Applies to:** Pull Requests
 
-**Trigger:** Keepalive, autofix, and Gate environment selection
+**Trigger:** Keepalive and autofix environment selection (Gate selects its environment from workflow-file changes, not from this label)
 
 **Effect:**
 1. Switches eligible jobs from the default `agent-standard` environment to `agent-high-privilege`.
@@ -870,7 +868,7 @@ Prefixed labels such as `verify:runtime-ac` are treated the same as
 **Consumers:** `.github/scripts/keepalive_loop.js`,
 `.github/workflows/agents-keepalive-loop.yml`,
 `.github/workflows/agents-autofix-loop.yml`,
-`.github/workflows/pr-00-gate.yml`.
+`templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml`.
 
 ---
 
@@ -878,7 +876,7 @@ Prefixed labels such as `verify:runtime-ac` are treated the same as
 
 **Applies to:** Pull Requests
 
-**Trigger:** Guarded automerge eligibility and repo self-check
+**Trigger:** Repo self-check
 
 **Effect:**
 1. Classifies PR change risk (`risk:low` = small/safe automerge candidate, `risk:medium` = moderate change, `risk:high` = large or sensitive change).
@@ -951,7 +949,7 @@ These labels are used for categorization but do not trigger workflows.
 
 **Effect:** Indicates the issue needs formatting to AGENT_ISSUE_TEMPLATE structure.
 
-**Applied by:** Issue lint workflow (when enabled)
+**Applied by:** Nothing in this repository
 
 ---
 
@@ -978,19 +976,19 @@ These labels are used for categorization but do not trigger workflows.
 | Existing Label | New Label Added | Result
 |---------------|-----------------|--------
 | (none) | `autofix` | Triggers autofix
-| `autofix` | `autofix:clean` | May trigger clean mode
+| `autofix` | `autofix:clean` | Triggers clean mode
 | (none) | `agent:codex` | Triggers agent assignment (Codex runner)
 | (none) | `agent:claude` | Triggers agent assignment (Claude runner)
 | (none) | `agent:auto` | Delegates routing to `agent_delegation_policy.js`
 | `agent:codex` | `agent:auto` | `agent:auto` wins: when no current agent is recorded, the available `agent:codex` label seeds initial selection; subsequent routing uses `agent_delegation_policy.js`; keep both labels
 | `agent:claude` | `agent:auto` | `agent:auto` wins: when no current agent is recorded, the available `agent:claude` label seeds initial selection; subsequent routing uses `agent_delegation_policy.js`; keep both labels
 | `agent:codex` | `agent:claude` | Invalid mixed routing: two concrete labels resolve no route, so keepalive does not dispatch; keep exactly one concrete label
-| `agent:<name>` + `agents:keepalive` | `agent:retry` | Forces keepalive retry with `force_retry=true`; the label is consumed and removed after dispatch
+| `agent:<name>` + `agents:keepalive` | `agent:retry` | Forces keepalive retry with `force_retry=true`; the label is removed when the retry run starts
 | `agent:retry` | Manual keepalive dispatch with `force_retry=true` | Same forced retry path (`agents-81-gate-followups.yml` or `agents-keepalive-loop.yml`) without relying on the label event
 | `agent:rate-limited` | Later progressed completion | Keepalive automatically removes the provider backoff marker
 | `agent:codex` | `agent:codex-invite` | Selects issue-bridge `invite` mode for `agent:codex` when `force_mode: false`; with the default forced input mode, the requested mode still wins
 | `agent:codex` | `status:ready` | Historical marker only; start depends on current opener admission
-| `agent:needs-attention` | (removed) | Agent resumes processing
+| `agent:needs-attention` | (removed) | No change to hosted keepalive; the label never stopped it
 | (none) | `agents:format` | Direct formatting
 | (none) | `agents:optimize` | Analyzes and posts suggestions
 | `agents:optimize` | `agents:apply-suggestions` | Applies suggestions, adds `agents:formatted`
@@ -1014,13 +1012,13 @@ These labels are used for categorization but do not trigger workflows.
 ### Agent not processing issue
 
 1. Verify `agent:codex` label is present
-2. Check that a valid agent assignee is assigned
+2. Check that the issue carries no intake hold (`needs-human`, a pause label, `agents:auto-pilot-pause` or `intake:held`)
 3. Look for `agent:needs-attention` label
 4. Review the workflow run logs in the Actions tab
 
 ### Label applied but nothing happened
 
-1. Labels only trigger on the `labeled` event - re-applying won't re-trigger
+1. Adding a label that is already present does not fire an event; some workflows also react to `unlabeled`
 2. Remove and re-add the label to trigger again
 3. Check workflow permissions in repository settings
 
@@ -1044,7 +1042,7 @@ To add new label-triggered functionality:
 
 ---
 
-*Last updated: November 25, 2026*
+*Last updated: January 1, 2027*
 
 > **Source of truth.** This file is the canonical Workflows-local label inventory. The consumer-specific inventory lives at `templates/consumer-repo/docs/LABELS.md` and is synced via `.github/sync-manifest.yml` (`templates/consumer-repo/docs/LABELS.md` → `docs/LABELS.md`).
 *Source of truth: Workflows repository*
