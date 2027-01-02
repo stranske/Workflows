@@ -230,12 +230,13 @@ const GATE_DELIBERATE_BREAK_CONTEXT_SOURCES = Object.freeze([
 ]);
 
 const gateClassifierAnswers = new Map();
+const gateUploadClassifierAnswers = new Map();
 const evidenceClassifierAnswers = new Map();
 const EVIDENCE_CHANNELS = new Set(['overall', 'comments', 'artifacts', 'body']);
 
 // The classifiers only read their input, so the same question gets the same answer. Starting Python
 // for each repeat took 135 of the 157 seconds of this file's tests. Cache only validated answers.
-function runClassifier(cache, argv, input, isValidEntry) {
+function runClassifier(cache, argv, input, isValidResult) {
   const key = JSON.stringify([argv, process.env.PATH, input]);
   if (cache.has(key)) return JSON.parse(cache.get(key));
 
@@ -245,8 +246,8 @@ function runClassifier(cache, argv, input, isValidEntry) {
   }).trim();
   if (!out) throw new Error('Classifier returned no output');
   const answer = JSON.parse(out);
-  if (!Array.isArray(answer) || !answer.every(isValidEntry)) {
-    throw new Error('Classifier returned an invalid result array');
+  if (!isValidResult(answer)) {
+    throw new Error('Classifier returned an invalid result');
   }
   cache.set(key, out);
   return answer;
@@ -266,9 +267,10 @@ function resolveGateDeliberateBreakBindings(acceptanceTexts) {
     ? classifierCmd
     : [process.env.PYTHON || 'python3', classifierScript];
   try {
-    return runClassifier(gateClassifierAnswers, classifierArgv, acceptance, binding =>
-      binding?.required === true && GATE_DELIBERATE_BREAK_CONTEXT_SOURCES.some(source =>
-        Object.entries(source).every(([field, value]) => binding[field] === value)));
+    return runClassifier(gateClassifierAnswers, classifierArgv, acceptance, answer =>
+      Array.isArray(answer) && answer.every(binding =>
+        binding?.required === true && GATE_DELIBERATE_BREAK_CONTEXT_SOURCES.some(source =>
+          Object.entries(source).every(([field, value]) => binding[field] === value))));
   } catch (error) {
     const message = `Verifier Gate deliberate-break binding classification unavailable: ${error?.message || error}`;
     console.warn(message);
@@ -293,12 +295,9 @@ async function gateUploadsDeliberateBreakArtifact({ github, core, owner, repo, b
       });
       if (data?.encoding !== 'base64' || typeof data.content !== 'string') return true;
       const workflow = Buffer.from(data.content, 'base64').toString('utf8');
-      const [command, ...args] = classifierArgv;
-      const uploads = JSON.parse(execFileSync(command, args, {
-        cwd: WORKFLOWS_REPO_ROOT, input: workflow, encoding: 'utf8', timeout: 30000,
-      }).trim());
-      if (uploads === true) return true;
-      if (uploads !== false) throw new Error('Unable to classify Gate artifact uploads');
+      const uploads = runClassifier(gateUploadClassifierAnswers, classifierArgv, workflow,
+        answer => typeof answer === 'boolean');
+      if (uploads) return true;
     } catch (error) {
       if (error?.status === 404) continue;
       core?.warning?.(`Gate workflow unreadable at ${ref}: ${error?.message || error}`);
@@ -356,7 +355,7 @@ function resolveRequiredEvidenceChannels(acceptanceTexts, core) {
     : [process.env.PYTHON || 'python3', classifierScript];
   try {
     const parsed = new Set(runClassifier(evidenceClassifierAnswers, classifierArgv, acceptance,
-      channel => EVIDENCE_CHANNELS.has(channel)));
+      answer => Array.isArray(answer) && answer.every(channel => EVIDENCE_CHANNELS.has(channel))));
     return parsed.size ? parsed : new Set(['comments', 'artifacts']);
   } catch (error) {
     const message = `Verifier required evidence channel classification unavailable: ${error?.message || error}`;
