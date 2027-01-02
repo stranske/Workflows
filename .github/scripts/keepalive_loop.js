@@ -1620,6 +1620,70 @@ function isAcceptanceHeading(line) {
 }
 
 /**
+ * Classify each line of a PR body for the checkbox passes of autoReconcileTasks.
+ *
+ * The tick pass and the cascade pass share this scan so they agree on where an
+ * acceptance section ends: only a visible heading at the same or a higher level ends it.
+ *
+ * @param {string[]} lines - Body split on "\n" (a trailing "\r" is ignored).
+ * @returns {{fenced: boolean, heading: boolean, acceptance: boolean, visible: string}[]}
+ */
+function scanChecklistLines(lines) {
+  let codeFence = null;
+  let inHtmlComment = false;
+  let acceptanceLevel = null;
+  return lines.map((rawLine) => {
+    const line = rawLine.replace(/\r$/, '');
+    const fenced = { fenced: true, heading: false, acceptance: acceptanceLevel !== null, visible: '' };
+    if (codeFence === null) {
+      // Fence markers inside an open HTML comment are not fences (issue_scope_parser.js).
+      const fenceMatch = !inHtmlComment && line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+      if (fenceMatch) {
+        if (!(fenceMatch[1][0] === '`' && fenceMatch[2].includes('`'))) {
+          codeFence = { char: fenceMatch[1][0], length: fenceMatch[1].length };
+        }
+        return fenced;
+      }
+    } else {
+      const closeMatch = line.match(/^\s*(`{3,}|~{3,})\s*$/);
+      if (closeMatch && closeMatch[1][0] === codeFence.char && closeMatch[1].length >= codeFence.length) {
+        codeFence = null;
+      }
+      return fenced;
+    }
+    // Drop <!-- ... --> spans (which may span lines) so commented headings and checkboxes are inert.
+    let visible = '';
+    let offset = 0;
+    while (offset < line.length) {
+      if (inHtmlComment) {
+        const end = line.indexOf('-->', offset);
+        if (end < 0) break;
+        inHtmlComment = false;
+        offset = end + 3;
+      } else {
+        const start = line.indexOf('<!--', offset);
+        if (start < 0) {
+          visible += line.slice(offset);
+          break;
+        }
+        visible += line.slice(offset, start);
+        inHtmlComment = true;
+        offset = start + 4;
+      }
+    }
+    const heading = parseReconcileHeading(visible);
+    if (heading !== null) {
+      if (isAcceptanceHeading(visible)) {
+        acceptanceLevel = acceptanceLevel === null ? heading.level : Math.min(acceptanceLevel, heading.level);
+      } else if (acceptanceLevel !== null && heading.level <= acceptanceLevel) {
+        acceptanceLevel = null;
+      }
+    }
+    return { fenced: false, heading: heading !== null, acceptance: acceptanceLevel !== null, visible };
+  });
+}
+
+/**
  * Cascade checked parent checkboxes to their indented children.
  *
  * When a parent checkbox line is checked (`[x]`), all immediately following
@@ -1643,40 +1707,19 @@ function isAcceptanceHeading(line) {
 function cascadeParentCheckboxes(body) {
   if (!body) return body;
   const lines = body.split('\n');
+  const scanned = scanChecklistLines(lines);
   const result = [];
   // Track the indentation level of the most recent checked parent (if any).
   // null means we are not inside a cascading region.
   let parentIndent = null;
-  // Track whether we are inside a fenced code block (``` or ~~~).
-  let inCodeBlock = false;
-  // Track whether we are inside an acceptance criteria section.
-  // When true, cascade is suppressed — each criterion must be independently checked.
-  let inAcceptanceSection = false;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
 
-    // Detect code fence boundaries — reset cascade and skip contents.
-    if (/^\s*(`{3,}|~{3,})/.test(line)) {
-      inCodeBlock = !inCodeBlock;
+    // Fenced code, section headings, and acceptance criteria are never cascaded
+    // onto, and a checked parent never reaches past them.
+    if (scanned[i].fenced || scanned[i].acceptance || /^#{1,6}\s/.test(scanned[i].visible)) {
       parentIndent = null;
-      result.push(line);
-      continue;
-    }
-    if (inCodeBlock) {
-      result.push(line);
-      continue;
-    }
-
-    // Detect section boundaries from headings
-    if (/^#{1,6}\s/.test(line)) {
-      parentIndent = null;
-      if (isAcceptanceHeading(line)) {
-        inAcceptanceSection = true;
-      } else {
-        // Any other heading exits the acceptance section
-        inAcceptanceSection = false;
-      }
       result.push(line);
       continue;
     }
@@ -1688,12 +1731,6 @@ function cascadeParentCheckboxes(body) {
       if (/^\s*$/.test(line)) {
         parentIndent = null;
       }
-      result.push(line);
-      continue;
-    }
-
-    // Inside acceptance criteria — never cascade, preserve all checkboxes as-is
-    if (inAcceptanceSection) {
       result.push(line);
       continue;
     }
@@ -7494,8 +7531,28 @@ async function autoReconcileTasks({ github: rawGithub, context, prNumber, baseSh
     };
   }
 
-  // Update PR body to check off matched tasks
-  let updatedBody = pr.body;
+  // Re-read the body, bypassing the cache: analysis awaits API calls, and writing the
+  // body read before it would erase any edit made meanwhile. GitHub has no conditional
+  // PR update, so no await may be added between this read and the write below.
+  let updatedBody;
+  try {
+    const { data: livePr } = await github.rest.pulls.get({
+      owner: context.repo.owner,
+      repo: context.repo.repo,
+      pull_number: prNumber,
+    });
+    updatedBody = String(livePr.body || '');
+  } catch (error) {
+    log(`Failed to re-read PR before update: ${error.message}`);
+    return {
+      updated: false,
+      tasksChecked: 0,
+      details: `Failed to re-read PR before update: ${error.message}`,
+      sources,
+    };
+  }
+
+  // Check off matched tasks in the live body
   let checkedCount = 0;
   let llmTasksChecked = 0;
 
@@ -7506,60 +7563,14 @@ async function autoReconcileTasks({ github: rawGithub, context, prNumber, baseSh
     // acceptance section or code fence: a prefix match checked `Add x without regressions` for
     // `Add x` (#2117).
     const pattern = new RegExp(`^(\\s*(?:[-*+]|\\d+[.)])\\s*)\\[\\s*\\](\\s*${escaped}\\s*)$`, 'i');
-    let codeFence = null;
-    let inHtmlComment = false;
-    let acceptanceLevel = null;
     let replaced = false;
     const lines = updatedBody.split('\n');
+    const scanned = scanChecklistLines(lines);
     for (let index = 0; index < lines.length; index++) {
+      const { fenced, heading, acceptance, visible } = scanned[index];
+      if (fenced || heading || acceptance) continue;
       const line = lines[index].replace(/\r$/, '');
-      if (codeFence === null) {
-        // Fence markers inside an open HTML comment are not fences (issue_scope_parser.js).
-        const fenceMatch = !inHtmlComment && line.match(/^\s*(`{3,}|~{3,})(.*)$/);
-        if (fenceMatch) {
-          if (!(fenceMatch[1][0] === '`' && fenceMatch[2].includes('`'))) {
-            codeFence = { char: fenceMatch[1][0], length: fenceMatch[1].length };
-          }
-          continue;
-        }
-      } else {
-        const closeMatch = line.match(/^\s*(`{3,}|~{3,})\s*$/);
-        if (closeMatch && closeMatch[1][0] === codeFence.char && closeMatch[1].length >= codeFence.length) {
-          codeFence = null;
-        }
-        continue;
-      }
-      // Drop <!-- ... --> spans (which may span lines) so commented headings and checkboxes are inert.
-      let visibleLine = '';
-      let offset = 0;
-      while (offset < line.length) {
-        if (inHtmlComment) {
-          const end = line.indexOf('-->', offset);
-          if (end < 0) break;
-          inHtmlComment = false;
-          offset = end + 3;
-        } else {
-          const start = line.indexOf('<!--', offset);
-          if (start < 0) {
-            visibleLine += line.slice(offset);
-            break;
-          }
-          visibleLine += line.slice(offset, start);
-          inHtmlComment = true;
-          offset = start + 4;
-        }
-      }
-      const heading = parseReconcileHeading(visibleLine);
-      if (heading !== null) {
-        if (isAcceptanceHeading(visibleLine)) {
-          acceptanceLevel = acceptanceLevel === null ? heading.level : Math.min(acceptanceLevel, heading.level);
-        } else if (acceptanceLevel !== null && heading.level <= acceptanceLevel) {
-          acceptanceLevel = null;
-        }
-        continue;
-      }
-      if (acceptanceLevel !== null) continue;
-      const visibleMatch = visibleLine.match(pattern);
+      const visibleMatch = visible.match(pattern);
       // Rewrite only when the visible checkbox sits at the same offset in the original line.
       if (!visibleMatch || !line.startsWith(`${visibleMatch[1]}[`)) continue;
       const cr = lines[index].endsWith('\r') ? '\r' : '';
