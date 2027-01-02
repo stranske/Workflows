@@ -22,6 +22,7 @@ const REPLY_MARKER = '<!-- sync-source-finding:v1 -->';
 const MAX_QUOTE = 1500;
 const MAX_BODY = 55000;
 const SHA = /^[0-9a-f]{40}$/;
+const REPO_RE = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/;
 
 const pathMarker = (path) =>
   `<!-- sync-source-findings:v1 path=${crypto.createHash('sha256').update(path).digest('hex').slice(0, 16)} -->`;
@@ -36,19 +37,102 @@ function isSafeRelativePath(value) {
 function parseYamlScalar(raw) {
   const trimmed = String(raw || '').trim();
   if (!trimmed || trimmed.startsWith('#')) return '';
-  if ((trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2)
-    || (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)) {
-    return trimmed.slice(1, -1);
-  }
+  const doubleQuoted = trimmed.match(/^"((?:[^"\\]|\\.)*)"(?:\s+#.*)?$/);
+  if (doubleQuoted) return doubleQuoted[1].replace(/\\(["\\])/g, '$1');
+  const singleQuoted = trimmed.match(/^'((?:[^']|'')*)'(?:\s+#.*)?$/);
+  if (singleQuoted) return singleQuoted[1].replace(/''/g, "'");
   return trimmed.replace(/\s+#.*$/, '').trim();
 }
 
+function unwrapDelimited(raw, open, close) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed.startsWith(open)) return null;
+  let quoteChar = '';
+  let depth = 0;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (quoteChar) {
+      if (quoteChar === '"' && ch === '\\' && i + 1 < trimmed.length) { i += 1; continue; }
+      if (quoteChar === "'" && ch === "'" && trimmed[i + 1] === "'") { i += 1; continue; }
+      if (ch === quoteChar) quoteChar = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quoteChar = ch; continue; }
+    if (ch === open) { depth += 1; continue; }
+    if (ch === close) {
+      depth -= 1;
+      if (depth === 0) {
+        const rest = trimmed.slice(i + 1).trim();
+        if (rest && !rest.startsWith('#')) return null;
+        return trimmed.slice(1, i);
+      }
+    }
+  }
+  return null;
+}
+
+function splitTopLevelCommas(text) {
+  const items = [];
+  let current = '';
+  let quoteChar = '';
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quoteChar) {
+      current += ch;
+      if (quoteChar === '"' && ch === '\\' && i + 1 < text.length) {
+        i += 1;
+        current += text[i];
+      } else if (quoteChar === "'" && ch === "'" && text[i + 1] === "'") {
+        i += 1;
+        current += text[i];
+      } else if (ch === quoteChar) {
+        quoteChar = '';
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quoteChar = ch; current += ch; continue; }
+    if (ch === '{') { braceDepth += 1; current += ch; continue; }
+    if (ch === '}') { braceDepth -= 1; current += ch; continue; }
+    if (ch === '[') { bracketDepth += 1; current += ch; continue; }
+    if (ch === ']') { bracketDepth -= 1; current += ch; continue; }
+    if (ch === ',' && braceDepth === 0 && bracketDepth === 0) {
+      items.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (quoteChar || braceDepth !== 0 || bracketDepth !== 0) return null;
+  if (current.trim()) items.push(current.trim());
+  return items;
+}
+
 function parseFlowList(raw) {
-  const match = String(raw || '').trim().match(/^\[(.*)\]\s*(?:#.*)?$/);
-  if (!match) return null;
-  const inner = match[1].trim();
-  if (!inner) return [];
-  return inner.split(',').map((item) => parseYamlScalar(item)).filter(Boolean);
+  const inner = unwrapDelimited(raw, '[', ']');
+  if (inner === null) return null;
+  if (!inner.trim()) return [];
+  return splitTopLevelCommas(inner);
+}
+
+function parseRepoName(raw) {
+  const repo = parseYamlScalar(raw).toLowerCase();
+  return REPO_RE.test(repo) ? repo : '';
+}
+
+function parseSkipRepoItem(raw) {
+  const inner = unwrapDelimited(raw, '{', '}');
+  if (inner !== null) {
+    const parts = splitTopLevelCommas(inner);
+    if (!parts) return '';
+    for (const part of parts) {
+      const kv = part.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$/);
+      if (kv && kv[1] === 'repo') return parseRepoName(kv[2]);
+    }
+    return '';
+  }
+  return parseRepoName(raw);
 }
 
 const isBlockScalar = (raw) => /^[|>][+-]?\d*(?:\s+#.*)?$/.test(String(raw || '').trim());
@@ -60,14 +144,18 @@ function parseDeliveryManifest(yamlText) {
   let current = null;
   let listField = '';
   let listIndent = -1;
+  let skipItemNeedsRepo = false;
   let blockScalarIndent = -1;
 
   const flush = () => {
     if (!current) return;
     const item = current;
+    if (skipItemNeedsRepo) item.invalid = true;
     current = null;
     listField = '';
     listIndent = -1;
+    skipItemNeedsRepo = false;
+    if (item.invalid) return;
     if (!COPY_SYNCED_SECTIONS.has(item.section)) return;
     if (item.delivery && item.delivery !== 'copy') return;
     if (item.syncMode && !ALLOWED_SYNC_MODES.has(item.syncMode)) return;
@@ -98,25 +186,43 @@ function parseDeliveryManifest(yamlText) {
     if (key === 'source_tree') { current.sourceTree = parseYamlScalar(rawValue); return; }
     if (key === 'delivery') { current.delivery = parseYamlScalar(rawValue); return; }
     if (key === 'sync_mode') { current.syncMode = parseYamlScalar(rawValue); return; }
-    if (key === 'is_directory') { current.isDirectory = parseYamlScalar(rawValue).toLowerCase() === 'true'; return; }
+    if (key === 'is_directory') {
+      const val = parseYamlScalar(rawValue).toLowerCase();
+      if (val === 'true') current.isDirectory = true;
+      else if (val === 'false') current.isDirectory = false;
+      else current.invalid = true;
+      return;
+    }
     if (key === 'include_repos') {
       current.includeRepos = new Set();
       const flow = parseFlowList(rawValue);
-      if (flow) {
-        for (const repo of flow) current.includeRepos.add(repo.toLowerCase());
+      if (flow !== null) {
+        for (const item of flow) {
+          const repo = parseRepoName(item);
+          if (repo) current.includeRepos.add(repo);
+          else current.invalid = true;
+        }
       } else if (!parseYamlScalar(rawValue)) {
         listField = 'include_repos';
         listIndent = fieldIndent;
+      } else {
+        current.invalid = true;
       }
       return;
     }
     if (key === 'skip_repos') {
       const flow = parseFlowList(rawValue);
-      if (flow) {
-        for (const repo of flow) current.skipRepos.add(repo.toLowerCase());
+      if (flow !== null) {
+        for (const item of flow) {
+          const repo = parseSkipRepoItem(item);
+          if (repo) current.skipRepos.add(repo);
+          else current.invalid = true;
+        }
       } else if (!parseYamlScalar(rawValue)) {
         listField = 'skip_repos';
         listIndent = fieldIndent;
+      } else {
+        current.invalid = true;
       }
     }
   };
@@ -140,27 +246,44 @@ function parseDeliveryManifest(yamlText) {
       continue;
     }
     if (!COPY_SYNCED_SECTIONS.has(section)) continue;
-    if (listField && indent <= listIndent) {
+    if (listField && (indent < listIndent || (indent === listIndent && !trimmed.startsWith('- ') && trimmed !== '-'))) {
+      if (skipItemNeedsRepo && current) current.invalid = true;
+      skipItemNeedsRepo = false;
       listField = '';
       listIndent = -1;
     }
     if (listField && current) {
       if (trimmed.startsWith('- ') || trimmed === '-') {
+        if (skipItemNeedsRepo) {
+          current.invalid = true;
+          skipItemNeedsRepo = false;
+        }
         const afterDash = trimmed.slice(1).trim();
         if (listField === 'include_repos') {
-          const repo = parseYamlScalar(afterDash).toLowerCase();
+          const repo = parseRepoName(afterDash);
           if (repo) current.includeRepos.add(repo);
+          else current.invalid = true;
+        } else if (!afterDash) {
+          skipItemNeedsRepo = true;
+        } else if (afterDash.startsWith('{')) {
+          const repo = parseSkipRepoItem(afterDash);
+          if (repo) current.skipRepos.add(repo);
+          else current.invalid = true;
         } else {
           const kv = afterDash.match(/^([A-Za-z_][A-Za-z0-9_]*):(?:\s*(.*))?$/);
           if (kv) {
-            if (isBlockScalar(kv[2])) blockScalarIndent = indent + 2;
-            else if (kv[1] === 'repo') {
-              const repo = parseYamlScalar(kv[2]).toLowerCase();
+            if (isBlockScalar(kv[2])) blockScalarIndent = indent + trimmed.indexOf(afterDash);
+            if (kv[1] === 'repo') {
+              const repo = parseRepoName(kv[2]);
               if (repo) current.skipRepos.add(repo);
+              else current.invalid = true;
+            } else {
+              skipItemNeedsRepo = true;
             }
           } else {
-            const repo = parseYamlScalar(afterDash).toLowerCase();
+            const repo = parseRepoName(afterDash);
             if (repo) current.skipRepos.add(repo);
+            else current.invalid = true;
           }
         }
       } else if (listField === 'skip_repos') {
@@ -168,27 +291,42 @@ function parseDeliveryManifest(yamlText) {
         if (kv) {
           if (isBlockScalar(kv[2])) blockScalarIndent = indent;
           else if (kv[1] === 'repo') {
-            const repo = parseYamlScalar(kv[2]).toLowerCase();
+            const repo = parseRepoName(kv[2]);
             if (repo) current.skipRepos.add(repo);
+            else current.invalid = true;
+            skipItemNeedsRepo = false;
           }
         }
       }
       continue;
     }
-    if (trimmed.startsWith('- ') && (entryIndent < 0 || indent <= entryIndent)) {
+    if ((trimmed.startsWith('- ') || trimmed === '-') && (entryIndent < 0 || indent <= entryIndent)) {
       flush();
       entryIndent = indent;
       current = {
         section, source: '', target: '', sourceTree: '', isDirectory: false,
         delivery: '', syncMode: '', includeRepos: null, skipRepos: new Set(),
+        propIndent: -1, invalid: false,
       };
-      const kv = trimmed.slice(2).trim().match(/^([A-Za-z_][A-Za-z0-9_]*):(?:\s*(.*))?$/);
-      if (kv) applyField(kv[1], kv[2] ?? '', indent + 2);
+      if (trimmed.startsWith('- ')) {
+        const rest = trimmed.slice(2);
+        const leadingSpaces = rest.match(/^ */)[0].length;
+        const propText = rest.slice(leadingSpaces);
+        if (propText && !propText.startsWith('#')) {
+          current.propIndent = indent + 2 + leadingSpaces;
+          const kv = propText.match(/^([A-Za-z_][A-Za-z0-9_]*):(?:\s*(.*))?$/);
+          if (kv) applyField(kv[1], kv[2] ?? '', current.propIndent);
+          else current.invalid = true;
+        }
+      }
       continue;
     }
     if (current && indent > entryIndent) {
-      const kv = trimmed.match(/^([A-Za-z_][A-Za-z0-9_]*):(?:\s*(.*))?$/);
-      if (kv) applyField(kv[1], kv[2] ?? '', indent);
+      if (current.propIndent < 0) current.propIndent = indent;
+      if (indent === current.propIndent) {
+        const kv = trimmed.match(/^([A-Za-z_][A-Za-z0-9_]*):(?:\s*(.*))?$/);
+        if (kv) applyField(kv[1], kv[2] ?? '', indent);
+      }
     }
   }
   flush();
@@ -208,8 +346,9 @@ function resolveDeliveredSource(targetPath, receiver, manifest) {
   if (!isSafeRelativePath(cleanPath)) return null;
   const exactMatches = manifest.filter((entry) => !entry.isDirectory && entry.target === cleanPath);
   if (exactMatches.length > 0) {
-    const matched = exactMatches.find((entry) => isEligibleForReceiver(entry, receiver));
-    if (!matched) return null;
+    const eligible = exactMatches.filter((entry) => isEligibleForReceiver(entry, receiver));
+    if (eligible.length !== 1) return null;
+    const matched = eligible[0];
     return {
       entry: matched,
       sourcePath: matched.sourceTree === 'template'
@@ -229,8 +368,9 @@ function resolveDeliveredSource(targetPath, receiver, manifest) {
     }
   }
   if (!bestMatches.length) return null;
-  const matched = bestMatches.find((entry) => isEligibleForReceiver(entry, receiver));
-  if (!matched) return null;
+  const eligible = bestMatches.filter((entry) => isEligibleForReceiver(entry, receiver));
+  if (eligible.length !== 1) return null;
+  const matched = eligible[0];
   const relativePath = cleanPath.slice(matched.target.length + 1);
   if (!isSafeRelativePath(relativePath)) return null;
   const resolvedSource = `${matched.source}/${relativePath}`;
@@ -321,7 +461,7 @@ async function fileSourceFindings({ github, core, source, receivers, reviewerLog
     const { data: span } = await withRetry((client) => client.rest.repos.compareCommitsWithBasehead({
       owner, repo, basehead: `${ref}...main`, per_page: 1 }));
     let state = null;
-    if (['ahead', 'identical'].includes(span.status)) {
+    if (['ahead', 'identical'].includes(span.status) && !(Number(span.behind_by) > 0)) {
       const { data } = await withRetry((client) => client.rest.git.getTree({ owner, repo, tree_sha: ref, recursive: 'true' }));
       if (data.truncated === false) {
         const files = new Map();
@@ -353,11 +493,11 @@ async function fileSourceFindings({ github, core, source, receivers, reviewerLog
       }`,
       { owner: itemOwner, repo: itemRepo, pr: item.pr, thread: item.thread }));
     const pr = repository?.pullRequest;
-    if (repository?.isPrivate !== false || !pr || pr.state !== 'OPEN' || pr.isCrossRepository
+    if (repository?.isPrivate !== false || !pr || pr.state !== 'OPEN' || pr.isCrossRepository !== false
       || String(pr.headRefOid || '').toLowerCase() !== item.head || pr.headRefName !== item.branch) {
       return 'pull request changed meanwhile';
     }
-    if (!node || node.isResolved || node.isOutdated || node.path !== item.path) {
+    if (!node || node.isResolved !== false || node.isOutdated !== false || node.path !== item.path) {
       return 'thread changed meanwhile';
     }
     if (!onlyReviewer(node.comments)) return 'answered meanwhile';

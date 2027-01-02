@@ -455,4 +455,61 @@ test('a PR closed or thread outdated meanwhile keeps the thread unresolved', asy
   const outdated = setup({ prs: [delivery([thread()])], laterOutdated: true });
   const r2 = await outdated.run();
   assert.deepEqual([r2.filed, r2.left, outdated.calls.resolved], [0, { 'thread changed meanwhile': 1 }, []]);
+
+  const privatized = setup({ prs: [delivery([thread()])], laterPrivate: true });
+  const r3 = await privatized.run();
+  assert.deepEqual([r3.filed, r3.left, privatized.calls.resolved], [0, { 'pull request changed meanwhile': 1 }, []]);
+
+  const wrongBranch = setup({ prs: [delivery([thread()])], laterBranch: 'other-branch' });
+  const r4 = await wrongBranch.run();
+  assert.deepEqual([r4.filed, r4.left, wrongBranch.calls.resolved], [0, { 'pull request changed meanwhile': 1 }, []]);
+});
+
+test('manifest parser handles zero-indent sequences, flow mappings, quoted comments, and fails closed on malformed or ambiguous entries', () => {
+  const yaml = `version: 1
+docs:
+  - source: "AGENTS.md" # inline comment
+    skip_repos:
+    - repo: "o/skipped-zero-indent" # inline comment
+      reason: >-
+        custom AGENTS.md
+    - {repo: "o/skipped-flow", reason: "see #123, kept"}
+    target: 'AGENTS.md' # single quoted comment
+  - source: docs/flow.md
+    skip_repos: [{repo: "o/flow-list", reason: "a, b #42"}, "o/flow-plain"] # trailing
+  - source: docs/malformed-skip.md
+    skip_repos: o/r
+  - source: docs/missing-repo-key.md
+    skip_repos:
+      - reason: missing repo key
+  - source: docs/nested-bleed.md
+    metadata:
+      target: .gitignore
+      source: .gitignore
+  - source: docs/dup-a.md
+    target: docs/dup.md
+  - source: docs/dup-b.md
+    target: docs/dup.md
+`;
+  const entries = parseDeliveryManifest(yaml);
+  assert.equal(resolveDeliveredSource('AGENTS.md', 'o/skipped-zero-indent', entries), null);
+  assert.equal(resolveDeliveredSource('AGENTS.md', 'o/skipped-flow', entries), null);
+  assert.equal(
+    resolveDeliveredSource('AGENTS.md', 'o/allowed', entries)?.sourcePath,
+    'templates/consumer-repo/AGENTS.md',
+  );
+  assert.equal(resolveDeliveredSource('docs/flow.md', 'o/flow-list', entries), null);
+  assert.equal(resolveDeliveredSource('docs/flow.md', 'o/flow-plain', entries), null);
+  assert.equal(
+    resolveDeliveredSource('docs/flow.md', 'o/allowed', entries)?.sourcePath,
+    'templates/consumer-repo/docs/flow.md',
+  );
+  assert.equal(resolveDeliveredSource('docs/malformed-skip.md', 'o/allowed', entries), null);
+  assert.equal(resolveDeliveredSource('docs/missing-repo-key.md', 'o/allowed', entries), null);
+  assert.equal(resolveDeliveredSource('.gitignore', 'o/allowed', entries), null);
+  assert.equal(
+    resolveDeliveredSource('docs/nested-bleed.md', 'o/allowed', entries)?.sourcePath,
+    'templates/consumer-repo/docs/nested-bleed.md',
+  );
+  assert.equal(resolveDeliveredSource('docs/dup.md', 'o/allowed', entries), null);
 });
