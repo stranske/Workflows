@@ -52,6 +52,7 @@ function setup({
   laterResolved = false,
   laterOutdated = false,
   laterPrivate = null,
+  laterBody = null,
   onCreateIssue = null,
 }) {
   const calls = { created: [], updated: [], replies: [], resolved: [], warnings: [], info: [] };
@@ -85,6 +86,7 @@ function setup({
               headRefOid: currentHead,
               headRefName: laterBranch,
               isCrossRepository: pr.isCrossRepository,
+              body: laterBody === null ? pr.body : laterBody,
             },
           },
           node: {
@@ -512,4 +514,62 @@ docs:
     'templates/consumer-repo/docs/nested-bleed.md',
   );
   assert.equal(resolveDeliveredSource('docs/dup.md', 'o/allowed', entries), null);
+});
+
+test('manifest parser fails closed on unsupported versions, malformed exact overrides over directories, duplicate targets with skip_repos, malformed include_repos, and symlinks', async () => {
+  assert.deepEqual(parseDeliveryManifest('version: 2\nscripts:\n  - source: scripts/tool.py\n'), []);
+  assert.deepEqual(parseDeliveryManifest('scripts:\n  - source: scripts/tool.py\n'), []);
+
+  const yaml = `version: 1
+scripts:
+  - source: scripts/runner_lib/
+    is_directory: true
+  - source: scripts/runner_lib/special.py
+    skip_repos: o/r
+  - source: scripts/bad-dir/
+    is_directory: false
+  - source: scripts/bad-include.py
+    include_repos:
+      - o/allowed
+      repo: o/allowed
+docs:
+  - source: docs/dup-a.md
+    target: docs/dup-skip.md
+    skip_repos:
+      - repo: o/r
+  - source: docs/dup-b.md
+    target: docs/dup-skip.md
+`;
+  const entries = parseDeliveryManifest(yaml);
+  assert.equal(
+    resolveDeliveredSource('scripts/runner_lib/normal.py', 'o/r', entries)?.sourcePath,
+    'scripts/runner_lib/normal.py',
+  );
+  // Malformed exact entry must block fallback to the parent directory entry.
+  assert.equal(resolveDeliveredSource('scripts/runner_lib/special.py', 'o/r', entries), null);
+  assert.equal(resolveDeliveredSource('scripts/bad-dir/a.py', 'o/r', entries), null);
+  assert.equal(resolveDeliveredSource('scripts/bad-include.py', 'o/allowed', entries), null);
+  // Duplicate effective target fails closed even when one duplicate skips the receiver.
+  assert.equal(resolveDeliveredSource('docs/dup-skip.md', 'o/r', entries), null);
+
+  // Symlink blobs (mode 120000) in the Workflows tree never qualify as regular synced files.
+  const symlinkRun = setup({
+    prs: [delivery([thread()])],
+    tree: [
+      { type: 'blob', mode: '100644', sha: 'manifest-sha', path: '.github/sync-manifest.yml' },
+      { type: 'blob', mode: '120000', sha: 'same', path: PATH },
+    ],
+  });
+  const symlinkReport = await symlinkRun.run();
+  assert.deepEqual([symlinkReport.filed, wrote(symlinkRun.calls)], [0, 0]);
+  assert.deepEqual(symlinkReport.left, { 'file not delivered from source': 1 });
+
+  // Delivery body source_sha changing between read and recheck keeps the thread blocking.
+  const bodyChanged = setup({
+    prs: [delivery([thread()])],
+    laterBody: `x\n<!-- workflows-consumer-sync:v1 {"source_sha":"${'d'.repeat(40)}"} -->\n`,
+  });
+  const bodyReport = await bodyChanged.run();
+  assert.deepEqual([bodyReport.filed, bodyReport.left, bodyChanged.calls.resolved],
+    [0, { 'pull request changed meanwhile': 1 }, []]);
 });

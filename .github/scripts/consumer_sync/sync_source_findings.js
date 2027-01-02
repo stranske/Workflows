@@ -139,6 +139,7 @@ const isBlockScalar = (raw) => /^[|>][+-]?\d*(?:\s+#.*)?$/.test(String(raw || ''
 
 function parseDeliveryManifest(yamlText) {
   const entries = [];
+  let manifestVersion = '';
   let section = '';
   let entryIndent = -1;
   let current = null;
@@ -155,19 +156,35 @@ function parseDeliveryManifest(yamlText) {
     listField = '';
     listIndent = -1;
     skipItemNeedsRepo = false;
-    if (item.invalid) return;
     if (!COPY_SYNCED_SECTIONS.has(item.section)) return;
-    if (item.delivery && item.delivery !== 'copy') return;
-    if (item.syncMode && !ALLOWED_SYNC_MODES.has(item.syncMode)) return;
-    const sourceTree = item.sourceTree || (ROOT_SOURCE_SECTIONS.has(item.section) ? 'root' : 'template');
-    if (!ALLOWED_SOURCE_TREES.has(sourceTree)) return;
     const rawSource = String(item.source || '');
     const rawTarget = String(item.target || rawSource);
-    const isDirectory = item.isDirectory === true || rawSource.endsWith('/') || rawTarget.endsWith('/');
+    const hasTrailingSlash = rawSource.endsWith('/') || rawTarget.endsWith('/');
+    if (item.isDirectory === false && hasTrailingSlash) item.invalid = true;
+    const isDirectory = item.isDirectory === true || hasTrailingSlash;
     const source = isDirectory ? rawSource.replace(/\/+$/, '') : rawSource;
     const target = isDirectory ? rawTarget.replace(/\/+$/, '') : rawTarget;
+    if (item.delivery && item.delivery !== 'copy') item.invalid = true;
+    if (item.syncMode && !ALLOWED_SYNC_MODES.has(item.syncMode)) item.invalid = true;
+    const sourceTree = item.sourceTree || (ROOT_SOURCE_SECTIONS.has(item.section) ? 'root' : 'template');
+    if (!ALLOWED_SOURCE_TREES.has(sourceTree)) item.invalid = true;
+    if (item.includeRepos !== null && item.includeRepos.size === 0) item.invalid = true;
+    if (item.invalid) {
+      if (isSafeRelativePath(target)) {
+        entries.push({
+          section: item.section,
+          source,
+          target,
+          sourceTree,
+          isDirectory,
+          includeRepos: item.includeRepos,
+          skipRepos: item.skipRepos,
+          invalid: true,
+        });
+      }
+      return;
+    }
     if (!isSafeRelativePath(source) || !isSafeRelativePath(target)) return;
-    if (item.includeRepos !== null && item.includeRepos.size === 0) return;
     entries.push({
       section: item.section,
       source,
@@ -241,6 +258,7 @@ function parseDeliveryManifest(yamlText) {
         flush();
         section = sectionMatch[1];
         entryIndent = -1;
+        if (section === 'version') manifestVersion = parseYamlScalar(sectionMatch[2]);
         if (isBlockScalar(sectionMatch[2])) blockScalarIndent = 0;
       }
       continue;
@@ -297,6 +315,8 @@ function parseDeliveryManifest(yamlText) {
             skipItemNeedsRepo = false;
           }
         }
+      } else if (listField === 'include_repos') {
+        current.invalid = true;
       }
       continue;
     }
@@ -304,7 +324,7 @@ function parseDeliveryManifest(yamlText) {
       flush();
       entryIndent = indent;
       current = {
-        section, source: '', target: '', sourceTree: '', isDirectory: false,
+        section, source: '', target: '', sourceTree: '', isDirectory: null,
         delivery: '', syncMode: '', includeRepos: null, skipRepos: new Set(),
         propIndent: -1, invalid: false,
       };
@@ -330,6 +350,7 @@ function parseDeliveryManifest(yamlText) {
     }
   }
   flush();
+  if (manifestVersion !== '1') return [];
   return entries;
 }
 
@@ -346,9 +367,9 @@ function resolveDeliveredSource(targetPath, receiver, manifest) {
   if (!isSafeRelativePath(cleanPath)) return null;
   const exactMatches = manifest.filter((entry) => !entry.isDirectory && entry.target === cleanPath);
   if (exactMatches.length > 0) {
-    const eligible = exactMatches.filter((entry) => isEligibleForReceiver(entry, receiver));
-    if (eligible.length !== 1) return null;
-    const matched = eligible[0];
+    if (exactMatches.length !== 1) return null;
+    const matched = exactMatches[0];
+    if (matched.invalid || !isEligibleForReceiver(matched, receiver)) return null;
     return {
       entry: matched,
       sourcePath: matched.sourceTree === 'template'
@@ -367,10 +388,9 @@ function resolveDeliveredSource(targetPath, receiver, manifest) {
       bestMatches.push(entry);
     }
   }
-  if (!bestMatches.length) return null;
-  const eligible = bestMatches.filter((entry) => isEligibleForReceiver(entry, receiver));
-  if (eligible.length !== 1) return null;
-  const matched = eligible[0];
+  if (bestMatches.length !== 1) return null;
+  const matched = bestMatches[0];
+  if (matched.invalid || !isEligibleForReceiver(matched, receiver)) return null;
   const relativePath = cleanPath.slice(matched.target.length + 1);
   if (!isSafeRelativePath(relativePath)) return null;
   const resolvedSource = `${matched.source}/${relativePath}`;
@@ -466,7 +486,7 @@ async function fileSourceFindings({ github, core, source, receivers, reviewerLog
       if (data.truncated === false) {
         const files = new Map();
         for (const file of data.tree) {
-          if (file.type === 'blob') files.set(file.path, file.sha);
+          if (file.type === 'blob' && file.mode !== '120000') files.set(file.path, file.sha);
         }
         const manifestSha = files.get(MANIFEST_PATH);
         if (manifestSha) {
@@ -488,13 +508,14 @@ async function fileSourceFindings({ github, core, source, receivers, reviewerLog
     const [itemOwner, itemRepo] = item.repository.split('/');
     const { repository, node } = await withRetry((client) => client.graphql(
       `query($owner:String!,$repo:String!,$pr:Int!,$thread:ID!){
-        repository(owner:$owner,name:$repo){isPrivate pullRequest(number:$pr){state headRefOid headRefName isCrossRepository}}
+        repository(owner:$owner,name:$repo){isPrivate pullRequest(number:$pr){state headRefOid headRefName isCrossRepository body}}
         node(id:$thread){... on PullRequestReviewThread{isResolved isOutdated path ${COMMENTS}}}
       }`,
       { owner: itemOwner, repo: itemRepo, pr: item.pr, thread: item.thread }));
     const pr = repository?.pullRequest;
     if (repository?.isPrivate !== false || !pr || pr.state !== 'OPEN' || pr.isCrossRepository !== false
-      || String(pr.headRefOid || '').toLowerCase() !== item.head || pr.headRefName !== item.branch) {
+      || String(pr.headRefOid || '').toLowerCase() !== item.head || pr.headRefName !== item.branch
+      || deliverySource(pr.body) !== item.ref) {
       return 'pull request changed meanwhile';
     }
     if (!node || node.isResolved !== false || node.isOutdated !== false || node.path !== item.path) {
