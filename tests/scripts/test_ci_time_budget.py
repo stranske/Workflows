@@ -2566,9 +2566,14 @@ def test_read_limit_gives_unread_repos_the_next_turn(monkeypatch):
     assert reads == [large] * 4
 
 
-@pytest.mark.parametrize("exhaust_mode", ["wall_clock", "quota"])
+@pytest.mark.parametrize(
+    "exhaust_mode,halt_page",
+    [("wall_clock", 1), ("quota", 1), ("wall_clock", 2)],
+    ids=["wall_clock", "quota", "wall_clock_final_page"],
+)
+@pytest.mark.parametrize("previously_measured", [False, True], ids=["new", "returning"])
 def test_discovery_budget_exhaustion_rotates_starved_repos_first(
-    tmp_path, monkeypatch, exhaust_mode
+    tmp_path, monkeypatch, exhaust_mode, halt_page, previously_measured
 ):
     """If an early repo exhausts deadline or quota while paging, later repos go first next run."""
     monkeypatch.chdir(tmp_path)
@@ -2586,6 +2591,15 @@ def test_discovery_budget_exhaustion_rotates_starved_repos_first(
         "list_order": [],
         "job_reads": [],
     }
+    if previously_measured:
+        # Beta and Gamma had prior listing and measurement attempts before Alpha joined.
+        yesterday = NOW - timedelta(days=1)
+        for repo, p50 in ((beta, 6), (gamma, 8)):
+            state["report"][repo] = {
+                **budget.observation({}, metrics(p50), yesterday, repo=repo),
+                "list_attempted_at": yesterday.isoformat(),
+                "backfill_attempted_at": yesterday.isoformat(),
+            }
 
     def transport(method, url, **kwargs):
         parsed = urlsplit(url)
@@ -2611,7 +2625,7 @@ def test_discovery_budget_exhaustion_rotates_starved_repos_first(
                     )
                 page = int(query["page"][0])
                 remaining = "4500"
-                if page == 1:
+                if page == halt_page:
                     if exhaust_mode == "wall_clock":
                         clock[0] += budget.BACKFILL_WALL_CLOCK_BUDGET_SECONDS
                     else:
@@ -2652,7 +2666,8 @@ def test_discovery_budget_exhaustion_rotates_starved_repos_first(
     assert state["report"][beta]["backfill"] is None
     assert state["report"][gamma]["backfill"] is None
 
-    # Day 1: Beta and Gamma must be discovered and measured before Alpha runs again.
+    # Day 1: Earlier attempts for Beta and Gamma must not make them look like the repo
+    # that exhausted discovery. Both must be listed and measured before Alpha tries again.
     exit_day1 = invoke(1)
     assert exit_day1 == (0 if exhaust_mode == "wall_clock" else 1)
     assert state["list_order"] == [beta, gamma, alpha]

@@ -1316,14 +1316,6 @@ def _is_backfill_halt_error(message: str) -> bool:
     } or GitHub._is_rate_limit_error(RuntimeError(message))
 
 
-def _listing_budget_halted(row: dict) -> bool:
-    return (
-        row.get("backfill") is None
-        and bool(row.get("backfill_attempted_at"))
-        and _is_backfill_halt_error(str(row.get("error") or ""))
-    )
-
-
 def list_backfill(
     api: GitHub,
     repos: list[str],
@@ -1422,16 +1414,22 @@ def run(
         # Repos that halted during listing on their last attempt wait behind non-halting
         # repos with an equal or older backfill_attempted_at so a slow-paging repo cannot
         # consume the read budget before other repos get to measure.
+        stalled_listings = {
+            name for name in discovery_order if previous.get(name, {}).get("list_stalled")
+        }
+        oldest_peer_attempt = min(
+            (
+                _last_attempted_at(previous.get(name, {}))
+                for name in target_repos
+                if name not in stalled_listings
+            ),
+            default=None,
+        )
         deferred = {
             name
-            for name in discovery_order
-            if _listing_budget_halted(previous.get(name, {}))
-            and any(
-                not _listing_budget_halted(previous.get(other, {}))
-                and _last_attempted_at(previous.get(other, {}))
-                <= _last_attempted_at(previous.get(name, {}))
-                for other in discovery_order
-            )
+            for name in stalled_listings
+            if oldest_peer_attempt is not None
+            and oldest_peer_attempt <= _last_attempted_at(previous.get(name, {}))
         }
         primary = [name for name in discovery_order if name not in deferred]
         deferred_repos = [name for name in discovery_order if name in deferred]
@@ -1446,6 +1444,13 @@ def run(
                 previous_row = previous.get(repo, {})
                 previous_summaries = (previous_row or {}).get("run_summaries") or {}
                 listed = listings[repo]
+                listing_state = {}
+                if repo in list_attempted:
+                    # A skipped repo shares the current error but keeps its last listing outcome.
+                    listing_state = {
+                        "list_attempted_at": now.isoformat(),
+                        "list_stalled": repo in list_exhausted,
+                    }
                 can_measure_from_cache = (
                     not isinstance(listed, Exception)
                     and any(run["conclusion"] in MEASURED_CONCLUSIONS for run in listed)
@@ -1465,8 +1470,7 @@ def run(
                     report[repo] = observation(previous_row, None, now, repo=repo)
                     report[repo]["error"] = skip_error
                     report[repo]["backfill"] = backfill_coverage(repo, report[repo], listed)
-                    if repo in list_attempted:
-                        report[repo]["list_attempted_at"] = now.isoformat()
+                    report[repo].update(listing_state)
                     if repo in list_exhausted:
                         report[repo]["backfill_attempted_at"] = now.isoformat()
                         report[repo]["backfill_stalled"] = True
@@ -1522,8 +1526,7 @@ def run(
                         report[repo].pop("backfill_stalled", None)
                     errors.append(f"{repo}: measurement unavailable")
                 report[repo]["backfill"] = backfill_coverage(repo, report[repo], listed)
-                if repo in list_attempted:
-                    report[repo]["list_attempted_at"] = now.isoformat()
+                report[repo].update(listing_state)
                 if attempted:
                     report[repo]["backfill_attempted_at"] = now.isoformat()
                 print(
