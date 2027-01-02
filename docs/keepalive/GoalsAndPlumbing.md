@@ -222,7 +222,7 @@ Do not edit the state marker manually. Use the supported `agent:retry` or workfl
 
 ### Authority challenge ledger (v2)
 
-The dedicated `keepalive-authority-state` branch stores `.github/keepalive-authority/<PR>.json` for each PR and an immutable `.github/keepalive-authority-attempts/<sha256(owner-attempt)>.json` locator for each prepared attempt. The first challenge generation is initialized from the repository default branch by a workflow using a dedicated App token with `contents: write`; the workflow token remains read-only. The locator is created and read back before the conditional PR-ledger preparation; it binds the repository, exact attempt, PR, generation, receipt ID, claim digest, provider and head. A conflicting locator denies preparation, and a released attempt cannot prepare again; a new originating attempt is required. The PR ledger, not the locator, remains grant authority. Each generation records its originating PR head as well as the boundary fingerprint, canonical due/expiry times, monotonic revision, and at most one receipt naming the downstream workflow attempt and provider. Sweep signing, preparation, consumption, and confirmation all require that same head. Legacy records without an originating head are readable only for fail-closed migration and cannot be signed or consumed as current authority.
+The dedicated `keepalive-authority-state` branch stores `.github/keepalive-authority/<PR>.json` for each PR and an immutable `.github/keepalive-authority-attempts/<sha256(owner-attempt)>.json` locator for each prepared attempt. The first challenge generation is initialized from the repository default branch by a workflow using a dedicated App token with `contents: write`; the workflow token remains read-only. The locator is created before the conditional PR-ledger preparation (an existing or conflicting one is read and compared) and read back before the grant; it binds the repository, exact attempt, PR, generation, receipt ID, claim digest, provider and head. A conflicting locator denies preparation, and a released attempt cannot prepare again; a new originating attempt is required. The PR ledger, not the locator, remains grant authority. Each generation records its originating PR head as well as the boundary fingerprint, canonical due/expiry times, monotonic revision, and at most one receipt naming the downstream workflow attempt and provider. Sweep signing, preparation, consumption, and confirmation all require that same head. Legacy records without an originating head are readable only for fail-closed migration and cannot be signed or consumed as current authority.
 
 Each update supplies the previous file SHA to the Contents API. The runner conditionally changes `available` to non-authorizing `prepared`, writes and rereads its attempt-bound primary reservation, then conditionally changes `prepared` to `consumed`. A definite reservation refusal may conditionally release only the same preparation before any grant exists. The runner may retry that release after a lost response only for the same head, claim, provider, owner attempt, and recorded preflight failure; the ledger retains the released receipt as idempotency evidence and rejects a replacement preparation. If preparation persisted but its response or later reservation read was lost, initialization may reap it only after expiry and exact validation of the persisted claim, immutable attempt index, current head, automation label, and absence of a hard human blocker. The conditional ledger SHA decides a race with finalization: a preparation that became consumed cannot be released. A conflicting or ambiguous preparation/consumption write grants no run; a consumed receipt is never refunded without positive evidence that its worker did not start. A confirmed receipt cannot be reopened because a hard label disappeared. Ordinary runner completions never write this ledger. Missing or malformed state fails closed, and summary comments or labels cannot restore authority. The owner attempt must have actually started a worker before receipt-backed confirmation may apply `needs-human`. A crash after consumption may leave zero executions, so the guarantee is at most one grant rather than exactly-once execution.
 
@@ -275,8 +275,8 @@ fallback.
 During migration, an expired v2 `prepared` record created before
 `prepared_claim` and the immutable attempt index existed may be released only
 after fresh open-PR, exact-head, automation-attention, and no-human-blocker
-checks. The initializer backfills and rereads an immutable index from the
-persisted receipt, rechecks the unchanged prepared ledger, and uses the
+checks. The initializer reads the immutable index, or backfills it from the
+persisted receipt (rereading it if that write fails), rechecks the unchanged prepared ledger, and uses the
 conditional ledger SHA to rotate it into a fresh available window while
 retaining the released receipt and generation lineage. A present but invalid
 modern claim, conflicting or unreadable index, unavailable PR evidence, or any
@@ -429,7 +429,8 @@ context at 300,000 characters. Standard evaluate and compare review whole file
 patches in successive requests using the named `VERIFIER_DIFF_BUDGET_TOKENS`
 budget (16,000 tokens, using the existing four-character token estimate). Each
 request retains the acceptance sources. At most `MAX_REVIEW_CHUNKS` (64) file
-requests plus one global acceptance reconciliation are planned per provider. A file exceeding one request, binary input, an unknown
+requests plus one global acceptance reconciliation are planned per provider. A text file larger than the budget is sent whole
+in its own request. Binary input, an unknown
 file inventory, or exhausted capacity remains explicitly unreviewed; no partial
 file is silently counted as reviewed. Expanded semantic verification retains its
 independent native-capacity and acceptance rules.
@@ -885,7 +886,8 @@ Deterministic gate cache receipts bind the full Tasks and Acceptance Criteria
 sections as well as extracted commands. Criterion wording changes invalidate
 prior results even when commands remain identical. PASS source closure requires
 a nonempty configured CI inventory entirely bound to the evaluated merge SHA,
-with no query errors and only successful or explicitly optional skipped results.
+with no query errors and every result successful; a skipped result, even an
+optional one, refuses closure.
 Belt task completion requires named artifacts among substantive changed paths
 of the cited commit; existing unchanged artifacts cannot establish completion.
 

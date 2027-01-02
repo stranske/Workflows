@@ -220,8 +220,8 @@ leave the evidence in the run summary with a warning, and a failed source-issue
 comment only warns. `pr_number` is required and must be a positive integer; the
 run fails before Cursor executes otherwise. Before Cursor starts, the persisted
 credentials of both checkouts are removed (authenticated pre-run fetches still
-work, and pushes use their explicit-token URLs). The state lookup retries
-transient errors three times; an exhausted lookup fails the step and withholds
+work, and pushes use their explicit-token URLs). The state lookup makes
+up to three attempts on transient errors; an exhausted lookup fails the step and withholds
 push permission. Every blocked delivery uploads
 `cursor-blocked-delivery-<run_id>-<attempt>` with a bundle of unpushed commits,
 staged and unstaged patches, an untracked-file archive and a receipt; the source

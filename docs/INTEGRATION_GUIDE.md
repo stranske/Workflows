@@ -485,19 +485,23 @@ generates these working files. The workflow uses PR-specific filenames (e.g.,
 - Commit messages (change descriptions)
 
 Post-merge verification loads a bounded evidence record from the selected PR.
-It inspects only that PR's comments and workflow runs explicitly referenced by
-the PR body, linked issue bodies, or those bounded comments. Comment count and
+It inspects that PR's comments, explicitly selected source-issue comments, and
+workflow runs referenced by the PR body, linked issue bodies, or those bounded
+comments. When those references do not supply a complete explicit set, it also
+looks up runs for the PR's head and merge commits. Comment count and
 rendered characters, referenced runs, artifact count and archive size, text
 entries, and rendered artifact characters all have finite limits. The context
-reports each source as `present`, `absent`, or `unavailable`: a complete empty
-lookup is `absent`, while API failure, unreadable content, or any limit that
-prevents complete inspection is `unavailable`. An unavailable source can never
+reports each source as `present`, `absent`, `omitted`, or `unavailable`: a
+complete empty lookup is `absent`. API failure, unreadable content, or a limit
+that prevents complete inspection is `unavailable` when the source is required,
+and `omitted` when comments or artifacts are optional. An unavailable source can never
 be used to claim that a required transcript is absent or to justify PASS for an
 otherwise unverifiable required deliverable. Artifact archives are read without
 extracting paths into the checkout, and only allowlisted text entry types are
 included as untrusted evidence rather than instructions. Directory records are
 harmless archive structure, but any non-directory payload entry excluded by the
-allowlist makes the artifact evidence unavailable even if other text was read.
+allowlist makes the artifact evidence incomplete even if other text was read:
+`unavailable` when artifacts are required, `omitted` when they are optional.
 Evaluate/compare accept only a complete Git patch as code: a diff summary,
 garbled `--diff-file`, malformed quoted path, or budget-truncated patch turns
 a PASS into `UNVERIFIABLE_INPUT` (`CONCERNS` when required evidence is confirmed

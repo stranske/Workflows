@@ -207,8 +207,8 @@ Closing an issue always runs the format guard,
 for its label cleanup only.
 
 The shared issue bridge (`reusable-agents-issue-bridge.yml`), which creates the branch and the pull request,
-looks at the author alone (the first two rules). A label on someone else's issue wakes the workflows
-above but starts no agent; the run summary then says so. To start one, run the intake workflow by hand with
+looks at the author alone (the first two rules). A label on someone else's issue can wake the
+workflows that react to it but starts no agent; when intake runs, the bridge's run summary says so. To start one, run the intake workflow by hand with
 the issue number, which takes write access. To add an account, change the list in every
 workflow that `tests/workflows/test_issue_author_gate.py` names; the test fails while they differ.
 
@@ -376,8 +376,8 @@ Provider classification requires a quota or HTTP 429 signal. Retry timing alone
 **Effect:**
 1. Marks the PR as currently backed off due to API/runner rate limits
 2. Used with the matching concrete `agent:<name>` label to flag backoff for the current route; to hand routing to the delegation policy, add `agent:auto` alongside the concrete label (see `agent:auto`)
-3. With `agent:auto`, a persisted `completion.reason=rate_limited` bypasses stall history and cooldown in the same evaluate, selecting the next untried runner in route order whose pool is `ok` (legacy exports without capacity data treat pools as `ok`). The previous agent receives `agents:tried-<agent>`; no eligible alternative means wait until the receipt expires. Explicit agent routing stays unchanged.
-4. The loop automatically clears this marker when the latest persisted completion by any agent reports measured branch or checklist progress (`completion.reason=progressed`). Provider receipts and their associated tried labels also expire after `RATE_LIMIT_RECEIPT_TTL_HOURS` (default 6, shared by writer and reader); the hourly evaluation makes the original provider eligible again. Measured progress clears tried labels as well. GitHub API quota deferral remains unchanged.
+3. With `agent:auto`, a persisted `completion.reason=rate_limited` bypasses stall history and cooldown in the same evaluate, selecting the next untried runner in route order whose pool is `ok` or `warn` (legacy exports without capacity data treat pools as `ok`). The previous agent receives `agents:tried-<agent>`; no eligible alternative means wait until the receipt expires. Explicit agent routing stays unchanged.
+4. The loop automatically clears this marker when the latest persisted completion by any agent reports measured branch or checklist progress (`completion.reason=progressed`, or `workflow_file_refused` when the round still produced work). Provider receipts and their associated tried labels also expire after `RATE_LIMIT_RECEIPT_TTL_HOURS` (default 6, shared by writer and reader); the hourly evaluation makes the original provider eligible again. Measured progress clears tried labels as well. GitHub API quota deferral remains unchanged.
 
 **Prerequisites:**
 - Applied automatically; no manual action required
@@ -727,7 +727,7 @@ the scope of the hold and the conditions for resuming.
 
 **Prerequisites:**
 - PR must have an `agent:*` label
-- Gate workflow must have completed for the head; a fixable Gate failure dispatches a fix round
+- Gate workflow must have completed for the head, except that a merge conflict is dispatched first; a fixable Gate failure dispatches a fix round
 
 **Workflow:** `agents-keepalive-loop.yml` (Workflows) and `agents-81-gate-followups.yml` (consumers)
 
@@ -981,7 +981,7 @@ These labels are used for categorization but do not trigger workflows.
 | `agent:codex` | `agent:auto` | `agent:auto` wins: when no current agent is recorded, the available `agent:codex` label seeds initial selection; subsequent routing uses `agent_delegation_policy.js`; keep both labels
 | `agent:claude` | `agent:auto` | `agent:auto` wins: when no current agent is recorded, the available `agent:claude` label seeds initial selection; subsequent routing uses `agent_delegation_policy.js`; keep both labels
 | `agent:codex` | `agent:claude` | Invalid mixed routing: two concrete labels resolve no route, so keepalive does not dispatch; keep exactly one concrete label
-| `agent:<name>` + `agents:keepalive` | `agent:retry` | Forces keepalive retry with `force_retry=true`; the label is consumed and removed after dispatch
+| `agent:<name>` + `agents:keepalive` | `agent:retry` | Forces keepalive retry with `force_retry=true`; the label is removed when the retry run starts
 | `agent:retry` | Manual keepalive dispatch with `force_retry=true` | Same forced retry path (`agents-81-gate-followups.yml` or `agents-keepalive-loop.yml`) without relying on the label event
 | `agent:rate-limited` | Later progressed completion | Keepalive automatically removes the provider backoff marker
 | `agent:codex` | `agent:codex-invite` | Selects issue-bridge `invite` mode for `agent:codex` when `force_mode: false`; with the default forced input mode, the requested mode still wins
