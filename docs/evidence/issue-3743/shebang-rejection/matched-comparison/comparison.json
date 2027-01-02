@@ -1,8 +1,8 @@
 {
-  "baseline_nodes": 420,
-  "candidate_nodes": 428,
-  "baseline_pass": 420,
-  "candidate_pass": 428,
+  "baseline_nodes": 445,
+  "candidate_nodes": 453,
+  "baseline_pass": 445,
+  "candidate_pass": 453,
   "added_nodes": [
     [
       "tests.scripts.test_check_deliberate_break_shebang_rejection",
@@ -52,24 +52,24 @@
   "universes_identical": true,
   "universes": {
     "scripts/check_deliberate_break.py": {
-      "baseline_statements": 1054,
-      "candidate_statements": 1054,
+      "baseline_statements": 1056,
+      "candidate_statements": 1056,
       "baseline_branches": 514,
       "candidate_branches": 514,
-      "statement_universe": 1054,
-      "candidate_statement_universe": 1054,
+      "statement_universe": 1056,
+      "candidate_statement_universe": 1056,
       "branch_universe": 514,
       "candidate_branch_universe": 514,
       "statements_identical": true,
       "branches_identical": true
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "baseline_statements": 1054,
-      "candidate_statements": 1054,
+      "baseline_statements": 1056,
+      "candidate_statements": 1056,
       "baseline_branches": 514,
       "candidate_branches": 514,
-      "statement_universe": 1054,
-      "candidate_statement_universe": 1054,
+      "statement_universe": 1056,
+      "candidate_statement_universe": 1056,
       "branch_universe": 514,
       "candidate_branch_universe": 514,
       "statements_identical": true,
@@ -85,76 +85,76 @@
       "removed_lines": [],
       "added_branches": [
         [
-          1007,
-          1014
+          1009,
+          1016
         ]
       ],
       "removed_branches": []
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
       "added_lines": [
-        947,
-        948,
+        949,
         950,
-        953,
-        954,
-        960,
-        1006,
-        1007
+        952,
+        955,
+        956,
+        962,
+        1008,
+        1009
       ],
       "removed_lines": [],
       "added_branches": [
         [
-          949,
-          950
+          951,
+          952
         ],
         [
-          959,
-          960
-        ],
-        [
-          1005,
-          1006
+          961,
+          962
         ],
         [
           1007,
-          1014
+          1008
+        ],
+        [
+          1009,
+          1016
         ]
       ],
       "removed_branches": []
     }
   },
   "baseline_totals": {
-    "covered_lines": 1653,
-    "num_statements": 2108,
-    "percent_covered": 75.60586734693878,
+    "covered_lines": 1663,
+    "num_statements": 2112,
+    "percent_covered": 76.0828025477707,
     "percent_covered_display": "76",
-    "missing_lines": 455,
+    "missing_lines": 449,
     "excluded_lines": 0,
-    "percent_statements_covered": 78.41555977229602,
-    "percent_statements_covered_display": "78",
-    "num_branches": 1028,
-    "num_partial_branches": 118,
-    "covered_branches": 718,
-    "missing_branches": 310,
-    "percent_branches_covered": 69.8443579766537,
-    "percent_branches_covered_display": "70"
-  },
-  "candidate_totals": {
-    "covered_lines": 1661,
-    "num_statements": 2108,
-    "percent_covered": 76.0204081632653,
-    "percent_covered_display": "76",
-    "missing_lines": 447,
-    "excluded_lines": 0,
-    "percent_statements_covered": 78.79506641366224,
+    "percent_statements_covered": 78.7405303030303,
     "percent_statements_covered_display": "79",
     "num_branches": 1028,
-    "num_partial_branches": 115,
-    "covered_branches": 723,
-    "missing_branches": 305,
-    "percent_branches_covered": 70.3307392996109,
-    "percent_branches_covered_display": "70"
+    "num_partial_branches": 114,
+    "covered_branches": 726,
+    "missing_branches": 302,
+    "percent_branches_covered": 70.62256809338521,
+    "percent_branches_covered_display": "71"
+  },
+  "candidate_totals": {
+    "covered_lines": 1671,
+    "num_statements": 2112,
+    "percent_covered": 76.4968152866242,
+    "percent_covered_display": "76",
+    "missing_lines": 441,
+    "excluded_lines": 0,
+    "percent_statements_covered": 79.11931818181819,
+    "percent_statements_covered_display": "79",
+    "num_branches": 1028,
+    "num_partial_branches": 111,
+    "covered_branches": 731,
+    "missing_branches": 297,
+    "percent_branches_covered": 71.10894941634241,
+    "percent_branches_covered_display": "71"
   },
   "expected_added_nodes": [
     [
@@ -1859,6 +1859,11 @@
       ],
       [
         "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_check_deliberate_break_script_is_standalone_mypy_clean",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
         "test_fallback_prefers_non_test_python_implementation_over_named_test_node[root]",
         "passed"
       ],
@@ -1950,6 +1955,126 @@
       [
         "tests.scripts.test_check_deliberate_break_fallback_target_selection",
         "test_root_and_template_parse_ignore_extras_fixture_consistently",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_falls_back_to_script_outside_src[root-absolute-path]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_falls_back_to_script_outside_src[root-backslash-parent]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_falls_back_to_script_outside_src[root-no-src-reference]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_falls_back_to_script_outside_src[root-parent-path]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_falls_back_to_script_outside_src[root-prose-label]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_falls_back_to_script_outside_src[root-prose-line-reference]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_falls_back_to_script_outside_src[template-absolute-path]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_falls_back_to_script_outside_src[template-backslash-parent]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_falls_back_to_script_outside_src[template-no-src-reference]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_falls_back_to_script_outside_src[template-parent-path]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_falls_back_to_script_outside_src[template-prose-label]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_falls_back_to_script_outside_src[template-prose-line-reference]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_selects_source_path_over_yaml_fallback[root-first-source-wins]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_selects_source_path_over_yaml_fallback[root-metric-preferred]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_selects_source_path_over_yaml_fallback[root-padded-metric-preferred]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_selects_source_path_over_yaml_fallback[root-padded-python-beats-yaml]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_selects_source_path_over_yaml_fallback[root-skip-non-python-source]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_selects_source_path_over_yaml_fallback[root-skip-prose-line-reference]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_selects_source_path_over_yaml_fallback[template-first-source-wins]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_selects_source_path_over_yaml_fallback[template-metric-preferred]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_selects_source_path_over_yaml_fallback[template-padded-metric-preferred]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_selects_source_path_over_yaml_fallback[template-padded-python-beats-yaml]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_selects_source_path_over_yaml_fallback[template-skip-non-python-source]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_selects_source_path_over_yaml_fallback[template-skip-prose-line-reference]",
         "passed"
       ],
       [
@@ -3961,6 +4086,11 @@
       ],
       [
         "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_check_deliberate_break_script_is_standalone_mypy_clean",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
         "test_fallback_prefers_non_test_python_implementation_over_named_test_node[root]",
         "passed"
       ],
@@ -4052,6 +4182,126 @@
       [
         "tests.scripts.test_check_deliberate_break_fallback_target_selection",
         "test_root_and_template_parse_ignore_extras_fixture_consistently",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_falls_back_to_script_outside_src[root-absolute-path]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_falls_back_to_script_outside_src[root-backslash-parent]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_falls_back_to_script_outside_src[root-no-src-reference]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_falls_back_to_script_outside_src[root-parent-path]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_falls_back_to_script_outside_src[root-prose-label]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_falls_back_to_script_outside_src[root-prose-line-reference]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_falls_back_to_script_outside_src[template-absolute-path]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_falls_back_to_script_outside_src[template-backslash-parent]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_falls_back_to_script_outside_src[template-no-src-reference]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_falls_back_to_script_outside_src[template-parent-path]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_falls_back_to_script_outside_src[template-prose-label]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_falls_back_to_script_outside_src[template-prose-line-reference]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_selects_source_path_over_yaml_fallback[root-first-source-wins]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_selects_source_path_over_yaml_fallback[root-metric-preferred]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_selects_source_path_over_yaml_fallback[root-padded-metric-preferred]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_selects_source_path_over_yaml_fallback[root-padded-python-beats-yaml]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_selects_source_path_over_yaml_fallback[root-skip-non-python-source]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_selects_source_path_over_yaml_fallback[root-skip-prose-line-reference]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_selects_source_path_over_yaml_fallback[template-first-source-wins]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_selects_source_path_over_yaml_fallback[template-metric-preferred]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_selects_source_path_over_yaml_fallback[template-padded-metric-preferred]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_selects_source_path_over_yaml_fallback[template-padded-python-beats-yaml]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_selects_source_path_over_yaml_fallback[template-skip-non-python-source]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break_fallback_target_selection",
+        "test_text_mutation_selects_source_path_over_yaml_fallback[template-skip-prose-line-reference]",
         "passed"
       ],
       [
