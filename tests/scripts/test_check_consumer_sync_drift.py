@@ -4690,6 +4690,48 @@ def test_main_skips_git_source_lookup_when_deliveries_unreadable_or_plan_deliver
     assert check_consumer_sync_drift.main() == 0
     assert lookup_spy.call_count == 0
 
+    # A promotion to other receivers does not establish this repo's delivery date.
+    now = datetime.now(UTC).replace(microsecond=0)
+    fleet_delivery = now - timedelta(hours=140)
+    scoped_runs = {
+        "workflow_runs": [
+            {
+                "id": 3,
+                "conclusion": "success",
+                "display_title": f"Maint 68 promote auto repos=owner/a, owner/b {_PLAN}",
+                "created_at": (now - timedelta(hours=120)).isoformat(),
+            },
+            {
+                "id": 2,
+                "conclusion": "success",
+                "display_title": f"Maint 68 promote auto {_OLD_PLAN}",
+                "created_at": fleet_delivery.isoformat(),
+            },
+        ]
+    }
+    deliveries_path.write_text(
+        json.dumps(check_consumer_sync_drift.parse_maint68_promotions(scoped_runs)),
+        encoding="utf-8",
+    )
+    recent = now - timedelta(hours=12)
+    lookup_spy.return_value = {"owner/repo": (recent, entry.target)}
+
+    assert check_consumer_sync_drift.main() == 0
+    lookup_spy.assert_called_once()
+    assert lookup_spy.call_args.kwargs["last_delivered_by_repo"] == {"owner/repo": fleet_delivery}
+    report = json.loads(Path(args_delivered.report_json).read_text(encoding="utf-8"))
+    state = report["sync_remediation"]["repo_states"]["owner/repo"]
+    assert state["state"] == "pending_delivery"
+    assert state["uncovered_since"] == recent.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    args_delivered.repos = "owner/b"
+    assert check_consumer_sync_drift.main() == 1
+    lookup_spy.assert_called_once()
+    report = json.loads(Path(args_delivered.report_json).read_text(encoding="utf-8"))
+    state = report["sync_remediation"]["repo_states"]["owner/b"]
+    assert state["state"] == "untracked_drift"
+    assert state["blocking"] is True
+
 
 def test_find_oldest_undelivered_source_change_handles_pre_delivery_drift_and_untracked_files(
     tmp_path: Path,

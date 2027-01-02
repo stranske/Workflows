@@ -24,6 +24,7 @@ try:
     from scripts.list_registered_consumer_repos import extract_repos
     from scripts.sync_manifest_compiler import (
         COPY_SYNCED_SECTIONS,
+        REPO_RE,
         ROOT_SOURCE_SECTIONS,
         CompiledManifest,
         DirectorySourceInventory,
@@ -37,6 +38,7 @@ except ImportError:  # Direct run: put the root of scripts/ on sys.path.
     from list_registered_consumer_repos import extract_repos  # type: ignore[no-redef]
     from sync_manifest_compiler import (  # type: ignore[no-redef]
         COPY_SYNCED_SECTIONS,
+        REPO_RE,
         ROOT_SOURCE_SECTIONS,
         CompiledManifest,
         DirectorySourceInventory,
@@ -799,7 +801,6 @@ def build_remediation_states(
     from the last delivery.
     """
     current_time = _normalize_utc(now) if now is not None else datetime.now(UTC)
-    anchor = delivery_anchor(deliveries, current_plan_id)
     candidate_repos = candidate_repos or set()
     gaps_by_repo: dict[str, list[str]] = {repo: [] for repo in repos}
     for category, items in (
@@ -912,7 +913,7 @@ def build_remediation_states(
                 )
             states[repo] = {
                 **uncovered_state(
-                    anchor,
+                    delivery_anchor(deliveries, current_plan_id, repo=repo),
                     current_time,
                     oldest_undelivered_change_at=change_at,
                     oldest_undelivered_change_file=change_file,
@@ -985,9 +986,9 @@ def write_uncovered_clock(path: str, report: dict[str, object]) -> None:
 
 
 def delivery_anchor(
-    deliveries: list[dict[str, object]] | None, current_plan_id: str
+    deliveries: list[dict[str, object]] | None, current_plan_id: str, *, repo: str | None = None
 ) -> dict[str, object]:
-    """Read when Maint 68 (the drain) last delivered, and when it first delivered this plan.
+    """Read the delivery dates for one repo, or for fleet-wide promotions alone.
 
     ``deliveries`` is None when the history could not be read. That is kept distinct from
     a readable history with no matching run: only the second is a measurement.
@@ -998,6 +999,10 @@ def delivery_anchor(
     for item in deliveries:
         if not isinstance(item, dict):
             continue
+        if "repos" in item:
+            scope = item["repos"]
+            if repo is None or not isinstance(scope, list) or repo not in scope:
+                continue
         created = parse_github_timestamp(item.get("created_at"))
         if created is not None:
             stamps.append((str(item.get("plan_id") or ""), created))
@@ -2221,7 +2226,7 @@ def find_oldest_undelivered_changes_by_repo(
     undelivered_sources_by_repo: Mapping[str, Iterable[Path | UndeliveredSourceItem]],
     undelivered_removals_by_repo: Mapping[str, Iterable[str]],
     *,
-    last_delivered_at: datetime | None = None,
+    last_delivered_by_repo: Mapping[str, datetime | None],
     manifest_path: Path | None = None,
 ) -> dict[str, tuple[datetime, str]]:
     """Resolve the oldest undelivered source change per consumer repository."""
@@ -2233,8 +2238,7 @@ def find_oldest_undelivered_changes_by_repo(
     blob_cache: dict[tuple[Path, str], tuple[str, list[str] | None]] = {}
     results: dict[str, tuple[datetime, str]] = {}
 
-    repos = sorted(set(undelivered_sources_by_repo) | set(undelivered_removals_by_repo))
-    for repo in repos:
+    for repo, last_delivered_at in sorted(last_delivered_by_repo.items()):
         change_at, change_file = find_oldest_undelivered_source_change(
             undelivered_sources_by_repo.get(repo, ()),
             last_delivered_at=last_delivered_at,
@@ -2914,13 +2918,20 @@ def parse_maint68_promotions(payload: object) -> list[dict[str, object]]:
         if " promote " not in f" {title} ":
             continue
         match = _PLAN_ID_IN_TITLE.search(title)
-        deliveries.append(
-            {
-                "plan_id": match.group(0) if match else None,
-                "created_at": run.get("created_at"),
-                "run_id": run.get("id"),
-            }
-        )
+        delivery = {
+            "plan_id": match.group(0) if match else None,
+            "created_at": run.get("created_at"),
+            "run_id": run.get("id"),
+        }
+        # Maint 68 includes the requested receivers before the plan ID in scoped run names.
+        prefix = title[: match.start()] if match else title.partition(" source=")[0]
+        _, scoped, requested = prefix.partition(" repos=")
+        if scoped:
+            repos = [repo.strip() for repo in requested.split(",")]
+            if not all(REPO_RE.fullmatch(repo) for repo in repos):
+                continue
+            delivery["repos"] = repos
+        deliveries.append(delivery)
     return deliveries
 
 
@@ -3240,18 +3251,27 @@ def main() -> int:
                 undelivered_removals_by_repo[repo].add(removal.target)
 
     deliveries = read_deliveries(getattr(args, "deliveries_json", ""))
-    anchor = delivery_anchor(deliveries, current_plan_id)
-    if anchor.get("readable") and anchor.get("current_plan_first_delivered_at") is None:
-        raw_last_delivered = anchor.get("last_delivered_at")
-        last_delivered_at = raw_last_delivered if isinstance(raw_last_delivered, datetime) else None
-        oldest_undelivered_changes = find_oldest_undelivered_changes_by_repo(
+    last_delivered_by_repo: dict[str, datetime | None] = {}
+    if deliveries is not None:
+        for repo in repos:
+            if not (undelivered_sources_by_repo[repo] or undelivered_removals_by_repo[repo]):
+                continue
+            anchor = delivery_anchor(deliveries, current_plan_id, repo=repo)
+            if anchor.get("current_plan_first_delivered_at") is None:
+                last_delivered_at = anchor.get("last_delivered_at")
+                last_delivered_by_repo[repo] = (
+                    last_delivered_at if isinstance(last_delivered_at, datetime) else None
+                )
+    oldest_undelivered_changes = (
+        find_oldest_undelivered_changes_by_repo(
             undelivered_sources_by_repo,
             undelivered_removals_by_repo,
-            last_delivered_at=last_delivered_at,
+            last_delivered_by_repo=last_delivered_by_repo,
             manifest_path=manifest_path,
         )
-    else:
-        oldest_undelivered_changes = {}
+        if last_delivered_by_repo
+        else {}
+    )
 
     report = build_report(
         repos=repos,
