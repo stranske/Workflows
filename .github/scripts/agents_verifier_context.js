@@ -230,12 +230,13 @@ const GATE_DELIBERATE_BREAK_CONTEXT_SOURCES = Object.freeze([
 ]);
 
 const gateClassifierAnswers = new Map();
+const gateUploadClassifierAnswers = new Map();
 const evidenceClassifierAnswers = new Map();
 const EVIDENCE_CHANNELS = new Set(['overall', 'comments', 'artifacts', 'body']);
 
 // The classifiers only read their input, so the same question gets the same answer. Starting Python
 // for each repeat took 135 of the 157 seconds of this file's tests. Cache only validated answers.
-function runClassifier(cache, argv, input, isValidEntry) {
+function runClassifier(cache, argv, input, isValidEntry, booleanResult = false) {
   const key = JSON.stringify([argv, process.env.PATH, input]);
   if (cache.has(key)) return JSON.parse(cache.get(key));
 
@@ -245,8 +246,8 @@ function runClassifier(cache, argv, input, isValidEntry) {
   }).trim();
   if (!out) throw new Error('Classifier returned no output');
   const answer = JSON.parse(out);
-  if (!Array.isArray(answer) || !answer.every(isValidEntry)) {
-    throw new Error('Classifier returned an invalid result array');
+  if (booleanResult ? typeof answer !== 'boolean' : !Array.isArray(answer) || !answer.every(isValidEntry)) {
+    throw new Error('Classifier returned an invalid result');
   }
   cache.set(key, out);
   return answer;
@@ -293,7 +294,7 @@ async function gateUploadsDeliberateBreakArtifact({ github, core, owner, repo, b
       });
       if (data?.encoding !== 'base64' || typeof data.content !== 'string') return true;
       const workflow = Buffer.from(data.content, 'base64').toString('utf8');
-      const uploads = runClassifier(classifierArgv, workflow);
+      const uploads = runClassifier(gateUploadClassifierAnswers, classifierArgv, workflow, null, true);
       if (uploads === true) return true;
       if (uploads !== false) throw new Error('Unable to classify Gate artifact uploads');
     } catch (error) {
