@@ -51,7 +51,9 @@ RECOVERY_CLOSE_MARK = re.compile(r"<!-- ci-time-budget:recovery-close closed_at=
 REPORT_PATH = Path("docs/reports/ci-budget.json")
 REPORT_BRANCH = "ci-time-budget"
 SOURCE_REPO = "stranske/Workflows"
-RUN_SUMMARY_SCHEMA = "ci-budget-run-summary/v2"
+# Older caches may contain jobs fetched from a superseding attempt.
+RUN_SUMMARY_SCHEMA = "ci-budget-run-summary/v3"
+JOB_CACHE_SCHEMA = "ci-budget-jobs/v2"
 CONTENTS_METADATA_ACCEPT = "application/vnd.github.object+json"
 # Seconds one invocation may wait on throttling. Backfill reads must leave
 # CHECKPOINT_WAIT_SECONDS of it, and CHECKPOINT_QUOTA_RESERVE requests, so the
@@ -184,7 +186,9 @@ def run_summary_key(identity: dict) -> str:
 def prune_run_summaries(summaries: dict, start: datetime) -> dict:
     kept: dict = {}
     for key, summary in summaries.items():
-        identity = summary.get("identity") if isinstance(summary, dict) else None
+        if not isinstance(summary, dict) or summary.get("schema") != RUN_SUMMARY_SCHEMA:
+            continue
+        identity = summary.get("identity")
         if not isinstance(identity, dict):
             continue
         updated_at = identity.get("updated_at")
@@ -196,6 +200,14 @@ def prune_run_summaries(summaries: dict, start: datetime) -> dict:
         except ValueError:
             continue
     return kept
+
+
+def _fetch_run_jobs(api: GitHub, repo: str, run: dict) -> list[dict]:
+    path = f"/repos/{repo}/actions/runs/{run['id']}"
+    attempt = run.get("run_attempt")
+    if type(attempt) is int and attempt > 0:
+        return api.pages(f"{path}/attempts/{attempt}/jobs", "jobs")
+    return api.pages(f"{path}/jobs", "jobs", filter="latest")
 
 
 class GitHub:
@@ -228,13 +240,10 @@ class GitHub:
         """Completed jobs are immutable for an exact run attempt/update revision."""
         if is_owner_excluded(repo):
             raise ValueError("Repository is excluded")
-        path = f"/repos/{repo}/actions/runs/{run['id']}/jobs"
         identity = immutable_run_identity(repo, run)
-        reusable = identity is not None
-        if not reusable:
-            return self.pages(path, "jobs", filter="latest")
-        key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
-        cache = self.cache_dir / (key + ".json")
+        if identity is None:
+            return _fetch_run_jobs(self, repo, run)
+        cache = self.cache_dir / (run_summary_key(identity) + ".json")
         try:
             with cache.open() as stream:
                 raw = stream.read(16 * 1024 * 1024 + 1)
@@ -243,7 +252,7 @@ class GitHub:
             checksum = hashlib.sha256(json.dumps(jobs, sort_keys=True).encode()).hexdigest()
             if (
                 len(raw) <= 16 * 1024 * 1024
-                and saved.get("schema") == "ci-budget-jobs/v1"
+                and saved.get("schema") == JOB_CACHE_SCHEMA
                 and saved.get("identity") == identity
                 and saved.get("sha256") == checksum
                 and isinstance(jobs, list)
@@ -256,12 +265,12 @@ class GitHub:
                 return jobs
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass  # a missing/partial cache is not a measurement
-        jobs = self.pages(path, "jobs", filter="latest")
+        jobs = _fetch_run_jobs(self, repo, run)
         if jobs and all(
             job.get("run_id") == run["id"] and job.get("status") == "completed" for job in jobs
         ):
             saved = {
-                "schema": "ci-budget-jobs/v1",
+                "schema": JOB_CACHE_SCHEMA,
                 "identity": identity,
                 "jobs": jobs,
                 "sha256": hashlib.sha256(json.dumps(jobs, sort_keys=True).encode()).hexdigest(),
@@ -478,7 +487,6 @@ def percentile(values: list[float], fraction: float) -> float:
 def _valid_run_summary(summary: dict, identity: dict) -> bool:
     if not isinstance(summary, dict) or summary.get("identity") != identity:
         return False
-    # v1 stored finished metrics, which cannot be recomputed when the cutoff moves.
     jobs = summary.get("jobs")
     return (
         summary.get("schema") == RUN_SUMMARY_SCHEMA
@@ -663,11 +671,7 @@ def measure(
                 raise MeasurementStopped(BACKFILL_WALL_CLOCK_ERROR, run_summaries=updated_summaries)
             try:
                 jobs = (
-                    read_jobs(repo, run)
-                    if callable(read_jobs)
-                    else api.pages(
-                        f"/repos/{repo}/actions/runs/{run['id']}/jobs", "jobs", filter="latest"
-                    )
+                    read_jobs(repo, run) if callable(read_jobs) else _fetch_run_jobs(api, repo, run)
                 )
             except RuntimeError as exc:
                 raise MeasurementStopped(str(exc), run_summaries=updated_summaries) from exc
@@ -1106,9 +1110,11 @@ def run(api: GitHub, repos: list[str], now: datetime) -> int:
     previous, sha = load_report(api)
     report: dict = {}
     errors: list[str] = []
-    target_repos = [
-        repo for repo in sorted(set(repos) | {SOURCE_REPO}) if not is_owner_excluded(repo)
-    ]
+    # Give the least recently attempted repositories first use of the shared budget.
+    target_repos = sorted(
+        (repo for repo in set(repos) | {SOURCE_REPO} if not is_owner_excluded(repo)),
+        key=lambda repo: (previous.get(repo, {}).get("backfill_attempted_at", ""), repo),
+    )
     started_at = time.monotonic()
     deadline = started_at + BACKFILL_WALL_CLOCK_BUDGET_SECONDS
     last_checkpoint_at = started_at
@@ -1135,6 +1141,7 @@ def run(api: GitHub, repos: list[str], now: datetime) -> int:
                     f"preserved {len(report[repo].get('run_summaries') or {})} run_summaries)"
                 )
                 continue
+            attempted = not getattr(api, "backfill_halted", False)
             try:
                 measured = measure(
                     repo,
@@ -1160,11 +1167,16 @@ def run(api: GitHub, repos: list[str], now: datetime) -> int:
                 report[repo] = observation(previous_row, None, now, repo=repo)
                 report[repo]["error"] = str(exc)
                 errors.append(f"{repo}: measurement unavailable")
+            if attempted:
+                report[repo]["backfill_attempted_at"] = now.isoformat()
             print(
                 f"{repo}: pass status={report[repo]['status']} "
                 f"summaries={len(report[repo].get('run_summaries') or {})}"
             )
-            if set(report[repo].get("run_summaries") or {}) - set(previous_summaries):
+            if any(
+                previous_summaries.get(key) != summary
+                for key, summary in (report[repo].get("run_summaries") or {}).items()
+            ):
                 pending_checkpoint_summaries = True
             has_more_repos = index + 1 < len(target_repos)
             backfill_stopped = _backfill_budget_exhausted(effective_deadline) or bool(
