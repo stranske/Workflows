@@ -216,17 +216,10 @@ def test_maint_68_dry_run_trip_planner_ledger_b007_edit(
     }
     target.write_text(versions[consumer_version], encoding="utf-8")
     _git(consumer, "init", "-q", "-b", "main")
+    _git(consumer, "config", "user.name", "test")
+    _git(consumer, "config", "user.email", "test@example.invalid")
     _git(consumer, "add", source)
-    _git(
-        consumer,
-        "-c",
-        "user.name=test",
-        "-c",
-        "user.email=test@example.invalid",
-        "commit",
-        "-qm",
-        "product edit",
-    )
+    _git(consumer, "commit", "-qm", "product edit")
 
     base, head, changed_paths = changed_paths_for_range(repo, "HEAD^", "HEAD")
     plan, scope = select_plan(
@@ -260,6 +253,7 @@ def test_maint_68_dry_run_trip_planner_ledger_b007_edit(
 
     issue = {
         "number": 6925,
+        "title": dpe.ISSUE_TITLE_PREFIX + source,
         "body": dpe.render_issue_body(
             source,
             [
@@ -273,11 +267,28 @@ def test_maint_68_dry_run_trip_planner_ledger_b007_edit(
         ),
     }
     issue_plan = dpe.plan_upstream_issues([{"repo": consumer_repo, **result}], [issue])
+    closed_issue_plan = {"upsert": [], "close": [{"source": source, "number": 6925}]}
     if consumer_version == "reported-edit":
         assert issue_plan["close"] == []
-        assert len(issue_plan["upsert"]) == 1
+        (updated_issue,) = issue_plan["upsert"]
+        assert updated_issue["number"] == issue["number"]
+
+        # Replay the next sync after the receiver adopts the canonical script.
+        target.write_text(workflows_text, encoding="utf-8")
+        _git(consumer, "commit", "-qam", "adopt Workflows ledger validator")
+        _run_maint68_copy(
+            tmp_path, plan, repo=consumer_repo, plan_scope="source-delta", dry_run=True
+        )
+
+        aligned = json.loads((tmp_path / "product_edits.json").read_text(encoding="utf-8"))
+        assert aligned["product_edit_checked"] == [source]
+        assert aligned["product_edits"] == aligned["product_edit_unknown"] == []
+        assert (
+            dpe.plan_upstream_issues([{"repo": consumer_repo, **aligned}], [updated_issue])
+            == closed_issue_plan
+        )
     else:
-        assert issue_plan == {"upsert": [], "close": [{"source": source, "number": 6925}]}
+        assert issue_plan == closed_issue_plan
 
 
 def test_product_edit_survives_template_copy(tmp_path: Path) -> None:
