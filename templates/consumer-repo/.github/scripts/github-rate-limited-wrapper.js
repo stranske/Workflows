@@ -237,6 +237,13 @@ async function createRateLimitedGithub(options = {}) {
     writable: false,
   });
 
+  Object.defineProperty(proxiedGithub, '__withRetry', {
+    value: withRetry,
+    enumerable: false,
+    configurable: false,
+    writable: false,
+  });
+
   return proxiedGithub;
 }
 

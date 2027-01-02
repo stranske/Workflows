@@ -10718,6 +10718,289 @@ test('autoReconcileTasks does not write a stale body when the re-read fails', as
   assert.deepEqual(outcome.writes, []);
 });
 
+for (const [caseId, pseudoHeading] of [
+  ['four-space ATX heading', '    ## Example text'],
+  ['tab-indented ATX heading', '\t## Example text'],
+  ['mixed spaces-and-tab ATX heading', '  \t## Example text'],
+  ['four-space bold label', '    **Tasks**'],
+  ['four-space bare section label', '    Tasks'],
+]) {
+  test(`autoReconcileTasks ignores indented code pseudo-heading under acceptance (${caseId})`, async () => {
+    const body = [
+      '## Tasks',
+      '- [ ] Add widget.js',
+      '',
+      '## Acceptance Criteria',
+      'Example output:',
+      '',
+      pseudoHeading,
+      '',
+      '- [x] Service starts',
+      '  - [ ] Service survives a restart',
+      '- [ ] Add widget.js',
+    ].join('\n');
+    const outcome = await runAutoReconcile(body, ['Add widget.js']);
+    const expected = body.replace('- [ ] Add widget.js', '- [x] Add widget.js');
+    assert.equal(outcome.result.updated, true);
+    assert.equal(outcome.body, expected);
+  });
+}
+
+test('autoReconcileTasks still recognizes a three-space CommonMark heading after acceptance', async () => {
+  const body = [
+    '## Tasks',
+    '- [ ] Add widget.js',
+    '',
+    '## Acceptance Criteria',
+    '- [x] Service starts',
+    '  - [ ] Service survives a restart',
+    '',
+    '   ## Notes',
+    '- [x] Noted',
+    '  - [ ] Noted detail',
+  ].join('\n');
+  const outcome = await runAutoReconcile(body, ['Add widget.js']);
+  const expected = body
+    .replace('- [ ] Add widget.js', '- [x] Add widget.js')
+    .replace('- [ ] Noted detail', '- [x] Noted detail');
+  assert.equal(outcome.result.updated, true);
+  assert.equal(outcome.body, expected);
+});
+
+test('autoReconcileTasks re-reads PR body after secondary rate-limit backoff and preserves concurrent edits', async (t) => {
+  const { createRateLimitedGithub } = require('../github-rate-limited-wrapper.js');
+  let body = CONCURRENT_EDIT_BODY;
+  const addedCriterion = '- [ ] Maintainer criterion added during backoff';
+  let getCount = 0;
+  let updateAttempts = 0;
+  const writes = [];
+  let backoffTriggered = false;
+
+  t.mock.method(globalThis, 'setTimeout', (callback) => {
+    backoffTriggered = true;
+    body = `${body}\n${addedCriterion}`;
+    callback();
+  });
+
+  const rawOctokit = {
+    hook: {},
+    request() {},
+    rest: {
+      pulls: {
+        async get() {
+          getCount += 1;
+          return { data: { number: 1, body, head: { sha: 'h' }, base: { sha: 'b' } } };
+        },
+        async update({ body: next }) {
+          updateAttempts += 1;
+          if (updateAttempts === 1) {
+            throw Object.assign(new Error('You have exceeded a secondary rate limit.'), {
+              status: 429,
+              response: {
+                status: 429,
+                headers: { 'retry-after': '10', 'x-ratelimit-remaining': '4999' },
+              },
+            });
+          }
+          writes.push(next);
+          body = next;
+          return { data: {} };
+        },
+        async listFiles() {
+          return { data: [] };
+        },
+      },
+      repos: {
+        async compareCommits() {
+          return { data: { commits: [] } };
+        },
+      },
+    },
+  };
+
+  const wrapped = await createRateLimitedGithub({
+    github: rawOctokit,
+    core: buildCore(),
+    env: {},
+  });
+
+  const result = await autoReconcileTasks({
+    github: wrapped,
+    context: { repo: { owner: 'o', repo: 'r' } },
+    prNumber: 1,
+    baseSha: 'base',
+    headSha: 'head',
+    llmCompletedTasks: ['Add widget.js'],
+    core: buildCore(),
+  });
+
+  assert.equal(backoffTriggered, true, 'rate-limit backoff must run');
+  assert.equal(result.updated, true);
+  assert.equal(updateAttempts, 2);
+  assert.equal(getCount, 3, 'retry must re-read the live PR body after backoff');
+  assert.equal(writes.length, 1);
+  assert.equal(
+    body,
+    `${CONCURRENT_EDIT_BODY}\n${addedCriterion}`.replace('- [ ] Add widget.js', '- [x] Add widget.js')
+  );
+});
+
+test('autoReconcileTasks skips writing when matched task is removed during rate-limit backoff', async (t) => {
+  const { createRateLimitedGithub } = require('../github-rate-limited-wrapper.js');
+  let body = CONCURRENT_EDIT_BODY;
+  const editedDuringBackoff = CONCURRENT_EDIT_BODY.replace('Add widget.js', 'Add gadget.js');
+  let updateAttempts = 0;
+  const writes = [];
+
+  t.mock.method(globalThis, 'setTimeout', (callback) => {
+    body = editedDuringBackoff;
+    callback();
+  });
+
+  const rawOctokit = {
+    hook: {},
+    request() {},
+    rest: {
+      pulls: {
+        async get() {
+          return { data: { number: 1, body, head: { sha: 'h' }, base: { sha: 'b' } } };
+        },
+        async update({ body: next }) {
+          updateAttempts += 1;
+          if (updateAttempts === 1) {
+            throw Object.assign(new Error('You have exceeded a secondary rate limit.'), {
+              status: 429,
+              response: {
+                status: 429,
+                headers: { 'retry-after': '10', 'x-ratelimit-remaining': '4999' },
+              },
+            });
+          }
+          writes.push(next);
+          body = next;
+          return { data: {} };
+        },
+        async listFiles() {
+          return { data: [] };
+        },
+      },
+      repos: {
+        async compareCommits() {
+          return { data: { commits: [] } };
+        },
+      },
+    },
+  };
+
+  const wrapped = await createRateLimitedGithub({
+    github: rawOctokit,
+    core: buildCore(),
+    env: {},
+  });
+
+  const result = await autoReconcileTasks({
+    github: wrapped,
+    context: { repo: { owner: 'o', repo: 'r' } },
+    prNumber: 1,
+    baseSha: 'base',
+    headSha: 'head',
+    llmCompletedTasks: ['Add widget.js'],
+    core: buildCore(),
+  });
+
+  assert.equal(result.updated, false);
+  assert.equal(updateAttempts, 1, 'retry must not call pulls.update when the matched task disappeared');
+  assert.deepEqual(writes, []);
+  assert.equal(body, editedDuringBackoff);
+});
+
+test('autoReconcileTasks re-reads PR body after primary rate-limit token switch', async (t) => {
+  const { createRateLimitedGithub } = require('../github-rate-limited-wrapper.js');
+  const { tokenRegistry, registerToken } = require('../token_load_balancer.js');
+  const previousTokens = new Map(tokenRegistry.tokens);
+  const previousRefresh = tokenRegistry.lastRefresh;
+  t.after(() => {
+    tokenRegistry.tokens.clear();
+    for (const entry of previousTokens) tokenRegistry.tokens.set(...entry);
+    tokenRegistry.lastRefresh = previousRefresh;
+  });
+
+  tokenRegistry.tokens.clear();
+  tokenRegistry.lastRefresh = Date.now();
+  registerToken({ id: 'PAT_A', source: 'PAT_A', token: 'token-a', type: 'PAT', priority: 10 });
+  registerToken({ id: 'PAT_B', source: 'PAT_B', token: 'token-b', type: 'PAT', priority: 5 });
+
+  let body = CONCURRENT_EDIT_BODY;
+  const addedCriterion = '- [ ] Maintainer criterion added during token switch';
+  const calls = [];
+
+  function makeClient(label) {
+    return {
+      hook: {},
+      request() {},
+      getOctokit(token) {
+        return makeClient(token === 'token-b' ? 'PAT_B' : 'PAT_A');
+      },
+      rest: {
+        rateLimit: {
+          async get() {
+            return { data: { resources: { core: { remaining: 5000, limit: 5000, reset: 0 } } } };
+          },
+        },
+        pulls: {
+          async get() {
+            calls.push(`${label}:pulls.get`);
+            return { data: { number: 1, body, head: { sha: 'h' }, base: { sha: 'b' } } };
+          },
+          async update({ body: next }) {
+            calls.push(`${label}:pulls.update`);
+            if (label === 'PAT_A') {
+              body = `${body}\n${addedCriterion}`;
+              throw Object.assign(new Error('API rate limit exceeded'), {
+                status: 403,
+                response: { status: 403, headers: { 'x-ratelimit-remaining': '0' } },
+              });
+            }
+            body = next;
+            return { data: {} };
+          },
+          async listFiles() {
+            return { data: [] };
+          },
+        },
+        repos: {
+          async compareCommits() {
+            return { data: { commits: [] } };
+          },
+        },
+      },
+    };
+  }
+
+  const wrapped = await createRateLimitedGithub({
+    github: makeClient('default'),
+    core: buildCore(),
+    env: {},
+  });
+
+  const result = await autoReconcileTasks({
+    github: wrapped,
+    context: { repo: { owner: 'o', repo: 'r' } },
+    prNumber: 1,
+    baseSha: 'base',
+    headSha: 'head',
+    llmCompletedTasks: ['Add widget.js'],
+    core: buildCore(),
+  });
+
+  assert.equal(result.updated, true);
+  assert.ok(calls.includes('PAT_B:pulls.get'), `expected PAT_B re-read, got ${calls.join(', ')}`);
+  assert.equal(
+    body,
+    `${CONCURRENT_EDIT_BODY}\n${addedCriterion}`.replace('- [ ] Add widget.js', '- [x] Add widget.js')
+  );
+});
+
 // ========================================================
 // normaliseChecklistSection tests - Simple checkbox conversion
 // ========================================================
