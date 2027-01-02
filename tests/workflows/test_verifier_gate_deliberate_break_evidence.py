@@ -18,7 +18,7 @@ TEMPLATE_CONTEXT_PATH = Path("templates/consumer-repo/.github/scripts/agents_ver
 
 _NODE_COLLECT = """
 const {fetchVerifierEvidence} = require(process.argv[1]);
-const acceptance = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const {acceptance, artifactName} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const head = 'a'.repeat(40);
 const emptyComments = async () => ({ data: [] });
 const workflowQueries = [];
@@ -29,7 +29,7 @@ const gateWorkflow = [
   '    steps:',
   '      - uses: actions/upload-artifact@v7',
   '        with:',
-  '          name: gate-deliberate-break',
+  `          name: ${artifactName}`,
   '',
 ].join('\\n');
 const github = { rest: {
@@ -91,14 +91,22 @@ def _collector_bindings(acceptance_sections: list[str]) -> list[dict]:
     return _run_collector_script(_NODE_CLASSIFY, acceptance_sections)
 
 
-def test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present() -> None:
+def _collect_gate_evidence(artifact_name: str) -> dict:
     acceptance = [
         "## Acceptance Criteria\n"
         "- [ ] Named test: run `python -m pytest -q tests/test_feature.py::test_feature`.\n"
         "- [ ] Deliberate-break → revert: temporarily revert `src/feature.py` and confirm "
         "the named test fails, then restore the implementation.\n"
     ]
-    result = _run_collector_script(_NODE_COLLECT, acceptance, ROOT / TEMPLATE_CONTEXT_PATH)
+    return _run_collector_script(
+        _NODE_COLLECT,
+        {"acceptance": acceptance, "artifactName": artifact_name},
+        ROOT / TEMPLATE_CONTEXT_PATH,
+    )
+
+
+def test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present() -> None:
+    result = _collect_gate_evidence("gate-deliberate-break")
     assert result["warnings"] == []
     evidence = result["evidence"]
     diagnostics = evidence["diagnostics"]
@@ -127,6 +135,15 @@ def test_gate_deliberate_break_artifact_is_mandatory_when_criterion_present() ->
     )
     assert evidence["artifacts"]["status"] == "unavailable"
     assert evidence["artifacts"]["complete"] is False
+
+
+def test_gate_deliberate_break_artifact_is_optional_when_gate_uploads_unrelated_artifact() -> None:
+    result = _collect_gate_evidence("test-results")
+    diagnostics = result["evidence"]["diagnostics"]
+    assert diagnostics["gate_deliberate_break_not_produced"] == ".github/workflows/pr-00-gate.yml"
+    assert not diagnostics.get("gate_context_sources")
+    assert result["warnings"] == []
+    assert result["workflowQueries"] == [{"workflow_id": "ci.yml", "head_sha": "a" * 40}]
 
 
 _NAMED_TEST = (
