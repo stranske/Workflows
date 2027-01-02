@@ -419,6 +419,18 @@ def test_a_status_from_an_earlier_attempt_does_not_stand_for_the_rerun(
     assert during["receipts"] == [], during
 
 
+@pytest.mark.parametrize("same_repo", [False, True], ids=["fork", "same-repository"])
+def test_a_status_without_a_creation_time_cannot_suppress_rerun_publication(same_repo):
+    outcome = _publish_scenario(
+        same_repo=same_repo,
+        bound_state="success",
+        run_fields={"run_attempt": 2, "run_started_at": "2027-01-01T01:00:00Z"},
+    )
+
+    assert [write["state"] for write in outcome["writes"]] == ["success"], outcome
+    assert [(r["gate_run_attempt"], r["status_id"]) for r in outcome["receipts"]] == [(2, 123)]
+
+
 def test_a_rerun_in_progress_replaces_the_earlier_green_status_on_a_fork():
     outcome = _publish_scenario(
         bound_state="success",
